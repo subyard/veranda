@@ -8,7 +8,7 @@ locally. Each check reports all violations, not only the first.
 |---|---|---|
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
-| Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD` |
+| Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD` |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of the workflows; languages are added with their code |
@@ -66,10 +66,9 @@ Settings that no file can enforce; the operator keeps them on:
   reporting, Dependabot alerts and security updates;
 - a `master` ruleset: pull requests only, required checks from `ci.yml` and `codeql.yml`, no force
   push or deletion;
-- merges: squash with the pull request title, made by an account whose commit e-mail is a
-  GitHub noreply address. A pull request with commits by several authors gets `Co-authored-by`
-  trailers in the squash commit, which fails the commit check on `master`: keep one author per
-  pull request;
+- merges: squash only, made by an account whose commit e-mail is a GitHub noreply address.
+  GitHub adds a `Co-authored-by` trailer for every other commit author in the pull request, so
+  every commit author needs a GitHub noreply address too;
 - Actions: read-only default token, Actions may not create or approve pull requests, SHA pinning
   required;
 - CodeQL default setup disabled, because it rejects the advanced setup's results.

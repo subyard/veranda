@@ -25,7 +25,11 @@ for c in "${commits[@]}"; do
   message="$(git show -s --format='%an%n%cn%n%B' "$c")"
   grep -qP '\p{Cyrillic}' <<< "$message" && fail "$short" "non-English (Cyrillic) text in the message"
   grep -qiE "$AGENT_RE" <<< "$message" && fail "$short" "the message names an agent, model or session"
-  grep -qiE '^co-authored-by:' <<< "$message" && fail "$short" "Co-authored-by trailers are not used"
+  # GitHub adds Co-authored-by trailers to squash merges; the e-mail and name rules cover them.
+  while IFS= read -r trailer; do
+    grep -qE '<[^>]*(@users\.noreply\.github\.com|^noreply@github\.com)>[[:space:]]*$' <<< "$trailer" ||
+      fail "$short" "Co-authored-by trailer without a GitHub noreply address"
+  done < <(grep -iE '^co-authored-by:' <<< "$message" || true)
   grep -qE "$DEV_PATH_RE" <<< "$message" && fail "$short" "development machine path in the message"
   emails="$(personal_emails <<< "$message")"
   [ -z "$emails" ] || fail "$short" "e-mail address in the message: $(tr '\n' ' ' <<< "$emails")"

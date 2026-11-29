@@ -1,0 +1,8 @@
+# Fixed strings that look like development machine paths but are product conventions or
+# fixtures. dev/check-repo.sh ignores them before it applies the path rule.
+# Subyard's project working directory: /srv/workspaces/<project>/src.
+/srv/workspaces/{identity}/
+/srv/workspaces/Demo/
+# Fixture operator home, as a directory and as a whole string.
+/home/operator/
+/home/operator"

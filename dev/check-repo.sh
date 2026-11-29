@@ -23,7 +23,7 @@ for f in "${files[@]}"; do
     *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.gpg|*.asc|id_rsa*|id_ecdsa*|id_ed25519*|\
     known_hosts|authorized_keys|.env|.env.*|.netrc|*.kdbx)
       fail "$f" "keys, credentials and local config must not be in the repository" ;;
-    *.deb|*.rpm|*.AppImage|*.flatpak|*.exe|*.dll|*.so|*.so.*|*.dylib|*.msi|*.dmg)
+    *.deb|*.rpm|*.AppImage|*.flatpak|*.exe|*.dll|*.so|*.so.*|*.dylib|*.msi|*.dmg|*.pyc|*.pyo)
       fail "$f" "build outputs must not be in the repository" ;;
   esac
   if [ "$(stat -c %s "$f")" -gt 1048576 ]; then
@@ -57,7 +57,27 @@ scan() { # message, then grep_hits arguments
   done <<< "$hits"
 }
 scan "non-English (Cyrillic) text" -P '\p{Cyrillic}' -- .
-scan "development machine path" -E "$DEV_PATH_RE" -- .
+# Allowed strings (dev/public-allow.txt) are removed from a hit before the rule is applied again.
+mapfile -t allowed < <(grep -v -e '^#' -e '^[[:space:]]*$' dev/public-allow.txt 2>/dev/null || true)
+hits="$(grep_hits -E "$DEV_PATH_RE" -- . ':!dev/public-allow.txt')" || status=1
+while IFS= read -r hit; do
+  [ -n "$hit" ] || continue
+  rest="${hit#*:}"
+  text="${rest#*:}"
+  for a in "${allowed[@]}"; do text="${text//"$a"/}"; done
+  grep -qE "$DEV_PATH_RE" <<< "$text" && fail "${hit%%:*}" "development machine path: ${rest#*:}" "${rest%%:*}"
+done <<< "$hits"
+# Binary files embed paths too (bytecode, archives, frames); check their printable runs.
+for f in "${files[@]}"; do
+  [ -f "$f" ] && [ -s "$f" ] && ! grep -qI . "$f" 2>/dev/null || continue
+  while IFS= read -r text; do
+    for a in "${allowed[@]}"; do text="${text//"$a"/}"; done
+    if grep -qE "$DEV_PATH_RE" <<< "$text"; then
+      fail "$f" "binary file contains a development machine path"
+      break
+    fi
+  done < <(LC_ALL=C grep -aoE '[[:print:]]{4,}' "$f" || true)
+done
 scan "link into the private overlay" -E \
   '\]\((\./)?(\.\./)*private/|^[[:space:]]*\[[^]]+\]:[[:space:]]*<?(\./)?(\.\./)*private/' -- .
 # Task files and docs record facts, not who produced them.

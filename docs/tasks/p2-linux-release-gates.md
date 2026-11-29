@@ -2,13 +2,13 @@
 
 **Goal:** a deliverable Veranda GUI for Linux that passes the release gates below, with the
 approved UX and resource budgets.
-**Status:** paused until the operator resumes it; needs [p1-import-veranda](p1-import-veranda.md).
+**Status:** paused until the operator resumes it.
 Windows and macOS platform acceptance are deferred.
 
 ## Facts
 - Earlier native and package evidence was made on older source and must be redone on the current
   build.
-- Budgets and the UX contract: [docs/veranda/README.md](../veranda/README.md) after the import.
+- Budgets and the UX contract: [docs/veranda/README.md](../veranda/README.md).
 - Resource budgets are measured on disposable VMs, not hosted runners (too noisy).
 
 ## Steps

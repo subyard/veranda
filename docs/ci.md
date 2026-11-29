@@ -9,12 +9,15 @@ locally. Each check reports all violations, not only the first.
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
 | Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD`. With `--text FILE` it applies the message rules to a pull request's title and body, which become the squash commit message; CI reruns it when they are edited |
+| Links | `dev/check-links.py` | relative Markdown links whose file or heading does not exist |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
-| CodeQL | `.github/workflows/codeql.yml` | code scanning of the workflows; languages are added with their code |
+| Native client | `.github/workflows/native.yml` | `python3 dev/check-veranda.py` on Linux x86_64 and arm64 and Windows, against the [locked Subyard engines and contract](development.md#contract-and-engines) on Linux; the GTK desktop checks on Linux under Xvfb; not part of `dev/check.sh` |
+| Dependency audit | `.github/workflows/dependency-audit.yml` | `dev/audit-deps.sh`: OSV-Scanner over `client/Cargo.lock` and `desktop/Cargo.lock`, daily and when a lockfile changes; needs the network, not part of `dev/check.sh` |
+| macOS | `.github/workflows/macos.yml` | `python3 dev/check-veranda.py` on macOS, daily and on demand (hosted macOS runners are scarce); not a merge gate |
+| CodeQL | `.github/workflows/codeql.yml` | code scanning of Rust and the workflows |
 
-Tools (actionlint, zizmor, gitleaks, yq, and OSV-Scanner for the dependency audit that comes with
-the code) are official release binaries pinned by version and SHA-256 in `dev/pinned-tool.sh` and cached in `.build/tools/`. Actions are pinned by
+Tools (actionlint, zizmor, gitleaks, yq and OSV-Scanner) are official release binaries pinned by version and SHA-256 in `dev/pinned-tool.sh` and cached in `.build/tools/`. Actions are pinned by
 commit SHA; Dependabot updates them weekly after a 7-day cooldown.
 
 ## Public content
@@ -22,9 +25,12 @@ commit SHA; Dependabot updates them weekly after a 7-day cooldown.
 `dev/check-repo.sh` checks tracked and untracked files:
 
 - no keys, credentials or local config files (`.pem`, `.key`, SSH keys, `.env`, `.netrc` and
-  similar), no build outputs (packages, executables, shared libraries), no file over 1 MiB;
+  similar), no build outputs (packages, executables, shared libraries, Python bytecode), no file
+  over 1 MiB;
 - English only: no Cyrillic text;
-- no development machine paths (home directories, workspace and agent scratch directories);
+- no development machine paths (home directories, workspace and agent scratch directories),
+  except the product conventions and fixtures listed in `dev/public-allow.txt`; binary files are
+  checked through their printable strings;
 - no e-mail addresses except GitHub noreply addresses, `git@github.com`, `support@github.com`
   (Dependabot's `Signed-off-by`) and reserved example domains;
 - no links into the local `private/` overlay, inline or reference-style;

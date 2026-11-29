@@ -2,7 +2,7 @@
 
 **Goal:** selecting a row in the owner list updates the selection in place when the inventory has
 not changed, so assistive technologies (Orca) keep their position and do not repeat announcements.
-**Status:** not started; needs [p1-import-veranda](p1-import-veranda.md).
+**Status:** not started.
 
 ## Facts
 - `desktop/src/main.rs:435` renders the list and `:1009` handles selection: every selection

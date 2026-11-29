@@ -11,3 +11,11 @@ updates:
       codeql-action:
         patterns:
           - github/codeql-action/*
+  - package-ecosystem: cargo
+    directories:
+      - /client
+      - /desktop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

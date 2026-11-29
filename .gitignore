@@ -1,0 +1,6 @@
+# Local tools, build output and check logs
+/.build/
+/target/
+
+# Local overlay that stays out of the public repository (AGENTS.md)
+/private/

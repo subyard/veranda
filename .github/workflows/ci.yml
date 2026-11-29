@@ -40,6 +40,8 @@ jobs:
           persist-credentials: false
       - name: Public repository rules
         run: bash dev/check-repo.sh
+      - name: Relative links in Markdown
+        run: python3 dev/check-links.py
       # A pull request checks its own commits and a push to master the pushed ones. Without a
       # reachable base (first push, force push) the whole history is checked.
       - name: Commit authors and messages

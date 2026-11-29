@@ -2,7 +2,7 @@
 
 **Goal:** `compatibility.json` and the client follow the [compatibility decisions](../decisions.md#compatibility-with-subyard):
 admission by protocol range and required capabilities, contract revisions as test columns.
-**Status:** not started; needs [p1-import-veranda](p1-import-veranda.md) and Subyard reporting the
+**Status:** not started; needs Subyard reporting the
 contract revision.
 
 ## Facts

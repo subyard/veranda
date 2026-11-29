@@ -30,8 +30,9 @@ loaded, stop and ask the operator. Parameters:
 
   | dev-flow kind | Veranda |
   | --- | --- |
-  | Local | `bash dev/check.sh` |
-  | Base CI | `ci.yml` and `codeql.yml`, on every pull request and push to `master` |
+  | Local | `bash dev/check.sh`; `python3 dev/check-veranda.py` and the GTK desktop checks in [desktop/README.md](desktop/README.md) for code changes |
+  | Base CI | `ci.yml`, `native.yml` and `codeql.yml`, on every pull request and push to `master` |
+  | Extended CI | `macos.yml`, daily or by dispatch |
 
 - **Pull requests:** defect fixes get the `bug` label. Code areas for the statistics:
   [dev/pr-areas](dev/pr-areas).

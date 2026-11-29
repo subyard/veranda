@@ -1,6 +1,10 @@
 # Local tools, build output and check logs
 /.build/
-/target/
+target/
 
 # Local overlay that stays out of the public repository (AGENTS.md)
 /private/
+
+# Python bytecode caches
+__pycache__/
+*.py[co]

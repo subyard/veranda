@@ -33,6 +33,8 @@ Current decisions only. Change an entry in place when a decision changes.
   (verified with its `.sha256`), extracted to a private prefix and started as
   `<prefix>/bin/yard rpc --stdio` with an empty `HOME`; no installer, setup or Incus. The bare
   `yard-<version>-linux-<arch>` asset does not run on its own.
-- Physical lanes check out subyard/subyard at the pinned tag only for its test harness and install
-  the engine in the guest with the release installer. X11 and Wayland run on the current line,
-  X11 also on the previous `.0`; remote UI and IME run on demand on the current line.
+- Physical lanes run directly on the hosted runner, which is a disposable VM per job: the engine
+  is installed from the release assets with the release installer, and the few harness helpers
+  the lanes need live in this repository; no Subyard VM pool or leased VM. X11 and Wayland run on
+  the current line, X11 also on the previous `.0`; remote UI and IME run on demand on the current
+  line.

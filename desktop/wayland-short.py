@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("gtk_short_fixture", ROOT / "dev/e2e/veranda-wayland-resources.py")
 fixture = importlib.util.module_from_spec(spec)

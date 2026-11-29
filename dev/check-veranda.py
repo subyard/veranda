@@ -88,13 +88,18 @@ def main():
         if code:
             return code
         if sys.platform == "linux":
-            for name, script in (("Linux resource probe isolation", "dev/measure-veranda-test.py"),
-                                 ("Linux memory probe accounting", "dev/measure-veranda-memory-test.py"),
-                                 ("Linux bundle packaging", "dev/package-veranda-test.py"),
-                                 ("Cargo cache reuse", "dev/cargo-cache-test.py")):
+            for name, script, *extra in (
+                    ("Linux resource probe isolation", "dev/measure-veranda-test.py"),
+                    ("Linux memory probe accounting", "dev/measure-veranda-memory-test.py"),
+                    ("Linux bundle packaging", "dev/package-veranda-test.py"),
+                    ("Cargo cache reuse", "dev/cargo-cache-test.py"),
+                    ("E2E memory and SHORT helpers", "dev/e2e/veranda-memory-evidence-test.py"),
+                    ("release GUI summary", "dev/e2e/veranda-release-gui.py", "--summary-self-test"),
+                    ("release GUI growth", "dev/e2e/veranda-release-gui.py", "--growth-self-test"),
+                    ("release GUI Wayland growth", "dev/e2e/veranda-release-gui.py", "--wayland-growth-self-test")):
                 # The cache test runs plain cargo; pin the stable toolchain the Rust checks use.
                 child = dict(env, RUSTUP_TOOLCHAIN="stable") if script == "dev/cargo-cache-test.py" else env
-                code = check(name, [sys.executable, script], child)
+                code = check(name, [sys.executable, script, *extra], child)
                 if code:
                     return code
         else:

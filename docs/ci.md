@@ -62,7 +62,8 @@ Settings that no file can enforce; the operator keeps them on:
 
 - secret scanning with push protection, non-provider patterns, validity checks and the custom
   patterns above;
-- private vulnerability reporting, Dependabot alerts and security updates;
+- dependency graph (the dependency review job fails without it), private vulnerability
+  reporting, Dependabot alerts and security updates;
 - a `master` ruleset: pull requests only, required checks from `ci.yml` and `codeql.yml`, no force
   push or deletion;
 - merges: squash with the pull request title, made by an account whose commit e-mail is a

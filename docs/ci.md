@@ -1,0 +1,77 @@
+# CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `master`; a new push to a
+pull request cancels the check of the previous one. `bash dev/check.sh` runs the same checks
+locally. Each check reports all violations, not only the first.
+
+| Check | Script | What it catches |
+|---|---|---|
+| Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
+| Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
+| Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD` |
+| Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
+| Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
+| CodeQL | `.github/workflows/codeql.yml` | code scanning of the workflows; languages are added with their code |
+
+Tools (actionlint, zizmor, gitleaks, yq, and OSV-Scanner for the dependency audit that comes with
+the code) are official release binaries pinned by version and SHA-256 in `dev/pinned-tool.sh` and cached in `.build/tools/`. Actions are pinned by
+commit SHA; Dependabot updates them weekly after a 7-day cooldown.
+
+## Public content
+
+`dev/check-repo.sh` checks tracked and untracked files:
+
+- no keys, credentials or local config files (`.pem`, `.key`, SSH keys, `.env`, `.netrc` and
+  similar), no build outputs (packages, executables, shared libraries), no file over 1 MiB;
+- English only: no Cyrillic text;
+- no development machine paths (home directories, workspace and agent scratch directories);
+- no e-mail addresses except GitHub noreply addresses, `git@github.com` and reserved example
+  domains;
+- no links into the local `private/` overlay, inline or reference-style;
+- no agent, model or session names under `docs/`;
+- a Dependabot entry for every package ecosystem in use (Cargo, Go modules);
+- when the gitignored `private/leak-patterns.txt` exists, none of its fixed strings, one per line,
+  case-insensitive. `dev/check-commits.sh` applies the same list to commit messages.
+
+The leak-pattern list exists only on the operator's machine, so CI cannot apply it. The same
+strings belong in GitHub secret scanning custom patterns with push protection, which reject a push
+that contains them.
+
+## Secrets in workflows
+
+There is no workflow with secrets yet. When one is added, its secrets belong to a GitHub
+environment that allows only `master` or release tags and needs a reviewer; that protection is a
+repository setting no check here can see. `dev/lint-workflows.sh` enforces the part in the files.
+It reads the workflows as YAML with the pinned `yq` and looks for `secrets` in every expression and
+every job and step `if` condition; `secrets.GITHUB_TOKEN` alone is exempt.
+
+- A secret is used only inside a job that names its `environment` as a non-empty literal; not in
+  workflow-level keys.
+- No job passes secrets to a called workflow (`secrets: inherit` or a `secrets` mapping).
+- A workflow that pull requests or comments trigger, and every local workflow it calls, uses no
+  secret and no `environment`, and calls no workflow from another repository.
+- Second opinion: zizmor's auditor-level `secrets-outside-env` audit with its configuration and
+  ignore comments switched off.
+
+`dev/lint-workflows.sh --self-test` runs these rules on `dev/testdata/lint-workflows/`: every
+`bad/` workflow must be rejected and every `good/` one accepted.
+
+## Repository settings
+
+Settings that no file can enforce; the operator keeps them on:
+
+- secret scanning with push protection, non-provider patterns, validity checks and the custom
+  patterns above;
+- private vulnerability reporting, Dependabot alerts and security updates;
+- a `master` ruleset: pull requests only, required checks from `ci.yml` and `codeql.yml`, no force
+  push or deletion;
+- merges: squash with the pull request title, made by an account whose commit e-mail is a
+  GitHub noreply address. A pull request with commits by several authors gets `Co-authored-by`
+  trailers in the squash commit, which fails the commit check on `master`: keep one author per
+  pull request;
+- Actions: read-only default token, Actions may not create or approve pull requests, SHA pinning
+  required;
+- CodeQL default setup disabled, because it rejects the advanced setup's results.
+
+GitHub disables scheduled workflows in a public repository after 60 days without activity; they
+have to be enabled again by hand.

@@ -5,7 +5,9 @@ on:
   push:
     branches:
       - master
+  # `edited` rechecks the title and body, which become the squash commit message.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
@@ -50,6 +52,15 @@ jobs:
           else
             bash dev/check-commits.sh "$HEAD"
           fi
+
+      - name: Pull request title and body
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/pr-text"
+          bash dev/check-commits.sh --text "$RUNNER_TEMP/pr-text" "pull request text"
 
   workflows:
     runs-on: ubuntu-24.04

@@ -8,7 +8,7 @@ locally. Each check reports all violations, not only the first.
 |---|---|---|
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
-| Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD` |
+| Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD`. With `--text FILE` it applies the message rules to a pull request's title and body, which become the squash commit message; CI reruns it when they are edited |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of the workflows; languages are added with their code |

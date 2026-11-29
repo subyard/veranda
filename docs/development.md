@@ -56,7 +56,7 @@ To move to a new Subyard release, take its runtime archive digests from the rele
 
 Linux supports local and remote Linux owners. Windows and macOS are remote clients.
 Remote connections use the system SSH client and an existing SSH agent. Veranda admits
-owners in its [engine window](#engine-window).
+owners by [engine admission](#engine-admission).
 
 Before shipping the native UI, complete UI/accessibility, resource, packaging and platform
 acceptance. The [UX contract](veranda/README.md) and
@@ -64,24 +64,33 @@ acceptance. The [UX contract](veranda/README.md) and
 define those requirements. Native client checks establish backend behavior; desktop delivery
 needs its own acceptance.
 
-## Engine window
+## Engine admission
 
-A Veranda release supports Subyard engines on its own release line and the previous
-published line, as the [decision](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/reference/decisions-and-glossary.md#veranda-engine-window)
-records. [`compatibility.json`](../compatibility.json) names both lines in `engineLines`;
-`ENGINE_CURRENT_LINE` and `ENGINE_PREVIOUS_LINE` in
-[`client/src/compatibility.rs`](../client/src/compatibility.rs) hold the same values.
-[`contract/previous-engine/`](../contract/previous-engine/) holds the contract fixtures
-published with the first release of the previous line, and its `release.json` names that
-release. Host-free tests decode them with the current client.
+Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.
+`admit` in [`client/src/compatibility.rs`](../client/src/compatibility.rs) admits an engine when:
 
-When the first release of a new line starts (for example 0.34.0), not at patch releases:
+- the Yard RPC `version` its `rpc.negotiate` reply speaks is Veranda's (`rpc` in
+  [`compatibility.json`](../compatibility.json)); a reply whose `protocolMin`..`protocolMax`
+  range does not contain its `version` is an invalid response;
+- it advertises every required capability (`requiredCapabilities`); feature capabilities
+  (`featureCapabilities`) only enable functions;
+- its version is not below the minimum release, `engine.minimum` in `compatibility.json` and
+  `ENGINE_MINIMUM` in the client. Only stable `MAJOR.MINOR.PATCH` versions, optionally with a
+  `+build` suffix of dot-separated `[0-9A-Za-z-]` identifiers, are compared. A prerelease, such as a `0.1.0-dev` source build or a test
+  build, and any other version are not compared.
 
-1. Set `engineLines` and both constants to the new line and the line before it.
-2. Replace `contract/previous-engine/fixtures` with `api/yard-rpc/v1/fixtures` of that
-   previous line's first release in subyard/subyard, and set its version in
-   `contract/previous-engine/release.json`.
+There is no upper bound: an older Veranda admits newer engines. The engine version is otherwise
+only shown in the UI, refusal texts and logs. The minimum release stands in for a contract
+revision bound until the engine reports its contract revision.
+[`contract/previous-engine/`](../contract/previous-engine/) holds the contract fixtures published
+with the minimum release, and its `release.json` names that release. Host-free tests decode them
+with the current client.
 
-3. Run `python3 dev/check-veranda.py --rust-only`. A required capability the previous line
+At the first release of a new Subyard minor line (for example 0.34.0), not at patch releases:
+
+1. Set `engine.minimum` and `ENGINE_MINIMUM` to the `.0` release of the previous line (0.33.0).
+2. Replace `contract/previous-engine/fixtures` with `api/yard-rpc/v1/fixtures` of that release in
+   subyard/subyard, and set its version in `contract/previous-engine/release.json`.
+3. Run `python3 dev/check-veranda.py --rust-only`. A required capability the minimum release
    lacks fails it; make that capability a feature capability instead.
 

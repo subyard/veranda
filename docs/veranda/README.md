@@ -24,7 +24,7 @@ requests and ordered events; a lost or inconsistent stream triggers an authorita
 An interrupted mutation stays unknown until the owner provides a confirmed result.
 
 The native boundary checks the
-[engine window](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/reference/decisions-and-glossary.md#veranda-engine-window), RPC v1, and
+[engine admission](../development.md#engine-admission) (RPC v1, minimum release) and
 required capabilities before exposing each surface. The language-neutral contracts and production-codec fixtures live in
 [`contract/yard-rpc/v1/`](../../contract/yard-rpc/v1/), the mirror of Subyard's `api/yard-rpc/v1`; the client requirements are recorded in
 [`compatibility.json`](../../compatibility.json). The frontend receives narrow

@@ -817,26 +817,36 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
         assert result['failedCase'] is not None or set(result['passed']) == expected
 
 
+def engine_release(version):
+    """A stable MAJOR.MINOR.PATCH[+build] as a tuple, or None if not compared (client/src/compatibility.rs)."""
+    core, plus, build = version.partition('+')
+    if plus and not all(part and all(c.isascii() and (c.isalnum() or c == '-') for c in part)
+                        for part in build.split('.')): return None
+    parts = core.split('.')
+    if not (len(parts) == 3 and all(p.isascii() and p.isdigit() and (p == '0' or not p.startswith('0'))
+                                    and int(p) < 2 ** 64 for p in parts)): return None
+    return tuple(map(int, parts))
+
+
 def refusal_text(root, version, engine):
-    """The admission refusal Veranda shows (client/src/compatibility.rs), from its window."""
-    lines = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engineLines']
-    current, previous = lines['current'], lines['previous']
-    parts = engine.split('.')
-    stable = len(parts) == 3 and all(p.isascii() and p.isdigit() and (p == '0' or not p.startswith('0'))
-                                     and int(p) < 2 ** 64 for p in parts)
-    newer = stable and (int(parts[0]), int(parts[1])) > tuple(int(part) for part in current.split('.'))
-    remedy = 'Update Veranda.' if newer else 'Install a supported Subyard release on the owner.'
-    return f'Veranda {version} supports Subyard {current} and {previous}; this owner runs Subyard {engine}. {remedy}'
+    """The admission refusal Veranda shows for an engine below its minimum, or None if it is admitted."""
+    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engine']['minimum']
+    release = engine_release(engine)
+    if release is None or release >= engine_release(minimum): return None
+    return (f'Subyard {engine} is older than {minimum}, the oldest release Veranda {version} supports. '
+            'Update Subyard on the owner.')
 
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
-    lines = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engineLines']
-    major, minor = map(int, lines['current'].split('.'))
-    window = f"supports Subyard {lines['current']} and {lines['previous']}; this owner runs Subyard"
-    assert refusal_text(root, '0.1.1', '0.1.0') == f'Veranda 0.1.1 {window} 0.1.0. Install a supported Subyard release on the owner.'
-    assert refusal_text(root, '0.1.0', f'{major}.{minor + 1}.0').endswith('. Update Veranda.')
-    assert refusal_text(root, '0.1.0', f'{major}.{minor + 1}.0-dev').endswith('on the owner.')
+    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engine']['minimum']
+    major, minor, patch = map(int, minimum.split('.'))
+    assert refusal_text(root, '0.1.1', '0.1.0') == (f'Subyard 0.1.0 is older than {minimum}, the oldest release '
+                                                    'Veranda 0.1.1 supports. Update Subyard on the owner.')
+    assert refusal_text(root, '0.1.0', f'{major}.{minor - 1}.9+b') is not None
+    for admitted in [minimum, f'{minimum}-rc.1', '0.1.0-dev', '0.29.0-test', f'{major}.{minor + 1}.0',
+                     f'{major + 1}.0.0', 'v0.1.0', '0.31.9+b+c', '0.31.9+.']:
+        assert refusal_text(root, '0.1.0', admitted) is None, admitted
 
 
 def summary_self_test():
@@ -1897,6 +1907,7 @@ def main():
 
     def mismatch(version, engine):
         expected = refusal_text(root, version, engine)
+        assert expected is not None, engine
         boundary('mismatch.message')
         wait(lambda: expected in text())
         boundary('mismatch.mutations')

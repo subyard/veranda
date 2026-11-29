@@ -195,8 +195,8 @@ engine="$(python3 dev/fetch-engines.py | tail -n 1)"
 PATH="$(dirname "${engine#*=}"):$PATH" .build/veranda-desktop/debug/veranda
 ```
 
-A GUI admits an engine with its own `VERANDA_PRODUCT_VERSION` or a stable release in the
-[engine window](../docs/development.md#engine-window). Incompatible versions/capabilities remain errors;
+A GUI admits an engine by [engine admission](../docs/development.md#engine-admission): protocol
+range, required capabilities and the minimum release. Incompatible engines remain errors;
 the shell does not parse CLI output or provide a compatibility bypass. App data
 uses `$XDG_DATA_HOME/subyard/veranda`, falling back to
 `$HOME/.local/share/subyard/veranda`.
@@ -496,7 +496,7 @@ dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH tr
 and agent tools. GTK/GLib and their transitive OS packages are system dependencies,
 excluded from the GUI payload. Yard/Incus/runtime are not bundled. Local owners need
 Yard installed separately; remote owners need a Subyard release in the
-[engine window](../docs/development.md#engine-window) and an existing system SSH agent. VS Code, supported external terminals and host htop are
+[admitted release](../docs/development.md#engine-admission) and an existing system SSH agent. VS Code, supported external terminals and host htop are
 optional external session tools; native availability checks report missing tools.
 
 Detached SHA256, manifest and provenance bind the DEB/ELF, version, dependencies,

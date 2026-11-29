@@ -400,7 +400,7 @@ mod tests {
                 include_str!("../../contract/yard-rpc/v1/fixtures/session-vscode.json"),
                 "vscode",
             ),
-            // The previous engine line's published descriptors.
+            // The minimum engine release's published descriptors.
             (
                 include_str!("../../contract/previous-engine/fixtures/session-shell.json"),
                 "shell",

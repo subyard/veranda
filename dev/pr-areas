@@ -1,0 +1,19 @@
+# Code areas for the pull request statistics of the dev-flow skill (scripts/pr-stats.py).
+# One rule per line: PATTERN AREA. First match wins; `*` also matches `/`.
+compatibility.json     product
+dev/testdata/*         tools
+dev/e2e/*              tests
+*-test.py              tests
+*_tests.rs             tests
+*/fixtures/*           tests
+dev/*                  tools
+.github/*              tools
+.gitignore             tools
+rust-toolchain.toml    tools
+*.md                   documentation
+docs/*                 documentation
+LICENSE                documentation
+client/*               product
+desktop/*              product
+contract/*             product
+assets/*               product

@@ -25,8 +25,8 @@ commit SHA; Dependabot updates them weekly after a 7-day cooldown.
   similar), no build outputs (packages, executables, shared libraries), no file over 1 MiB;
 - English only: no Cyrillic text;
 - no development machine paths (home directories, workspace and agent scratch directories);
-- no e-mail addresses except GitHub noreply addresses, `git@github.com` and reserved example
-  domains;
+- no e-mail addresses except GitHub noreply addresses, `git@github.com`, `support@github.com`
+  (Dependabot's `Signed-off-by`) and reserved example domains;
 - no links into the local `private/` overlay, inline or reference-style;
 - no agent, model or session names under `docs/`;
 - a Dependabot entry for every package ecosystem in use (Cargo, Go modules);

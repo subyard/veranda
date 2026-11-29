@@ -4,8 +4,9 @@
 DEV_PATH_RE='/srv/(workspaces)/|/(home)/[a-z_][a-z0-9_.-]*([/`'"'"'")[:space:]]|$)|/(Users)/[A-Za-z][A-Za-z0-9_.-]*([/`'"'"'")[:space:]]|$)|[Cc]:\\(Users)\\|/tmp/(claude)-'
 AGENT_RE='\b(claude|codex|fable|opus|sonnet|haiku|chatgpt|gpt-[0-9]|gemini|copilot|anthropic|openai)\b|\bsrc-[0-9a-f]{2}\b'
 EMAIL_RE='[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
-# Addresses that are not personal: GitHub noreply, SSH clone URLs, reserved example domains.
-EMAIL_OK_RE='@users\.noreply\.github\.com$|^noreply@github\.com$|^git@github\.com$|@example\.(com|org|net)$|\.(example|invalid|test|localhost)$'
+# Addresses that are not personal: GitHub noreply, SSH clone URLs, the address Dependabot signs off
+# with, reserved example domains.
+EMAIL_OK_RE='@users\.noreply\.github\.com$|^noreply@github\.com$|^git@github\.com$|^support@github\.com$|@example\.(com|org|net)$|\.(example|invalid|test|localhost)$'
 
 # Personal addresses in the text on stdin, one per line.
 personal_emails() {

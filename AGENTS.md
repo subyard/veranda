@@ -33,8 +33,8 @@ loaded, stop and ask the operator. Parameters:
   | Local | `bash dev/check.sh` |
   | Base CI | `ci.yml` and `codeql.yml`, on every pull request and push to `master` |
 
-- **Pull requests:** defect fixes get the `bug` label. Code areas: `product`, `tests`, `tools`,
-  `documentation`.
+- **Pull requests:** defect fixes get the `bug` label. Code areas for the statistics:
+  [dev/pr-areas](dev/pr-areas).
 
 ## Subyard boundary
 

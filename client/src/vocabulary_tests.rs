@@ -1,4 +1,4 @@
-use crate::compatibility::{ENGINE_CURRENT_LINE, ENGINE_PREVIOUS_LINE};
+use crate::compatibility::ENGINE_MINIMUM;
 use crate::vocabulary::{
     Capability, ErrorCode, EventName, Method, CONTRACT_REVISION, PROTOCOL_VERSION,
 };
@@ -62,10 +62,29 @@ fn compatibility_names_known_contract_and_capabilities() {
     assert_eq!(policy["contractRevision"], CONTRACT_REVISION);
     assert_eq!(policy["rpc"]["minimum"], PROTOCOL_VERSION);
     assert_eq!(policy["rpc"]["maximum"], PROTOCOL_VERSION);
-    assert_eq!(policy["productVersionPolicy"], "engine-window");
+    assert_eq!(policy["schemaVersion"], 2);
+    let mut keys: Vec<&str> = policy
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
     assert_eq!(
-        policy["engineLines"],
-        serde_json::json!({"current": ENGINE_CURRENT_LINE, "previous": ENGINE_PREVIOUS_LINE})
+        keys,
+        [
+            "contractRevision",
+            "engine",
+            "featureCapabilities",
+            "productVersion",
+            "requiredCapabilities",
+            "rpc",
+            "schemaVersion"
+        ]
+    );
+    assert_eq!(
+        policy["engine"],
+        serde_json::json!({"minimum": ENGINE_MINIMUM})
     );
     assert_eq!(policy["productVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
@@ -96,15 +115,15 @@ fn compatibility_names_known_contract_and_capabilities() {
     assert_eq!(policy["featureCapabilities"], expected);
 }
 
-// A new engine line moves the window; docs/development.md#engine-window has the refresh step.
+// A new engine minor line raises the minimum; docs/development.md#engine-admission has the step.
 #[test]
 fn previous_engine_snapshot_is_the_oldest_admitted_release() {
-    const STEP: &str = "refresh the previous-engine snapshot: docs/development.md#engine-window";
+    const STEP: &str = "refresh the previous-engine snapshot: docs/development.md#engine-admission";
     let release: Value =
         serde_json::from_str(include_str!("../../contract/previous-engine/release.json")).unwrap();
     assert_eq!(
         release,
-        serde_json::json!({"version": format!("{ENGINE_PREVIOUS_LINE}.0")}),
+        serde_json::json!({"version": ENGINE_MINIMUM}),
         "{STEP}"
     );
     let negotiate: Value = serde_json::from_str(include_str!(

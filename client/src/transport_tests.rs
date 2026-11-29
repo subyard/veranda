@@ -11,7 +11,7 @@ const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../contract/yard-rpc/v1/fixtures"
 );
-/// The previous engine line's published fixtures; `release.json` beside them names its version.
+/// The minimum engine release's published fixtures; `release.json` beside them names it.
 const PREVIOUS_FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../contract/previous-engine/fixtures"
@@ -70,10 +70,17 @@ if mode == 'negotiation-blocked':
         time.sleep(60)
 result = fixture('negotiate')['result']
 if mode == 'version-mismatch':
-    result['engineVersion'] = '9.9.9'
+    result['engineVersion'] = '0.31.0'
 elif mode == 'wire-mismatch':
+    result['version'] = 2
     result['protocolMin'] = 2
     result['protocolMax'] = 2
+elif mode == 'wire-outside-range':
+    result['protocolMin'] = 2
+    result['protocolMax'] = 2
+elif mode == 'wire-inverted-range':
+    result['protocolMin'] = 1
+    result['protocolMax'] = 0
 elif mode == 'future-vocabulary':
     result['capabilities'].append('future-capability')
     result['futureNegotiationField'] = {'ignored':True}
@@ -558,7 +565,9 @@ fn responses_arriving_out_of_order_are_correlated_by_request_and_operation_id() 
 fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
     for (mode, code) in [
         ("version-mismatch", "incompatible_engine"),
-        ("wire-mismatch", "invalid_response"),
+        ("wire-mismatch", "incompatible_engine"),
+        ("wire-outside-range", "invalid_response"),
+        ("wire-inverted-range", "invalid_response"),
         ("capability-missing", "capability_missing"),
     ] {
         let fixture = OwnerFixture::new();
@@ -572,16 +581,16 @@ fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
 }
 
 #[test]
-fn a_release_veranda_admits_the_previous_engine_line() {
-    use crate::compatibility::{ENGINE_CURRENT_LINE, ENGINE_PREVIOUS_LINE};
+fn the_oldest_admitted_engine_release_is_admitted() {
+    use crate::compatibility::ENGINE_MINIMUM;
     let fixture = OwnerFixture::new();
     let client = RpcClient::open(
         fixture.command_in("previous", PREVIOUS_FIXTURE_DIR),
-        &format!("{ENGINE_CURRENT_LINE}.0"),
+        PRODUCT_VERSION,
         Arc::new(|_| {}),
     )
     .unwrap();
-    assert_eq!(client.engine_version, format!("{ENGINE_PREVIOUS_LINE}.0"));
+    assert_eq!(client.engine_version, ENGINE_MINIMUM);
     client.close();
     #[cfg(unix)]
     fixture.assert_child_reaped();

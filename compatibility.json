@@ -1,10 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "productVersion": "0.1.0",
-  "productVersionPolicy": "engine-window",
-  "engineLines": {
-    "current": "0.33",
-    "previous": "0.32"
+  "engine": {
+    "minimum": "0.32.0"
   },
   "rpc": {
     "minimum": 1,

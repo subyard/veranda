@@ -2260,7 +2260,7 @@ mod tests {
             .join(format!("{name}.json"));
         serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()["result"].clone()
     }
-    /// The previous engine line's published results must still decode.
+    /// The minimum engine release's published results must still decode.
     #[test]
     fn shared_query_results_match_native_boundary() {
         for set in ["yard-rpc/v1", "previous-engine"] {

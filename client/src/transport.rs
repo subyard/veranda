@@ -442,9 +442,12 @@ impl RpcClient {
                     .record_failure("rpc.negotiate", &request, error)
             })?;
         let negotiation: Negotiation = client.decode("rpc.negotiate", raw)?;
-        if negotiation.version != PROTOCOL_VERSION
-            || negotiation.protocol_min > PROTOCOL_VERSION
-            || negotiation.protocol_max < PROTOCOL_VERSION
+        let protocol = crate::compatibility::Protocol {
+            version: negotiation.version,
+            min: negotiation.protocol_min,
+            max: negotiation.protocol_max,
+        };
+        if !protocol.coherent()
             || !version(&negotiation.engine_version)
             || negotiation.capabilities.len() > 128
             || negotiation
@@ -463,6 +466,7 @@ impl RpcClient {
         crate::compatibility::admit(
             own_version,
             &negotiation.engine_version,
+            protocol,
             &negotiation.capabilities,
         )
         .inspect_err(|error| {

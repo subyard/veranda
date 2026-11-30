@@ -67,7 +67,8 @@ jobs:
           if-no-files-found: error
 
   lane:
-    name: ${{ matrix.lane }} on ${{ matrix.engine }}
+    # The check name stays stable across engine bumps; dev/engines.json alone sets the version.
+    name: ${{ matrix.lane }}
     needs: [plan, gui]
     strategy:
       fail-fast: false

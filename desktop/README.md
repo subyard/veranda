@@ -486,6 +486,10 @@ baseline, newly added packages per phase and the phase's OS installed-size chang
 rollback may retain upgrade dependencies. Fixture-only tools are then installed for a
 second install/upgrade/rollback sequence that checks physical GTK launch/close. Its
 warm-cache apt logs are separate and cannot stand in for clean-machine download costs.
+On X11 each launch waits until Openbox owns `WM_S0` and its live `_NET_SUPPORTING_WM_CHECK`
+window, then the driver waits until the app's single window is in `_NET_CLIENT_LIST` and is
+`_NET_ACTIVE_WINDOW` before Alt+F4. A failed GTK phase prints the launcher log and the driver and
+app stderr tails; the CI job uploads the fixture's top-level logs.
 The `native.yml` package job builds and checks both fixture versions before running this helper
 on Ubuntu 24.04 amd64. Its preinstalled build SDK makes dependency metrics unsuitable for
 clean-machine cost acceptance.

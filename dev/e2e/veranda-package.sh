@@ -125,6 +125,9 @@ assert phase in ("install", "upgrade", "rollback")
 spec = importlib.util.spec_from_file_location('veranda_probe', root / 'dev/measure-veranda.py')
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+spec = importlib.util.spec_from_file_location('veranda_package_ui', root / 'dev/e2e/veranda-package-ui.py')
+package_ui = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package_ui)
 def launch_logged(command, name, **options):
     # Drain independently of GUI/driver waits; retain only a bounded private prefix.
     fd = os.open(state / ('gtk-' + phase + '-' + name + '-stderr.log'),
@@ -185,7 +188,7 @@ try:
     environment.update(GTK_A11Y='atspi', GDK_BACKEND=backend, GSK_RENDERER='cairo',
                        SUBYARD_E2E_VM='1', DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(display_state / 'session-bus'))
     services=[]
-    app=None; tree=None; stderr_workers=[]
+    app=None; tree=None; stderr_workers=[]; x11=None
     try:
         for command in [['dbus-daemon','--session','--nofork','--address=' + environment['DBUS_SESSION_BUS_ADDRESS']], *([['openbox']] if backend == 'x11' else [])]:
             service=subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -194,6 +197,11 @@ try:
         while not (display_state / 'session-bus').is_socket():
             if time.monotonic()>=deadline: raise RuntimeError('private session bus readiness timeout')
             time.sleep(.05)
+        if backend == 'x11':
+            # Launch only into a managing Openbox: activation and its Alt+F4 binding need it.
+            window_manager = services[-1][0]
+            x11 = package_ui.X11(display)
+            package_ui.wait_window_manager(x11, time.monotonic() + 10, lambda: window_manager.poll() is None)
         if backend == 'wayland':
             probe.private_dir(display_state / 'compositor')
             probe.private_file(display_state / 'compositor/rc.xml', '<labwc_config><core><xwayland>no</xwayland></core></labwc_config>\n')
@@ -232,7 +240,12 @@ try:
             if driver.returncode: raise RuntimeError('GTK package readiness/close driver failed')
             receipt=__import__('json').loads(output)
             if not receipt.get('natural_close_requested'): raise RuntimeError('missing GTK natural close request')
-            if app.wait(timeout=10)!=0: raise RuntimeError('GTK natural close failed')
+            try:
+                close_code=app.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                managed=len(package_ui.managed_windows(x11, app.pid)) if x11 is not None else None
+                raise RuntimeError('GTK natural close timed out; managed app windows: %s' % managed) from None
+            if close_code!=0: raise RuntimeError('GTK natural close failed with exit code %s' % close_code)
             deadline=time.monotonic()+3
             while True:
                 tree.sample()
@@ -257,6 +270,8 @@ try:
             if (display_state / 'session-bus').exists(): (display_state / 'session-bus').unlink()
         except OSError as error:
             cleanup_errors.append(type(error).__name__)
+        if x11 is not None:
+            with contextlib.suppress(BaseException): x11.close()
         for worker in stderr_workers:
             with contextlib.suppress(BaseException): worker.join(timeout=2)
         if cleanup_errors:
@@ -270,6 +285,19 @@ finally:
         try: server.wait(timeout=3)
         except subprocess.TimeoutExpired: server.kill(); server.wait(timeout=3)
 PY
+}
+gui_failure() {
+  # Print the bounded tails of the launcher, driver and app logs; set -e would otherwise lose them.
+  local file
+  for file in "$STATE/gui-$1.log" "$STATE/gtk-$1-driver-stderr.log" "$STATE/gtk-$1-app-stderr.log"; do
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+      printf -- '--- %s (last 16 KiB)\n' "${file##*/}" >&2
+      tail -c 16384 -- "$file" >&2 || true
+      printf '\n' >&2
+    else
+      printf -- '--- %s is absent\n' "${file##*/}" >&2
+    fi
+  done
 }
 phase() {
   local label="$1" file="$2" version="$3" mode="$4" desktop package_paths start=$SECONDS
@@ -296,7 +324,10 @@ phase() {
   if [ "$mode" = package ]; then
     package_metrics "$file" "$label"
   else
-    launch_installed "$label" > "$STATE/gui-$label.log" 2>&1
+    if ! launch_installed "$label" > "$STATE/gui-$label.log" 2>&1; then
+      gui_failure "$label"
+      die "GTK $label launch/close failed"
+    fi
     cat "$STATE/gui-$label.log"
   fi
   [ "$(cat "$STATE/data/subyard/veranda/package-preserved.txt")" = "$MARKER" ] || die 'GUI launch lost app data marker'

@@ -3184,7 +3184,8 @@ class EvidenceChecks(unittest.TestCase):
                     return SimpleNamespace(stop=stop)
                 namespace = {'cleanup_errors': [], 'sys': sys, 'contextlib': contextlib, 'display_state': Path(temporary),
                     'tree': owned('app', True), 'app': 1, 'services': [(2, owned('bus')), (3, owned('compositor'))],
-                    'stderr_workers': [], '__import__': __import__}
+                    'stderr_workers': [], '__import__': __import__,
+                    'x11': SimpleNamespace(close=lambda: events.append(('x11', None)))}
                 exec(compile(ast.Module(body=[stop], type_ignores=[]), 'actual-stop-owned', 'exec'), namespace)
                 final_code = compile(ast.Module(body=final, type_ignores=[]), 'actual-package-cleanup', 'exec')
                 with contextlib.redirect_stderr(io.StringIO()) as diagnostic:
@@ -3195,7 +3196,7 @@ class EvidenceChecks(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(RuntimeError, 'fixture cleanup failed'):
                             exec(final_code, namespace)
-                self.assertEqual(events, [('app', 1), ('compositor', 3), ('bus', 2)])
+                self.assertEqual(events, [('app', 1), ('compositor', 3), ('bus', 2), ('x11', None)])
                 self.assertNotIn('private', diagnostic.getvalue())
 
     def test_package_stderr_is_private_bounded_and_drained_during_wait(self):

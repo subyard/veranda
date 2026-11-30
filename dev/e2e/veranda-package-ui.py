@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual GTK accessibility readiness and natural close inside the package VM fixture."""
+import ctypes
 import importlib.util
 import json
 import os
@@ -54,6 +55,118 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
     if any(re.match(r'^[a-z][a-z0-9_]*: \S', name or '') for name in labels):
         return {'kind': 'gtk-controllable-actionable-owner-error'}
     return None
+
+
+class X11:
+    """Read-only Xlib queries. X errors (a window that is gone) read as absent, never exit."""
+    errors = 0
+    handler = None
+
+    def __init__(self, display, library=None):
+        x = library or ctypes.CDLL('libX11.so.6')
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]; x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]; x.XDefaultRootWindow.restype = ctypes.c_ulong
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]; x.XInternAtom.restype = ctypes.c_ulong
+        x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]; x.XGetSelectionOwner.restype = ctypes.c_ulong
+        x.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+            ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong))]
+        x.XGetWindowProperty.restype = ctypes.c_int
+        x.XFree.argtypes = [ctypes.c_void_p]; x.XFree.restype = ctypes.c_int
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]; x.XCloseDisplay.restype = ctypes.c_int
+        if X11.handler is None:
+            # Xlib's error handler is process-wide; one counter serves every connection.
+            handler_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+            def on_error(_display, _event):
+                X11.errors += 1
+                return 0
+            X11.handler = handler_type(on_error)  # Xlib keeps only the pointer; keep the callback alive.
+            x.XSetErrorHandler.argtypes = [handler_type]; x.XSetErrorHandler.restype = ctypes.c_void_p
+            x.XSetErrorHandler(X11.handler)
+        self.x = x
+        self.display = x.XOpenDisplay(display.encode('ascii'))
+        if not self.display: raise RuntimeError('x11_display_unavailable')
+        self.root = x.XDefaultRootWindow(self.display)
+
+    def atom(self, name):
+        return self.x.XInternAtom(self.display, name.encode('ascii'), False)
+
+    def selection_owner(self, name):
+        return self.x.XGetSelectionOwner(self.display, self.atom(name))
+
+    def cardinals(self, window, name):
+        """A format-32 property as a list, or None when the window or the property is absent."""
+        errors = X11.errors
+        kind, size, count, rest = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        data = ctypes.POINTER(ctypes.c_ulong)()
+        status = self.x.XGetWindowProperty(self.display, window, self.atom(name), 0, 4096, False, 0,
+            ctypes.byref(kind), ctypes.byref(size), ctypes.byref(count), ctypes.byref(rest), ctypes.byref(data))
+        try:
+            if status != 0 or X11.errors != errors or size.value != 32 or not kind.value: return None
+            return [data[index] for index in range(count.value)]
+        finally:
+            if data: self.x.XFree(data)
+
+    def close(self):
+        if self.display: self.x.XCloseDisplay(self.display)
+        self.display = None
+
+
+def window_manager_ready(x):
+    """ICCCM WM_S0 is owned and EWMH _NET_SUPPORTING_WM_CHECK names a live window naming itself."""
+    if not x.selection_owner('WM_S0'): return False
+    check = x.cardinals(x.root, '_NET_SUPPORTING_WM_CHECK')
+    return bool(check) and len(check) == 1 and x.cardinals(check[0], '_NET_SUPPORTING_WM_CHECK') == check
+
+
+def managed_windows(x, pid):
+    """Client windows the window manager lists in _NET_CLIENT_LIST for this exact process."""
+    return [window for window in x.cardinals(x.root, '_NET_CLIENT_LIST') or ()
+            if x.cardinals(window, '_NET_WM_PID') == [pid]]
+
+
+def active_window(x):
+    active = x.cardinals(x.root, '_NET_ACTIVE_WINDOW')
+    return active[0] if active and len(active) == 1 else None
+
+
+def wait_until(probe, deadline, failure, alive=None, clock=time.monotonic, sleep=time.sleep, detail=None):
+    """Poll an observable condition until it holds; bounded, with a named failure."""
+    while True:
+        result = probe()
+        if result: return result
+        if alive is not None and not alive():
+            raise RuntimeError(failure + ': owner exited' + (detail() if detail else ''))
+        if clock() >= deadline:
+            raise TimeoutError(failure + (detail() if detail else ''))
+        sleep(.05)
+
+
+def wait_window_manager(x, deadline, alive=None, **options):
+    wait_until(lambda: window_manager_ready(x), deadline, 'x11_window_manager_readiness_timeout', alive, **options)
+
+
+def wait_managed_window(x, pid, deadline, diagnostics=None, **options):
+    """Exactly one managed client window of the process; a WM that manages it is in its event loop."""
+    def single():
+        windows = managed_windows(x, pid)
+        if diagnostics is not None: diagnostics['managed_windows'] = len(windows)
+        return windows[0] if len(windows) == 1 else None
+    return wait_until(single, deadline, 'x11_managed_window_timeout',
+                      detail=lambda: ' (managed windows: %s)' % len(managed_windows(x, pid)), **options)
+
+
+def activate_window(x, window, deadline, request, diagnostics=None, clock=time.monotonic, **options):
+    """Request activation, repeated each second, until the WM reports the window as active."""
+    state = {'next': 0.0}
+    def active():
+        if active_window(x) == window: return True
+        if clock() >= state['next']:
+            request()
+            state['next'] = clock() + 1
+            if diagnostics is not None: diagnostics['activation_requests'] = diagnostics.get('activation_requests', 0) + 1
+        return False
+    wait_until(active, deadline, 'x11_window_activation_timeout', clock=clock, **options)
 
 
 class GtkObserver:
@@ -134,10 +247,16 @@ class GtkObserver:
             self.diagnostics['readiness_probe_seconds'] = self.diagnostics.get('readiness_probe_seconds', 0) + time.monotonic() - started
 
 
-def package_diagnostic(phase, observer=None, error=None):
+def package_diagnostic(phase, observer=None, error=None, x11=None):
     try:
         diagnostics = observer.diagnostics if observer is not None else {}
         result = {'phase': phase, 'failure_type': type(error).__name__ if error is not None else None}
+        # Only this driver's fixed X11 failure identifiers; other error text never leaves the fixture.
+        message = str(error) if error is not None else ''
+        result['failure'] = message if re.fullmatch(
+            r'x11_[a-z_]+_timeout(?:: owner exited)?(?: \(managed windows: [0-9]{1,4}\))?', message) else None
+        result['x11'] = {key: value for key, value in (x11 or {}).items()
+                         if key in ('managed_windows', 'activation_requests') and type(value) is int and 0 <= value <= 1000}
         for key in ('desktop_applications', 'owned_applications', 'observations', 'incomplete_tree_retries', 'read_error_count'):
             value = diagnostics.get(key)
             result[key] = value if type(value) is int and 0 <= value <= 1_000_000 else None
@@ -167,6 +286,7 @@ def main():
         raise SystemExit('requires an allocated unprivileged VM')
     observer = None
     phase = 'arguments'
+    x11_state = {}
     try:
         assert len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == '--wayland'), 'unexpected_arguments'
         pid = int(sys.argv[1])
@@ -196,22 +316,25 @@ def main():
             package_diagnostic(phase, observer)
             window_state = wayland_close(observer, window)
         else:
-            windows=subprocess.check_output(['xdotool','search','--onlyvisible','--pid',str(pid)],timeout=3).splitlines()
-            assert len(windows)==1 and windows[0].isdigit()
-            window=windows[0].decode()
-            assert int(subprocess.check_output(['xdotool','getwindowpid',window],timeout=3))==pid
+            x11 = X11(os.environ['DISPLAY'])
+            phase = 'window-managed'
+            package_diagnostic(phase, observer, x11=x11_state)
+            window = str(wait_managed_window(x11, pid, time.monotonic() + 4, x11_state))
+            assert int(subprocess.check_output(['xdotool','getwindowpid',window],timeout=3))==pid, 'unexpected_window_pid'
             phase = 'window-activation'
-            package_diagnostic(phase, observer)
-            subprocess.run(['xdotool','windowactivate','--sync',window],check=True,timeout=3)
+            package_diagnostic(phase, observer, x11=x11_state)
+            activate_window(x11, int(window), time.monotonic() + 4,
+                lambda: subprocess.run(['xdotool','windowactivate',window],check=True,timeout=3), x11_state)
+            observer.owned()
             phase = 'natural-close-request'
-            package_diagnostic(phase, observer)
+            package_diagnostic(phase, observer, x11=x11_state)
             subprocess.run(['xdotool','key','--clearmodifiers','alt+F4'],check=True,timeout=3)
         print(json.dumps({'gtk_readiness':kind['kind'], 'natural_close_requested':True,
                           'backend':'wayland' if wayland else 'x11', 'gtk_renderer':'cairo',
                           'window_state':window_state}),flush=True)
         return 0
     except BaseException as error:
-        package_diagnostic(phase, observer, error)
+        package_diagnostic(phase, observer, error, x11_state)
         return 1
 
 

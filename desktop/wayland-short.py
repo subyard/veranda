@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""One same-build GTK read/Refresh/close on owned Wayland or X11 in a disposable VM.
+"""One GTK read/Refresh/close on owned Wayland or X11 on a disposable machine.
 
-Inputs are independently staged GUI/engine ELFs. This is not a resource benchmark.
-The existing lease runner owns allocation, renewal, source transfer and release.
+Runs on a disposable GitHub-hosted runner or a leased Subyard E2E VM. Inputs are the GUI ELF and
+bin/yard-engine of a released runtime that dev/fetch-engines.py --release staged with its
+release assets. This is not a resource benchmark.
 """
 import argparse
 import base64
@@ -209,6 +210,20 @@ def capture_ime_failure(lifetime, app, identity, backend, env, capture, deadline
                 if os.path.samestat(created, capture.lstat()): capture.unlink()
 
 
+def disposable_machine(env):
+    """A disposable GitHub-hosted runner, as dev/ci/apt-install.sh checks, or a leased E2E VM."""
+    hosted = env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+    return hosted or env.get('SUBYARD_E2E_VM') == '1'
+
+
+def sshd_option_supported(sshd, host_key, option, directory, env):
+    # OpenSSH before 9.8 (Ubuntu 24.04 has 9.6) rejects PerSourcePenalties, which it does not have.
+    probe.private_file(directory / 'sshd-option-check', 'HostKey ' + str(host_key) + '\n' + option + '\n')
+    return subprocess.run([sshd, '-t', '-f', str(directory / 'sshd-option-check')], env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          timeout=5).returncode == 0
+
+
 def short_scenarios(remote, owner_focus, ime=False, profile_diagnostic=False):
     if profile_diagnostic:
         if remote or owner_focus or ime: raise ValueError('profile diagnostic is one local lifetime')
@@ -316,7 +331,7 @@ def prepare_ime(state, env, service, evidence):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gui", type=Path)
-    parser.add_argument("engine", type=Path)
+    parser.add_argument("engine", type=Path, help="bin/yard-engine of a runtime staged by dev/fetch-engines.py --release")
     parser.add_argument("--x11", action="store_true", help="run the SHORT on a private Xvfb display instead of Wayland")
     parser.add_argument("--remote", action="store_true", help="include real loopback SSH onboarding, cancellation and saved selection lifetimes")
     parser.add_argument("--ui", action="store_true", help="include focused typed GTK pages, plan/discard and Unicode draft restoration")
@@ -328,6 +343,7 @@ def main():
     parser.add_argument("--correlation-config", type=Path, help="private schema2 offers/cohorts template; requires trace observations; no producer or resource claim")
     parser.add_argument("--child-usage", action="store_true", help="explicit schema3 raw owning-child records; requires trace observations; not family/resource acceptance")
     args = parser.parse_args()
+    args.gui, args.engine = args.gui.absolute(), args.engine.absolute()
     if args.correlation_config and not args.trace_observations: parser.error('--correlation-config requires --trace-observations')
     if args.child_usage and not args.trace_observations: parser.error('--child-usage requires --trace-observations')
     if args.profile_diagnostic and (args.remote or args.ui or args.owner_focus or args.ime):
@@ -338,12 +354,18 @@ def main():
         parser.error("--owner-focus is diagnostic only, without --ui")
     if args.ui and not args.remote:
         parser.error("--ui currently requires the three --remote lifetimes")
-    if os.environ.get("SUBYARD_E2E_VM") != "1" or os.getuid() == 0:
-        parser.error("requires an allocated unprivileged disposable VM")
+    if not disposable_machine(os.environ) or os.getuid() == 0:
+        parser.error("requires an unprivileged user on a disposable GitHub-hosted runner or an allocated VM")
     for path in (args.gui, args.engine):
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             parser.error("inputs must be owned plain independent ELFs")
+    try:
+        runtime = fixture.runtime_root(args.engine)
+    except RuntimeError as error:
+        parser.error(str(error))
+    # The fleet copies the shipped defaults of the runtime under test.
+    probe.SUBYARD_ROOT = runtime
     started = time.monotonic()
     result = {"schema_version": 1, "original_exit_code": 1, "stage": "packages",
               "run": os.environ.get("SUBYARD_E2E_RUN_ID"), "slot": os.environ.get("SUBYARD_E2E_SLOT"),
@@ -391,14 +413,15 @@ def main():
                                 if args.prepared_assets is not None else fixture.prepared_platform(state, args.engine))
             for name in ("home", "runtime", "xdg-config", "xdg-cache", "xdg-data", "owner-config", "owner-data", "fleet", "compositor", "bin"):
                 probe.private_dir(state / name)
-            (state / "bin/yard").symlink_to(args.engine.resolve())
+            # The GUI starts the released launcher, which runs this runtime's engine.
+            (state / "bin/yard").symlink_to(runtime / "bin/yard")
             operator = Path(pwd.getpwuid(os.getuid()).pw_dir)
             env = {"PATH": str(state / "bin") + ":/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
                    "HOME": str(state / "home"), "XDG_RUNTIME_DIR": str(state / "runtime"),
                    "XDG_CONFIG_HOME": str(state / "xdg-config"), "XDG_CACHE_HOME": str(state / "xdg-cache"),
                    "XDG_DATA_HOME": str(state / "xdg-data"), "XDG_SESSION_TYPE": "x11" if args.x11 else "wayland",
                    "SUBYARD_OPERATOR_HOME": str(operator), "SUBYARD_CONFIG_HOME": str(state / "owner-config"),
-                   "SUBYARD_HOME": str(state / "owner-data"), "SUBYARD_REPOSITORY_ROOT": str(ROOT),
+                   "SUBYARD_HOME": str(state / "owner-data"), "SUBYARD_REPOSITORY_ROOT": str(runtime),
                    "YARD_ENGINE_PATH": str(args.engine.resolve()), "SUBYARD_NO_AUDIT": "1",
                    "SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE": "1", "MIN_DISK_GIB": "1",
                    "STORAGE_PATH": str(operator / ".cache/subyard-e2e-platform/incus/incus/storage")}
@@ -459,11 +482,13 @@ def main():
                           'AllowUsers ' + account, 'AuthenticationMethods publickey', 'PasswordAuthentication no',
                           'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes no', 'AllowTcpForwarding no',
                           'AllowAgentForwarding no', 'X11Forwarding no', 'PermitTTY no', 'PermitUserRC no',
-                          'PerSourcePenalties no', 'LogLevel QUIET', 'ForceCommand ' + str(state / 'bin/owner-rpc')]
+                          'LogLevel QUIET', 'ForceCommand ' + str(state / 'bin/owner-rpc')]
+                if sshd_option_supported('/usr/sbin/sshd', state / 'host-key', 'PerSourcePenalties no', state, env):
+                    config.append('PerSourcePenalties no')
                 probe.private_file(state / 'sshd_config', '\n'.join(config) + '\n')
                 for name in ('sshd.log', 'known_hosts', 'port'):
                     probe.private_file(state / name, '')
-                helper = 'source ' + shlex.quote(str(ROOT / 'tests/helpers/loopback-sshd.sh')) + '\n'
+                helper = 'source ' + shlex.quote(str(ROOT / 'dev/e2e/loopback-sshd.sh')) + '\n'
                 helper += 'start_loopback_sshd ' + shlex.quote(str(state)) + ' /usr/sbin/sshd 43771 || exit 1\n'
                 helper += 'printf "%s" "$port" > ' + shlex.quote(str(state / 'port')) + '\n'
                 helper += 'while [ ! -f ' + shlex.quote(str(state / 'rotate')) + ' ]; do kill -0 "$sshd_pid" || exit 1; sleep 0.05; done\n'

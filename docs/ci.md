@@ -16,6 +16,7 @@ locally. Each check reports all violations, not only the first.
 | Linux Debian package lifecycle | `.github/workflows/native.yml` | builds and validates two stable `.deb` fixture versions on Ubuntu 24.04 amd64, then checks install, upgrade, rollback, app data preservation and isolated X11 GTK launch/close with `dev/e2e/veranda-package.sh`; SDK-preloaded dependency metrics are not clean-machine costs; not part of `dev/check.sh` |
 | Dependency audit | `.github/workflows/dependency-audit.yml` | `dev/audit-deps.sh`: OSV-Scanner over `client/Cargo.lock` and `desktop/Cargo.lock`, daily and when a lockfile changes; needs the network, not part of `dev/check.sh` |
 | macOS | `.github/workflows/macos.yml` | `python3 dev/check-veranda.py` on macOS, daily and on demand (hosted macOS runners are scarce); not a merge gate |
+| E2E | `.github/workflows/e2e.yml` | the [physical GUI lanes](development.md#physical-lanes) on disposable hosted runners against released engines, daily and on demand (extended CI, not a merge gate, never on pull requests); not part of `dev/check.sh` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Rust and the workflows |
 
 Tools (actionlint, zizmor, gitleaks, yq and OSV-Scanner) are official release binaries pinned by version and SHA-256 in `dev/pinned-tool.sh` and cached in `.build/tools/`. Actions are pinned by

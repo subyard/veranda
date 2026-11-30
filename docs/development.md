@@ -54,6 +54,33 @@ To move to a new Subyard release, take its runtime archive digests from the rele
 `dev/engines.json`, copy `api/yard-rpc/v1` of the new ref into the mirror, run
 `python3 dev/generate-vocabulary.py` and the checks.
 
+## Physical lanes
+
+[`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) runs the GTK desktop scenarios of
+[`desktop/wayland-short.py`](../desktop/README.md#disposable-x11-and-wayland-short) on disposable
+hosted runners against released engines from `dev/engines.json`. A build job builds the GUI; each
+lane job prepares the runner with `dev/ci/prepare-runner.sh` and runs
+`dev/e2e/veranda-short.sh`, which stages the release assets with
+`dev/fetch-engines.py --release`, installs Incus with the release's Phase 1 installer and runs the
+scenario. The lanes change the host, so they run only in CI, never locally.
+
+| Lane | Engine | `wayland-short.py` options | Runs |
+| --- | --- | --- | --- |
+| `x11` | current (newest in `dev/engines.json`) | `--x11` | daily, dispatch |
+| `wayland` | current | none | daily, dispatch |
+| `x11-previous` | previous `.0` (oldest) | `--x11` | daily, dispatch |
+| `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
+| `wayland-ime` | current | `--ime` | dispatch |
+
+To run lanes on a branch, name them, space-separated; without `-f lanes` the daily ones run:
+
+```sh
+gh workflow run e2e.yml --ref BRANCH -f lanes='x11-remote-ui wayland-ime'
+```
+
+Each lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
+screenshots, and the full log `short.log`.
+
 ## Delivery gates
 
 Linux supports local and remote Linux owners. Windows and macOS are remote clients.

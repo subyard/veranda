@@ -203,9 +203,12 @@ uses `$XDG_DATA_HOME/subyard/veranda`, falling back to
 
 ## Disposable X11 and Wayland SHORT
 
-`wayland-short.py GUI_ELF ENGINE_ELF` runs only as the unprivileged user inside an
-allocated disposable VM. It reuses public lease-fixture, typed owner-inventory,
-process-identity and cleanup helpers. It installs VM-only dependencies, prepares
+`wayland-short.py GUI_ELF ENGINE_ELF` runs only as an unprivileged user on a disposable
+machine: a GitHub-hosted runner (`GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`)
+or an allocated Subyard E2E VM (`SUBYARD_E2E_VM=1`). `ENGINE_ELF` is `bin/yard-engine` of a
+released runtime that `dev/fetch-engines.py --release VERSION DIR` staged with its release
+assets; the GUI starts that runtime's `bin/yard`. It reuses typed owner-inventory,
+process-identity and cleanup helpers. It installs its dependencies, prepares
 20 configured **NOT_CREATED** yards with 200 actual project records, then runs a
 same-build GUI lifetime. X11 is the primary operating scenario: add `--x11` for a
 private Xvfb display with Openbox and XTEST input through `xdotool`. The existing
@@ -268,49 +271,22 @@ progress writer performs accessibility queries or retains UI text or typed data.
 X11 watchdog capture requires exactly one visible window of the owned GUI PID;
 hidden auxiliary windows do not count toward that visible singleton.
 
-Use the existing [candidate-bundle transport](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/test-vms.md) to include
-prebuilt ELFs with the current public source. This example uses synthetic product
-version `0.99.1`, which satisfies the installed-source version floor; it does not
-publish a release. Stage independent executable copies for the fixture:
-
-```sh
-VERANDA_PRODUCT_VERSION=0.99.1 CARGO_TARGET_DIR=.build/veranda-desktop \
-  cargo +stable build --manifest-path desktop/Cargo.toml --locked
-YARD_BUILD_VERSION=0.99.1 dev/build-engine.sh --force
-install -D -m0755 .build/veranda-desktop/debug/veranda .build/veranda-short-inputs/veranda
-install -D -m0755 .build/yard .build/veranda-short-inputs/yard
-python3 - <<'PY'
-import subprocess, tarfile
-paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).decode().split('\0')
-with tarfile.open('.build/veranda-gtk-short.tar.gz', 'w:gz') as archive:
-    for path in sorted(set(paths) - {''}):
-        archive.add(path, arcname=path, recursive=False)
-    archive.add('.build/veranda-short-inputs/veranda', arcname='.subyard-acceptance/veranda', recursive=False)
-    archive.add('.build/veranda-short-inputs/yard', arcname='.subyard-acceptance/yard', recursive=False)
-PY
-SUBYARD_E2E_CANDIDATE_BUNDLE="$PWD/.build/veranda-gtk-short.tar.gz" \
-SUBYARD_E2E_CANDIDATE_SHA256="$(sha256sum .build/veranda-gtk-short.tar.gz | cut -d' ' -f1)" \
-dev/agent-e2e.sh --slot 1 --vm-count 1 --purpose veranda-gtk-short -- \
-  bash dev/e2e/veranda-short.sh --x11
-```
-
-Choose an available owned slot using the VM guide; the example does not authorize
-another holder's slot. Keep the original exit, full logs, cleanup and exact release
-outcomes. In the disposable guest, `dev/e2e/veranda-short.sh` runs the product Phase 1
-installer, which prepares Incus and enrolls the operator, and then starts the whole helper
-in a fresh group session with the bundle's two ELFs and its own arguments.
-This follows the [existing Phase 1 caller](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/dev/e2e/entity-naming-acceptance.sh)
-and [VM guide](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/test-vms.md); running the helper directly on the raw base
-can fail with Incus socket permission denied. Remove `--x11` to run the separate
-Wayland SHORT with the same input ELFs. Platform preparation packages the same
-candidate Yard, installs it under
-the disposable fixture state and runs its supported `migrate --yes` boundary before
-source `init`; Go and the source packaging prerequisites must be available in the VM.
-The installed engine must match the supplied engine bytes. The fixture removes its
-isolated runtime with the rest of its owned state.
-[Periodic E2E](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/testing.md#periodic-e2e-on-hosted-runners) runs the same entrypoint
-as `veranda:x11`, `veranda:wayland` and `veranda:x11-remote-ui` (`--x11 --remote --ui`);
-`veranda:wayland-ime` (`--ime`) runs only when a dispatch names it.
+[`dev/e2e/veranda-short.sh GUI ENGINE_VERSION [OPTIONS...]`](../dev/e2e/veranda-short.sh) is the
+lane entrypoint. [`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) runs it on hosted
+runners after [`dev/ci/prepare-runner.sh`](../dev/ci/prepare-runner.sh); see
+[Physical lanes](../docs/development.md#physical-lanes). It refuses other machines, and changes
+the host: never run it on a development machine. It stages the locked release assets of
+`ENGINE_VERSION` from [`dev/engines.json`](../dev/engines.json), runs the release's Phase 1
+installer `scripts/01-install-incus.sh`, which installs Incus and enrolls the operator, and then
+starts the whole helper in a fresh session that holds the new group, with an independent copy
+of the GUI, the staged engine and its own options. Running the helper directly can fail with
+Incus socket permission denied. Platform preparation installs the staged runtime archive
+under the disposable fixture state with the release installer
+`subyard-install-runtime-release.sh`, which must equal the archive's own copy, and runs its
+supported `migrate --yes` boundary before `init`. The installed engine must match the staged
+engine bytes. The fixture removes its isolated runtime with the rest of its owned state.
+The lanes are `x11` (`--x11`), `wayland` (no option), `x11-remote-ui` (`--x11 --remote --ui`)
+and `wayland-ime` (`--ime`). `--remote` uses [`dev/e2e/loopback-sshd.sh`](../dev/e2e/loopback-sshd.sh).
 Add `--remote` to run three same-build lifetimes against an isolated real loopback
 SSH server and system SSH agent with synthetic keys on the disposable VM. This
 checks first-key decline/accept, compatible owner discovery, cancellation during
@@ -341,7 +317,7 @@ staged compiled helpers, plus the exported `images:debian/13` container's full
 fingerprint, architecture and image parts. Every listed file must be an owned
 independent regular file with mode `0600`; directories must be plain `0700`.
 Missing, additional, symlinked or changed inputs fail before installation.
-The default source-packaging path remains available when the option is absent.
+Without the option, the staged release assets are installed.
 
 Prepared assets still pass through the normal runtime installer, installed-engine
 identity check, migration/readiness check and canonical yard init/teardown. The

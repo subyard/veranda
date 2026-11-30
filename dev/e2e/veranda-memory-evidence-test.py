@@ -266,7 +266,7 @@ class EvidenceChecks(unittest.TestCase):
             with self.subTest(enabled=enabled), tempfile.TemporaryDirectory(prefix='veranda-trace-env-', dir='/tmp') as temporary:
                 state = Path(temporary); state.chmod(0o700)
                 observations = short.TraceObservations(state, ['local', 'ime-restore']) if enabled else None
-                namespace = dict(vars(short), state=state, args=SimpleNamespace(x11=False, ui=False, child_usage=False, engine=state/'engine', gui=state/'gui'), lifetime={},
+                namespace = dict(vars(short), state=state, args=SimpleNamespace(x11=False, ui=False, child_usage=False, engine=state/'runtime/bin/yard-engine', gui=state/'gui'), runtime=state/'runtime', lifetime={},
                                  operator=state/'operator', observations=observations, scenario='local', app_log=io.StringIO(),
                                  result={'backend': 'wayland'}, capture=state/'capture')
                 with patch.dict(os.environ, {short.TRACE_ENV: 'PRIVATE_OUTER_VALUE', short.CORRELATION_ENV: 'PRIVATE_OUTER_CONFIG', short.OBSERVATION_ENV: 'PRIVATE_OUTER_CONFIG'}), patch.object(short.subprocess, 'Popen', return_value=SimpleNamespace(pid=77)) as popen:
@@ -2949,12 +2949,13 @@ class EvidenceChecks(unittest.TestCase):
             for ime in (False, True):
                 with self.subTest(x11=x11, ime=ime), tempfile.TemporaryDirectory(prefix='veranda-ime-packages-', dir='/tmp') as temporary:
                     state = Path(temporary); state.chmod(0o700)
-                    for name in ('gui', 'engine'): (state / name).write_bytes(b'host-free input')
+                    (state / 'gui').write_bytes(b'host-free input')
+                    engine = self.staged_engine(state)
                     commands = []
                     def run(command, *args):
                         commands.append(command)
                         if command[3] == 'install': raise InstallBoundary()
-                    argv = ['short', str(state / 'gui'), str(state / 'engine')]
+                    argv = ['short', str(state / 'gui'), str(engine)]
                     argv += (['--x11'] if x11 else []) + (['--ime'] if ime else [])
                     with patch.object(short.sys, 'argv', argv), patch.dict(short.os.environ, {'SUBYARD_E2E_VM': '1'}), \
                          patch.object(short.fixture, 'recorded_state', return_value=contextlib.nullcontext(state)), \
@@ -3461,53 +3462,98 @@ class EvidenceChecks(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(short)
-        for flags in (['--remote'], ['--remote', '--ui']):
+        # A self-hosted runner or another CI is not a disposable machine.
+        for machine in ({'SUBYARD_E2E_VM': '0', 'GITHUB_ACTIONS': '', 'RUNNER_ENVIRONMENT': ''},
+                        {'SUBYARD_E2E_VM': '', 'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'},
+                        {'SUBYARD_E2E_VM': '', 'GITHUB_ACTIONS': '', 'RUNNER_ENVIRONMENT': 'github-hosted'}):
+            for flags in (['--remote'], ['--remote', '--ui']):
+                stderr = io.StringIO()
+                with self.subTest(flags=flags, machine=machine), patch.object(sys, 'argv', ['short', 'gui', 'engine', '--x11', *flags]), \
+                        patch.dict(os.environ, machine), \
+                        patch.object(short.subprocess, 'run') as native, contextlib.redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as error:
+                        short.main()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn('requires an unprivileged user on a disposable', stderr.getvalue())
+                    native.assert_not_called()
+        self.assertTrue(short.disposable_machine({'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}))
+        self.assertTrue(short.disposable_machine({'SUBYARD_E2E_VM': '1'}))
+
+    def test_short_engine_must_be_a_staged_release_runtime(self):
+        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
+        short = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(short)
+        with tempfile.TemporaryDirectory(prefix='veranda-short-engine-', dir='/tmp') as temporary:
+            root = Path(temporary)
+            for name in ('gui', 'yard'):
+                (root / name).write_bytes(b'host-free input')
             stderr = io.StringIO()
-            with self.subTest(flags=flags), patch.object(sys, 'argv', ['short', 'gui', 'engine', '--x11', *flags]), \
-                    patch.dict(os.environ, SUBYARD_E2E_VM='0'), \
+            with patch.object(sys, 'argv', ['short', str(root / 'gui'), str(root / 'yard'), '--x11']), \
+                    patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}), \
                     patch.object(short.subprocess, 'run') as native, contextlib.redirect_stderr(stderr):
                 with self.assertRaises(SystemExit) as error:
                     short.main()
-                self.assertEqual(error.exception.code, 2)
-                self.assertIn('requires an allocated unprivileged disposable VM', stderr.getvalue())
-                native.assert_not_called()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn('extracted release runtime', stderr.getvalue())
+            native.assert_not_called()
 
     def test_fresh_release_uses_installed_owner_and_refuses_a_different_engine(self):
         for same_engine in (False, True):
             with self.subTest(same_engine=same_engine), \
                     tempfile.TemporaryDirectory(prefix='veranda-release-', dir='/tmp') as temporary:
                 state = Path(temporary)
-                engine = state / 'yard'
+                release = state / 'release'
+                (release / 'runtime/bin').mkdir(parents=True)
+                (release / 'runtime/scripts').mkdir()
+                (release / 'runtime/bin/yard').touch()
+                engine = release / 'runtime/bin/yard-engine'
                 engine.write_bytes(b'candidate')
+                bundle = release / 'subyard-0.1.1-linux-amd64.tar.gz'
+                bundle.touch()
+                installer = release / 'subyard-install-runtime-release.sh'
                 env = {'SUBYARD_CONFIG_HOME': str(state / 'config'), 'SUBYARD_HOME': str(state / 'data')}
                 commands = []
                 def native(argv, current, log, **options):
                     commands.append(argv)
                     self.assertIs(current, env)
                     self.assertIs(options['privileged'], True)
-                    if '--output-dir' in argv:
-                        release = Path(argv[-1])
-                        release.mkdir()
-                        (release / 'subyard-0.1.1-linux-amd64.tar.gz').touch()
-                    elif '--bundle' in argv:
+                    if '--bundle' in argv:
+                        self.assertEqual(argv[:2], ['bash', str(installer)])
+                        self.assertEqual(argv[argv.index('--bundle') + 1], str(bundle))
                         installed = Path(env['YARD_RUNTIME_ROOT']) / 'current/bin/yard-engine'
                         installed.parent.mkdir(parents=True)
                         installed.write_bytes(b'candidate' if same_engine else b'other')
                     elif '--check' in argv:
                         log.write('{"outcome":{"status":"ready"}}\n')
                     return 0
-                with patch.object(fixture.subprocess, 'check_output', return_value='yard 0.1.1\n'), \
+                with patch.object(fixture.subprocess, 'check_output', return_value='yard 0.1.1\n') as version, \
                         patch.object(fixture, 'run_probe', side_effect=native):
                     if same_engine:
                         fixture.prepare_release(state, engine, env)
                     else:
                         with self.assertRaisesRegex(RuntimeError, 'differs from the candidate'):
                             fixture.prepare_release(state, engine, env)
-                self.assertEqual(len(commands), 5 if same_engine else 2)
+                self.assertEqual(version.call_args.args[0], [str(release / 'runtime/bin/yard'), 'version'])
+                self.assertEqual(len(commands), 4 if same_engine else 1)
                 if same_engine:
                     launcher = str(state / 'data/runtime/current/bin/yard')
                     self.assertEqual(commands[-2:], [[launcher, 'migrate', '--yes'],
                                                     [launcher, 'migrate', '--check', '--json']])
+
+    def test_release_engine_must_sit_in_a_staged_runtime(self):
+        with tempfile.TemporaryDirectory(prefix='veranda-release-', dir='/tmp') as temporary:
+            root = Path(temporary)
+            bare = root / 'yard'
+            bare.touch()
+            with self.assertRaisesRegex(RuntimeError, 'extracted release runtime'):
+                fixture.runtime_root(bare)
+            (root / 'other/bin').mkdir(parents=True)
+            (root / 'other/scripts').mkdir()
+            (root / 'other/bin/yard').touch()
+            (root / 'other/bin/yard-engine').touch()
+            self.assertEqual(fixture.runtime_root(root / 'other/bin/yard-engine'), root / 'other')
+            with self.assertRaisesRegex(RuntimeError, 'not staged'):
+                fixture.release_assets(root / 'other/bin/yard-engine')
 
     def test_only_documented_singleton_vm1_reaches_artifact_validation(self):
         class ReachedArtifactValidation(Exception):
@@ -3539,6 +3585,16 @@ class EvidenceChecks(unittest.TestCase):
                     native.assert_not_called()
                     child.assert_not_called()
 
+    @staticmethod
+    def staged_engine(root):
+        # The layout dev/fetch-engines.py --release stages; nothing here is executed.
+        runtime = root / 'release/runtime'
+        for directory in (root / 'release', runtime, runtime / 'bin', runtime / 'scripts'):
+            fixture.probe.private_dir(directory)
+        fixture.probe.private_file(runtime / 'bin/yard', 'not executed')
+        fixture.probe.private_file(runtime / 'bin/yard-engine', 'not executed')
+        return runtime / 'bin/yard-engine'
+
     def test_platform_names_with_underscore_suffix_keep_one_owned_lifecycle(self):
         for suffix in ('1_nd72r3', 'trailing_', '________'):
             for fail_body in (False, True):
@@ -3552,8 +3608,7 @@ class EvidenceChecks(unittest.TestCase):
                         directory.chmod(0o700)
                     platform = home / '.cache/subyard-e2e-platform'
                     commands, events, pending_markers = [], [], []
-                    engine = root / 'yard'
-                    fixture.probe.private_file(engine, 'not executed')
+                    engine = self.staged_engine(root)
                     original = subprocess.CalledProcessError(17, ['fixed-body'])
                     def host_command(argv, **options):
                         # Simulate only owned install/marker operations; never invoke sudo.
@@ -3625,8 +3680,7 @@ class EvidenceChecks(unittest.TestCase):
             for state in states:
                 fixture.probe.private_file(state / 'canary', state.name)
             platform = home / '.cache/subyard-e2e-platform'
-            engine = root / 'yard'
-            fixture.probe.private_file(engine, 'not executed')
+            engine = self.staged_engine(root)
             releases, commands = [], []
             original = subprocess.CalledProcessError(17, ['fixed-body'])
 
@@ -3681,6 +3735,7 @@ class EvidenceChecks(unittest.TestCase):
                 self.assertEqual(unit_root.stat().st_uid, os.getuid())
                 self.assertEqual(unit_root.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(env['HOME'], str(home))
+                self.assertEqual(env['SUBYARD_REPOSITORY_ROOT'], str(engine.parent.parent))
                 self.assertEqual(env['SUBYARD_OPERATOR_HOME'], str(home))
                 self.assertEqual(env['STORAGE_PATH'], str(platform / 'incus/incus/storage'))
                 self.assertEqual(env['SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE'], '1')

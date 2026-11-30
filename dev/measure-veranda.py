@@ -26,7 +26,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 # The Subyard tree whose shipped config and tools the probe runs with: a Subyard checkout or an
 # extracted release runtime such as .build/engines/VERSION-linux-ARCH-DIGEST from
-# dev/fetch-engines.py. Physical lanes set VERANDA_SUBYARD_ROOT; host-free tests patch it.
+# dev/fetch-engines.py. desktop/wayland-short.py sets the runtime under test; host-free tests patch it.
 SUBYARD_ROOT = Path(os.environ.get('VERANDA_SUBYARD_ROOT', ROOT / '.build' / 'subyard'))
 PAGE = os.sysconf('SC_PAGE_SIZE')
 TICKS = os.sysconf('SC_CLK_TCK')

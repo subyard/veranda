@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 022
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { printf 'veranda-owner: %s\n' "$*" >&2; exit 1; }
-[ "${SUBYARD_E2E_VM:-}" = 1 ] || die 'run through dev/agent-e2e.sh on allocated VM1'
+[ "${SUBYARD_E2E_VM:-}" = 1 ] || die 'run on an allocated Subyard E2E VM1'
 case "${SUBYARD_E2E_VERANDA_BOOTSTRAP_ONLY:-0}" in
   0|1) ;;
   *) die 'SUBYARD_E2E_VERANDA_BOOTSTRAP_ONLY must be 0 or 1' ;;

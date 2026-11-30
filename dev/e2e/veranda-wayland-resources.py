@@ -117,7 +117,7 @@ def recorded_state(observer=None):
         # The observer redirects complete evidence privately; never echo it in chat.
         logs = {name: (state / name).read_text(errors='replace')
                 for name in ('apt-update.log', 'apt-install.log', 'platform-stop-check.log', 'platform-prepare.log', 'platform-remove.log',
-                             'platform-cleanup.log', 'platform-release-package.log', 'platform-release-install.log',
+                             'platform-cleanup.log', 'platform-release-install.log',
                              'platform-release-config.log', 'platform-release-migrate.log', 'platform-release-check.log',
                              'platform-prepared-image.log', 'weston.log', 'compositor.log', 'xvfb.log', 'window-manager.log',
                              'x11-display-ready.log', 'x11-wm-ready.log', 'session-bus.log', 'accessibility.log',
@@ -202,12 +202,32 @@ time.sleep(60)
     print('VERANDA_ROOT_STATE_CLEANED', flush=True)
 
 
+def runtime_root(engine):
+    """The extracted release runtime around ENGINE, its bin/yard-engine (dev/fetch-engines.py --release)."""
+    root = Path(engine).parent.parent
+    if (Path(engine).name != 'yard-engine' or Path(engine).parent.name != 'bin'
+            or not (root / 'bin/yard').is_file() or not (root / 'scripts').is_dir()):
+        raise RuntimeError('the engine must be bin/yard-engine of an extracted release runtime')
+    return root
+
+
+def release_assets(engine):
+    """The installer and runtime archive that dev/fetch-engines.py --release staged next to ENGINE's runtime."""
+    runtime = runtime_root(engine)
+    if runtime.name != 'runtime':
+        raise RuntimeError('the engine runtime is not staged with its release assets')
+    bundles = list(runtime.parent.glob('subyard-*-linux-*.tar.gz'))
+    if len(bundles) != 1:
+        raise RuntimeError('platform release bundle is ambiguous')
+    return runtime.parent / 'subyard-install-runtime-release.sh', bundles[0]
+
+
 def prepare_release(state, engine, env, prepared_assets=None):
-    """Commit fresh capabilities through the same-candidate installed release owner."""
-    version = subprocess.check_output([str(engine), 'version'], env=env, text=True, timeout=5).strip()
+    """Install the release with its own installer and commit fresh capabilities through it."""
+    launcher = engine if prepared_assets is not None else runtime_root(engine) / 'bin/yard'
+    version = subprocess.check_output([str(launcher), 'version'], env=env, text=True, timeout=5).strip()
     if not re.fullmatch(r'yard [A-Za-z0-9][A-Za-z0-9._+-]*', version):
         raise RuntimeError('platform engine version is invalid')
-    release = state / 'prepare-release'
     runtime = Path(env['SUBYARD_HOME']) / 'runtime'
     env['YARD_RUNTIME_ROOT'] = str(runtime)
     def command(argv, name):
@@ -215,16 +235,14 @@ def prepare_release(state, engine, env, prepared_assets=None):
             if run_probe(argv, env, log, privileged=True):
                 raise RuntimeError('platform release ' + name + ' failed')
     if prepared_assets is None:
-        command(['bash', str(ROOT / 'dev/package-engine.sh'), '--version', version.removeprefix('yard '),
-                 '--output-dir', str(release)], 'package')
-        bundles = list(release.glob('subyard-*-linux-*.tar.gz'))
-        if len(bundles) != 1:
-            raise RuntimeError('platform release bundle is ambiguous')
-        bundle = bundles[0]
+        installer, bundle = release_assets(engine)
+        if not bundle.name.startswith('subyard-' + version.removeprefix('yard ') + '-linux-'):
+            raise RuntimeError('platform engine version differs from the staged release')
     else:
         assets = prepared.validate(prepared_assets, engine, version.removeprefix('yard '), ROOT)
+        installer = ROOT / 'scripts/install-runtime-release.sh'
         bundle = Path(prepared_assets) / assets['runtime']['bundle']
-    command(['bash', str(ROOT / 'scripts/install-runtime-release.sh'), '--runtime-root', str(runtime),
+    command(['bash', str(installer), '--runtime-root', str(runtime),
              '--bundle', str(bundle), '--checksum', str(bundle) + '.sha256',
              '--manifest', str(bundle) + '.manifest.json', '--provenance', str(bundle) + '.provenance.json'], 'install')
     installed = runtime / 'current/bin/yard-engine'
@@ -240,7 +258,7 @@ def prepare_release(state, engine, env, prepared_assets=None):
         raise RuntimeError('platform release is not ready')
 
 
-def platform_environment(state):
+def platform_environment(state, engine):
     """One isolated configuration for platform preparation and its preflight."""
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     platform = home / '.cache/subyard-e2e-platform'
@@ -261,7 +279,7 @@ def platform_environment(state):
                        'FORWARD_SSH_AGENT=0\nENVIRONMENT_PROFILES=\nCODING_TOOL_INTEGRATIONS=\n')
     env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': str(home),
            'SUBYARD_OPERATOR_HOME': str(home), 'SUBYARD_CONFIG_HOME': str(config), 'SUBYARD_HOME': str(data),
-           'SUBYARD_REPOSITORY_ROOT': str(ROOT), 'STORAGE_PATH': str(platform / 'incus/incus/storage'),
+           'SUBYARD_REPOSITORY_ROOT': str(runtime_root(engine)), 'STORAGE_PATH': str(platform / 'incus/incus/storage'),
            'SUBYARD_NO_AUDIT': '1', 'SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE': '1',
            'SUBYARD_KEYS_SYSTEMD_DIR': str(units), 'MIN_DISK_GIB': '1'}
     probe.isolated_defaults(state, env)
@@ -271,7 +289,7 @@ def platform_environment(state):
 @contextlib.contextmanager
 def prepared_platform(state, engine, observer=None, prepared_assets=None):
     """Use the product reconciler; keep the temporary yard outside the measured fleet."""
-    platform, name, env = platform_environment(state)
+    platform, name, env = platform_environment(state, engine)
     product_stop_check(state, env)
     prepare_release(state, engine, env, prepared_assets) if prepared_assets is not None else prepare_release(state, engine, env)
 

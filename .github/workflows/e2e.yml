@@ -1,0 +1,110 @@
+name: E2E
+
+# Physical GUI lanes (docs/decisions.md#testing): each lane runs desktop/wayland-short.py directly on
+# a disposable hosted runner against a released engine from dev/engines.json. They run on every
+# pull request, daily and on demand. Without input the default lanes run: x11 and wayland on the
+# current engine, x11-previous on the previous .0. x11-remote-ui and wayland-ime run only when a
+# dispatch names them.
+on:
+  pull_request:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      lanes:
+        description: 'Lanes, space-separated: x11 wayland x11-previous x11-remote-ui wayland-ime'
+        type: string
+        default: x11 wayland x11-previous
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Plan the lanes
+        id: plan
+        env:
+          LANES: ${{ inputs.lanes }}
+        run: |
+          read -ra lanes <<<"$LANES"
+          python3 dev/ci/plan-e2e.py "${lanes[@]}" >> "$GITHUB_OUTPUT"
+
+  gui:
+    name: Build the GTK desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.build/desktop-target
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system GTK SDK
+        run: bash dev/ci/apt-install.sh --no-install-recommends libgtk-4-dev
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Build GTK desktop
+        run: cargo build --manifest-path desktop/Cargo.toml --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: veranda-gui
+          path: .build/desktop-target/debug/veranda
+          retention-days: 2
+          if-no-files-found: error
+
+  lane:
+    name: ${{ matrix.lane }} on ${{ matrix.engine }}
+    needs: [plan, gui]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    # Remote UI runs three lifetimes of up to 600 seconds each after the platform setup.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: veranda-gui
+          path: ${{ runner.temp }}/gui
+      - name: Prepare the runner
+        run: bash dev/ci/prepare-runner.sh
+      - name: Run the lane
+        env:
+          ENGINE: ${{ matrix.engine }}
+          OPTIONS: ${{ matrix.options }}
+        run: |
+          read -ra options <<<"$OPTIONS"
+          evidence="$RUNNER_TEMP/evidence"
+          mkdir -p "$evidence"
+          # The full log, with the base64 result, goes to the evidence; lines are cut here.
+          set +e
+          bash dev/e2e/veranda-short.sh "$RUNNER_TEMP/gui/veranda" "$ENGINE" "${options[@]}" 2>&1 \
+            | tee "$evidence/short.log" | cut -c 1-400
+          rc="${PIPESTATUS[0]}"
+          set -e
+          python3 dev/ci/e2e-evidence.py "$evidence/short.log" "$evidence" || true
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-${{ matrix.lane }}-${{ matrix.engine }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+          if-no-files-found: warn

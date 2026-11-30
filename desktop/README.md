@@ -203,9 +203,12 @@ uses `$XDG_DATA_HOME/subyard/veranda`, falling back to
 
 ## Disposable X11 and Wayland SHORT
 
-`wayland-short.py GUI_ELF ENGINE_ELF` runs only as the unprivileged user inside an
-allocated disposable VM. It reuses public lease-fixture, typed owner-inventory,
-process-identity and cleanup helpers. It installs VM-only dependencies, prepares
+`wayland-short.py GUI_ELF ENGINE_ELF` runs only as an unprivileged user on a disposable
+machine: a GitHub-hosted runner (`GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`)
+or an allocated Subyard E2E VM (`SUBYARD_E2E_VM=1`). `ENGINE_ELF` is `bin/yard-engine` of a
+released runtime that `dev/fetch-engines.py --release VERSION DIR` staged with its release
+assets; the GUI starts that runtime's `bin/yard`. It reuses typed owner-inventory,
+process-identity and cleanup helpers. It installs its dependencies, prepares
 20 configured **NOT_CREATED** yards with 200 actual project records, then runs a
 same-build GUI lifetime. X11 is the primary operating scenario: add `--x11` for a
 private Xvfb display with Openbox and XTEST input through `xdotool`. The existing
@@ -254,7 +257,7 @@ editor's text, caret and selection while Refresh has focus, before any return-fo
 navigation: [GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
 
 For a focused local diagnosis, use `wayland-short.py GUI ENGINE --x11
---profile-diagnostic --prepared-assets ASSETS` on an allocated disposable VM.
+--profile-diagnostic` on a disposable machine.
 This diagnostic runs one configured-fleet GTK lifetime through the same physical
 Profiles → Review profile selection → Discard plan sequence as `--remote --ui`,
 then closes naturally. It excludes SSH onboarding and restoration and establishes
@@ -268,49 +271,22 @@ progress writer performs accessibility queries or retains UI text or typed data.
 X11 watchdog capture requires exactly one visible window of the owned GUI PID;
 hidden auxiliary windows do not count toward that visible singleton.
 
-Use the existing [candidate-bundle transport](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/test-vms.md) to include
-prebuilt ELFs with the current public source. This example uses synthetic product
-version `0.99.1`, which satisfies the installed-source version floor; it does not
-publish a release. Stage independent executable copies for the fixture:
-
-```sh
-VERANDA_PRODUCT_VERSION=0.99.1 CARGO_TARGET_DIR=.build/veranda-desktop \
-  cargo +stable build --manifest-path desktop/Cargo.toml --locked
-YARD_BUILD_VERSION=0.99.1 dev/build-engine.sh --force
-install -D -m0755 .build/veranda-desktop/debug/veranda .build/veranda-short-inputs/veranda
-install -D -m0755 .build/yard .build/veranda-short-inputs/yard
-python3 - <<'PY'
-import subprocess, tarfile
-paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).decode().split('\0')
-with tarfile.open('.build/veranda-gtk-short.tar.gz', 'w:gz') as archive:
-    for path in sorted(set(paths) - {''}):
-        archive.add(path, arcname=path, recursive=False)
-    archive.add('.build/veranda-short-inputs/veranda', arcname='.subyard-acceptance/veranda', recursive=False)
-    archive.add('.build/veranda-short-inputs/yard', arcname='.subyard-acceptance/yard', recursive=False)
-PY
-SUBYARD_E2E_CANDIDATE_BUNDLE="$PWD/.build/veranda-gtk-short.tar.gz" \
-SUBYARD_E2E_CANDIDATE_SHA256="$(sha256sum .build/veranda-gtk-short.tar.gz | cut -d' ' -f1)" \
-dev/agent-e2e.sh --slot 1 --vm-count 1 --purpose veranda-gtk-short -- \
-  bash dev/e2e/veranda-short.sh --x11
-```
-
-Choose an available owned slot using the VM guide; the example does not authorize
-another holder's slot. Keep the original exit, full logs, cleanup and exact release
-outcomes. In the disposable guest, `dev/e2e/veranda-short.sh` runs the product Phase 1
-installer, which prepares Incus and enrolls the operator, and then starts the whole helper
-in a fresh group session with the bundle's two ELFs and its own arguments.
-This follows the [existing Phase 1 caller](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/dev/e2e/entity-naming-acceptance.sh)
-and [VM guide](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/test-vms.md); running the helper directly on the raw base
-can fail with Incus socket permission denied. Remove `--x11` to run the separate
-Wayland SHORT with the same input ELFs. Platform preparation packages the same
-candidate Yard, installs it under
-the disposable fixture state and runs its supported `migrate --yes` boundary before
-source `init`; Go and the source packaging prerequisites must be available in the VM.
-The installed engine must match the supplied engine bytes. The fixture removes its
-isolated runtime with the rest of its owned state.
-[Periodic E2E](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/testing.md#periodic-e2e-on-hosted-runners) runs the same entrypoint
-as `veranda:x11`, `veranda:wayland` and `veranda:x11-remote-ui` (`--x11 --remote --ui`);
-`veranda:wayland-ime` (`--ime`) runs only when a dispatch names it.
+[`dev/e2e/veranda-short.sh GUI ENGINE_VERSION [OPTIONS...]`](../dev/e2e/veranda-short.sh) is the
+lane entrypoint. [`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) runs it on hosted
+runners after [`dev/ci/prepare-runner.sh`](../dev/ci/prepare-runner.sh); see
+[Physical lanes](../docs/development.md#physical-lanes). It refuses other machines, and changes
+the host: never run it on a development machine. It stages the locked release assets of
+`ENGINE_VERSION` from [`dev/engines.json`](../dev/engines.json), runs the release's Phase 1
+installer `scripts/01-install-incus.sh`, which installs Incus and enrolls the operator, and then
+starts the whole helper in a fresh session that holds the new group, with an independent copy
+of the GUI, the staged engine and its own options. Running the helper directly can fail with
+Incus socket permission denied. Platform preparation installs the staged runtime archive
+under the disposable fixture state with the release installer
+`subyard-install-runtime-release.sh`, which must equal the archive's own copy, and runs its
+supported `migrate --yes` boundary before `init`. The installed engine must match the staged
+engine bytes. The fixture removes its isolated runtime with the rest of its owned state.
+The lanes are `x11` (`--x11`), `wayland` (no option), `x11-remote-ui` (`--x11 --remote --ui`)
+and `wayland-ime` (`--ime`). `--remote` uses [`dev/e2e/loopback-sshd.sh`](../dev/e2e/loopback-sshd.sh).
 Add `--remote` to run three same-build lifetimes against an isolated real loopback
 SSH server and system SSH agent with synthetic keys on the disposable VM. This
 checks first-key decline/accept, compatible owner discovery, cancellation during
@@ -333,32 +309,17 @@ key and natural-close deadlines remain separate and unchanged.
 The client does not retain each engine/SSH child's original wait status; observed
 identity death after app-directed shutdown must not be reported as a child exit0.
 
-For repeated fresh VM leases, `--prepared-assets DIRECTORY` accepts an explicitly
-staged private directory instead of rebuilding the runtime and downloading the
-base image for every lifetime. Its `prepared-assets.json` binds the runtime
-bundle, checksum, manifest and provenance to the supplied engine version/SHA and
-staged compiled helpers, plus the exported `images:debian/13` container's full
-fingerprint, architecture and image parts. Every listed file must be an owned
-independent regular file with mode `0600`; directories must be plain `0700`.
-Missing, additional, symlinked or changed inputs fail before installation.
-The default source-packaging path remains available when the option is absent.
-
-Prepared assets still pass through the normal runtime installer, installed-engine
-identity check, migration/readiness check and canonical yard init/teardown. The
-fixture imports only a previously absent image into the allocated guest, serves
-that one owned public image through the guest Incus daemon on HTTPS loopback,
-and pins both primary and fallback image references to its full fingerprint.
-The remote uses the daemon certificate read through the local API, an exclusive
-client certificate pin and an independent TLS identity check. Existing listeners,
-image/alias collisions and remote collisions are rejected. Exact owned remote,
-listener, pin and image cleanup follows product teardown; unrelated client
-settings and projects are preserved. Installed CLI help, actual import/export,
-TLS routing through the canonical project and native cleanup require a leased
-VM result; host-free artifact contracts do not establish those properties.
+`--prepared-assets` is not ported: it bound the runtime to helpers built from Subyard source
+and an exported container image, and `wayland-short.py` refuses it. Every lifetime installs the
+staged release assets and downloads the base image.
 
 ## Linux GTK ordinary resource baseline
 
-The existing resource sampler has an explicit `--gtk` path for the current desktop.
+The existing resource sampler has an explicit `--gtk` path for the current desktop. It is not
+ported to hosted runners yet: `veranda-wayland-resources.py` and
+`dev/e2e/veranda-memory-research.py` still require a leased `android-test` VM, and no workflow
+runs them. Their engine argument is `bin/yard-engine` of a runtime staged with
+`python3 dev/fetch-engines.py --release VERSION DIR`, as for the SHORT.
 Its owning VM helper keeps the authentic same-candidate installed release preparation
 above, including installed-engine byte equality and migration readiness. Use a fresh
 8 GiB `android-test` VM for each backend, canonical product Incus Phase1 preparation,
@@ -366,7 +327,7 @@ and a fresh unprivileged group session for the **whole helper**, as in the SHORT
 First run the one-launch prerequisite (explicit staged package and current engine):
 
 ```sh
-python3 dev/e2e/veranda-wayland-resources.py /absolute/candidate.deb /absolute/yard --gtk --x11 --short
+python3 dev/e2e/veranda-wayland-resources.py /absolute/candidate.deb /absolute/DIR/runtime/bin/yard-engine --gtk --x11 --short
 ```
 
 After its review, omit `--short` for 30 fresh app starts, then 30 seconds of settling
@@ -432,7 +393,7 @@ baseline does not promote them to PASS.
 ## Local GTK IBus composition probe
 
 For a focused Wayland navigation diagnostic, the SHORT also accepts
-`--remote --owner-focus` with the normal GUI, engine and `--prepared-assets` inputs.
+`--remote --owner-focus` with the normal GUI and engine inputs.
 It uses real SSH onboarding and product trust storage, saves Local/default/Projects,
 closes naturally, then restores that context and navigates to the saved remote owner.
 These two lifetimes are diagnostic only. After a strict focus rejection it records

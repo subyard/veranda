@@ -10,12 +10,14 @@ locally. Each check reports all violations, not only the first.
 | Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
 | Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD`. With `--text FILE` it applies the message rules to a pull request's title and body, which become the squash commit message; CI reruns it when they are edited |
 | Links | `dev/check-links.py` | relative Markdown links whose file or heading does not exist |
+| E2E helpers | `dev/ci/e2e-scripts-test.py` | lane names, metacharacters and the matrix of `plan-e2e.py`; file names `e2e-evidence.py` may write |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
 | Native client | `.github/workflows/native.yml` | `python3 dev/check-veranda.py` on Linux x86_64 and arm64 and Windows, against the [locked Subyard engines and contract](development.md#contract-and-engines) on Linux; the GTK desktop checks on Linux under Xvfb; not part of `dev/check.sh` |
 | Linux Debian package lifecycle | `.github/workflows/native.yml` | builds and validates two stable `.deb` fixture versions on Ubuntu 24.04 amd64, then checks install, upgrade, rollback, app data preservation and isolated X11 GTK launch/close with `dev/e2e/veranda-package.sh`; SDK-preloaded dependency metrics are not clean-machine costs; not part of `dev/check.sh` |
 | Dependency audit | `.github/workflows/dependency-audit.yml` | `dev/audit-deps.sh`: OSV-Scanner over `client/Cargo.lock` and `desktop/Cargo.lock`, daily and when a lockfile changes; needs the network, not part of `dev/check.sh` |
 | macOS | `.github/workflows/macos.yml` | `python3 dev/check-veranda.py` on macOS, daily and on demand (hosted macOS runners are scarce); not a merge gate |
+| E2E | `.github/workflows/e2e.yml` | the [physical GUI lanes](development.md#physical-lanes) on disposable hosted runners against released engines, on every pull request, daily and on demand; the `x11-remote-ui` and `wayland-ime` lanes only on demand; not part of `dev/check.sh` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Rust and the workflows |
 
 Tools (actionlint, zizmor, gitleaks, yq and OSV-Scanner) are official release binaries pinned by version and SHA-256 in `dev/pinned-tool.sh` and cached in `.build/tools/`. Actions are pinned by

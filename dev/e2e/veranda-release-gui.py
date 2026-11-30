@@ -1970,7 +1970,7 @@ def main():
                   'ForceCommand ' + str(fixture / 'bin/owner-rpc')]
         write(fixture / 'sshd_config', '\n'.join(config) + '\n')
         write(fixture / 'sshd.log', ''); write(fixture / 'known_hosts', '')
-        helper = 'source ' + shlex.quote(str(root / 'tests/helpers/loopback-sshd.sh')) + '\n'
+        helper = 'source ' + shlex.quote(str(root / 'dev/e2e/loopback-sshd.sh')) + '\n'
         helper += 'start_loopback_sshd ' + shlex.quote(str(fixture)) + ' /usr/sbin/sshd 43771 || exit 1\n'
         helper += 'printf "%s" "$port" > ' + shlex.quote(str(fixture / 'port')) + '\nwait "$sshd_pid"\n'
         write(fixture / 'port', '')

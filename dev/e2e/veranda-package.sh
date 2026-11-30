@@ -4,12 +4,20 @@ set -Eeuo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { printf 'veranda-package: %s\n' "$*" >&2; exit 1; }
-if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+HOSTED=0
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+  HOSTED=1
+else
   [ "${SUBYARD_E2E_VM:-}" = 1 ] || die 'requires an allocated VM or disposable GitHub-hosted runner'
   sudo -n test -f /run/subyard-e2e-lease.json || die 'an allocated VM lease marker is required'
 fi
 BACKEND=x11
-if [ "${1:-}" = --wayland ]; then BACKEND=wayland; shift; fi
+if [ "${1:-}" = --wayland ]; then
+  # Labwc, wlrctl and wtype are checked only on the allocated fixture VM image.
+  [ "$HOSTED" = 0 ] || die 'the Wayland package lifecycle requires an allocated VM'
+  BACKEND=wayland
+  shift
+fi
 [ "$#" = 2 ] || die 'expected [--wayland] staged baseline and candidate Debian packages'
 for command in sudo apt-get dpkg dpkg-query dpkg-deb python3 sha256sum realpath tar; do
   command -v "$command" >/dev/null || die "$command is required"

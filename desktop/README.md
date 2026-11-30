@@ -529,7 +529,7 @@ The `native.yml` package job builds and checks both fixture versions before runn
 on Ubuntu 24.04 amd64. Its preinstalled build SDK makes dependency metrics unsuitable for
 clean-machine cost acceptance.
 
-For a separate fresh-VM Wayland package lifecycle, use the optional prefix
+For a separate fresh-VM Wayland package lifecycle (refused on hosted runners), use the optional prefix
 `dev/e2e/veranda-package.sh --wayland <baseline.deb> <candidate.deb>`; omitting it
 retains X11. Both functional GTK paths force Cairo. The Wayland compositor is
 owned headless Labwc/Pixman with Xwayland disabled, initially empty before each

@@ -58,7 +58,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install system GTK SDK
-        run: bash dev/ci/apt-install.sh --no-install-recommends libgtk-4-dev xvfb xauth
+        run: |
+          bash dev/ci/apt-install.sh --no-install-recommends \
+            libgtk-4-dev xvfb xauth python3-gi gir1.2-atspi-2.0
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
       - name: Check GTK desktop formatting
@@ -85,3 +87,9 @@ jobs:
             -- --ignored --exact --test-threads=1
       - name: Build GTK desktop
         run: cargo build --manifest-path desktop/Cargo.toml --locked
+      # The release GUI helpers use AT-SPI through PyGObject, which only the system Python has.
+      - name: Test release GUI helpers
+        run: |
+          for mode in --summary-self-test --growth-self-test --wayland-growth-self-test; do
+            /usr/bin/python3 -I dev/e2e/veranda-release-gui.py "$mode"
+          done

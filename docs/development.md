@@ -72,11 +72,16 @@ scenario. The lanes change the host, so they run only in CI, never locally.
 | `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
 | `wayland-ime` | current | `--ime` | dispatch |
 
-To run lanes on a branch, name them, space-separated; without `-f lanes` the daily ones run:
+GitHub dispatches only workflows that exist on the default branch, so dispatch works once
+`e2e.yml` is on `master`. Then name the lanes, space-separated; without `-f lanes` the daily ones
+run:
 
 ```sh
 gh workflow run e2e.yml --ref BRANCH -f lanes='x11-remote-ui wayland-ime'
 ```
+
+A change to the lanes is tested on its branch with a temporary `push` trigger for that branch in
+`e2e.yml`, which runs the daily lanes; remove it before merge.
 
 Each lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
 screenshots, and the full log `short.log`.

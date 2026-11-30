@@ -218,10 +218,12 @@ def disposable_machine(env):
 
 def sshd_option_supported(sshd, host_key, option, directory, env):
     # OpenSSH before 9.8 (Ubuntu 24.04 has 9.6) rejects PerSourcePenalties, which it does not have.
+    # Only that rejection drops the option; any other failure stays for the real config check.
     probe.private_file(directory / 'sshd-option-check', 'HostKey ' + str(host_key) + '\n' + option + '\n')
-    return subprocess.run([sshd, '-t', '-f', str(directory / 'sshd-option-check')], env=env,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          timeout=5).returncode == 0
+    check = subprocess.run([sshd, '-t', '-f', str(directory / 'sshd-option-check')], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           text=True, errors='replace', timeout=5)
+    return 'Bad configuration option' not in check.stderr
 
 
 def short_scenarios(remote, owner_focus, ime=False, profile_diagnostic=False):
@@ -354,6 +356,8 @@ def main():
         parser.error("--owner-focus is diagnostic only, without --ui")
     if args.ui and not args.remote:
         parser.error("--ui currently requires the three --remote lifetimes")
+    if args.prepared_assets is not None:
+        parser.error("--prepared-assets is not ported: it binds helpers built from Subyard source; lanes install the staged release assets")
     if not disposable_machine(os.environ) or os.getuid() == 0:
         parser.error("requires an unprivileged user on a disposable GitHub-hosted runner or an allocated VM")
     for path in (args.gui, args.engine):
@@ -483,7 +487,9 @@ def main():
                           'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes no', 'AllowTcpForwarding no',
                           'AllowAgentForwarding no', 'X11Forwarding no', 'PermitTTY no', 'PermitUserRC no',
                           'LogLevel QUIET', 'ForceCommand ' + str(state / 'bin/owner-rpc')]
-                if sshd_option_supported('/usr/sbin/sshd', state / 'host-key', 'PerSourcePenalties no', state, env):
+                result['sshd_per_source_penalties'] = sshd_option_supported(
+                    '/usr/sbin/sshd', state / 'host-key', 'PerSourcePenalties no', state, env)
+                if result['sshd_per_source_penalties']:
                     config.append('PerSourcePenalties no')
                 probe.private_file(state / 'sshd_config', '\n'.join(config) + '\n')
                 for name in ('sshd.log', 'known_hosts', 'port'):

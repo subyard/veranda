@@ -3479,6 +3479,37 @@ class EvidenceChecks(unittest.TestCase):
         self.assertTrue(short.disposable_machine({'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}))
         self.assertTrue(short.disposable_machine({'SUBYARD_E2E_VM': '1'}))
 
+    def test_short_refuses_prepared_assets(self):
+        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
+        short = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(short)
+        stderr = io.StringIO()
+        with patch.object(sys, 'argv', ['short', 'gui', 'engine', '--x11', '--prepared-assets', 'assets']), \
+                patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}), \
+                patch.object(short.subprocess, 'run') as native, contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as error:
+                short.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--prepared-assets is not ported', stderr.getvalue())
+        native.assert_not_called()
+
+    def test_sshd_option_is_dropped_only_when_sshd_does_not_know_it(self):
+        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
+        short = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(short)
+        for stderr, supported in (('', True),
+                                  ('check: line 2: Bad configuration option: PerSourcePenalties\n', False),
+                                  ('Missing privilege separation directory: /run/sshd\n', True)):
+            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory(prefix='veranda-sshd-option-', dir='/tmp') as temporary:
+                state = Path(temporary)
+                rc = 0 if not stderr else 255
+                with patch.object(short.subprocess, 'run', return_value=SimpleNamespace(returncode=rc, stderr=stderr)) as native:
+                    self.assertIs(short.sshd_option_supported('/usr/sbin/sshd', state / 'host-key',
+                                                              'PerSourcePenalties no', state, {}), supported)
+                self.assertEqual(native.call_args.args[0], ['/usr/sbin/sshd', '-t', '-f', str(state / 'sshd-option-check')])
+                self.assertEqual((state / 'sshd-option-check').read_text(),
+                                 'HostKey ' + str(state / 'host-key') + '\nPerSourcePenalties no\n')
+
     def test_short_engine_must_be_a_staged_release_runtime(self):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec)

@@ -31,8 +31,14 @@ results.
 - Not proved before a run: Zabbly Incus and a `images:debian/13` container on a hosted runner
   with this preparation; the Wayland tools (labwc, wlrctl, wtype, grim) and IME packages on
   Ubuntu 24.04 with GTK 4.14 (Debian 13 was the guest before).
-- `--prepared-assets` still validates helpers from a Subyard `.build/profiles` and installs with
-  `scripts/install-runtime-release.sh` from the checkout; no lane uses it.
+- Dispatch works only once `e2e.yml` is on `master`. Until then the branch runs the daily lanes
+  through a temporary `push` trigger for `physical-lanes`, which is removed before merge.
+- `wayland-short.py` refuses `--prepared-assets`, which bound helpers built from Subyard source.
+  The resource helpers `veranda-wayland-resources.py` and `veranda-memory-research.py` are not
+  ported: they still require a leased `android-test` VM; their engine is a staged
+  `bin/yard-engine`.
+- `veranda-short.sh` checks that the staged `bin/yard version` is the requested version; the
+  result records `sshd_per_source_penalties`.
 - Results in Subyard at the time of the move: `x11`, `wayland` and `x11-remote-ui` pass
   ([run 46260686527](https://github.com/subyard/subyard/actions/runs/46260686527));
   `wayland-ime` fails the same way in three runs: `physical-action-ime` /
@@ -40,9 +46,10 @@ results.
   field gives ASCII `r` instead of a Hangul preedit; IBus is ready).
 
 ## Steps
-1. [ ] Dispatch every lane on the branch (`gh workflow run e2e.yml --ref BRANCH -f lanes='x11
-   wayland x11-previous x11-remote-ui wayland-ime'`), fix what the hosted runner breaks, and
-   compare with the results above.
+1. [ ] Run the daily lanes on the branch through the temporary push trigger; to run
+   `x11-remote-ui` and `wayland-ime` there before merge, add them to the plan's default
+   temporarily. Fix what the hosted runner breaks and compare with the results above.
+2. [ ] Remove the temporary push trigger before merge.
 
 ## Acceptance
 - `x11`, `wayland` and `x11-remote-ui` pass; `wayland-ime` fails with the known failure or passes.

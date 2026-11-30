@@ -6,6 +6,9 @@ name: E2E
 # scheduled lanes run: x11 and wayland on the current engine, x11-previous on the previous .0.
 # x11-remote-ui and wayland-ime run only when a dispatch names them.
 on:
+  # temporary: branch run before merge; remove before merge
+  push:
+    branches: [physical-lanes]
   schedule:
     - cron: '41 4 * * *'
   workflow_dispatch:

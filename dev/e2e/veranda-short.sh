@@ -14,7 +14,7 @@ if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-host
 elif [ "${SUBYARD_E2E_VM:-}" = 1 ] && [ -r /run/subyard-e2e-lease.json ]; then
   :
 else
-  die 'run on a disposable GitHub-hosted runner, or through dev/agent-e2e.sh on an allocated VM'
+  die 'run on an allocated VM or a hosted runner'
 fi
 [ "$#" -ge 2 ] || die 'usage: veranda-short.sh GUI ENGINE_VERSION [wayland-short.py options...]'
 gui="$1" version="$2"
@@ -29,6 +29,8 @@ stage="$(mktemp -d "$root/.build/veranda-short.XXXXXX")"
 install -m 0755 "$gui" "$stage/veranda"
 engine="$(python3 "$root/dev/fetch-engines.py" --release "$version" "$stage/release")"
 runtime="$stage/release/runtime"
+reported="$("$runtime/bin/yard" version)"
+[ "$reported" = "yard $version" ] || die "the staged runtime reports '$reported', not yard $version"
 
 # The engine context the Phase 1 installer requires. A released runtime has no configured owner
 # yet, so this passes the values a test context sets, under a private bootstrap root.

@@ -10,6 +10,7 @@ locally. Each check reports all violations, not only the first.
 | Public content | `dev/check-repo.sh` | the rules in [Public content](#public-content) |
 | Commits | `dev/check-commits.sh [RANGE]` | author or committer e-mail that is not a GitHub noreply address; in messages: non-English text, agent, model or session names, `Co-authored-by` trailers without a GitHub noreply address, development machine paths, e-mail addresses and leak patterns. CI checks the pull request's commits or the pushed ones (the whole history without a reachable base); locally `origin/master..HEAD`. With `--text FILE` it applies the message rules to a pull request's title and body, which become the squash commit message; CI reruns it when they are edited |
 | Links | `dev/check-links.py` | relative Markdown links whose file or heading does not exist |
+| E2E helpers | `dev/ci/e2e-scripts-test.py` | lane names, metacharacters and the matrix of `plan-e2e.py`; file names `e2e-evidence.py` may write |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Dependency review | `ci.yml`, pull requests only | a new dependency with a known vulnerability of moderate or higher severity |
 | Native client | `.github/workflows/native.yml` | `python3 dev/check-veranda.py` on Linux x86_64 and arm64 and Windows, against the [locked Subyard engines and contract](development.md#contract-and-engines) on Linux; the GTK desktop checks on Linux under Xvfb; not part of `dev/check.sh` |

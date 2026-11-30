@@ -257,7 +257,7 @@ editor's text, caret and selection while Refresh has focus, before any return-fo
 navigation: [GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
 
 For a focused local diagnosis, use `wayland-short.py GUI ENGINE --x11
---profile-diagnostic --prepared-assets ASSETS` on an allocated disposable VM.
+--profile-diagnostic` on a disposable machine.
 This diagnostic runs one configured-fleet GTK lifetime through the same physical
 Profiles → Review profile selection → Discard plan sequence as `--remote --ui`,
 then closes naturally. It excludes SSH onboarding and restoration and establishes
@@ -309,32 +309,17 @@ key and natural-close deadlines remain separate and unchanged.
 The client does not retain each engine/SSH child's original wait status; observed
 identity death after app-directed shutdown must not be reported as a child exit0.
 
-For repeated fresh VM leases, `--prepared-assets DIRECTORY` accepts an explicitly
-staged private directory instead of rebuilding the runtime and downloading the
-base image for every lifetime. Its `prepared-assets.json` binds the runtime
-bundle, checksum, manifest and provenance to the supplied engine version/SHA and
-staged compiled helpers, plus the exported `images:debian/13` container's full
-fingerprint, architecture and image parts. Every listed file must be an owned
-independent regular file with mode `0600`; directories must be plain `0700`.
-Missing, additional, symlinked or changed inputs fail before installation.
-Without the option, the staged release assets are installed.
-
-Prepared assets still pass through the normal runtime installer, installed-engine
-identity check, migration/readiness check and canonical yard init/teardown. The
-fixture imports only a previously absent image into the allocated guest, serves
-that one owned public image through the guest Incus daemon on HTTPS loopback,
-and pins both primary and fallback image references to its full fingerprint.
-The remote uses the daemon certificate read through the local API, an exclusive
-client certificate pin and an independent TLS identity check. Existing listeners,
-image/alias collisions and remote collisions are rejected. Exact owned remote,
-listener, pin and image cleanup follows product teardown; unrelated client
-settings and projects are preserved. Installed CLI help, actual import/export,
-TLS routing through the canonical project and native cleanup require a leased
-VM result; host-free artifact contracts do not establish those properties.
+`--prepared-assets` is not ported: it bound the runtime to helpers built from Subyard source
+and an exported container image, and `wayland-short.py` refuses it. Every lifetime installs the
+staged release assets and downloads the base image.
 
 ## Linux GTK ordinary resource baseline
 
-The existing resource sampler has an explicit `--gtk` path for the current desktop.
+The existing resource sampler has an explicit `--gtk` path for the current desktop. It is not
+ported to hosted runners yet: `veranda-wayland-resources.py` and
+`dev/e2e/veranda-memory-research.py` still require a leased `android-test` VM, and no workflow
+runs them. Their engine argument is `bin/yard-engine` of a runtime staged with
+`python3 dev/fetch-engines.py --release VERSION DIR`, as for the SHORT.
 Its owning VM helper keeps the authentic same-candidate installed release preparation
 above, including installed-engine byte equality and migration readiness. Use a fresh
 8 GiB `android-test` VM for each backend, canonical product Incus Phase1 preparation,
@@ -342,7 +327,7 @@ and a fresh unprivileged group session for the **whole helper**, as in the SHORT
 First run the one-launch prerequisite (explicit staged package and current engine):
 
 ```sh
-python3 dev/e2e/veranda-wayland-resources.py /absolute/candidate.deb /absolute/yard --gtk --x11 --short
+python3 dev/e2e/veranda-wayland-resources.py /absolute/candidate.deb /absolute/DIR/runtime/bin/yard-engine --gtk --x11 --short
 ```
 
 After its review, omit `--short` for 30 fresh app starts, then 30 seconds of settling
@@ -408,7 +393,7 @@ baseline does not promote them to PASS.
 ## Local GTK IBus composition probe
 
 For a focused Wayland navigation diagnostic, the SHORT also accepts
-`--remote --owner-focus` with the normal GUI, engine and `--prepared-assets` inputs.
+`--remote --owner-focus` with the normal GUI and engine inputs.
 It uses real SSH onboarding and product trust storage, saves Local/default/Projects,
 closes naturally, then restores that context and navigates to the saved remote owner.
 These two lifetimes are diagnostic only. After a strict focus rejection it records

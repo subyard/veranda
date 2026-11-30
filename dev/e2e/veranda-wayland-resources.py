@@ -236,6 +236,8 @@ def prepare_release(state, engine, env, prepared_assets=None):
                 raise RuntimeError('platform release ' + name + ' failed')
     if prepared_assets is None:
         installer, bundle = release_assets(engine)
+        if not bundle.name.startswith('subyard-' + version.removeprefix('yard ') + '-linux-'):
+            raise RuntimeError('platform engine version differs from the staged release')
     else:
         assets = prepared.validate(prepared_assets, engine, version.removeprefix('yard '), ROOT)
         installer = ROOT / 'scripts/install-runtime-release.sh'

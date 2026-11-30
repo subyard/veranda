@@ -19,7 +19,7 @@ ordinary CI on hosted runners, against released engines.
 - Stay on measurement VMs or with a real yard: resource budgets, `veranda-memory-research.py`,
   the release GUI growth modes, `veranda-native.sh` and `veranda-native-network.py` (nftables,
   network namespaces), `veranda-owner.sh` (writes Subyard-source fixtures).
-- GUI lanes are [p1-physical-lanes](p1-physical-lanes.md); the release GUI matrix is
+- GUI lanes run in `.github/workflows/e2e.yml`; the release GUI matrix is
   [p2-release-gui-lane](p2-release-gui-lane.md).
 
 ## Steps

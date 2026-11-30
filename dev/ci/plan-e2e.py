@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the lane matrix of .github/workflows/e2e.yml as the GITHUB_OUTPUT line matrix=JSON.
 
-Usage: plan-e2e.py [LANE...]; without lanes, the scheduled ones. Each lane runs
+Usage: plan-e2e.py [LANE...]; without lanes, the default ones. Each lane runs
 dev/e2e/veranda-short.sh with its desktop/wayland-short.py options against an engine from
 dev/engines.json: "current" is the newest, "previous" the oldest, the previous line's .0.
 """
@@ -18,11 +18,11 @@ LANES = {
     "x11-remote-ui": ("current", ["--x11", "--remote", "--ui"]),
     "wayland-ime": ("current", ["--ime"]),
 }
-SCHEDULED = ["x11", "wayland", "x11-previous"]
+DEFAULT = ["x11", "wayland", "x11-previous"]
 
 
 def main(names):
-    names = list(dict.fromkeys(names or SCHEDULED))
+    names = list(dict.fromkeys(names or DEFAULT))
     unknown = [name for name in names if name not in LANES]
     if unknown:
         raise SystemExit(f"unknown lanes: {' '.join(unknown)}; lanes are {' '.join(LANES)}")

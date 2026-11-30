@@ -1,11 +1,12 @@
 name: E2E
 
 # Physical GUI lanes (docs/decisions.md#testing): each lane runs desktop/wayland-short.py directly on
-# a disposable hosted runner against a released engine from dev/engines.json. They change the
-# runner, so they run daily and on demand, never on pull requests. Without input the
-# scheduled lanes run: x11 and wayland on the current engine, x11-previous on the previous .0.
-# x11-remote-ui and wayland-ime run only when a dispatch names them.
+# a disposable hosted runner against a released engine from dev/engines.json. They run on every
+# pull request, daily and on demand. Without input the default lanes run: x11 and wayland on the
+# current engine, x11-previous on the previous .0. x11-remote-ui and wayland-ime run only when a
+# dispatch names them.
 on:
+  pull_request:
   schedule:
     - cron: '41 4 * * *'
   workflow_dispatch:
@@ -17,6 +18,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   plan:

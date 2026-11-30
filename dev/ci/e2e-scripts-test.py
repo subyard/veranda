@@ -33,7 +33,7 @@ def matrix(*names):
 
 
 class PlanTests(unittest.TestCase):
-    def test_default_is_the_scheduled_lanes_on_current_and_previous(self):
+    def test_default_lanes_run_on_current_and_previous(self):
         lock = json.loads((HERE.parent / "engines.json").read_text())
         versions = sorted((entry["version"] for entry in lock["engines"]),
                           key=lambda version: tuple(map(int, version.split("."))))

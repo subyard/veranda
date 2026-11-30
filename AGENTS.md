@@ -31,8 +31,8 @@ loaded, stop and ask the operator. Parameters:
   | dev-flow kind | Veranda |
   | --- | --- |
   | Local | `bash dev/check.sh`; `python3 dev/check-veranda.py` and the GTK desktop checks in [desktop/README.md](desktop/README.md) for code changes |
-  | Base CI | `ci.yml`, `native.yml` (native client, GTK desktop and Linux Debian package lifecycle) and `codeql.yml`, on every pull request and push to `master` |
-  | Extended CI | `macos.yml` and `e2e.yml` (physical GUI lanes, [docs/development.md](docs/development.md#physical-lanes)), daily or by dispatch |
+  | Base CI | `ci.yml`, `native.yml` (native client, GTK desktop and Linux Debian package lifecycle), `codeql.yml` and `e2e.yml` (physical GUI lanes, [docs/development.md](docs/development.md#physical-lanes)), on every pull request and push to `master` |
+  | Extended CI | `macos.yml`, daily or by dispatch; the manual `e2e.yml` lanes by dispatch |
 
 - **Pull requests:** defect fixes get the `bug` label. Code areas for the statistics:
   [dev/pr-areas](dev/pr-areas).

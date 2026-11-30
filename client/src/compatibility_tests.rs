@@ -125,14 +125,13 @@ fn every_setting_enum_accepts_future_values_and_labels_them_unknown() {
 }
 
 #[test]
-fn sync_enums_and_offline_state_are_descriptive() {
+fn sync_enums_accept_unknown_values_while_offline_stays_strict() {
     let mut value = fixture("host-sync-status");
     value["automation"] = json!("future-automation");
     value["registration"] = json!("future-registration");
     value["credentials"]["state"] = json!("future-state");
-    value["offline"] = json!(false);
     value["credentials"]["futureMember"] = json!(true);
-    let sync = decode::<HostSyncStatus>(value).unwrap();
+    let sync = decode::<HostSyncStatus>(value.clone()).unwrap();
     sync.validate("example-owner").unwrap();
     assert!(matches!(sync.automation, Automation::Unknown(_)));
     assert!(matches!(sync.registration, SyncRegistration::Unknown(_)));
@@ -143,19 +142,12 @@ fn sync_enums_and_offline_state_are_descriptive() {
     assert_eq!(sync.automation(), "unknown");
     assert_eq!(sync.registration(), "unknown");
     assert_eq!(sync.credentials().state(), "unknown");
-    assert!(!sync.offline());
-}
-
-#[test]
-fn readiness_future_status_becomes_an_unknown_diagnostic() {
-    let readiness =
-        decode::<ReleaseReadiness>(json!({"status":"future-status", "futureMember": true}))
-            .unwrap();
-    assert_eq!(
-        readiness.status,
-        ReadinessStatus::Unknown("future-status".into())
-    );
-    assert_eq!(readiness.facts().unwrap()[0].value(), "unknown");
+    assert!(sync.offline());
+    value["offline"] = json!(false);
+    assert!(decode::<HostSyncStatus>(value)
+        .unwrap()
+        .validate("example-owner")
+        .is_err());
 }
 
 #[test]
@@ -175,7 +167,7 @@ fn yard_kind_and_role_accept_future_values() {
     assert_eq!(yard.role.as_ref().unwrap().label(), "unknown");
 }
 
-fn assessed_plan() -> Value {
+fn plan_with_extra_members() -> Value {
     let mut value = fixture("operation-exact");
     value["plan"]["assessment"] = json!({
         "action":"config", "effect":"mutation", "changed":true,
@@ -187,23 +179,14 @@ fn assessed_plan() -> Value {
 }
 
 #[test]
-fn plan_target_and_assessment_enums_accept_future_values() {
-    let mut value = assessed_plan();
+fn plan_target_accepts_future_values() {
+    let mut value = fixture("operation-exact");
     value["plan"]["target"] = json!("future-target");
-    value["plan"]["assessment"]["effect"] = json!("future-effect");
-    value["plan"]["assessment"]["impacts"] = json!(["future-impact"]);
-    value["plan"]["assessment"]["recovery"] = json!("future-recovery");
     let plan = decode::<ExactPlan>(value).unwrap();
     plan.validate("selection-1", "config").unwrap();
     assert!(matches!(plan.plan.target, PlanTarget::Unknown(_)));
     assert_eq!(plan.plan.target.label(), "unknown");
-    let assessment = plan.plan.assessment.unwrap();
-    assert!(matches!(assessment.effect, AssessmentEffect::Unknown(_)));
-    assert!(matches!(assessment.impacts[0], Impact::Unknown(_)));
-    assert!(matches!(assessment.recovery, Recovery::Unknown(_)));
-    assert_eq!(assessment.effect(), "unknown");
-    assert_eq!(assessment.impacts(), ["unknown"]);
-    assert_eq!(assessment.recovery(), "unknown");
+    assert_eq!(plan.plan.confirmation, "prompt-default-yes");
 }
 
 #[test]
@@ -213,10 +196,9 @@ fn closed_exact_plan_fields_still_refuse_unknown_values() {
         ("/stepSchema", json!(2)),
         ("/plan/effect", json!("future-effect")),
         ("/plan/confirmation", json!("future-confirmation")),
-        ("/plan/confirmationRequest/default", json!("future-default")),
         ("/plan/steps/0/decision", json!("future-decision")),
     ] {
-        let mut value = assessed_plan();
+        let mut value = plan_with_extra_members();
         *value.pointer_mut(pointer).unwrap() = unknown;
         assert!(
             decode::<ExactPlan>(value)
@@ -244,6 +226,22 @@ fn closed_exact_plan_fields_still_refuse_unknown_values() {
         .unwrap()
         .into_snapshot("0.33.0".into(), "default".into())
         .is_err());
+}
+
+#[test]
+fn unused_plan_members_cannot_reject_a_plan() {
+    for unused in [
+        json!({"default":"future-default", "summary":17, "consequences":false}),
+        json!({"futureMember": true}),
+        json!("future-shape"),
+    ] {
+        let mut value = fixture("operation-exact");
+        value["plan"]["confirmationRequest"] = unused.clone();
+        value["plan"]["assessment"] = unused;
+        let plan = decode::<ExactPlan>(value).unwrap();
+        plan.validate("selection-1", "config").unwrap();
+        assert_eq!(plan.plan.confirmation, "prompt-default-yes");
+    }
 }
 
 #[test]
@@ -312,15 +310,10 @@ fn plan_arrays_use_the_contract_bound() {
         "/plan/consequences",
         "/plan/steps/0/preconditions",
         "/plan/steps/1/dependsOn",
-        "/plan/assessment/impacts",
-        "/plan/assessment/consequences",
-        "/plan/confirmationRequest/consequences",
     ] {
         for count in [MAX_ARRAY_ITEMS, MAX_ARRAY_ITEMS + 1] {
-            let mut value = assessed_plan();
+            let mut value = plan_with_extra_members();
             value["plan"]["consequences"] = json!([]);
-            value["plan"]["assessment"]["consequences"] = json!([]);
-            value["plan"]["confirmationRequest"]["consequences"] = json!([]);
             let step = value["plan"]["steps"][0].clone();
             if pointer == "/plan/steps" {
                 value["plan"]["steps"] = Value::Array(
@@ -359,7 +352,7 @@ fn plan_arrays_use_the_contract_bound() {
 }
 
 #[test]
-fn status_sync_and_readiness_arrays_use_the_contract_bound() {
+fn status_and_sync_arrays_use_the_contract_bound() {
     for count in [MAX_ARRAY_ITEMS, MAX_ARRAY_ITEMS + 1] {
         for field in ["waitingForAddresses", "mounts"] {
             let mut value = fixture("yard-status");
@@ -378,11 +371,6 @@ fn status_sync_and_readiness_arrays_use_the_contract_bound() {
                 .unwrap()
                 .validate("example-owner")
                 .is_ok(),
-            count == MAX_ARRAY_ITEMS
-        );
-        let value = json!({"status":"ready", "warnings":vec!["warning"; count]});
-        assert_eq!(
-            decode::<ReleaseReadiness>(value).unwrap().facts().is_ok(),
             count == MAX_ARRAY_ITEMS
         );
     }

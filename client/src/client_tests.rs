@@ -1810,6 +1810,26 @@ fn owner_expiry_format_is_validated_and_held_deadline_never_exceeds_five_minutes
 }
 
 #[test]
+fn outgoing_plan_arguments_keep_the_original_64_item_limit() {
+    let fixture = ManagerFixture::new("manager");
+    let error = fixture
+        .client
+        .plan(None, None, "config".into(), vec!["arg".into(); 65])
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "invalid_response");
+    assert_eq!(
+        fixture.stats(),
+        json!({"executes":0,"discards":0,"retained":0})
+    );
+    let plan = fixture
+        .client
+        .plan(None, None, "config".into(), vec!["arg".into(); 64])
+        .unwrap();
+    fixture.client.discard(&plan.plan_id).unwrap();
+}
+
+#[test]
 fn expired_and_malformed_owner_plans_are_discarded_without_native_capability_or_execution() {
     for (mode, code) in [
         ("manager-expired", "plan_stale"),

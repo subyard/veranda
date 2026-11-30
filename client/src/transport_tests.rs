@@ -297,9 +297,6 @@ while True:
         for _ in range(1000):
             burst_sequence += 1
             event(burst_sequence, 'incus.lifecycle')
-    if method == 'release.readiness':
-        reply(request, {'status':'ready'})
-        continue
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact'}

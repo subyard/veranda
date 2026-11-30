@@ -166,15 +166,6 @@ impl Operation<OperationPlan> {
             plan.consequences().join("\n")
         );
         self.text.push_str(&format!("\nTarget: {}", plan.target()));
-        if let Some(assessment) = plan.assessment() {
-            self.text.push_str(&format!(
-                "\nEffect: {}\nImpacts: {}\nRecovery: {}\n{}",
-                assessment.effect(),
-                assessment.impacts().join(", "),
-                assessment.recovery(),
-                assessment.consequences().join("\n")
-            ));
-        }
         for step in plan.steps() {
             self.text.push_str(&format!("\n\n{} · {} · {}\nObserved: {}\nDesired: {}\nPreconditions: {}\nDepends on: {}\nVerify: {}\n{}", step.id(), step.target(), step.decision(), step.observed(), step.desired(), step.preconditions().join("; "), step.depends_on().join(", "), step.verify(), step.consequence().unwrap_or("")));
         }

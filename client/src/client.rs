@@ -863,7 +863,7 @@ impl Client {
         } else {
             Vec::new()
         };
-        let mut diagnostics = vec![
+        let diagnostics = vec![
             Fact {
                 label: "Owner".into(),
                 value: session.host_id.clone(),
@@ -873,20 +873,6 @@ impl Client {
                 value: session.rpc.engine_version.clone(),
             },
         ];
-        if session
-            .rpc
-            .capabilities
-            .iter()
-            .any(|cap| cap == "release-readiness-v1")
-        {
-            match query::<ReleaseReadiness>(&session, "release.readiness") {
-                Ok(readiness) => diagnostics.extend(readiness.facts()?),
-                Err(error) => diagnostics.push(Fact {
-                    label: "Release readiness".into(),
-                    value: error.message,
-                }),
-            }
-        }
         Ok(Observed {
             proof: first.proof,
             value: HostDetails {
@@ -912,7 +898,7 @@ impl Client {
     ) -> Result<OperationPlan, NativeError> {
         // Command authorization and target assessment remain authoritative on the owner.
         if !transport::identity(&command)
-            || arguments.len() > MAX_ARRAY_ITEMS
+            || arguments.len() > 64
             || arguments
                 .iter()
                 .any(|argument| !value_text(argument, 8192, true))
@@ -1002,7 +988,6 @@ impl Client {
             expires_at: exact.expires_at,
             steps: exact.plan.steps,
             target: exact.plan.target,
-            assessment: exact.plan.assessment,
         };
         plans.insert(
             plan.plan_id.clone(),
@@ -1988,52 +1973,6 @@ impl YardStatus {
         ])
     }
 }
-#[derive(Deserialize)]
-struct ReleaseReadiness {
-    status: ReadinessStatus,
-    #[serde(default)]
-    code: String,
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    next: String,
-    #[serde(default)]
-    warnings: Vec<String>,
-}
-impl ReleaseReadiness {
-    fn facts(&self) -> Result<Vec<Fact>, NativeError> {
-        if !required(self.status.as_str(), 128)
-            || [&self.code, &self.message, &self.next]
-                .iter()
-                .any(|value| !text(value, 8192))
-            || self.warnings.len() > MAX_ARRAY_ITEMS
-            || self.warnings.iter().any(|value| !required(value, 512))
-        {
-            return Err(transport::invalid());
-        }
-        let mut facts = vec![Fact {
-            label: "Release readiness".into(),
-            value: self.status.label().into(),
-        }];
-        for (label, value) in [
-            ("Readiness code", &self.code),
-            ("Readiness message", &self.message),
-            ("Next", &self.next),
-        ] {
-            if !value.is_empty() {
-                facts.push(Fact {
-                    label: label.into(),
-                    value: value.clone(),
-                });
-            }
-        }
-        facts.extend(self.warnings.iter().map(|value| Fact {
-            label: "Warning".into(),
-            value: value.clone(),
-        }));
-        Ok(facts)
-    }
-}
 #[derive(Serialize)]
 pub struct Fact {
     label: String,
@@ -2116,6 +2055,7 @@ impl HostSyncStatus {
         if self.schema_version != 1
             || self.host_id != host
             || !transport::identity(&self.host_id)
+            || !self.offline
             || !required(self.automation.as_str(), 128)
             || !required(self.registration.as_str(), 128)
             || !text(&self.applied_commit, 128)
@@ -2162,58 +2102,6 @@ pub struct Step {
     verify: String,
     consequence: Option<String>,
 }
-#[derive(Clone, Deserialize, Serialize)]
-pub struct PlanAssessment {
-    action: String,
-    effect: AssessmentEffect,
-    changed: bool,
-    #[serde(default, deserialize_with = "nullable_vec")]
-    impacts: Vec<Impact>,
-    recovery: Recovery,
-    #[serde(default, deserialize_with = "nullable_vec")]
-    consequences: Vec<String>,
-}
-impl PlanAssessment {
-    fn valid(&self) -> bool {
-        required(&self.action, 8192)
-            && required(self.effect.as_str(), 128)
-            && required(self.recovery.as_str(), 128)
-            && self.impacts.len() <= MAX_ARRAY_ITEMS
-            && self
-                .impacts
-                .iter()
-                .all(|impact| required(impact.as_str(), 128))
-            && self.consequences.len() <= MAX_ARRAY_ITEMS
-            && self.consequences.iter().all(|value| required(value, 8192))
-    }
-    pub fn effect(&self) -> &str {
-        self.effect.label()
-    }
-    pub fn impacts(&self) -> Vec<&str> {
-        self.impacts.iter().map(Impact::label).collect()
-    }
-    pub fn recovery(&self) -> &str {
-        self.recovery.label()
-    }
-    pub fn consequences(&self) -> &[String] {
-        &self.consequences
-    }
-}
-#[derive(Deserialize)]
-struct ConfirmationRequest {
-    summary: String,
-    default: String,
-    #[serde(default, deserialize_with = "nullable_vec")]
-    consequences: Vec<String>,
-}
-impl ConfirmationRequest {
-    fn valid(&self) -> bool {
-        matches!(self.default.as_str(), "yes" | "no")
-            && required(&self.summary, 8192)
-            && self.consequences.len() <= MAX_ARRAY_ITEMS
-            && self.consequences.iter().all(|value| required(value, 8192))
-    }
-}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnerPlan {
@@ -2222,8 +2110,6 @@ struct OwnerPlan {
     effect: String,
     confirmation: String,
     target: PlanTarget,
-    assessment: Option<PlanAssessment>,
-    confirmation_request: Option<ConfirmationRequest>,
     #[serde(default)]
     consequences: Vec<String>,
     steps: Vec<Step>,
@@ -2251,16 +2137,6 @@ impl ExactPlan {
                 "never" | "prompt-default-yes" | "prompt-default-no"
             )
             || !required(self.plan.target.as_str(), 128)
-            || self
-                .plan
-                .assessment
-                .as_ref()
-                .is_some_and(|value| !value.valid())
-            || self
-                .plan
-                .confirmation_request
-                .as_ref()
-                .is_some_and(|value| !value.valid())
             || self.digest.len() != 64
             || !self
                 .digest
@@ -2322,7 +2198,6 @@ pub struct OperationPlan {
     expires_at: String,
     steps: Vec<Step>,
     target: PlanTarget,
-    assessment: Option<PlanAssessment>,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -2822,9 +2697,6 @@ impl Step {
 impl OperationPlan {
     pub fn target(&self) -> &str {
         self.target.label()
-    }
-    pub fn assessment(&self) -> Option<&PlanAssessment> {
-        self.assessment.as_ref()
     }
     pub fn summary(&self) -> &str {
         &self.summary

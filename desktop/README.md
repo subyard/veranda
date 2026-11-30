@@ -53,17 +53,19 @@ provided by the owner. Settings display typed
 availability, effective/default values, allowed scopes and provenance. Public
 editable scalar values have scoped Set/Unset review; protected path/file/executable
 values and credentials are excluded. Unknown setting types are read-only. Profile selection has its own surface.
-Future enum values display as unknown in profiles, settings, readiness, yard kind/role, sync and
-operation assessments; unknown object members are ignored.
+Future enum values display as unknown in profiles, settings, yard kind/role, sync and
+plan targets; unknown object members are ignored.
 
 Host Sync has separate cached configuration Git and REDACTED credential sections.
 Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
 use the owner's existing config/keys exact plans. Reads never fetch Git. Credential
-add/import/rotate and secret payloads are outside the desktop interface.
+add/import/rotate and secret payloads are outside the desktop interface. Unknown automation policies
+disable Connect, Pull, Push and Sync now and show the reason.
 
 An operation review displays the owner's summary, confirmation policy, expiry,
-consequences and exact steps including dependencies and verification. Execute
-consumes the native plan once; Discard releases it. Cancellation waits for an owner
+consequences and exact steps including dependencies and verification. A plan with an unknown
+target can still be confirmed because the confirmation choice comes from the closed
+`confirmation` field. Execute consumes the native plan once; Discard releases it. Cancellation waits for an owner
 outcome. Connection loss or interrupted execution remains Unknown, never success.
 Definite pre-admission execution rejection is typed as Not submitted and releases
 its interrupted-intent record; admitted work with transport loss remains Unknown.
@@ -94,7 +96,7 @@ CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo
 CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked
 ```
 
-Default tests run without a display. The navigator and opt-in paint adapter widget
+Default tests run without a display. The navigator, sync safety and opt-in paint adapter widget
 regressions are explicitly ignored there and run separately on Linux with `xvfb`
 and `xauth` installed:
 
@@ -107,6 +109,11 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
   navigation::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
+  -- --ignored --exact --test-threads=1
+GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
+  XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+  cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
+  pages::tests::unknown_automation_disables_sync_actions_and_explains_why \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \

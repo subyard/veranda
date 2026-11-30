@@ -82,6 +82,11 @@ jobs:
             -- --ignored --exact --test-threads=1
           GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
             XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+            cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
+            pages::tests::unknown_automation_disables_sync_actions_and_explains_why \
+            -- --ignored --exact --test-threads=1
+          GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
+            XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
             cargo test --manifest-path desktop/Cargo.toml --locked --lib \
             paint::tests::adapter_tracks_real_child_frames_and_cancels_owned_lifetimes \
             -- --ignored --exact --test-threads=1

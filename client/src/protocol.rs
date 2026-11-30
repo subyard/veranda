@@ -80,23 +80,10 @@ open_enum!(ProfileDiagnostic {
 });
 open_enum!(YardKind { Container => "container", Vm => "vm" });
 open_enum!(YardRole { InfrastructureService => "infrastructure-service" });
-open_enum!(ReadinessStatus {
-    Ready => "ready", MigrationRequired => "migration-required", Recovering => "recovering",
-    OperatorActionRequired => "operator-action-required", Unavailable => "unknown"
-});
 open_enum!(Automation { Manual => "manual" });
 open_enum!(SyncRegistration { Configured => "configured", NotConfigured => "not-configured", Broken => "broken" });
 open_enum!(CredentialState { Available => "available", Unavailable => "unavailable" });
 open_enum!(PlanTarget { LocalController => "local-controller", LocalOwner => "local-owner", RemoteOwner => "remote-owner" });
-open_enum!(AssessmentEffect {
-    Read => "read", Session => "session", BoundedWrite => "bounded-write", Mutation => "mutation", Destruction => "destruction"
-});
-open_enum!(Impact {
-    LocalMetadata => "local-metadata", YardRuntime => "yard-runtime", HostOs => "host-os",
-    HostNetwork => "host-network", HostIncus => "host-incus", Security => "security", Trust => "trust",
-    Access => "access", ExternalSystem => "external-system", SharedWorkload => "shared-workload", PersistentData => "persistent-data"
-});
-open_enum!(Recovery { NotNeeded => "not-needed", Reversible => "reversible", Recreatable => "recreatable", Irreversible => "irreversible" });
 open_enum!(RefusalSource { Config => "config", ReleaseGate => "release-gate" });
 open_enum!(SessionKind { Shell => "shell", Resources => "resources", Vscode => "vscode" });
 open_enum!(SessionScope { Yard => "yard", Host => "host" });

@@ -865,11 +865,15 @@ impl Pages {
             });
         }
         let form = forms.synchronization.as_ref().unwrap();
-        form.repository.set_sensitive(mutable);
+        let manual = sync.automation() == "manual";
+        form.repository.set_sensitive(mutable && manual);
         for button in &form.actions {
-            button.set_sensitive(plans);
+            button.set_sensitive(plans && manual);
         }
         form.fact.set_text(&format!("Configuration Git\nRegistration: {}\nAutomation: {} · Offline: {}\nHost ID: {}\nPending ID: {} · Recovery required: {}\nGeneration: {}\nApplied commit: {}", sync.registration(), sync.automation(), sync.offline(), sync.host_id(), sync.host_id_pending(), sync.recovery_required(), sync.generation(), sync.applied_commit()));
+        if !manual {
+            form.fact.set_text(&format!("{}\nSync actions are disabled because the owner reports an unknown automation policy.", form.fact.text()));
+        }
         form.git.set_text(&sync.git().map_or_else(|| "Cached Git status · Unavailable".into(), |git| format!("Cached Git status · Available: {}\nRemote: {}\nBranch: {}\nUpstream: {}\nHEAD: {}\nRelation: {} · Worktree: {}\nAhead: {} · Behind: {} · Conflicts: {}\nStaged: {} · Unstaged: {} · Untracked: {}\nLast fetch: {}", git.available(), git.remote(), git.branch(), git.upstream(), git.head(), git.relation(), git.worktree(), git.ahead(), git.behind(), git.conflicts(), git.staged(), git.unstaged(), git.untracked(), git.last_fetch())));
         let credentials = sync.credentials();
         let mut text = format!(
@@ -889,6 +893,50 @@ impl Pages {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    #[ignore = "requires isolated GTK display; run exact owning test single-threaded"]
+    fn unknown_automation_disables_sync_actions_and_explains_why() {
+        gtk::init().unwrap();
+        let pages = Pages::new(&gtk::Stack::new());
+        let mut forms = Forms::default();
+        let scope = Scope {
+            connection: None,
+            yard: None,
+        };
+        let state = AppState::default();
+        let context = PageContext {
+            generation: 1,
+            scope: &scope,
+            state: &state,
+        };
+        let callback: Callback = Rc::new(|_| {});
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/host-sync-status.json"
+        ))
+        .unwrap();
+        for (automation, enabled) in [
+            ("manual", true),
+            ("future-automation", false),
+            ("manual", true),
+        ] {
+            fixture["result"]["automation"] = json!(automation);
+            let sync: HostSyncStatus = serde_json::from_value(fixture["result"].clone()).unwrap();
+            pages.synchronize(&mut forms, &context, &sync, true, true, &callback);
+            let form = forms.synchronization.as_ref().unwrap();
+            assert_eq!(form.repository.is_sensitive(), enabled);
+            assert_eq!(form.actions.len(), 4);
+            for action in &form.actions {
+                assert_eq!(
+                    action.is_sensitive(),
+                    enabled,
+                    "{automation}: {:?}",
+                    action.label()
+                );
+            }
+            assert_eq!(form.fact.text().contains("Sync actions are disabled because the owner reports an unknown automation policy."), !enabled);
+        }
+    }
 
     #[test]
     fn future_profile_values_are_visible_as_unknown() {

@@ -41,7 +41,7 @@ class EvidenceChecks(unittest.TestCase):
                 child = root/'child'; child.write_text('#!'+sys.executable+'\nimport os,signal,time,pathlib\n'
                     'def finish(*args):\n p=pathlib.Path(os.environ["SUBYARD_VERANDA_TRACE"]); p.write_bytes(pathlib.Path(os.environ["FIXTURE_PAYLOAD"]).read_bytes()); p.chmod(0o600); raise SystemExit(0)\n'
                     'signal.signal(signal.SIGUSR1,finish)\nsignal.signal(signal.SIGUSR2,signal.SIG_IGN)\nwhile True: time.sleep(.02)\n'); child.chmod(0o700)
-                output = root/'metrics.json'; events = []; children = []; destinations = []; original_error = RuntimeError('fixture_body')
+                output = root/'metrics.json'; events = []; children = []; destinations = []; ledgers = []; original_error = RuntimeError('fixture_body')
                 class Tree:
                     peak_rss = peak_pss = max_count = 1
                     peak_processes = []; names = set(); readiness_kind = 'synthetic-owning-child'
@@ -63,6 +63,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual('SUBYARD_VERANDA_TRACE' in env,fault != 'default')
                     if fault != 'default':destinations.append(env['SUBYARD_VERANDA_TRACE'])
                     ledger = kwargs.get('child_usage'); events.append(('birth', len(ledger.snapshot()['records']) if ledger is not None else None))
+                    if ledger is not None: ledgers.append(ledger)
                     from veranda_child_usage import popen
                     process = popen([str(root/'missing' if fault == 'launch' else child)], usage=ledger, env=dict(env, FIXTURE_PAYLOAD=str(payload)), stdout=subprocess.DEVNULL, stderr=kwargs['stderr'])
                     children.append(process); return process, Tree(process), .001
@@ -102,21 +103,30 @@ class EvidenceChecks(unittest.TestCase):
                 self.assertTrue(all(process.returncode is not None for process in children))
                 self.assertTrue(all(row['gui_child_usage'] is not None for row in rows))
                 if fault == 'none':
-                    self.assertIsNone(caught); self.assertEqual(result['observation_status'], 'passed')
+                    self.assertEqual(len(ledgers), 2); supported = ledgers[0].supported; self.assertEqual({ledger.supported for ledger in ledgers}, {supported})
                     self.assertEqual(len({process.pid for process in children}), 2)
                     self.assertEqual(len(set(destinations)), 2)
                     self.assertTrue(all(set(row['traces']['local']) == {'sha256','bytes','base64'} for row in rows))
-                    for row in rows: self.assertEqual(row['trace']['status'], 'passed'); self.assertEqual(row['gui_child_usage_status'], 'recorded'); self.assertEqual(row['gui_original_exit_code'], 0)
-                    for broken_kind in ('coverage','pid','interval','unfinished','drop'):
-                        broken=json.loads(json.dumps(rows[0]['gui_child_usage'])); child_row=broken['records'][0]
-                        if broken_kind=='coverage':broken['coverage']='UNKNOWN'
-                        if broken_kind=='pid':child_row['terminal_pid']+=1
-                        if broken_kind=='interval':child_row['interval_end_micros']=-1
-                        if broken_kind=='unfinished':child_row['state']='UNKNOWN'
-                        if broken_kind=='drop':broken['overflow']=1
-                        self.assertEqual(measure.observation_module().python_usage_status(broken),'UNKNOWN')
+                    for row in rows: self.assertEqual(row['trace']['status'], 'passed'); self.assertEqual(row['gui_original_exit_code'], 0)
                     broken=json.loads(json.dumps(rows[0]['gui_child_usage']));broken['records'][0]['private']='PRIVATE'
                     with self.assertRaises(AssertionError):measure.observation_module().python_usage_status(broken)
+                    if supported:
+                        self.assertIsNone(caught); self.assertEqual(result['observation_status'], 'passed')
+                        for row in rows: self.assertEqual(row['gui_child_usage_status'], 'recorded')
+                        for broken_kind in ('coverage','pid','interval','unfinished','drop'):
+                            broken=json.loads(json.dumps(rows[0]['gui_child_usage'])); child_row=broken['records'][0]
+                            if broken_kind=='coverage':broken['coverage']='UNKNOWN'
+                            if broken_kind=='pid':child_row['terminal_pid']+=1
+                            if broken_kind=='interval':child_row['interval_end_micros']=-1
+                            if broken_kind=='unfinished':child_row['state']='UNKNOWN'
+                            if broken_kind=='drop':broken['overflow']=1
+                            self.assertEqual(measure.observation_module().python_usage_status(broken),'UNKNOWN')
+                    else:
+                        # Capture is bound to one exact CPython/Linux x86_64 build; a requested run elsewhere fails closed.
+                        self.assertIsInstance(caught, RuntimeError); self.assertEqual(str(caught), 'requested_raw_observation_unknown'); self.assertEqual(result['observation_status'], 'UNKNOWN')
+                        for row in rows:
+                            self.assertEqual(row['gui_child_usage_status'], 'UNKNOWN')
+                            self.assertEqual([(record['state'], record['reason']) for record in row['gui_child_usage']['records']], [('UNKNOWN', 'unsupported_runtime_or_abi')])
                 else:
                     self.assertIsNotNone(caught); self.assertEqual(result['observation_status'], 'UNKNOWN')
                     if fault == 'body-cleanup': self.assertIs(caught, original_error)
@@ -351,6 +361,24 @@ class EvidenceChecks(unittest.TestCase):
             self.assertEqual(wait.call_count,1);self.assertEqual(wait.call_args.args,('local',app,deadline));self.assertEqual(namespace['deadline'],deadline)
             self.assertEqual(observations.ready_payloads['local'],ready)
 
+    def test_raw_usage_binding_admits_only_the_exact_bound_runtime(self):
+        spec = importlib.util.spec_from_file_location('usage_binding', ROOT/'dev/veranda_child_usage.py')
+        usage = importlib.util.module_from_spec(spec); spec.loader.exec_module(usage)
+        bound = {'architecture': 'x86_64', 'implementation': 'CPython', 'long_size': 8, 'pointer_size': 8, 'siginfo_size': 128, 'rusage_size': 144,
+                 'subprocess_sha256': usage._SUBPROCESS_SHA256, 'methods': dict(usage._METHOD_HASHES)}
+        host = {'platform': 'linux', 'version_info': (3, 13, 5, 'final', 0), 'byteorder': 'little'}
+        changes = [('host', 'platform', 'darwin'), ('host', 'version_info', (3, 13, 18, 'final', 0)), ('host', 'byteorder', 'big'),
+                   ('binding', 'architecture', 'aarch64'), ('binding', 'implementation', 'PyPy'), ('binding', 'long_size', 4),
+                   ('binding', 'siginfo_size', 120), ('binding', 'rusage_size', 136), ('binding', 'subprocess_sha256', '0'*64),
+                   ('binding', 'methods', dict(bound['methods'], _wait='0'*64))]
+        for change in [None, *changes]:
+            with self.subTest(change=change[:2] if change else None):
+                binding, runtime = dict(bound), dict(host)
+                if change: (binding if change[0] == 'binding' else runtime)[change[1]] = change[2]
+                with contextlib.ExitStack() as stack:
+                    for name, value in runtime.items(): stack.enter_context(patch.object(usage.sys, name, value))
+                    self.assertIs(usage._supported(binding), change is None)
+
     def test_short_actual_gui_popen_owns_optional_raw_usage_before_wait(self):
         spec = importlib.util.spec_from_file_location('usage_short', ROOT/'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
@@ -362,7 +390,13 @@ class EvidenceChecks(unittest.TestCase):
                     try:self.assertEqual(app.wait(timeout=3),0)
                     finally:
                         if app.poll() is None:app.kill();app.wait(timeout=3)
-                if enabled:
+                if enabled and not ledger.supported:
+                    # Capture is bound to one exact CPython/Linux x86_64 build; elsewhere it must stay UNKNOWN.
+                    value=ledger.snapshot();row=value['records'][0]
+                    self.assertEqual(value['attempts'],1);self.assertEqual(row['state'],'UNKNOWN');self.assertEqual(row['reason'],'unsupported_runtime_or_abi')
+                    self.assertEqual(row['owned_pid'],app.pid);self.assertEqual(row['capture_count'],0);self.assertEqual(row['reap_count'],0)
+                    self.assertIsNone(row['terminal_pid']);self.assertIsNone(row['ru_maxrss_kib']);self.assertEqual(lifetime['gui_child_usage']['records'][0]['state'],'UNKNOWN')
+                elif enabled:
                     value=ledger.snapshot();row=value['records'][0]
                     self.assertEqual(value['attempts'],1);self.assertEqual(row['state'],'CAPTURED');self.assertEqual(row['capture_count'],1);self.assertEqual(row['reap_count'],1)
                     self.assertEqual(row['owned_pid'],row['terminal_pid']);self.assertGreater(row['ru_maxrss_kib'],0)

@@ -23,12 +23,14 @@ python3 dev/check-veranda.py
 ```
 
 This is the shared local and CI entrypoint. It runs the Python runner contract and
-Linux probe, memory-accounting, packaging and Cargo cache tests first, stopping on a failed
-prerequisite. On Linux it then checks the [contract mirror](#contract-and-engines). Formatting,
+Linux probe, memory-accounting, packaging, Cargo cache and E2E helper tests (the memory evidence
+and SHORT helpers) first, stopping on a failed prerequisite. On Linux it then checks the
+[contract mirror](#contract-and-engines). Formatting,
 Clippy and native tests follow in order, reporting all independent Rust failures. Use
 `python3 dev/check-veranda.py --rust-only` to skip the Python prerequisites and the contract
 check. The GTK desktop has its own checks in [desktop/README.md](../desktop/README.md); CI runs
-both in `.github/workflows/native.yml`.
+both in `.github/workflows/native.yml`, and the GTK job also runs the release GUI self-tests with
+the system Python, which has PyGObject and AT-SPI.
 
 ## Contract and engines
 

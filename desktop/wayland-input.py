@@ -319,7 +319,7 @@ def capture_view(backend, capture, env=None, deadline=None):
                     'probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)\n'
                     'assert probe.screenshot(sys.argv[2],pathlib.Path(sys.argv[3]))\n')
             subprocess.run([sys.executable, '-c', code,
-                str(Path(__file__).resolve().parents[2] / 'dev/measure-veranda.py'),
+                str(Path(__file__).resolve().parents[1] / 'dev/measure-veranda.py'),
                 env['DISPLAY'], str(capture)], env=env, check=True, timeout=timeout(),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         info = capture.lstat()

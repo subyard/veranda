@@ -2,7 +2,7 @@
 
 **Goal:** `dev/e2e/veranda-release-gui.py`, which covers engine admission and refusal texts, runs
 regularly as its own lane and on branch dispatches.
-**Status:** not started; needs [p2-physical-lanes](p2-physical-lanes.md).
+**Status:** not started; needs [p1-physical-lanes](p1-physical-lanes.md).
 
 ## Facts
 - In Subyard it ran only on a leased VM through `dev/e2e/veranda-owner.sh` with

@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# Install/upgrade/rollback acceptance only on a disposable allocated VM1.
+# Install/upgrade/rollback acceptance on an allocated VM or disposable GitHub-hosted runner.
 set -Eeuo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 die() { printf 'veranda-package: %s\n' "$*" >&2; exit 1; }
-[ "${SUBYARD_E2E_VM:-}" = 1 ] || die 'run through dev/agent-e2e.sh on allocated VM1'
+HOSTED=0
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+  HOSTED=1
+else
+  [ "${SUBYARD_E2E_VM:-}" = 1 ] || die 'requires an allocated VM or disposable GitHub-hosted runner'
+  sudo -n test -f /run/subyard-e2e-lease.json || die 'an allocated VM lease marker is required'
+fi
 BACKEND=x11
-if [ "${1:-}" = --wayland ]; then BACKEND=wayland; shift; fi
+if [ "${1:-}" = --wayland ]; then
+  # Labwc, wlrctl and wtype are checked only on the allocated fixture VM image.
+  [ "$HOSTED" = 0 ] || die 'the Wayland package lifecycle requires an allocated VM'
+  BACKEND=wayland
+  shift
+fi
 [ "$#" = 2 ] || die 'expected [--wayland] staged baseline and candidate Debian packages'
 for command in sudo apt-get dpkg dpkg-query dpkg-deb python3 sha256sum realpath tar; do
   command -v "$command" >/dev/null || die "$command is required"
 done
-sudo -n test -f /run/subyard-e2e-lease.json || die 'an allocated VM lease marker is required'
 if dpkg-query -W subyard-veranda >/dev/null 2>&1; then die 'Veranda must be absent on this fresh fixture VM'; fi
 BASE="$(realpath -- "$1")" NEXT="$(realpath -- "$2")"
 architecture="$(dpkg --print-architecture)"
@@ -27,7 +37,9 @@ check_input() {
 BASE_VERSION="$(dpkg-deb -f "$BASE" Version)"
 NEXT_VERSION="$(dpkg-deb -f "$NEXT" Version)"
 for version in "$BASE_VERSION" "$NEXT_VERSION"; do
-  [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] && [ "${#version}" -le 64 ] || die 'package version must be stable product MAJOR.MINOR.PATCH'
+  if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || [ "${#version}" -gt 64 ]; then
+    die 'package version must be stable product MAJOR.MINOR.PATCH'
+  fi
 done
 dpkg --compare-versions "$BASE_VERSION" lt "$NEXT_VERSION" || die 'candidate version must be greater than baseline'
 check_input "$BASE" "$BASE_VERSION"

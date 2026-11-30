@@ -164,6 +164,31 @@ class PackageBoundaryTest(unittest.TestCase):
                 depfile.write_text('veranda: '+str(module)+' '+str(generated)+'\n')
                 with self.assertRaises(ValueError):package.compiled_inputs(depfile,[{'path':'main.rs'}],root/'target',build)
 
+    @unittest.skipUnless(shutil.which('bash'), 'Bash guard fixture')
+    def test_lifecycle_requires_hosted_runner_or_allocated_vm_lease(self):
+        source=Path(__file__).parent.joinpath('e2e/veranda-package.sh').read_text()
+        guard='die() {'+source.split('die() {',1)[1].split('[ "$#" = 2 ]',1)[0]
+        # Execute only the admission guard, with sudo replaced by a lease fixture.
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-guard-') as temporary:
+            sudo=Path(temporary)/'sudo'
+            sudo.write_text('#!/bin/bash\n[ "$*" = "-n test -f /run/subyard-e2e-lease.json" ] || exit 2\nexit "$FIXTURE_LEASE_STATUS"\n')
+            sudo.chmod(0o755)
+            for actions,runner,vm,lease,accepted in [
+                    ('','','',0,False), ('true','','',0,False),
+                    ('','github-hosted','',0,False), ('false','github-hosted','',0,False),
+                    ('true','self-hosted','',0,False), ('true','github-hosted','',1,True),
+                    ('','','1',0,True), ('','','1',1,False),
+                    ('true','self-hosted','1',0,True), ('true','self-hosted','1',1,False)]:
+              for wayland in (False,True):
+                accepted_here=accepted and not (wayland and runner=='github-hosted' and actions=='true')
+                with self.subTest(actions=actions,runner=runner,vm=vm,lease=lease,wayland=wayland):
+                    env=dict(os.environ,PATH=temporary+os.pathsep+os.environ['PATH'],
+                        GITHUB_ACTIONS=actions,RUNNER_ENVIRONMENT=runner,SUBYARD_E2E_VM=vm,
+                        FIXTURE_LEASE_STATUS=str(lease))
+                    result=subprocess.run(['bash','-eu','-c',guard,'guard',*(['--wayland'] if wayland else [])],
+                        env=env,capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,accepted_here,result.stderr)
+
     @unittest.skipUnless(all(shutil.which(tool) for tool in ['bash','dpkg','dpkg-deb']), 'Bash/Debian orchestration fixture tools')
     def test_normal_package_cost_sequence_precedes_fixture_tools(self):
         # Execute real helper orchestration with apt/lease/GTK boundaries replaced

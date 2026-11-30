@@ -509,8 +509,10 @@ Manifest metrics separate compressed GUI bytes, regular-file payload bytes and D
 Installed-Size from engine/system dependencies. Clean-machine dependency download/disk
 costs require actual install evidence; a package build supplies no such measurement.
 
-`dev/e2e/veranda-package.sh <baseline.deb> <candidate.deb>` is an allocated-VM-only
-install/upgrade/rollback helper. It accepts validated ascending stable versions, checks
+`dev/e2e/veranda-package.sh <baseline.deb> <candidate.deb>` is an install/upgrade/rollback
+helper for allocated VMs or disposable GitHub-hosted runners. VMs require `SUBYARD_E2E_VM=1`
+and `/run/subyard-e2e-lease.json`; hosted runners require both `GITHUB_ACTIONS=true` and
+`RUNNER_ENVIRONMENT=github-hosted`. It accepts validated ascending stable versions, checks
 CLI bytes and `$XDG_DATA_HOME/subyard/veranda` preservation, accounts for incremental
 OS dependencies and observes actual GTK accessibility readiness plus natural close and
 observed owned-child cleanup. Its readiness outcome may be a fleet or actionable owner
@@ -523,8 +525,11 @@ baseline, newly added packages per phase and the phase's OS installed-size chang
 rollback may retain upgrade dependencies. Fixture-only tools are then installed for a
 second install/upgrade/rollback sequence that checks physical GTK launch/close. Its
 warm-cache apt logs are separate and cannot stand in for clean-machine download costs.
+The `native.yml` package job builds and checks both fixture versions before running this helper
+on Ubuntu 24.04 amd64. Its preinstalled build SDK makes dependency metrics unsuitable for
+clean-machine cost acceptance.
 
-For a separate fresh-VM Wayland package lifecycle, use the optional prefix
+For a separate fresh-VM Wayland package lifecycle (refused on hosted runners), use the optional prefix
 `dev/e2e/veranda-package.sh --wayland <baseline.deb> <candidate.deb>`; omitting it
 retains X11. Both functional GTK paths force Cairo. The Wayland compositor is
 owned headless Labwc/Pixman with Xwayland disabled, initially empty before each

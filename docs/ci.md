@@ -73,8 +73,13 @@ Settings that no file can enforce; the operator keeps them on:
   patterns above;
 - dependency graph (the dependency review job fails without it), private vulnerability
   reporting, Dependabot alerts and security updates;
-- a `master` ruleset: pull requests only, required checks from `ci.yml` and `codeql.yml`, no force
-  push or deletion;
+- a `master` ruleset: pull requests only, no force push or deletion, CodeQL code scanning, and
+  the required checks `secrets`, `public-content`, `workflows`, `dependency-review`,
+  `Analyze (actions)` (`ci.yml`, `codeql.yml`), `Native client on ubuntu-24.04`,
+  `Native client on ubuntu-24.04-arm`, `Native client on windows-2022`, `Linux GTK desktop`,
+  `Linux Debian package lifecycle` (`native.yml`), `x11`, `wayland`, `x11-previous` (`e2e.yml`).
+  They take at most about 5 minutes together. `Analyze (rust)` is not required; its findings are
+  code scanning alerts;
 - merges: squash only, made by an account whose commit e-mail is a GitHub noreply address.
   GitHub adds a `Co-authored-by` trailer for every other commit author in the pull request, so
   every commit author needs a GitHub noreply address too;

@@ -6,6 +6,7 @@ pub mod connections;
 pub mod diagnostics;
 pub mod local_fleet;
 pub mod observation;
+pub mod protocol;
 pub mod refusals;
 pub mod sessions;
 pub mod ssh;

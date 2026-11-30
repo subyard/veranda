@@ -1,3 +1,4 @@
+use crate::protocol::{YardKind, YardRole, MAX_ARRAY_ITEMS};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Value;
@@ -33,7 +34,8 @@ pub struct LocalProject {
 #[serde(rename_all = "camelCase")]
 pub struct LocalYard {
     pub name: String,
-    pub kind: String,
+    pub kind: YardKind,
+    pub role: Option<YardRole>,
     pub state: String,
     pub projects: Vec<LocalProject>,
 }
@@ -171,7 +173,8 @@ pub(crate) struct OwnerInventory {
 #[serde(rename_all = "camelCase")]
 struct OwnerYard {
     name: String,
-    kind: String,
+    kind: YardKind,
+    role: Option<YardRole>,
     state: String,
     projects: Vec<OwnerProject>,
 }
@@ -370,7 +373,7 @@ impl OwnerInventory {
                 "Yard returned an invalid observation time.",
             ));
         }
-        if self.yards.len() > 1024 {
+        if self.yards.len() > MAX_ARRAY_ITEMS {
             return Err(invalid_response("Yard returned too many local yards."));
         }
 
@@ -380,7 +383,12 @@ impl OwnerInventory {
             if !safe_name(&yard.name) || !yard_names.insert(yard.name.clone()) {
                 return Err(invalid_response("Yard returned an invalid local yard."));
             }
-            if yard.kind != "container" && yard.kind != "vm" {
+            if !safe_id(yard.kind.as_str(), 128)
+                || yard
+                    .role
+                    .as_ref()
+                    .is_some_and(|role| !safe_id(role.as_str(), 128))
+            {
                 return Err(invalid_response("Yard returned an invalid yard kind."));
             }
             if yard.state.is_empty()
@@ -389,7 +397,7 @@ impl OwnerInventory {
             {
                 return Err(invalid_response("Yard returned an invalid yard state."));
             }
-            if yard.projects.len() > 100_000 {
+            if yard.projects.len() > MAX_ARRAY_ITEMS {
                 return Err(invalid_response("Yard returned too many projects."));
             }
 
@@ -412,6 +420,7 @@ impl OwnerInventory {
             yards.push(LocalYard {
                 name: yard.name,
                 kind: yard.kind,
+                role: yard.role,
                 state: yard.state,
                 projects,
             });

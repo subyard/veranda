@@ -501,8 +501,12 @@ impl View {
             self.heading
                 .set_text(&format!("{} / {}", model.host().label, yard.name));
             self.detail.set_text(&format!(
-                "Yard state: {}\n{} projects\nObserved: {}",
+                "Yard state: {}\nKind: {} · Role: {}\n{} projects\nObserved: {}",
                 yard.state,
+                yard.kind.label(),
+                yard.role
+                    .as_ref()
+                    .map_or("Unavailable", |role| role.label()),
                 yard.projects.len(),
                 model.host().snapshot.as_ref().unwrap().observed_at
             ));
@@ -526,7 +530,15 @@ impl View {
                     snapshot.observed_at
                 ));
                 for yard in &snapshot.owner.yards {
-                    self.add_name(&format!("{} — {}", yard.name, yard.state));
+                    self.add_name(&format!(
+                        "{} — {} · {} · {}",
+                        yard.name,
+                        yard.state,
+                        yard.kind.label(),
+                        yard.role
+                            .as_ref()
+                            .map_or("Unavailable", |role| role.label())
+                    ));
                 }
                 if snapshot.owner.yards.is_empty() {
                     self.add_name("No yards");

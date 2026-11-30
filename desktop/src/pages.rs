@@ -153,12 +153,12 @@ fn editable(setting: &Setting, scope: &Scope) -> bool {
     setting.editable()
         && !matches!(
             setting.value_type(),
-            "absolute-path" | "regular-file" | "executable"
+            "absolute-path" | "regular-file" | "executable" | "unknown"
         )
         && setting
             .scopes()
             .iter()
-            .any(|s| s == if scope.yard.is_some() { "yard" } else { "host" })
+            .any(|s| *s == if scope.yard.is_some() { "yard" } else { "host" })
 }
 fn setting_fact(setting: &Setting) -> String {
     format!("{} · {} · {}\nEffective: {}\nDefault: {}\nApplication: {} · Owner: {}\nAvailable scopes: {}\nOptional: {} · Range: {}…{} · Choices: {}\n{}", setting.name(), setting.kind(), setting.value_type(), if setting.value_available() { setting.value().unwrap_or("") } else { "Unavailable" }, setting.default().unwrap_or("Unavailable"), setting.application(), setting.owner(), setting.scopes().join(", "), setting.optional(), setting.minimum(), setting.maximum(), setting.choices().join(", "), provenance(setting.provenance()))
@@ -168,13 +168,14 @@ fn profile_fact(profile: &Profile) -> String {
         "current" => "Applied",
         "changes-required" => "Changes required",
         "not-applicable" => "N/A",
-        _ => "Unavailable",
+        _ => "Unknown",
     };
     format!(
-        "Requested: {} · Effective: {}\nReason: {} · Source: {}\nObserved convergence: {convergence}\nEligibility: {}\n{}\nResources: {}",
+        "Requested: {} · Effective: {}\nReason: {} · Source: {}\nObserved convergence: {convergence}\nEligibility: {}\n{}\nDescriptor version: {}\nResources: {}",
         profile.requested(), profile.effective(), profile.reason(), profile.source_group(),
         profile.eligibility(),
         profile.diagnostic().unwrap_or(""),
+        profile.descriptor_version().unwrap_or("Unavailable"),
         profile.resources().join(", ")
     )
 }
@@ -868,7 +869,7 @@ impl Pages {
         for button in &form.actions {
             button.set_sensitive(plans);
         }
-        form.fact.set_text(&format!("Configuration Git\nRegistration: {}\nHost ID: {}\nPending ID: {} · Recovery required: {}\nGeneration: {}\nApplied commit: {}", sync.registration(), sync.host_id(), sync.host_id_pending(), sync.recovery_required(), sync.generation(), sync.applied_commit()));
+        form.fact.set_text(&format!("Configuration Git\nRegistration: {}\nAutomation: {} · Offline: {}\nHost ID: {}\nPending ID: {} · Recovery required: {}\nGeneration: {}\nApplied commit: {}", sync.registration(), sync.automation(), sync.offline(), sync.host_id(), sync.host_id_pending(), sync.recovery_required(), sync.generation(), sync.applied_commit()));
         form.git.set_text(&sync.git().map_or_else(|| "Cached Git status · Unavailable".into(), |git| format!("Cached Git status · Available: {}\nRemote: {}\nBranch: {}\nUpstream: {}\nHEAD: {}\nRelation: {} · Worktree: {}\nAhead: {} · Behind: {} · Conflicts: {}\nStaged: {} · Unstaged: {} · Untracked: {}\nLast fetch: {}", git.available(), git.remote(), git.branch(), git.upstream(), git.head(), git.relation(), git.worktree(), git.ahead(), git.behind(), git.conflicts(), git.staged(), git.unstaged(), git.untracked(), git.last_fetch())));
         let credentials = sync.credentials();
         let mut text = format!(
@@ -881,5 +882,54 @@ impl Pages {
             text.push_str(&format!("\n\n{} · {}\nTrusted: {} · Manual only: {}\nLast attempt: {} · Last success: {}\nFailures: {} · Failed: {} · Next retry: {}", peer.name(), peer.role(), peer.trusted(), peer.manual_only(), peer.last_attempt(), peer.last_success(), peer.consecutive_failures(), peer.failed(), peer.next_retry()));
         }
         form.credentials.set_text(&text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn future_profile_values_are_visible_as_unknown() {
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/profile-list.json"
+        ))
+        .unwrap();
+        let value = &mut fixture["result"]["profiles"][0];
+        value["convergence"] = json!("future-convergence");
+        value["eligibility"] = json!("future-eligibility");
+        value["diagnostic"] = json!("future-diagnostic");
+        value["descriptorVersion"] = json!(2);
+        let profile: Profile = serde_json::from_value(value.clone()).unwrap();
+        let fact = profile_fact(&profile);
+        assert!(fact.contains("Observed convergence: Unknown"));
+        assert!(fact.contains("Eligibility: unknown\nunknown"));
+        assert!(fact.contains("Descriptor version: unknown"));
+        assert!(!fact.contains("future-"));
+    }
+
+    #[test]
+    fn future_setting_types_are_visible_and_read_only() {
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/settings-list.json"
+        ))
+        .unwrap();
+        let value = &mut fixture["result"]["settings"][0];
+        for field in ["kind", "type", "application"] {
+            value[field] = json!("future-value");
+        }
+        let setting: Setting = serde_json::from_value(value.clone()).unwrap();
+        let fact = setting_fact(&setting);
+        assert!(fact.contains("SSH_PORT · unknown · unknown"));
+        assert!(fact.contains("Application: unknown"));
+        assert!(!fact.contains("future-"));
+        assert!(!editable(
+            &setting,
+            &Scope {
+                connection: None,
+                yard: Some("default".into())
+            }
+        ));
     }
 }

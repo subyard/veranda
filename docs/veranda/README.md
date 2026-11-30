@@ -141,7 +141,8 @@ score. Its initial fields include:
 - VS Code and service readiness;
 - storage, managed mounts, and security facts.
 
-An unknown fact is displayed as `Unavailable`, not interpreted as a failure.
+Missing facts are displayed as `Unavailable`. Unrecognized enumerated response values are
+displayed as `unknown`; they do not invalidate the response.
 
 The host has its own `Diagnostics` tab. Host diagnostics must likewise use typed owner-side facts or
 an explicitly launched host terminal tool rather than frontend inference.

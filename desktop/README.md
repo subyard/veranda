@@ -45,14 +45,16 @@ Creation targets an existing owner session; selecting an unknown yard never crea
 Profiles show requested and effective `ENVIRONMENT_PROFILES`, selection presence,
 owner reasons, source groups and layer provenance separately
 from observed convergence: `current` is Applied, `changes-required` is Changes
-required, `unknown` is Unavailable and `not-applicable` is N/A. Checkboxes edit a
+required, `unknown` is Unknown and `not-applicable` is N/A. Checkboxes edit a
 nonsecret draft; Review selection prepares a config plan. Provision is a separate
 reviewed operation. Ordered whole-list drafts preserve hidden names, duplicates and
 explicit empty selections across refresh and restart. Profile descriptions are not
 provided by the owner. Settings display typed
 availability, effective/default values, allowed scopes and provenance. Public
 editable scalar values have scoped Set/Unset review; protected path/file/executable
-values and credentials are excluded. Profile selection has its own surface.
+values and credentials are excluded. Unknown setting types are read-only. Profile selection has its own surface.
+Future enum values display as unknown in profiles, settings, readiness, yard kind/role, sync and
+operation assessments; unknown object members are ignored.
 
 Host Sync has separate cached configuration Git and REDACTED credential sections.
 Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now

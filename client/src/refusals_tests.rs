@@ -63,18 +63,16 @@ fn unknown_fields_are_ignored_and_markers_are_rendered() {
 }
 
 #[test]
-fn a_refusal_from_an_unknown_source_is_skipped_and_marks_the_data_incomplete() {
+fn a_refusal_from_an_unknown_source_keeps_its_text_and_shows_unknown() {
     let mut data = valid();
-    let known = data["refusals"][0].clone();
-    data["refusals"] = json!([{"source": "future-source", "shape": ["other"]}, known]);
+    data["refusals"][0]["source"] = json!("future-source");
     let refusals = parse(&data).unwrap();
-    assert_eq!(refusals.items.len(), 1);
-    assert_eq!(refusals.items[0].source, "config");
-    assert!(refusals.incomplete);
     assert_eq!(
-        refusals.lines().last().map(String::as_str),
-        Some("Other causes are reported only in the owner's diagnostics.")
+        refusals.items[0].source,
+        RefusalSource::Unknown("future-source".into())
     );
+    assert_eq!(refusals.items[0].source.label(), "unknown");
+    assert_eq!(refusals.lines(), ["• unknown source · t"]);
 }
 
 #[test]
@@ -116,7 +114,7 @@ fn data_outside_the_contract_is_rejected_whole() {
             "too many",
             Box::new(|v| {
                 let one = v["refusals"][0].clone();
-                v["refusals"] = Value::Array(vec![one; MAX_REFUSALS + 1]);
+                v["refusals"] = Value::Array(vec![one; MAX_ARRAY_ITEMS + 1]);
             }),
             Rejected::Bounds,
         ),
@@ -173,4 +171,12 @@ fn data_outside_the_contract_is_rejected_whole() {
         mutate(&mut data);
         assert_eq!(parse(&data), Err(want), "{name}");
     }
+}
+
+#[test]
+fn refusals_accept_the_contract_array_bound() {
+    let mut data = valid();
+    let refusal = data["refusals"][0].clone();
+    data["refusals"] = Value::Array(vec![refusal; MAX_ARRAY_ITEMS]);
+    assert_eq!(parse(&data).unwrap().items.len(), MAX_ARRAY_ITEMS);
 }

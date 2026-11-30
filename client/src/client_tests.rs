@@ -1602,19 +1602,27 @@ fn current_yard_details_share_the_fleet_owner_process() {
 }
 
 #[test]
-fn profile_details_preserve_owner_ineligibility_and_reject_unknown_reasons() {
+fn profile_details_preserve_owner_ineligibility_and_surface_unknown_reasons() {
     for reason in ["lifecycle-only", "policy-disabled", "unknown-policy"] {
         let manager = ManagerFixture::new(&format!("manager-profile-{reason}"));
-        let yard = manager.client.yard(None, "default".into());
-        let host = manager.client.host(None);
-        if reason == "unknown-policy" {
-            assert_eq!(yard.err().unwrap().code, "invalid_response");
-            assert_eq!(host.err().unwrap().code, "invalid_response");
-        } else {
-            for profiles in [yard.unwrap().profiles, host.unwrap().profiles] {
-                assert!(!profiles[0].eligible);
-                assert_eq!(profiles[0].eligibility, reason);
-            }
+        for profiles in [
+            manager
+                .client
+                .yard(None, "default".into())
+                .unwrap()
+                .profiles,
+            manager.client.host(None).unwrap().profiles,
+        ] {
+            assert!(!profiles[0].eligible);
+            assert_eq!(profiles[0].eligibility.as_str(), reason);
+            assert_eq!(
+                profiles[0].eligibility(),
+                if reason == "unknown-policy" {
+                    "unknown"
+                } else {
+                    reason
+                }
+            );
         }
     }
 }
@@ -1759,7 +1767,7 @@ fn unavailable_setting_values_cannot_leak_through_direct_or_provenance_fields() 
 fn all_forwarded_setting_and_profile_metadata_remains_bounded() {
     for (field, invalid) in [
         ("aliases", json!(["bad/path"])),
-        ("aliases", json!(vec!["alias"; 129])),
+        ("aliases", json!(vec!["alias"; MAX_ARRAY_ITEMS + 1])),
         ("scopes", json!(["bad\nvalue"])),
         ("merge", json!("x".repeat(8193))),
         ("application", json!("x".repeat(8193))),
@@ -4172,23 +4180,26 @@ fn profile_metadata_is_generic_bounded_and_value_keeps_owner_whitespace() {
 }
 
 #[test]
-fn profile_intent_large_duplicate_lists_use_existing_owner_byte_bound() {
+fn profile_intent_duplicate_lists_obey_contract_item_and_owner_byte_bounds() {
     let mut wire = fixture("profile-list");
-    for count in [1025, 4096] {
-        let names = vec!["a"; count];
-        wire["selection"]["value"] = json!(names.join(" "));
-        wire["selection"]["requested"] = json!(names);
-        wire["selection"]["effective"] = wire["selection"]["requested"].clone();
-        decode::<ProfileList>(wire.clone())
-            .unwrap()
-            .validate("default")
-            .unwrap();
-    }
-    wire["selection"]["requested"] = json!(vec!["a"; 4097]);
-    assert!(decode::<ProfileList>(wire)
+    let names = vec!["a"; MAX_ARRAY_ITEMS];
+    wire["selection"]["value"] = json!(names.join(" "));
+    wire["selection"]["requested"] = json!(names);
+    wire["selection"]["effective"] = wire["selection"]["requested"].clone();
+    decode::<ProfileList>(wire.clone())
         .unwrap()
         .validate("default")
-        .is_err());
+        .unwrap();
+    for names in [
+        vec!["a"; MAX_ARRAY_ITEMS + 1],
+        vec!["long-name"; MAX_ARRAY_ITEMS],
+    ] {
+        wire["selection"]["requested"] = json!(names);
+        assert!(decode::<ProfileList>(wire.clone())
+            .unwrap()
+            .validate("default")
+            .is_err());
+    }
 }
 
 // Uses the production callback, throttle, monitor, cache and authoritative query path.

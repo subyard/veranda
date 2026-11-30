@@ -1,6 +1,7 @@
 //! Typed owner launch descriptors become fixed native invocations, never frontend paths.
 use crate::connections::{ConnectionStore, ConsentedConnection};
 use crate::local_fleet::{safe_id, safe_name, NativeError};
+use crate::protocol::{DesktopAuthentication, SessionKind, SessionScope};
 use crate::{ssh, transport};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -15,8 +16,8 @@ use std::thread;
 #[serde(rename_all = "camelCase")]
 pub struct Descriptor {
     schema_version: u32,
-    kind: String,
-    scope: String,
+    kind: SessionKind,
+    scope: SessionScope,
     yard_name: String,
     project_id: Option<String>,
     owner_arguments: Option<Vec<String>>,
@@ -33,7 +34,7 @@ struct CodeTarget {
     folder_path: String,
     host_key: String,
     host_key_fingerprint: String,
-    remote_authentication: String,
+    remote_authentication: DesktopAuthentication,
 }
 impl Descriptor {
     pub fn validate(
@@ -43,10 +44,17 @@ impl Descriptor {
         host_scope: bool,
         project: Option<&str>,
     ) -> Result<(), NativeError> {
-        if self.schema_version != 1
-            || self.kind != kind
+        if self.schema_version != 1 {
+            return Err(transport::invalid());
+        }
+        if matches!(self.kind, SessionKind::Unknown(_))
+            || matches!(self.scope, SessionScope::Unknown(_))
+        {
+            return Err(NativeError::new("session_unsupported", "The owner returned an unknown session kind or scope. Install a supported Subyard release."));
+        }
+        if self.kind.as_str() != kind
             || self.yard_name != yard
-            || self.scope != if host_scope { "host" } else { "yard" }
+            || self.scope.as_str() != if host_scope { "host" } else { "yard" }
             || self.project_id.as_deref() != project
             || !safe_name(yard)
             || project.is_some_and(|id| !safe_id(id, 128))
@@ -79,6 +87,12 @@ impl Descriptor {
         }
         if kind == "vscode" {
             let target = self.vscode.as_ref().ok_or_else(transport::invalid)?;
+            if matches!(
+                target.remote_authentication,
+                DesktopAuthentication::Unknown(_)
+            ) {
+                return Err(NativeError::new("session_unsupported", "The owner returned an unknown desktop authentication policy. Install a supported Subyard release."));
+            }
             if host_scope
                 || self.local_arguments.as_ref() != Some(&expected)
                 || self.owner_arguments.is_some()
@@ -86,7 +100,6 @@ impl Descriptor {
                 || !safe_name(&target.dev_user)
                 || target.address != "127.0.0.1"
                 || target.port == 0
-                || target.remote_authentication != "already-authorized-desktop-agent-key"
                 || !target.folder_path.starts_with('/')
                 || target.folder_path.len() > 4096
                 || target
@@ -139,7 +152,7 @@ pub fn shell_command(
     descriptor: Descriptor,
     pin: Option<ConsentedConnection>,
 ) -> Result<Launch, NativeError> {
-    if descriptor.kind != "shell" {
+    if descriptor.kind.as_str() != "shell" {
         return Err(transport::invalid());
     }
     Ok(Launch {
@@ -172,7 +185,7 @@ pub(crate) fn launch_with_usage(
         ));
     }
     let result = (|| {
-        let mut command = if descriptor.kind == "vscode" {
+        let mut command = if descriptor.kind.as_str() == "vscode" {
             if let Some(pin) = &pin {
                 require_remote_ssh(usage)?;
                 let target = descriptor.vscode.as_ref().ok_or_else(transport::invalid)?;
@@ -223,12 +236,12 @@ pub(crate) fn launch_with_usage(
             owner_command(&descriptor, pin.as_ref())?
         };
         let display = display_command(&command)?;
-        if descriptor.kind != "vscode" {
+        if descriptor.kind.as_str() != "vscode" {
             command = terminal(command)?;
         }
         // A Windows SSH child owns its new console. Explicit NUL handles would
         // override its keyboard and screen and immediately end an interactive shell.
-        if !cfg!(windows) || descriptor.kind == "vscode" {
+        if !cfg!(windows) || descriptor.kind.as_str() == "vscode" {
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -419,6 +432,63 @@ mod tests {
                 .validate(kind, "another", false, Some("Demo"))
                 .is_err());
         }
+    }
+    #[test]
+    fn unknown_session_kind_and_scope_decode_but_cannot_launch() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/session-shell.json"
+        ))
+        .unwrap();
+        for field in ["kind", "scope"] {
+            let mut value = fixture["result"].clone();
+            value[field] = serde_json::json!("future-value");
+            value["futureMember"] = serde_json::json!(true);
+            let descriptor: Descriptor = serde_json::from_value(value).unwrap();
+            let label = if field == "kind" {
+                assert!(matches!(descriptor.kind, SessionKind::Unknown(_)));
+                descriptor.kind.label()
+            } else {
+                assert!(matches!(descriptor.scope, SessionScope::Unknown(_)));
+                descriptor.scope.label()
+            };
+            assert_eq!(label, "unknown");
+            let error = descriptor
+                .validate("shell", "default", false, Some("Demo"))
+                .unwrap_err();
+            assert_eq!(error.code, "session_unsupported");
+            assert!(error.message.contains("unknown session"));
+        }
+        let mut value = fixture["result"].clone();
+        value["schemaVersion"] = serde_json::json!(2);
+        let descriptor: Descriptor = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            descriptor
+                .validate("shell", "default", false, Some("Demo"))
+                .unwrap_err()
+                .code,
+            "invalid_response"
+        );
+    }
+    #[test]
+    fn unknown_desktop_authentication_decodes_without_authorizing_a_launch() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/session-vscode.json"
+        ))
+        .unwrap();
+        let mut value = fixture["result"].clone();
+        value["vscode"]["remoteAuthentication"] = serde_json::json!("future-authentication");
+        let descriptor: Descriptor = serde_json::from_value(value).unwrap();
+        let authentication = &descriptor.vscode.as_ref().unwrap().remote_authentication;
+        assert_eq!(
+            authentication,
+            &DesktopAuthentication::Unknown("future-authentication".into())
+        );
+        assert_eq!(authentication.label(), "unknown");
+        let error = descriptor
+            .validate("vscode", "default", false, Some("Demo"))
+            .unwrap_err();
+        assert_eq!(error.code, "session_unsupported");
+        assert!(error.message.contains("unknown desktop authentication"));
     }
     #[test]
     fn owner_arguments_cannot_request_arbitrary_execution() {

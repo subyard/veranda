@@ -1,0 +1,65 @@
+# TEMPORARY: proves the package lifecycle flake fix on CI. Delete this file before merging.
+name: Package lifecycle flake probe
+
+on:
+  push:
+    branches:
+      - package-lifecycle-flake
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-flake-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-package:
+    name: Linux Debian package lifecycle ${{ matrix.attempt }}
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.build/veranda-package/target
+      # Stable fixture versions exercise upgrade and rollback without publishing a release.
+      BASELINE_VERSION: '0.1.0'
+      CANDIDATE_VERSION: '0.1.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install package build tools
+        run: |
+          bash dev/ci/apt-install.sh --no-install-recommends \
+            libgtk-4-dev pkg-config dpkg-dev binutils ripgrep desktop-file-utils appstream
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Build and check Debian packages
+        run: |
+          for version in "$BASELINE_VERSION" "$CANDIDATE_VERSION"; do
+            python3 dev/package-veranda.py --version "$version"
+            python3 dev/check-veranda-package.py \
+              ".build/veranda-package/release/subyard-veranda_${version}_amd64.deb" --runtime-version
+          done
+      - name: Test package install, upgrade and rollback with GTK
+        run: |
+          bash dev/e2e/veranda-package.sh \
+            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${BASELINE_VERSION}_amd64.deb" \
+            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${CANDIDATE_VERSION}_amd64.deb"
+      # Only the fixture's top-level logs and package snapshots: its private home, data and
+      # runtime directories hold sockets and app state, and no file in it holds a secret.
+      - name: Upload the failed package fixture logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: veranda-package-fixture-${{ matrix.attempt }}
+          path: |
+            /tmp/subyard-veranda-package.*/*.log
+            /tmp/subyard-veranda-package.*/packages-*
+            /tmp/subyard-veranda-package.*/cli-*
+          retention-days: 7
+          if-no-files-found: warn

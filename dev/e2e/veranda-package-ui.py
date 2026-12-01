@@ -27,7 +27,7 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
                if role == atspi.Role.PUSH_BUTTON and sensitive]
     # GTK4 emits SENSITIVE for non-disabled widgets, independently of raw ENABLED.
     raw_enabled = [name for role, name, _, _, enabled in visible if role == atspi.Role.PUSH_BUTTON and enabled]
-    summaries = [name for name in labels if re.fullmatch(r'Yard state: NOT_CREATED\n10 projects\nObserved: [^\n]+', name or '')]
+    summaries = [name for name in labels if re.fullmatch(r'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: [^\n]+', name or '')]
     if diagnostics is not None:
         diagnostics['last_readiness'] = {'complete': True, 'tree_nodes': len(items), 'visible_nodes': len(visible),
             'enabled_refresh': raw_enabled.count('Refresh'), 'enabled_connect': raw_enabled.count('Connect remote host'),

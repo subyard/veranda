@@ -1369,7 +1369,7 @@ def main():
             allowed = {(Atspi.Role.PUSH_BUTTON, name) for name in ('Refresh', 'Shell', 'Copy shell command',
                        'Start', 'Stop', 'Reconcile', 'Connect remote host')}
             allowed.update((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Projects', 'Profiles', 'Diagnostics', 'Settings'))
-            allowed.add((Atspi.Role.LABEL, 'Yard state: NOT_CREATED\n10 projects\nObserved: ' + after))
+            allowed.add((Atspi.Role.LABEL, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after))
             for count in range(65):
                 items = default_nodes(deadline)
                 focused = {(node.get_role(), node.get_name()) for node in items if node.get_state_set().contains(Atspi.StateType.FOCUSED)}

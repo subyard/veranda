@@ -160,11 +160,13 @@ class WaylandProbeTest(unittest.TestCase):
         rows.append(node(32, 'Local owner', 'showing'))
         heading = node(29, 'Local owner / default', 'showing')
         connected = node(29, 'Connected', 'showing')
-        summary = node(29, 'Yard state: NOT_CREATED\n10 projects\nObserved: synthetic', 'showing')
+        summary = node(29, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: synthetic', 'showing')
         refresh = node(43, 'Refresh', 'showing', 'sensitive')
         valid = rows + [heading, connected, summary, refresh]
         self.assertEqual(gtk.gtk_ready(valid, atspi, configured=True)['visible_yards'], 20)
         for invalid in (rows + [connected, summary, refresh], valid[:-1], valid + [refresh],
+                        rows + [heading, connected, node(29, summary.get_name().replace('Kind: container\n', ''), 'showing'), refresh],
+                        rows + [heading, connected, node(29, summary.get_name().replace('Kind: container', 'Kind: vm'), 'showing'), refresh],
                         rows + [heading, connected, summary, node(43, 'Refresh', 'showing', 'enabled')],
                         rows + [heading, node(29, 'invalid_response: unsupported', 'showing'), summary, refresh],
                         rows + [heading, connected, node(29, summary.get_name()), refresh],

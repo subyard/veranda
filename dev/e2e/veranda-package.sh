@@ -116,7 +116,7 @@ printf '' > "$STATE/owner-config/config.env"
 chmod 0600 "$STATE/owner-config/config.env"
 launch_installed() {
   python3 - "$ROOT" "$STATE" "$1" "$BACKEND" <<'PY'
-import contextlib, importlib.util, os, pathlib, selectors, stat, subprocess, sys, threading, time
+import contextlib, importlib.util, os, pathlib, select, selectors, stat, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 root, state = map(pathlib.Path, sys.argv[1:3])
 phase, backend = sys.argv[3:5]
@@ -125,6 +125,9 @@ assert phase in ("install", "upgrade", "rollback")
 spec = importlib.util.spec_from_file_location('veranda_probe', root / 'dev/measure-veranda.py')
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+spec = importlib.util.spec_from_file_location('veranda_package_ui', root / 'dev/e2e/veranda-package-ui.py')
+package_ui = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package_ui)
 def launch_logged(command, name, **options):
     # Drain independently of GUI/driver waits; retain only a bounded private prefix.
     fd = os.open(state / ('gtk-' + phase + '-' + name + '-stderr.log'),
@@ -153,6 +156,14 @@ def launch_logged(command, name, **options):
         os.close(write_fd)
     return process, worker
 
+def service_log(name):
+    # Display services write little; their stderr goes straight to a private fixture log.
+    return os.open(state / ('gtk-' + phase + '-' + name + '-stderr.log'),
+                   os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+
+def owned_progress(tree):
+    return package_ui.tree_progress(tree, probe.processes)
+
 cleanup_errors = []
 def stop_owned(process, tree):
     try:
@@ -166,11 +177,18 @@ try:
     display = None
     if backend == 'x11':
         read_fd, write_fd = os.pipe()
+        server_log = service_log('xserver')
         try:
             server = subprocess.Popen(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
-                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=server_log,
+                                      start_new_session=True)
         finally:
             os.close(write_fd)
+            os.close(server_log)
+        # The first Xvfb start on a fresh runner reads a cold image disk: wait while it works.
+        server_tree = probe.Tree(server.pid)
+        package_ui.wait_progressing(lambda: select.select([read_fd], [], [], 0)[0], lambda: owned_progress(server_tree),
+                                    5, time.monotonic() + 60, 'x11_display_readiness')
         display = ':' + probe.read_display_number(read_fd, time.monotonic() + 5)
     display_state = state / ('display-' + phase)
     probe.private_dir(display_state)
@@ -185,15 +203,28 @@ try:
     environment.update(GTK_A11Y='atspi', GDK_BACKEND=backend, GSK_RENDERER='cairo',
                        SUBYARD_E2E_VM='1', DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(display_state / 'session-bus'))
     services=[]
-    app=None; tree=None; stderr_workers=[]
+    app=None; tree=None; stderr_workers=[]; x11=None
     try:
         for command in [['dbus-daemon','--session','--nofork','--address=' + environment['DBUS_SESSION_BUS_ADDRESS']], *([['openbox']] if backend == 'x11' else [])]:
-            service=subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            log = service_log('window-manager') if command == ['openbox'] else subprocess.DEVNULL
+            try:
+                service=subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+            finally:
+                if log != subprocess.DEVNULL: os.close(log)
             services.append((service,probe.Tree(service.pid)))
         deadline=time.monotonic()+5
         while not (display_state / 'session-bus').is_socket():
             if time.monotonic()>=deadline: raise RuntimeError('private session bus readiness timeout')
             time.sleep(.05)
+        if backend == 'x11':
+            # Launch only into a managing Openbox: activation and its Alt+F4 binding need it.
+            window_manager = services[-1][0]
+            x11 = package_ui.X11(display)
+            def window_manager_ready():
+                if window_manager.poll() is not None: raise RuntimeError('x11_window_manager_exited')
+                return package_ui.window_manager_ready(x11)
+            package_ui.wait_progressing(window_manager_ready, lambda: owned_progress(services[-1][1]),
+                                        10, time.monotonic() + 60, 'x11_window_manager_readiness')
         if backend == 'wayland':
             probe.private_dir(display_state / 'compositor')
             probe.private_file(display_state / 'compositor/rc.xml', '<labwc_config><core><xwayland>no</xwayland></core></labwc_config>\n')
@@ -219,11 +250,13 @@ try:
         app, app_stderr=launch_logged(['/usr/bin/subyard-veranda'],'app',env=environment,stdout=subprocess.DEVNULL,start_new_session=True)
         stderr_workers.append(app_stderr)
         tree=probe.Tree(app.pid)
-        driver, driver_stderr=launch_logged(['/usr/bin/python3',str(root / 'dev/e2e/veranda-package-ui.py'),str(app.pid), *(['--wayland'] if backend == 'wayland' else [])],'driver',env=environment,stdout=subprocess.PIPE,start_new_session=True)
+        deadline=time.monotonic()+30
+        # The driver ends 2 seconds earlier, so its own named failure arrives first.
+        driver, driver_stderr=launch_logged(['/usr/bin/python3',str(root / 'dev/e2e/veranda-package-ui.py'),str(app.pid), *(['--wayland'] if backend == 'wayland' else [])],'driver',
+            env=dict(environment, VERANDA_PACKAGE_DRIVER_END=repr(deadline-2)),stdout=subprocess.PIPE,start_new_session=True)
         stderr_workers.append(driver_stderr)
         driver_tree=probe.Tree(driver.pid)
         try:
-            deadline=time.monotonic()+30
             while driver.poll() is None:
                 tree.sample()
                 if time.monotonic()>=deadline: raise RuntimeError('GTK package driver deadline exceeded')
@@ -232,7 +265,15 @@ try:
             if driver.returncode: raise RuntimeError('GTK package readiness/close driver failed')
             receipt=__import__('json').loads(output)
             if not receipt.get('natural_close_requested'): raise RuntimeError('missing GTK natural close request')
-            if app.wait(timeout=10)!=0: raise RuntimeError('GTK natural close failed')
+            # The app closes its connections before its window; wait while that shutdown works.
+            try:
+                package_ui.wait_progressing(lambda: app.poll() is not None, lambda: owned_progress(tree),
+                                            10, time.monotonic() + 60, 'gtk_natural_close')
+            except TimeoutError as error:
+                managed=len(package_ui.managed_windows(x11, app.pid)) if x11 is not None else None
+                raise RuntimeError('%s; managed app windows: %s' % (error, managed)) from None
+            close_code=app.returncode
+            if close_code!=0: raise RuntimeError('GTK natural close failed with exit code %s' % close_code)
             deadline=time.monotonic()+3
             while True:
                 tree.sample()
@@ -257,6 +298,8 @@ try:
             if (display_state / 'session-bus').exists(): (display_state / 'session-bus').unlink()
         except OSError as error:
             cleanup_errors.append(type(error).__name__)
+        if x11 is not None:
+            with contextlib.suppress(BaseException): x11.close()
         for worker in stderr_workers:
             with contextlib.suppress(BaseException): worker.join(timeout=2)
         if cleanup_errors:
@@ -270,6 +313,20 @@ finally:
         try: server.wait(timeout=3)
         except subprocess.TimeoutExpired: server.kill(); server.wait(timeout=3)
 PY
+}
+gui_failure() {
+  # Print the bounded tails of the launcher, driver and app logs; set -e would otherwise lose them.
+  local file
+  for file in "$STATE/gui-$1.log" "$STATE/gtk-$1-xserver-stderr.log" "$STATE/gtk-$1-window-manager-stderr.log" \
+    "$STATE/gtk-$1-driver-stderr.log" "$STATE/gtk-$1-app-stderr.log"; do
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+      printf -- '--- %s (last 16 KiB)\n' "${file##*/}" >&2
+      tail -c 16384 -- "$file" >&2 || true
+      printf '\n' >&2
+    else
+      printf -- '--- %s is absent\n' "${file##*/}" >&2
+    fi
+  done
 }
 phase() {
   local label="$1" file="$2" version="$3" mode="$4" desktop package_paths start=$SECONDS
@@ -296,7 +353,10 @@ phase() {
   if [ "$mode" = package ]; then
     package_metrics "$file" "$label"
   else
-    launch_installed "$label" > "$STATE/gui-$label.log" 2>&1
+    if ! launch_installed "$label" > "$STATE/gui-$label.log" 2>&1; then
+      gui_failure "$label"
+      die "GTK $label launch/close failed"
+    fi
     cat "$STATE/gui-$label.log"
   fi
   [ "$(cat "$STATE/data/subyard/veranda/package-preserved.txt")" = "$MARKER" ] || die 'GUI launch lost app data marker'

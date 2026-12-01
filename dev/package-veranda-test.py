@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import os
+import sys
 import io
 import tarfile
 import tempfile
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 spec=importlib.util.spec_from_file_location('package_veranda',Path(__file__).with_name('package-veranda.py'))
 package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
@@ -17,6 +19,10 @@ package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
 
 check_spec=importlib.util.spec_from_file_location('check_veranda_package',Path(__file__).with_name('check-veranda-package.py'))
 checker=importlib.util.module_from_spec(check_spec);check_spec.loader.exec_module(checker)
+
+
+ui_spec=importlib.util.spec_from_file_location('veranda_package_ui',Path(__file__).parent/'e2e/veranda-package-ui.py')
+package_ui=importlib.util.module_from_spec(ui_spec);ui_spec.loader.exec_module(package_ui)
 
 
 class PackageBoundaryTest(unittest.TestCase):
@@ -234,6 +240,241 @@ class PackageBoundaryTest(unittest.TestCase):
                 self.assertEqual(int(fields['newOSDependencyInstalledKiB']),new)
                 self.assertEqual(int(fields['phaseNewOSDependencyInstalledKiB']),phase_new)
                 self.assertEqual(int(fields['phaseOSInstalledSizeDeltaKiB']),delta)
+
+
+class FakeX11:
+    """Scripted X11 state; each property read may advance the observed state."""
+    root=1
+    def __init__(self,owner=0,properties=None):
+        self.owner=owner;self.properties=properties or {}
+    def selection_owner(self,name):
+        assert name=='WM_S0';return self.owner
+    def cardinals(self,window,name):
+        return self.properties.get((window,name))
+
+
+class FakeClock:
+    def __init__(self):self.now=0.0
+    def __call__(self):return self.now
+    def sleep(self,seconds):self.now+=seconds
+
+
+class PackageX11ReadinessTest(unittest.TestCase):
+    def test_window_manager_needs_selection_and_live_self_naming_check_window(self):
+        ready={(1,'_NET_SUPPORTING_WM_CHECK'):[7],(7,'_NET_SUPPORTING_WM_CHECK'):[7]}
+        self.assertTrue(package_ui.window_manager_ready(FakeX11(5,ready)))
+        self.assertFalse(package_ui.window_manager_ready(FakeX11(0,ready)))
+        self.assertFalse(package_ui.window_manager_ready(FakeX11(5,{})))
+        stale={(1,'_NET_SUPPORTING_WM_CHECK'):[7]}  # The named window is gone.
+        self.assertFalse(package_ui.window_manager_ready(FakeX11(5,stale)))
+        other={(1,'_NET_SUPPORTING_WM_CHECK'):[7],(7,'_NET_SUPPORTING_WM_CHECK'):[8]}
+        self.assertFalse(package_ui.window_manager_ready(FakeX11(5,other)))
+
+    def test_progressing_wait_tolerates_slow_work_and_fails_on_a_stall_or_the_hang_guard(self):
+        clock=FakeClock()
+        # A cold start that keeps working for longer than the stall bound still succeeds.
+        result=package_ui.wait_progressing(lambda:clock.now>=8 and 'ready',lambda:int(clock.now*2),5,60,'cold',clock=clock,sleep=clock.sleep)
+        self.assertEqual(result,'ready');self.assertGreaterEqual(clock.now,8)
+        clock=FakeClock()
+        with self.assertRaisesRegex(TimeoutError,'stalled: no progress for 5 seconds'):
+            package_ui.wait_progressing(lambda:False,lambda:min(int(clock.now),2),5,60,'stalled',clock=clock,sleep=clock.sleep)
+        self.assertTrue(7<=clock.now<8)
+        clock=FakeClock()
+        with self.assertRaisesRegex(TimeoutError,'busy: hang guard reached while progressing'):
+            package_ui.wait_progressing(lambda:False,lambda:clock.now,5,60,'busy',clock=clock,sleep=clock.sleep)
+        self.assertTrue(60<=clock.now<61)
+
+    def test_process_progress_counts_only_live_processes_and_grows_with_work(self):
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-proc-') as temporary:
+            proc=Path(temporary)
+            for pid,stat,io in [(10,'10 (a b) S 1 1 1 0 -1 0 3 0 5 0 7 11 0 0','rchar: 100\nwchar: 9\nread_bytes: 4096\n'),(11,'11 (x) S 1 1 1 0 -1 0 1 0 0 0 1 1 0 0',None)]:
+                (proc/str(pid)).mkdir();(proc/str(pid)/'stat').write_text(stat)
+                if io:(proc/str(pid)/'io').write_text(io)
+            # Socket and pipe reads (rchar) are not progress; storage reads are.
+            self.assertEqual(package_ui.process_progress([10],proc),3+5+7+11+4096)
+            self.assertEqual(package_ui.process_progress([10,11,12],proc),3+5+7+11+4096+1+1+1)
+        before=package_ui.process_progress([os.getpid()])
+        sum(range(3_000_000))
+        self.assertGreater(package_ui.process_progress([os.getpid()]),before)
+
+    def test_close_is_requested_until_acknowledged_and_bounded(self):
+        clock=FakeClock();sent=[];state={}
+        package_ui.request_close(lambda:sent.append(clock.now),lambda:len(sent)>=3,10,state,clock=clock,sleep=clock.sleep)
+        self.assertEqual(len(sent),3);self.assertEqual(state['close_requests'],3)
+        self.assertTrue(all(b-a>=1 for a,b in zip(sent,sent[1:])))
+        clock=FakeClock()
+        with self.assertRaisesRegex(TimeoutError,'x11_close_acknowledgement_timeout'):
+            package_ui.request_close(lambda:None,lambda:False,3,clock=clock,sleep=clock.sleep)
+
+    def test_close_acknowledgement_is_the_showing_closing_status_label(self):
+        class States:
+            def __init__(self,showing):self.showing=showing
+            def contains(self,state):return state=='showing' and self.showing
+        class Node:
+            def __init__(self,role,name,showing=True):self.role,self.name,self.showing=role,name,showing
+            def get_role(self):return self.role
+            def get_name(self):return self.name
+            def get_state_set(self):return States(self.showing)
+        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL='label',PUSH_BUTTON='button'),StateType=SimpleNamespace(SHOWING='showing'))
+        closing='Closing connections\u2026'
+        self.assertTrue(package_ui.close_acknowledged([Node('button','Refresh'),Node('label',closing)],atspi))
+        self.assertFalse(package_ui.close_acknowledged([Node('label',closing,False)],atspi))
+        self.assertFalse(package_ui.close_acknowledged([Node('button',closing),Node('label','Refreshing\u2026')],atspi))
+
+    def test_managed_window_is_the_single_listed_client_of_the_exact_process(self):
+        clock=FakeClock();x=FakeX11(5,{(1,'_NET_CLIENT_LIST'):[20,21],(20,'_NET_WM_PID'):[99],(21,'_NET_WM_PID'):[42]})
+        self.assertEqual(package_ui.wait_managed_window(x,42,3,clock=clock,sleep=clock.sleep),21)
+        for clients in ([],[20],[21,22]):
+            with self.subTest(clients=clients):
+                clock=FakeClock();state={}
+                x=FakeX11(5,{(1,'_NET_CLIENT_LIST'):clients,(20,'_NET_WM_PID'):[99],(21,'_NET_WM_PID'):[42],(22,'_NET_WM_PID'):[42]})
+                with self.assertRaisesRegex(TimeoutError,r'x11_managed_window_timeout \(managed windows: %d\)'%sum(c in (21,22) for c in clients)):
+                    package_ui.wait_managed_window(x,42,3,state,clock=clock,sleep=clock.sleep)
+                self.assertEqual(state['managed_windows'],sum(c in (21,22) for c in clients))
+
+    def test_activation_is_requested_until_the_window_manager_reports_it(self):
+        clock=FakeClock();x=FakeX11(5,{});requests=[];state={}
+        def request():
+            requests.append(clock.now)
+            if len(requests)==2:x.properties[(1,'_NET_ACTIVE_WINDOW')]=[21]
+        package_ui.activate_window(x,21,10,request,state,clock=clock,sleep=clock.sleep)
+        self.assertEqual(len(requests),2);self.assertGreaterEqual(requests[1]-requests[0],1)
+        self.assertEqual(state['activation_requests'],2)
+        clock=FakeClock();x=FakeX11(5,{(1,'_NET_ACTIVE_WINDOW'):[20]})
+        with self.assertRaisesRegex(TimeoutError,'x11_window_activation_timeout'):
+            package_ui.activate_window(x,21,3,lambda:None,clock=clock,sleep=clock.sleep)
+
+    def test_driver_diagnostic_keeps_failure_and_bounded_x11_counts(self):
+        with patch('sys.stderr',new_callable=io.StringIO) as stderr:
+            package_ui.package_diagnostic('window-managed',None,TimeoutError('x11_managed_window_timeout (managed windows: 0)'),
+                                          {'managed_windows':0,'activation_requests':-1,'other':3})
+        line=stderr.getvalue().strip()
+        self.assertTrue(line.startswith('VERANDA_PACKAGE_UI_DIAGNOSTIC '))
+        result=__import__('json').loads(line.split(' ',1)[1])
+        self.assertEqual(result['failure'],'x11_managed_window_timeout (managed windows: 0)')
+        self.assertEqual(result['x11'],{'managed_windows':0})
+
+    @unittest.skipUnless(shutil.which('Xvfb'), 'private Xvfb display')
+    def test_xlib_queries_on_a_real_display_with_a_scripted_window_manager(self):
+        import ctypes
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-x11-') as temporary:
+            read_fd,write_fd=os.pipe()
+            server=subprocess.Popen(['Xvfb','-displayfd',str(write_fd),'-screen','0','640x480x24','-nolisten','tcp'],
+                pass_fds=(write_fd,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=dict(os.environ,TMPDIR=temporary))
+            os.close(write_fd)
+            try:
+                with os.fdopen(read_fd,'rb') as source:display=':'+source.readline().decode().strip()
+                x=package_ui.X11(display)
+                self.assertFalse(package_ui.window_manager_ready(x))
+                self.assertEqual(package_ui.managed_windows(x,42),[])
+                self.assertIsNone(package_ui.active_window(x))
+                errors=package_ui.X11.errors
+                self.assertIsNone(x.cardinals(0x7fffff,'_NET_WM_PID'))  # BadWindow reads as absent.
+                self.assertGreater(package_ui.X11.errors,errors)
+                wm=package_ui.X11(display);lib=wm.x
+                lib.XCreateSimpleWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_int,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint,ctypes.c_ulong,ctypes.c_ulong]
+                lib.XCreateSimpleWindow.restype=ctypes.c_ulong
+                lib.XChangeProperty.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_int,ctypes.c_int,ctypes.c_void_p,ctypes.c_int]
+                lib.XSetSelectionOwner.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong]
+                lib.XDestroyWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
+                lib.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int]
+                def window():return lib.XCreateSimpleWindow(wm.display,wm.root,0,0,1,1,0,0,0)
+                def put(target,name,kind,values):
+                    data=(ctypes.c_ulong*len(values))(*values)
+                    lib.XChangeProperty(wm.display,target,wm.atom(name),wm.atom(kind),32,0,data,len(values))
+                owner,check,client=window(),window(),window()
+                # A separate selection owner keeps WM_S0 owned after the check window is destroyed.
+                lib.XSetSelectionOwner(wm.display,wm.atom('WM_S0'),owner,0)
+                put(wm.root,'_NET_SUPPORTING_WM_CHECK','WINDOW',[check]);lib.XSync(wm.display,False)
+                self.assertFalse(package_ui.window_manager_ready(x))  # The check window does not name itself yet.
+                put(check,'_NET_SUPPORTING_WM_CHECK','WINDOW',[check])
+                put(client,'_NET_WM_PID','CARDINAL',[42])
+                put(wm.root,'_NET_CLIENT_LIST','WINDOW',[check,client])
+                put(wm.root,'_NET_ACTIVE_WINDOW','WINDOW',[client]);lib.XSync(wm.display,False)
+                self.assertTrue(package_ui.window_manager_ready(x))
+                self.assertEqual(package_ui.managed_windows(x,42),[client])
+                self.assertEqual(package_ui.active_window(x),client)
+                lib.XDestroyWindow(wm.display,check);lib.XSync(wm.display,False)
+                errors=package_ui.X11.errors
+                self.assertTrue(x.selection_owner('WM_S0'))
+                self.assertFalse(package_ui.window_manager_ready(x))  # A stale check window is not a live manager.
+                self.assertGreater(package_ui.X11.errors,errors)
+                x.close();wm.close()
+            finally:
+                server.terminate();server.wait(timeout=5)
+
+    def test_tree_progress_sees_a_real_root_with_or_without_its_own_session(self):
+        spec=importlib.util.spec_from_file_location('veranda_probe_progress',Path(__file__).with_name('measure-veranda.py'))
+        probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+        work='import sys\nfor line in sys.stdin: sum(range(2_000_000)); print(flush=True)\n'
+        for session in (False,True):
+            with self.subTest(new_session=session):
+                child=subprocess.Popen([sys.executable,'-I','-c',work],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                       text=True,start_new_session=session)
+                try:
+                    tree=probe.Tree(child.pid)
+                    def step():
+                        child.stdin.write('\n');child.stdin.flush();child.stdout.readline()
+                    step()
+                    before=package_ui.tree_progress(tree,probe.processes)
+                    step()
+                    after=package_ui.tree_progress(tree,probe.processes)
+                    self.assertGreater(before,0);self.assertGreater(after,before)
+                finally:
+                    child.stdin.close();child.wait(timeout=10);child.stdout.close()
+
+    def test_driver_deadline_comes_from_the_launcher(self):
+        self.assertEqual(package_ui.driver_end(None,100),128)
+        self.assertEqual(package_ui.driver_end('not a number',100),128)
+        self.assertEqual(package_ui.driver_end(repr(125.5),100),125.5)
+        for value in ('99','100','161','nan','inf'):
+            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'invalid_driver_deadline'):
+                package_ui.driver_end(value,100)
+
+    @unittest.skipUnless(shutil.which('Xvfb'), 'private Xvfb display')
+    def test_lost_x11_connection_raises_and_cleanup_runs(self):
+        code=(f"import importlib.util,sys\n"
+              f"spec=importlib.util.spec_from_file_location('ui',{str(Path(__file__).parent/'e2e/veranda-package-ui.py')!r})\n"
+              "ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui)\n"
+              "x=ui.X11(sys.argv[1]);print('connected',x.selection_owner('WM_S0'),flush=True);sys.stdin.readline()\n"
+              "try: x.cardinals(x.root,'_NET_CLIENT_LIST')\n"
+              "except RuntimeError as error: print(error)\n"
+              "finally: x.close();print('cleanup ran',flush=True)\n")
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-x11-lost-') as temporary:
+            read_fd,write_fd=os.pipe()
+            server=subprocess.Popen(['Xvfb','-displayfd',str(write_fd),'-screen','0','640x480x24','-nolisten','tcp'],
+                pass_fds=(write_fd,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=dict(os.environ,TMPDIR=temporary))
+            os.close(write_fd)
+            try:
+                with os.fdopen(read_fd,'rb') as source:display=':'+source.readline().decode().strip()
+                client=subprocess.Popen([sys.executable,'-I','-B','-c',code,display],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE,text=True)
+                self.assertEqual(client.stdout.readline(),'connected 0\n')
+                server.terminate();server.wait(timeout=5)
+                output,errors=client.communicate('\n',timeout=10)
+                self.assertEqual(client.returncode,0,errors)
+                self.assertEqual(output,'x11_connection_lost\ncleanup ran\n')
+            finally:
+                if server.poll() is None:server.terminate();server.wait(timeout=5)
+
+
+class PackageGuiFailureReportTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('bash'), 'Bash report fixture')
+    def test_failed_gtk_phase_prints_launcher_driver_and_app_logs(self):
+        source=Path(__file__).parent.joinpath('e2e/veranda-package.sh').read_text()
+        report='gui_failure() {'+source.split('\ngui_failure() {',1)[1].split('\nphase() {',1)[0]
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-report-') as temporary:
+            state=Path(temporary)
+            (state/'gui-upgrade.log').write_text('Traceback\nRuntimeError: GTK package readiness/close driver failed\n')
+            (state/'gtk-upgrade-driver-stderr.log').write_text('x'*20000+'\nVERANDA_PACKAGE_UI_DIAGNOSTIC {"phase": "window-activation"}\n')
+            result=subprocess.run(['bash','-eu','-c',report+'\ngui_failure upgrade','report'],
+                env=dict(os.environ,STATE=temporary),capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('RuntimeError: GTK package readiness/close driver failed',result.stderr)
+            self.assertIn('VERANDA_PACKAGE_UI_DIAGNOSTIC {"phase": "window-activation"}',result.stderr)
+            self.assertIn('gtk-upgrade-xserver-stderr.log is absent',result.stderr)
+            self.assertIn('gtk-upgrade-app-stderr.log is absent',result.stderr)
+            self.assertLess(len(result.stderr),2*16384+1024)
 
 
 if __name__=='__main__': unittest.main()

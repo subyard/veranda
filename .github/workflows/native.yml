@@ -126,3 +126,16 @@ jobs:
           bash dev/e2e/veranda-package.sh \
             "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${BASELINE_VERSION}_amd64.deb" \
             "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${CANDIDATE_VERSION}_amd64.deb"
+      # Only the fixture's top-level logs and package snapshots: its private home, data and
+      # runtime directories hold sockets and app state, and no file in it holds a secret.
+      - name: Upload the failed package fixture logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: veranda-package-fixture
+          path: |
+            /tmp/subyard-veranda-package.*/*.log
+            /tmp/subyard-veranda-package.*/packages-*
+            /tmp/subyard-veranda-package.*/cli-*
+          retention-days: 7
+          if-no-files-found: warn

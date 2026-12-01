@@ -2527,6 +2527,58 @@ class EvidenceChecks(unittest.TestCase):
                     if scenario == 'manager-dead': self.assertEqual(query.call_count, 1)
                     if scenario in ('timeout', 'ewmh-unready'): self.assertEqual(now[0], .1)
 
+    def test_local_projects_tab_accepts_current_summary_and_rejects_other_focus(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
+        # Execute the actual local navigation stage, including its focus allowlist.
+        for parent in ast.walk(tree):
+            for _, block in ast.iter_fields(parent):
+                if not isinstance(block, list): continue
+                for index, statement in enumerate(block):
+                    if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                            and statement.value.value == 'physical-projects-tab'):
+                        start, statements = index, block
+        end = next(index for index in range(start, len(statements))
+                   if isinstance(statements[index], ast.Expr) and isinstance(statements[index].value, ast.Call)
+                   and isinstance(statements[index].value.func, ast.Name)
+                   and statements[index].value.func.id == 'default_key')
+        stage = compile(ast.fix_missing_locations(ast.Module(body=statements[start:end + 1], type_ignores=[])),
+                        'actual-local-projects-stage', 'exec')
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37),
+                                StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
+        after = '2026-11-30T23:54:07.555961976Z'
+        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after
+        def node(role, name, *states):
+            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
+                                   get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
+        for focus in [summary, summary.replace('Kind: container', 'Kind: vm'),
+                      summary.replace(after, 'stale-observation'), 'unrelated selectable label']:
+            with self.subTest(focus=focus):
+                position, keys = [0], []
+                path = [(43, 'Refresh'), (29, focus), (37, 'Projects')]
+                def items(deadline=None):
+                    return [node(32, 'Local owner / default', 'showing', 'selected'),
+                            node(29, 'Local owner / default', 'showing'),
+                            node(*path[position[0]], 'showing', 'focused')]
+                def key(value):
+                    keys.append(value)
+                    if value == 'shift+Tab': position[0] += 1
+                def default_key(value, deadline, expected_focus):
+                    driver.default_input(items(), atspi, expected_focus, deadline, lambda: key(value))
+                def wait(predicate, **kwargs):
+                    result = predicate(); self.assertTrue(result); return result
+                namespace = dict(vars(driver), Atspi=atspi, after=after, default_nodes=items, nodes=items,
+                                 local_key=key, default_key=default_key, wait=wait)
+                with patch.object(driver.time, 'monotonic', return_value=0):
+                    if focus == summary:
+                        exec(stage, namespace)
+                        self.assertEqual(keys, ['shift+Tab', 'shift+Tab', 'space'])
+                    else:
+                        with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
+                            exec(stage, namespace)
+                        self.assertEqual(keys, ['shift+Tab'])
+
     def test_default_input_requires_the_actual_body_and_expected_typed_focus(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec)
@@ -2538,7 +2590,7 @@ class EvidenceChecks(unittest.TestCase):
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
         selected = node(32, 'Local owner / default', 'showing', 'selected')
         body = node(29, 'Local owner / default', 'showing')
-        summary = 'Yard state: NOT_CREATED\n10 projects\nObserved: 2026-10-18T08:47:03Z'
+        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: 2026-10-18T08:47:03Z'
         for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Projects', 'space'),
                                          (29, summary, 'shift+Tab')):
             correct = node(role, name, 'showing', 'focused')

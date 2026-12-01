@@ -3,7 +3,7 @@
 **Goal:** Veranda admits exactly the engines that report Yard RPC contract revision 3 or newer
 (Subyard 0.34 and later) and follows the revision 3 contract rules; `compatibility.json` and the
 tests are keyed by contract revision, not by engine release.
-**Status:** not started. Steps 1–3 can start now; steps 4–6 need the Subyard 0.34 release.
+**Status:** in progress. Steps 4–6 need the Subyard 0.34 release.
 
 ## Facts
 - Subyard 0.34 ships contract revision 3: `rpc.negotiate` returns `contractRevision`, and the
@@ -25,20 +25,13 @@ tests are keyed by contract revision, not by engine release.
   - Arrays are bounded at 1024 items.
 - Current client: `admit` in `client/src/compatibility.rs` checks the protocol range, the
   `owner-inventory-v1` capability and `ENGINE_MINIMUM` (0.32.0, `engine.minimum` in
-  `compatibility.json` schema 2). Private bounds: `client/src/transport.rs:452` (128
-  capabilities), `client/src/client.rs:1703`, `:1735`, `:1783`, `:1809`, `:1820`, `:2157`, `:2180`
-  (256 profiles, 128 resources, 512 settings, 128 aliases and choices, 256 steps).
+  `compatibility.json` schema 2). RPC arrays share the contract bound of 1024 items
+  (`client/src/protocol.rs`, `MAX_ARRAY_ITEMS`), including capabilities, inventory, profiles,
+  settings, sync peers, refusals and exact-plan steps and dependencies.
   `contract/previous-engine/` holds the 0.32.0 fixtures; `dev/engines.json` locks 0.32.0 and
   0.33.0.
 
 ## Steps
-1. [ ] Open enums: every enumerated response field outside the closed list decodes an unknown
-   value into an `Unknown` variant that the UI shows as unknown (setting type, profile
-   eligibility, diagnostic and convergence, readiness status, yard kind and role, assessment
-   impacts, sync registration, automation). Host-free tests per field.
-2. [ ] Events: accept `revision != sequence`; keep ordering by `sequence`. Test in
-   `client/src/transport_tests.rs`.
-3. [ ] Bounds: replace the private array bounds above with the contract bound of 1024.
 4. [ ] Admission: `compatibility.json` schema 3 with `contract: {revision, minimumRevision: 3}`;
    `admit` refuses a missing or lower `contractRevision` with a clear text; remove
    `ENGINE_MINIMUM` and `engine.minimum`. Update the decision and

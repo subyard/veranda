@@ -1,17 +1,17 @@
 //! Typed owner refusals from Yard RPC `error.data`. The owner sends only
 //! value-free texts; this client still accepts the data only within the
 //! contract bounds and otherwise keeps the fixed text for the error code.
+use crate::protocol::{RefusalSource, MAX_ARRAY_ITEMS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const MAX_REFUSALS: usize = 32;
 const MAX_TEXT: usize = 512;
 const MAX_NAME: usize = 128;
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Refusal {
-    pub source: String,
+    pub source: RefusalSource,
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
@@ -46,7 +46,7 @@ struct WireData {
 
 #[derive(Deserialize)]
 struct WireRefusal {
-    source: String,
+    source: RefusalSource,
     code: String,
     resource: Option<String>,
     text: String,
@@ -80,32 +80,22 @@ impl Rejected {
     }
 }
 
-const SOURCES: [&str; 2] = ["config", "release-gate"];
-
 /// Accepts the whole data object or nothing: a partially valid list could
-/// hide the refusal that matters. Only a refusal from a source this client
-/// does not know is skipped, and the result is then marked incomplete.
+/// hide the refusal that matters. Unknown sources retain an explicit marker.
 pub fn parse(data: &Value) -> Result<Refusals, Rejected> {
     let wire = WireData::deserialize(data).map_err(|_| Rejected::Shape)?;
     if wire.schema_version != 1 {
         return Err(Rejected::Schema);
     }
-    if wire.refusals.is_empty() || wire.refusals.len() > MAX_REFUSALS {
+    if wire.refusals.is_empty() || wire.refusals.len() > MAX_ARRAY_ITEMS {
         return Err(Rejected::Bounds);
     }
     let mut items = Vec::with_capacity(wire.refusals.len());
-    let mut incomplete = wire.incomplete;
+    let incomplete = wire.incomplete;
     for refusal in wire.refusals {
-        match refusal.get("source").and_then(Value::as_str) {
-            Some(source) if SOURCES.contains(&source) => {}
-            Some(_) => {
-                incomplete = true;
-                continue;
-            }
-            None => return Err(Rejected::Shape),
-        }
         let refusal = WireRefusal::deserialize(refusal).map_err(|_| Rejected::Shape)?;
-        if !name(&refusal.code)
+        if !name(refusal.source.as_str())
+            || !name(&refusal.code)
             || !text(&refusal.text, MAX_TEXT)
             || !optional(&refusal.resource, MAX_NAME)
             || !optional(&refusal.next, MAX_TEXT)
@@ -188,7 +178,12 @@ impl Refusals {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for refusal in &self.items {
-            lines.push(format!("• {}", refusal.text));
+            let source = if matches!(refusal.source, RefusalSource::Unknown(_)) {
+                "unknown source · "
+            } else {
+                ""
+            };
+            lines.push(format!("• {source}{}", refusal.text));
             let next = match (&refusal.next, &refusal.command) {
                 (Some(next), Some(command)) => Some(format!("{next}, then run {command}")),
                 (None, Some(command)) => Some(format!("run {command}")),

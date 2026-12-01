@@ -118,6 +118,11 @@ revision bound until the engine reports its contract revision.
 with the minimum release, and its `release.json` names that release. Host-free tests decode them
 with the current client.
 
+Response enum values are open except frame type/version, exact-plan effect and confirmation,
+confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.
+Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
+uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
+
 At the first release of a new Subyard minor line (for example 0.34.0), not at patch releases:
 
 1. Set `engine.minimum` and `ENGINE_MINIMUM` to the `.0` release of the previous line (0.33.0).

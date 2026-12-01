@@ -3,6 +3,7 @@ use crate::child_usage::{ChildKind, OwnedChild, UsageContext};
 use crate::diagnostics::{Class, DiagnosticLog};
 use crate::local_fleet::{read_frame_captured, write_frame, NativeError};
 use crate::observation::{ReadProof, Source, Ticket, ValidatedEvent};
+use crate::protocol::MAX_ARRAY_ITEMS;
 use crate::vocabulary::{ErrorCode, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -347,7 +348,6 @@ impl RpcClient {
                         if !identity(&frame.event)
                             || (!frame.operation_id.is_empty() && !identity(&frame.operation_id))
                             || frame.sequence == 0
-                            || frame.revision != frame.sequence
                         {
                             break;
                         }
@@ -449,7 +449,7 @@ impl RpcClient {
         };
         if !protocol.coherent()
             || !version(&negotiation.engine_version)
-            || negotiation.capabilities.len() > 128
+            || negotiation.capabilities.len() > MAX_ARRAY_ITEMS
             || negotiation
                 .capabilities
                 .iter()

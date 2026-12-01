@@ -289,6 +289,7 @@ mod tests {
                 yards: vec![LocalYard {
                     name: "default".into(),
                     kind: "local".into(),
+                    role: None,
                     state: "RUNNING".into(),
                     projects: vec![LocalProject {
                         id: "p".into(),

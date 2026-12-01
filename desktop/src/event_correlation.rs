@@ -360,8 +360,6 @@ impl Classifier {
             || frame.operation_id != event.operation_id
             || frame.sequence == 0
             || frame.sequence != event.sequence
-            || frame.revision != event.revision
-            || frame.revision != frame.sequence
             || !bounded_ascii(&frame.data.data.action, 128)
             || !bounded_ascii(&frame.data.data.source, 2048)
         {
@@ -718,7 +716,6 @@ struct Envelope {
     #[serde(default)]
     operation_id: String,
     sequence: u64,
-    revision: u64,
     data: EventData,
 }
 #[derive(Deserialize)]
@@ -1117,6 +1114,21 @@ mod tests {
         );
     }
     #[test]
+    fn correlation_is_independent_of_revision() {
+        let (_fixture, classifier, at) = loaded();
+        let at = at + Duration::from_nanos(1);
+        for revision in [0, 1, 7, u64::MAX] {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&frame(ACTION, SOURCE)).unwrap();
+            value["revision"] = json!(revision);
+            let raw = serde_json::to_vec(&value).unwrap();
+            let mut observed = event(&raw, at);
+            observed.revision = revision;
+            assert_ne!(observed.revision, observed.sequence);
+            assert_eq!(classifier.classify(observed), EventTag::Matched(17));
+        }
+    }
+    #[test]
     fn unrelated_has_no_parse_and_expected_bad_shapes_are_unclassifiable() {
         let (_fixture, classifier, at) = loaded();
         let at = at + Duration::from_nanos(1);
@@ -1143,14 +1155,7 @@ mod tests {
             wire["data"]["data"].as_object_mut().unwrap().remove(key);
             cases.push(serde_json::to_vec(&wire).unwrap());
         }
-        for pointer in [
-            "/version",
-            "/type",
-            "/event",
-            "/sequence",
-            "/revision",
-            "/operationId",
-        ] {
+        for pointer in ["/version", "/type", "/event", "/sequence", "/operationId"] {
             let mut wire = value.clone();
             *wire.pointer_mut(pointer).unwrap() = json!("wrong");
             cases.push(serde_json::to_vec(&wire).unwrap());

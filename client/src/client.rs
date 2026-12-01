@@ -8,6 +8,7 @@ use crate::local_fleet::{safe_id, safe_name, LocalFleetSnapshot, NativeError, Ow
 use crate::observation::{
     Effect, Observation, Observed, Retirement, Source, SourceKind, UpdateObservation,
 };
+use crate::protocol::*;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::transport::{self, Processes, RpcClient};
 use serde::{Deserialize, Serialize};
@@ -862,6 +863,16 @@ impl Client {
         } else {
             Vec::new()
         };
+        let diagnostics = vec![
+            Fact {
+                label: "Owner".into(),
+                value: session.host_id.clone(),
+            },
+            Fact {
+                label: "Subyard".into(),
+                value: session.rpc.engine_version.clone(),
+            },
+        ];
         Ok(Observed {
             proof: first.proof,
             value: HostDetails {
@@ -869,18 +880,9 @@ impl Client {
                 settings: settings
                     .settings
                     .into_iter()
-                    .filter(|setting| setting.scopes.iter().any(|scope| scope == "host"))
+                    .filter(|setting| setting.scopes.iter().any(|scope| scope.as_str() == "host"))
                     .collect(),
-                diagnostics: vec![
-                    Fact {
-                        label: "Owner".into(),
-                        value: session.host_id.clone(),
-                    },
-                    Fact {
-                        label: "Subyard".into(),
-                        value: session.rpc.engine_version.clone(),
-                    },
-                ],
+                diagnostics,
                 sync,
                 capabilities: session.rpc.capabilities.clone(),
             },
@@ -985,6 +987,7 @@ impl Client {
             consequences: exact.plan.consequences,
             expires_at: exact.expires_at,
             steps: exact.plan.steps,
+            target: exact.plan.target,
         };
         plans.insert(
             plan.plan_id.clone(),
@@ -1642,7 +1645,7 @@ impl CurrentContext {
 pub struct Provenance {
     scope: String,
     role: String,
-    status: String,
+    status: ProvenanceStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<String>,
 }
@@ -1672,18 +1675,18 @@ pub struct Profile {
     name: String,
     #[serde(default)]
     has_yard_preset: bool,
-    descriptor_version: Option<u32>,
+    descriptor_version: Option<DescriptorVersion>,
     selected: bool,
     requested: bool,
     effective: bool,
     reason: String,
     source_group: String,
     provisionable: bool,
-    provision_scope: String,
+    provision_scope: ProvisionScope,
     eligible: bool,
-    eligibility: String,
-    convergence: String,
-    diagnostic: Option<String>,
+    eligibility: Eligibility,
+    convergence: Convergence,
+    diagnostic: Option<ProfileDiagnostic>,
     #[serde(deserialize_with = "nullable_vec")]
     resources: Vec<String>,
 }
@@ -1700,12 +1703,14 @@ impl ProfileList {
     fn validate(&self, yard: &str) -> Result<(), NativeError> {
         if self.schema_version != 1
             || self.yard_name != yard
-            || self.profiles.len() > 256
+            || self.profiles.len() > MAX_ARRAY_ITEMS
             || !list_text(&self.selection.value)
             || [&self.selection.requested, &self.selection.effective]
                 .iter()
                 .any(|names| {
-                    names.join(" ").len() > 8192 || names.iter().any(|name| !safe_name(name))
+                    names.len() > MAX_ARRAY_ITEMS
+                        || names.join(" ").len() > 8192
+                        || names.iter().any(|name| !safe_name(name))
                 })
             || !profile_provenance_valid(&self.selection.provenance)
             || self.profiles.iter().any(|profile| {
@@ -1713,26 +1718,13 @@ impl ProfileList {
                     || !list_text(&profile.reason)
                     || !list_text(&profile.source_group)
                     || profile
-                        .descriptor_version
-                        .is_some_and(|version| version != 1)
-                    || profile
                         .diagnostic
                         .as_ref()
-                        .is_some_and(|value| !transport::identity(value))
-                    || !matches!(profile.provision_scope.as_str(), "shared" | "dedicated")
-                    || !matches!(
-                        profile.eligibility.as_str(),
-                        "allowed"
-                            | "dedicated-role-required"
-                            | "exclusive-role"
-                            | "lifecycle-only"
-                            | "policy-disabled"
-                    )
-                    || !matches!(
-                        profile.convergence.as_str(),
-                        "unknown" | "not-applicable" | "current" | "changes-required"
-                    )
-                    || profile.resources.len() > 128
+                        .is_some_and(|value| !transport::identity(value.as_str()))
+                    || !required(profile.provision_scope.as_str(), 64)
+                    || !required(profile.eligibility.as_str(), 128)
+                    || !required(profile.convergence.as_str(), 128)
+                    || profile.resources.len() > MAX_ARRAY_ITEMS
                     || profile
                         .resources
                         .iter()
@@ -1749,17 +1741,17 @@ impl ProfileList {
 #[serde(rename_all = "camelCase")]
 pub struct Setting {
     name: String,
-    kind: String,
+    kind: SettingKind,
     #[serde(rename = "type")]
-    value_type: String,
+    value_type: SettingType,
     default: Option<String>,
     value: Option<String>,
     value_available: bool,
     aliases: Vec<String>,
-    scopes: Vec<String>,
+    scopes: Vec<SettingScope>,
     syncable: bool,
     merge: String,
-    application: String,
+    application: SettingApplication,
     owner: String,
     #[serde(rename = "enum")]
     choices: Vec<String>,
@@ -1780,11 +1772,11 @@ impl SettingsList {
     fn validate(&self, yard: &str) -> Result<(), NativeError> {
         if self.schema_version != 1
             || self.yard_name != yard
-            || self.settings.len() > 512
+            || self.settings.len() > MAX_ARRAY_ITEMS
             || self.settings.iter().any(|setting| {
                 !transport::identity(&setting.name)
-                    || !required(&setting.kind, 64)
-                    || !required(&setting.value_type, 64)
+                    || !required(setting.kind.as_str(), 64)
+                    || !required(setting.value_type.as_str(), 64)
                     || setting
                         .value
                         .as_ref()
@@ -1793,7 +1785,7 @@ impl SettingsList {
                         .default
                         .as_ref()
                         .is_some_and(|value| !setting.text_valid(value))
-                    || setting.provenance.len() > 64
+                    || setting.provenance.len() > MAX_ARRAY_ITEMS
                     || setting.provenance.iter().any(|value| {
                         !provenance_metadata_valid(value)
                             || value
@@ -1801,23 +1793,27 @@ impl SettingsList {
                                 .as_ref()
                                 .is_some_and(|value| !setting.text_valid(value))
                     })
-                    || setting.scopes.len() > 8
+                    || setting.scopes.len() > MAX_ARRAY_ITEMS
                     || setting
                         .scopes
                         .iter()
-                        .any(|value| !transport::identity(value))
-                    || setting.aliases.len() > 128
+                        .any(|value| !transport::identity(value.as_str()))
+                    || setting.aliases.len() > MAX_ARRAY_ITEMS
                     || setting
                         .aliases
                         .iter()
                         .any(|value| !transport::identity(value))
-                    || [&setting.merge, &setting.application, &setting.owner]
-                        .iter()
-                        .any(|value| !text(value, 512))
+                    || [
+                        setting.merge.as_str(),
+                        setting.application.as_str(),
+                        setting.owner.as_str(),
+                    ]
+                    .iter()
+                    .any(|value| !text(value, 512))
                     || (!setting.value_available
                         && (setting.value.is_some()
                             || setting.provenance.iter().any(|value| value.value.is_some())))
-                    || setting.choices.len() > 128
+                    || setting.choices.len() > MAX_ARRAY_ITEMS
                     || setting.choices.iter().any(|value| !text(value, 8192))
             })
         {
@@ -1829,6 +1825,9 @@ impl SettingsList {
 }
 impl Setting {
     fn text_valid(&self, value: &str) -> bool {
+        if matches!(self.value_type, SettingType::Unknown(_)) {
+            return value_text(value, 8192, true);
+        }
         match self.value_type.as_str() {
             "multiline" => value_text(value, 8192, true),
             // Native list types accept whitespace between entries. The owner
@@ -1839,10 +1838,10 @@ impl Setting {
     }
 }
 fn provenance_metadata_valid(value: &Provenance) -> bool {
-    required(&value.scope, 64) && required(&value.role, 64) && required(&value.status, 64)
+    required(&value.scope, 64) && required(&value.role, 64) && required(value.status.as_str(), 64)
 }
 fn profile_provenance_valid(values: &[Provenance]) -> bool {
-    values.len() <= 64
+    values.len() <= MAX_ARRAY_ITEMS
         && values.iter().all(|value| {
             provenance_metadata_valid(value)
                 && value.value.as_ref().is_none_or(|value| list_text(value))
@@ -1887,7 +1886,7 @@ impl YardStatus {
             || !text(&self.start_state, 128)
             || !text(&self.initialized, 128)
             || !text(&self.incus_autostart, 128)
-            || self.waiting_for_addresses.len() > 32
+            || self.waiting_for_addresses.len() > MAX_ARRAY_ITEMS
             || self
                 .waiting_for_addresses
                 .iter()
@@ -1904,7 +1903,8 @@ impl YardStatus {
             .iter()
             .any(|value| !text(value, 1024))
             || self.mounts.as_ref().is_some_and(|values| {
-                values.len() > 128 || values.iter().any(|value| !transport::identity(value))
+                values.len() > MAX_ARRAY_ITEMS
+                    || values.iter().any(|value| !transport::identity(value))
             })
         {
             return Err(transport::invalid());
@@ -2030,7 +2030,7 @@ pub struct SyncPeer {
 }
 #[derive(Deserialize, Serialize)]
 pub struct SyncCredentials {
-    state: String,
+    state: CredentialState,
     records: u64,
     conflicts: u64,
     peers: Vec<SyncPeer>,
@@ -2041,9 +2041,9 @@ pub struct HostSyncStatus {
     schema_version: u32,
     host_id: String,
     host_id_pending: bool,
-    automation: String,
+    automation: Automation,
     offline: bool,
-    registration: String,
+    registration: SyncRegistration,
     recovery_required: bool,
     generation: u64,
     applied_commit: String,
@@ -2055,15 +2055,12 @@ impl HostSyncStatus {
         if self.schema_version != 1
             || self.host_id != host
             || !transport::identity(&self.host_id)
-            || self.automation != "manual"
             || !self.offline
-            || !matches!(
-                self.registration.as_str(),
-                "configured" | "not-configured" | "broken"
-            )
+            || !required(self.automation.as_str(), 128)
+            || !required(self.registration.as_str(), 128)
             || !text(&self.applied_commit, 128)
-            || self.credentials.peers.len() > 128
-            || !transport::identity(&self.credentials.state)
+            || self.credentials.peers.len() > MAX_ARRAY_ITEMS
+            || !transport::identity(self.credentials.state.as_str())
             || self
                 .credentials
                 .peers
@@ -2112,7 +2109,7 @@ struct OwnerPlan {
     command: String,
     effect: String,
     confirmation: String,
-    target: String,
+    target: PlanTarget,
     #[serde(default)]
     consequences: Vec<String>,
     steps: Vec<Step>,
@@ -2139,10 +2136,7 @@ impl ExactPlan {
                 self.plan.confirmation.as_str(),
                 "never" | "prompt-default-yes" | "prompt-default-no"
             )
-            || !matches!(
-                self.plan.target.as_str(),
-                "local-owner" | "local-controller"
-            )
+            || !required(self.plan.target.as_str(), 128)
             || self.digest.len() != 64
             || !self
                 .digest
@@ -2154,8 +2148,8 @@ impl ExactPlan {
             )
             .is_err()
             || self.plan.steps.is_empty()
-            || self.plan.steps.len() > 256
-            || self.plan.consequences.len() > 128
+            || self.plan.steps.len() > MAX_ARRAY_ITEMS
+            || self.plan.consequences.len() > MAX_ARRAY_ITEMS
             || self
                 .plan
                 .consequences
@@ -2176,9 +2170,9 @@ impl ExactPlan {
             .iter()
             .any(|value| !required(value, 512))
                 || !matches!(step.decision.as_str(), "apply" | "skip" | "conditional")
-                || step.preconditions.len() > 64
+                || step.preconditions.len() > MAX_ARRAY_ITEMS
                 || step.preconditions.iter().any(|value| !required(value, 512))
-                || step.depends_on.len() > 64
+                || step.depends_on.len() > MAX_ARRAY_ITEMS
                 || step.depends_on.iter().any(|value| !seen.contains(value))
                 || step
                     .consequence
@@ -2203,6 +2197,7 @@ pub struct OperationPlan {
     consequences: Vec<String>,
     expires_at: String,
     steps: Vec<Step>,
+    target: PlanTarget,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -2249,7 +2244,7 @@ fn validate_execution(value: &Value, operation: &str) -> Result<(), NativeError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(name: &str) -> Value {
+    pub(super) fn fixture(name: &str) -> Value {
         fixture_in("yard-rpc/v1", name)
     }
     fn fixture_in(set: &str, name: &str) -> Value {
@@ -2374,6 +2369,10 @@ mod tests {
 #[path = "client_tests.rs"]
 mod client_tests;
 
+#[cfg(test)]
+#[path = "compatibility_tests.rs"]
+mod compatibility_tests;
+
 // Read-only presentation access to native validated DTOs.
 impl Provenance {
     pub fn scope(&self) -> &str {
@@ -2383,7 +2382,7 @@ impl Provenance {
         &self.role
     }
     pub fn status(&self) -> &str {
-        &self.status
+        self.status.label()
     }
     pub fn value(&self) -> Option<&str> {
         self.value.as_deref()
@@ -2407,6 +2406,11 @@ impl Selection {
     }
 }
 impl Profile {
+    pub fn descriptor_version(&self) -> Option<&str> {
+        self.descriptor_version
+            .as_ref()
+            .map(DescriptorVersion::label)
+    }
     pub fn requested(&self) -> bool {
         self.requested
     }
@@ -2432,19 +2436,19 @@ impl Profile {
         self.provisionable
     }
     pub fn provision_scope(&self) -> &str {
-        &self.provision_scope
+        self.provision_scope.label()
     }
     pub fn eligible(&self) -> bool {
         self.eligible
     }
     pub fn eligibility(&self) -> &str {
-        &self.eligibility
+        self.eligibility.label()
     }
     pub fn convergence(&self) -> &str {
-        &self.convergence
+        self.convergence.label()
     }
     pub fn diagnostic(&self) -> Option<&str> {
-        self.diagnostic.as_deref()
+        self.diagnostic.as_ref().map(ProfileDiagnostic::label)
     }
     pub fn resources(&self) -> &[String] {
         &self.resources
@@ -2455,10 +2459,10 @@ impl Setting {
         &self.name
     }
     pub fn kind(&self) -> &str {
-        &self.kind
+        self.kind.label()
     }
     pub fn value_type(&self) -> &str {
-        &self.value_type
+        self.value_type.label()
     }
     pub fn default(&self) -> Option<&str> {
         self.default.as_deref()
@@ -2469,11 +2473,11 @@ impl Setting {
     pub fn value_available(&self) -> bool {
         self.value_available
     }
-    pub fn scopes(&self) -> &[String] {
-        &self.scopes
+    pub fn scopes(&self) -> Vec<&str> {
+        self.scopes.iter().map(SettingScope::label).collect()
     }
     pub fn application(&self) -> &str {
-        &self.application
+        self.application.label()
     }
     pub fn owner(&self) -> &str {
         &self.owner
@@ -2543,11 +2547,17 @@ impl HostDetails {
     }
 }
 impl HostSyncStatus {
+    pub fn automation(&self) -> &str {
+        self.automation.label()
+    }
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
     pub fn host_id(&self) -> &str {
         &self.host_id
     }
     pub fn registration(&self) -> &str {
-        &self.registration
+        self.registration.label()
     }
     pub fn host_id_pending(&self) -> bool {
         self.host_id_pending
@@ -2614,7 +2624,7 @@ impl SyncGit {
 }
 impl SyncCredentials {
     pub fn state(&self) -> &str {
-        &self.state
+        self.state.label()
     }
     pub fn records(&self) -> u64 {
         self.records
@@ -2685,6 +2695,9 @@ impl Step {
     }
 }
 impl OperationPlan {
+    pub fn target(&self) -> &str {
+        self.target.label()
+    }
     pub fn summary(&self) -> &str {
         &self.summary
     }

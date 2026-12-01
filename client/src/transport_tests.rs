@@ -84,6 +84,9 @@ elif mode == 'wire-inverted-range':
 elif mode == 'future-vocabulary':
     result['capabilities'].append('future-capability')
     result['futureNegotiationField'] = {'ignored':True}
+elif mode.startswith('capabilities-'):
+    count = int(mode.removeprefix('capabilities-'))
+    result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
 elif mode == 'previous':
@@ -153,7 +156,7 @@ while True:
     if mode == 'manager-observation':
         if method == 'synthetic.correlation-invalid':
             value = fixture('snapshot-ready')
-            value.update(sequence=1, revision=0, event='incus.lifecycle', operationId='')
+            value.update(sequence=0, revision=0, event='incus.lifecycle', operationId='')
             send(value)
             continue
         if method == 'synthetic.correlation-duplicates':
@@ -275,6 +278,17 @@ while True:
         sys.stdout.buffer.write(struct.pack('>I', 1048577))
         sys.stdout.buffer.flush()
         time.sleep(60)
+        continue
+    if mode == 'independent-revision':
+        for sequence, revision in [(1, 50), (2, 0), (3, 50), (5, 1), (4, 100), (4, 101)]:
+            value = fixture('snapshot-ready')
+            value.update(sequence=sequence, revision=revision, operationId=operation)
+            send(value)
+    if mode == 'invalid-frame-type':
+        send({'version':1, 'type':'future-type', 'id':request['id']})
+        continue
+    if mode == 'invalid-frame-version':
+        send({'version':2, 'type':'response', 'id':request['id'], 'result':{}})
         continue
     if mode in ['ordered', 'gap', 'reordered', 'duplicate']:
         for sequence in {'ordered':[1,2], 'gap':[1,3], 'reordered':[1,2,1], 'duplicate':[1,1]}[mode]:
@@ -602,6 +616,8 @@ fn malformed_envelopes_and_wrong_operation_binding_close_the_transport() {
         ("malformed", "disconnected"),
         ("binding-mismatch", "invalid_response"),
         ("oversized", "disconnected"),
+        ("invalid-frame-type", "disconnected"),
+        ("invalid-frame-version", "disconnected"),
     ] {
         let fixture = OwnerFixture::new();
         let (client, notifications) = fixture.open(mode);
@@ -653,6 +669,50 @@ fn ordered_events_are_fresh_but_gaps_and_reordering_require_resync() {
         assert!(!client.take_stale());
         client.close();
     }
+}
+
+#[test]
+fn revisions_are_independent_and_only_sequence_controls_staleness() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("independent-revision");
+    client
+        .call(
+            "system.ping",
+            "op-stream",
+            json!({}),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    for expected in [
+        (1, 50, false),
+        (2, 0, false),
+        (3, 50, false),
+        (5, 1, true),
+        (4, 100, true),
+        (4, 101, true),
+    ] {
+        let event = receive(&notifications);
+        assert_eq!((event.sequence, event.revision, event.stale), expected);
+    }
+    assert!(client.take_stale());
+    assert!(!client.is_closed());
+    client.close();
+}
+
+#[test]
+fn negotiation_uses_the_contract_array_bound() {
+    let fixture = OwnerFixture::new();
+    let (client, _) = fixture.open("capabilities-1024");
+    assert_eq!(client.capabilities.len(), MAX_ARRAY_ITEMS);
+    client.close();
+    let error = RpcClient::open(
+        fixture.command("capabilities-1025"),
+        PRODUCT_VERSION,
+        Arc::new(|_| {}),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.code, "invalid_response");
 }
 
 #[test]

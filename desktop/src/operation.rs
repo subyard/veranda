@@ -165,6 +165,7 @@ impl Operation<OperationPlan> {
             plan.expires_at(),
             plan.consequences().join("\n")
         );
+        self.text.push_str(&format!("\nTarget: {}", plan.target()));
         for step in plan.steps() {
             self.text.push_str(&format!("\n\n{} · {} · {}\nObserved: {}\nDesired: {}\nPreconditions: {}\nDepends on: {}\nVerify: {}\n{}", step.id(), step.target(), step.decision(), step.observed(), step.desired(), step.preconditions().join("; "), step.depends_on().join(", "), step.verify(), step.consequence().unwrap_or("")));
         }

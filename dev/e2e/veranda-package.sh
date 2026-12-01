@@ -116,7 +116,7 @@ printf '' > "$STATE/owner-config/config.env"
 chmod 0600 "$STATE/owner-config/config.env"
 launch_installed() {
   python3 - "$ROOT" "$STATE" "$1" "$BACKEND" <<'PY'
-import contextlib, importlib.util, os, pathlib, selectors, stat, subprocess, sys, threading, time
+import contextlib, importlib.util, os, pathlib, select, selectors, stat, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 root, state = map(pathlib.Path, sys.argv[1:3])
 phase, backend = sys.argv[3:5]
@@ -156,6 +156,17 @@ def launch_logged(command, name, **options):
         os.close(write_fd)
     return process, worker
 
+def service_log(name):
+    # Display services write little; their stderr goes straight to a private fixture log.
+    return os.open(state / ('gtk-' + phase + '-' + name + '-stderr.log'),
+                   os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+
+def owned_progress(tree):
+    tree.sample()
+    current = probe.processes()
+    return package_ui.process_progress(pid for pid, start in tree.known.items()
+                                       if pid in current and current[pid]['start'] == start)
+
 cleanup_errors = []
 def stop_owned(process, tree):
     try:
@@ -169,11 +180,17 @@ try:
     display = None
     if backend == 'x11':
         read_fd, write_fd = os.pipe()
+        server_log = service_log('xserver')
         try:
             server = subprocess.Popen(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
-                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=server_log)
         finally:
             os.close(write_fd)
+            os.close(server_log)
+        # The first Xvfb start on a fresh runner reads a cold image disk: wait while it works.
+        server_tree = probe.Tree(server.pid)
+        package_ui.wait_progressing(lambda: select.select([read_fd], [], [], 0)[0], lambda: owned_progress(server_tree),
+                                    5, time.monotonic() + 60, 'x11_display_readiness')
         display = ':' + probe.read_display_number(read_fd, time.monotonic() + 5)
     display_state = state / ('display-' + phase)
     probe.private_dir(display_state)
@@ -191,7 +208,11 @@ try:
     app=None; tree=None; stderr_workers=[]; x11=None
     try:
         for command in [['dbus-daemon','--session','--nofork','--address=' + environment['DBUS_SESSION_BUS_ADDRESS']], *([['openbox']] if backend == 'x11' else [])]:
-            service=subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            log = service_log('window-manager') if command == ['openbox'] else subprocess.DEVNULL
+            try:
+                service=subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+            finally:
+                if log != subprocess.DEVNULL: os.close(log)
             services.append((service,probe.Tree(service.pid)))
         deadline=time.monotonic()+5
         while not (display_state / 'session-bus').is_socket():
@@ -201,7 +222,11 @@ try:
             # Launch only into a managing Openbox: activation and its Alt+F4 binding need it.
             window_manager = services[-1][0]
             x11 = package_ui.X11(display)
-            package_ui.wait_window_manager(x11, time.monotonic() + 10, lambda: window_manager.poll() is None)
+            def window_manager_ready():
+                if window_manager.poll() is not None: raise RuntimeError('x11_window_manager_exited')
+                return package_ui.window_manager_ready(x11)
+            package_ui.wait_progressing(window_manager_ready, lambda: owned_progress(services[-1][1]),
+                                        10, time.monotonic() + 60, 'x11_window_manager_readiness')
         if backend == 'wayland':
             probe.private_dir(display_state / 'compositor')
             probe.private_file(display_state / 'compositor/rc.xml', '<labwc_config><core><xwayland>no</xwayland></core></labwc_config>\n')
@@ -240,11 +265,14 @@ try:
             if driver.returncode: raise RuntimeError('GTK package readiness/close driver failed')
             receipt=__import__('json').loads(output)
             if not receipt.get('natural_close_requested'): raise RuntimeError('missing GTK natural close request')
+            # The app closes its connections before its window; wait while that shutdown works.
             try:
-                close_code=app.wait(timeout=10)
-            except subprocess.TimeoutExpired:
+                package_ui.wait_progressing(lambda: app.poll() is not None, lambda: owned_progress(tree),
+                                            10, time.monotonic() + 60, 'gtk_natural_close')
+            except TimeoutError as error:
                 managed=len(package_ui.managed_windows(x11, app.pid)) if x11 is not None else None
-                raise RuntimeError('GTK natural close timed out; managed app windows: %s' % managed) from None
+                raise RuntimeError('%s; managed app windows: %s' % (error, managed)) from None
+            close_code=app.returncode
             if close_code!=0: raise RuntimeError('GTK natural close failed with exit code %s' % close_code)
             deadline=time.monotonic()+3
             while True:
@@ -289,7 +317,8 @@ PY
 gui_failure() {
   # Print the bounded tails of the launcher, driver and app logs; set -e would otherwise lose them.
   local file
-  for file in "$STATE/gui-$1.log" "$STATE/gtk-$1-driver-stderr.log" "$STATE/gtk-$1-app-stderr.log"; do
+  for file in "$STATE/gui-$1.log" "$STATE/gtk-$1-xserver-stderr.log" "$STATE/gtk-$1-window-manager-stderr.log" \
+    "$STATE/gtk-$1-driver-stderr.log" "$STATE/gtk-$1-app-stderr.log"; do
     if [ -f "$file" ] && [ ! -L "$file" ]; then
       printf -- '--- %s (last 16 KiB)\n' "${file##*/}" >&2
       tail -c 16384 -- "$file" >&2 || true

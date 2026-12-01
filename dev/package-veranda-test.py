@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 spec=importlib.util.spec_from_file_location('package_veranda',Path(__file__).with_name('package-veranda.py'))
 package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
@@ -268,22 +269,55 @@ class PackageX11ReadinessTest(unittest.TestCase):
         other={(1,'_NET_SUPPORTING_WM_CHECK'):[7],(7,'_NET_SUPPORTING_WM_CHECK'):[8]}
         self.assertFalse(package_ui.window_manager_ready(FakeX11(5,other)))
 
-    def test_window_manager_wait_is_bounded_and_notices_an_exited_owner(self):
-        clock=FakeClock();x=FakeX11()
-        with self.assertRaisesRegex(TimeoutError,'x11_window_manager_readiness_timeout'):
-            package_ui.wait_window_manager(x,3,clock=clock,sleep=clock.sleep)
-        self.assertGreaterEqual(clock.now,3)
+    def test_progressing_wait_tolerates_slow_work_and_fails_on_a_stall_or_the_hang_guard(self):
         clock=FakeClock()
-        with self.assertRaisesRegex(RuntimeError,'owner exited'):
-            package_ui.wait_window_manager(x,3,lambda:False,clock=clock,sleep=clock.sleep)
-        self.assertEqual(clock.now,0)
+        # A cold start that keeps working for longer than the stall bound still succeeds.
+        result=package_ui.wait_progressing(lambda:clock.now>=8 and 'ready',lambda:int(clock.now*2),5,60,'cold',clock=clock,sleep=clock.sleep)
+        self.assertEqual(result,'ready');self.assertGreaterEqual(clock.now,8)
         clock=FakeClock()
-        def later():
-            if clock.now>=1:
-                x.owner=5;x.properties={(1,'_NET_SUPPORTING_WM_CHECK'):[7],(7,'_NET_SUPPORTING_WM_CHECK'):[7]}
-            return True
-        package_ui.wait_window_manager(x,3,later,clock=clock,sleep=clock.sleep)
-        self.assertTrue(1<=clock.now<3)
+        with self.assertRaisesRegex(TimeoutError,'stalled: no progress for 5 seconds'):
+            package_ui.wait_progressing(lambda:False,lambda:min(int(clock.now),2),5,60,'stalled',clock=clock,sleep=clock.sleep)
+        self.assertTrue(7<=clock.now<8)
+        clock=FakeClock()
+        with self.assertRaisesRegex(TimeoutError,'busy: hang guard reached while progressing'):
+            package_ui.wait_progressing(lambda:False,lambda:clock.now,5,60,'busy',clock=clock,sleep=clock.sleep)
+        self.assertTrue(60<=clock.now<61)
+
+    def test_process_progress_counts_only_live_processes_and_grows_with_work(self):
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-proc-') as temporary:
+            proc=Path(temporary)
+            for pid,stat,io in [(10,'10 (a b) S 1 1 1 0 -1 0 3 0 5 0 7 11 0 0','rchar: 100\nwchar: 9\nread_bytes: 4096\n'),(11,'11 (x) S 1 1 1 0 -1 0 1 0 0 0 1 1 0 0',None)]:
+                (proc/str(pid)).mkdir();(proc/str(pid)/'stat').write_text(stat)
+                if io:(proc/str(pid)/'io').write_text(io)
+            self.assertEqual(package_ui.process_progress([10],proc),3+5+7+11+100+4096)
+            self.assertEqual(package_ui.process_progress([10,11,12],proc),3+5+7+11+100+4096+1+1+1)
+        before=package_ui.process_progress([os.getpid()])
+        sum(range(3_000_000))
+        self.assertGreater(package_ui.process_progress([os.getpid()]),before)
+
+    def test_close_is_requested_until_acknowledged_and_bounded(self):
+        clock=FakeClock();sent=[];state={}
+        package_ui.request_close(lambda:sent.append(clock.now),lambda:len(sent)>=3,10,state,clock=clock,sleep=clock.sleep)
+        self.assertEqual(len(sent),3);self.assertEqual(state['close_requests'],3)
+        self.assertTrue(all(b-a>=1 for a,b in zip(sent,sent[1:])))
+        clock=FakeClock()
+        with self.assertRaisesRegex(TimeoutError,'x11_close_acknowledgement_timeout'):
+            package_ui.request_close(lambda:None,lambda:False,3,clock=clock,sleep=clock.sleep)
+
+    def test_close_acknowledgement_is_the_showing_closing_status_label(self):
+        class States:
+            def __init__(self,showing):self.showing=showing
+            def contains(self,state):return state=='showing' and self.showing
+        class Node:
+            def __init__(self,role,name,showing=True):self.role,self.name,self.showing=role,name,showing
+            def get_role(self):return self.role
+            def get_name(self):return self.name
+            def get_state_set(self):return States(self.showing)
+        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL='label',PUSH_BUTTON='button'),StateType=SimpleNamespace(SHOWING='showing'))
+        closing='Closing connections\u2026'
+        self.assertTrue(package_ui.close_acknowledged([Node('button','Refresh'),Node('label',closing)],atspi))
+        self.assertFalse(package_ui.close_acknowledged([Node('label',closing,False)],atspi))
+        self.assertFalse(package_ui.close_acknowledged([Node('button',closing),Node('label','Refreshing\u2026')],atspi))
 
     def test_managed_window_is_the_single_listed_client_of_the_exact_process(self):
         clock=FakeClock();x=FakeX11(5,{(1,'_NET_CLIENT_LIST'):[20,21],(20,'_NET_WM_PID'):[99],(21,'_NET_WM_PID'):[42]})
@@ -377,6 +411,7 @@ class PackageGuiFailureReportTest(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('RuntimeError: GTK package readiness/close driver failed',result.stderr)
             self.assertIn('VERANDA_PACKAGE_UI_DIAGNOSTIC {"phase": "window-activation"}',result.stderr)
+            self.assertIn('gtk-upgrade-xserver-stderr.log is absent',result.stderr)
             self.assertIn('gtk-upgrade-app-stderr.log is absent',result.stderr)
             self.assertLess(len(result.stderr),2*16384+1024)
 

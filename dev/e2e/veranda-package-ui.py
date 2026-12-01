@@ -130,6 +130,60 @@ def active_window(x):
     return active[0] if active and len(active) == 1 else None
 
 
+def process_progress(pids, proc=Path('/proc')):
+    """Work counters of live processes: faults, CPU ticks and storage reads only grow while they work."""
+    total = 0
+    for pid in pids:
+        try:
+            fields = proc.joinpath(str(pid), 'stat').read_text().rsplit(')', 1)[1].split()
+            total += int(fields[7]) + int(fields[9]) + int(fields[11]) + int(fields[12])  # minflt majflt utime stime
+        except (OSError, IndexError, ValueError):
+            continue
+        try:
+            total += sum(int(line.split()[1]) for line in proc.joinpath(str(pid), 'io').read_text().splitlines()
+                         if line.startswith(('rchar:', 'read_bytes:')))
+        except (OSError, IndexError, ValueError):
+            pass
+    return total
+
+
+def wait_progressing(done, progress, stall, guard, failure, clock=time.monotonic, sleep=time.sleep):
+    """Wait for an outcome while the owner keeps working; fail when its work stalls or at the hang guard.
+    A cold first start (an image disk not yet read) is slow but progressing; a hang is not."""
+    last, changed = progress(), clock()
+    while True:
+        result = done()
+        if result: return result
+        now, current = clock(), progress()
+        if current != last: last, changed = current, now
+        if now - changed >= stall: raise TimeoutError(failure + ': no progress for %g seconds' % stall)
+        if now >= guard: raise TimeoutError(failure + ': hang guard reached while progressing')
+        sleep(.05)
+
+
+CLOSING_STATUS = 'Closing connections\u2026'
+
+
+def close_acknowledged(items, atspi):
+    """The window's close-request handler ran: its status label shows that connections are closing."""
+    return any(node.get_role() == atspi.Role.LABEL and node.get_name() == CLOSING_STATUS
+               and node.get_state_set().contains(atspi.StateType.SHOWING) for node in items)
+
+
+def request_close(send, acknowledged, deadline, diagnostics=None, clock=time.monotonic, **options):
+    """Send the close key, repeated each second, until the app acknowledges it or exits.
+    A repeated request is harmless: the app ignores close requests while it is closing."""
+    state = {'next': 0.0}
+    def done():
+        if acknowledged(): return True
+        if clock() >= state['next']:
+            send()
+            state['next'] = clock() + 1
+            if diagnostics is not None: diagnostics['close_requests'] = diagnostics.get('close_requests', 0) + 1
+        return False
+    wait_until(done, deadline, 'x11_close_acknowledgement_timeout', clock=clock, **options)
+
+
 def wait_until(probe, deadline, failure, alive=None, clock=time.monotonic, sleep=time.sleep, detail=None):
     """Poll an observable condition until it holds; bounded, with a named failure."""
     while True:
@@ -140,10 +194,6 @@ def wait_until(probe, deadline, failure, alive=None, clock=time.monotonic, sleep
         if clock() >= deadline:
             raise TimeoutError(failure + (detail() if detail else ''))
         sleep(.05)
-
-
-def wait_window_manager(x, deadline, alive=None, **options):
-    wait_until(lambda: window_manager_ready(x), deadline, 'x11_window_manager_readiness_timeout', alive, **options)
 
 
 def wait_managed_window(x, pid, deadline, diagnostics=None, **options):
@@ -256,7 +306,7 @@ def package_diagnostic(phase, observer=None, error=None, x11=None):
         result['failure'] = message if re.fullmatch(
             r'x11_[a-z_]+_timeout(?:: owner exited)?(?: \(managed windows: [0-9]{1,4}\))?', message) else None
         result['x11'] = {key: value for key, value in (x11 or {}).items()
-                         if key in ('managed_windows', 'activation_requests') and type(value) is int and 0 <= value <= 1000}
+                         if key in ('managed_windows', 'activation_requests', 'close_requests') and type(value) is int and 0 <= value <= 1000}
         for key in ('desktop_applications', 'owned_applications', 'observations', 'incomplete_tree_retries', 'read_error_count'):
             value = diagnostics.get(key)
             result[key] = value if type(value) is int and 0 <= value <= 1_000_000 else None
@@ -287,6 +337,7 @@ def main():
     observer = None
     phase = 'arguments'
     x11_state = {}
+    end = time.monotonic() + 28  # Inside the launcher's 30-second driver bound.
     try:
         assert len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == '--wayland'), 'unexpected_arguments'
         pid = int(sys.argv[1])
@@ -319,19 +370,39 @@ def main():
             x11 = X11(os.environ['DISPLAY'])
             phase = 'window-managed'
             package_diagnostic(phase, observer, x11=x11_state)
-            window = str(wait_managed_window(x11, pid, time.monotonic() + 4, x11_state))
+            window = str(wait_managed_window(x11, pid, min(end, time.monotonic() + 4), x11_state))
             assert int(subprocess.check_output(['xdotool','getwindowpid',window],timeout=3))==pid, 'unexpected_window_pid'
             phase = 'window-activation'
             package_diagnostic(phase, observer, x11=x11_state)
-            activate_window(x11, int(window), time.monotonic() + 4,
+            activate_window(x11, int(window), min(end, time.monotonic() + 4),
                 lambda: subprocess.run(['xdotool','windowactivate',window],check=True,timeout=3), x11_state)
             observer.owned()
             phase = 'natural-close-request'
             package_diagnostic(phase, observer, x11=x11_state)
-            subprocess.run(['xdotool','key','--clearmodifiers','alt+F4'],check=True,timeout=3)
+            def acknowledged():
+                try:
+                    observer.owned()
+                except (AssertionError, OSError):
+                    x11_state['close_acknowledgement'] = 'exited'
+                    return True  # The app already exited; the launcher checks its exit code.
+                try:
+                    if close_acknowledged(observer.read(min(deadline, time.monotonic() + 1)), observer.atspi):
+                        x11_state['close_acknowledgement'] = 'closing-status'
+                        return True
+                    return False
+                except (AssertionError, OSError, TimeoutError, observer.driver.IncompleteTree, observer.api_error):
+                    return False
+            deadline = min(end, time.monotonic() + 6)
+            try:
+                request_close(lambda: subprocess.run(['xdotool','key','--clearmodifiers','alt+F4'],check=True,timeout=3),
+                              acknowledged, deadline, x11_state)
+            except TimeoutError:
+                # Evidence only: the launcher still decides by the app's own exit.
+                x11_state['close_acknowledgement'] = 'unconfirmed'
         print(json.dumps({'gtk_readiness':kind['kind'], 'natural_close_requested':True,
                           'backend':'wayland' if wayland else 'x11', 'gtk_renderer':'cairo',
-                          'window_state':window_state}),flush=True)
+                          'window_state':window_state, 'close_requests':x11_state.get('close_requests'),
+                          'close_acknowledgement':x11_state.get('close_acknowledgement')}),flush=True)
         return 0
     except BaseException as error:
         package_diagnostic(phase, observer, error, x11_state)

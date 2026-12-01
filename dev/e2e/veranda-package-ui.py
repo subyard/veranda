@@ -58,9 +58,11 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
 
 
 class X11:
-    """Read-only Xlib queries. X errors (a window that is gone) read as absent, never exit."""
+    """Read-only Xlib queries. X errors (a window that is gone) read as absent; a lost
+    connection raises x11_connection_lost instead of letting Xlib exit the process."""
     errors = 0
     handler = None
+    io_handler = None
 
     def __init__(self, display, library=None):
         x = library or ctypes.CDLL('libX11.so.6')
@@ -83,16 +85,33 @@ class X11:
             X11.handler = handler_type(on_error)  # Xlib keeps only the pointer; keep the callback alive.
             x.XSetErrorHandler.argtypes = [handler_type]; x.XSetErrorHandler.restype = ctypes.c_void_p
             x.XSetErrorHandler(X11.handler)
+            io_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+            X11.io_handler = io_type(lambda _display: 0)  # Report through the exit handler below.
+            x.XSetIOErrorHandler.argtypes = [io_type]; x.XSetIOErrorHandler.restype = ctypes.c_void_p
+            x.XSetIOErrorHandler(X11.io_handler)
         self.x = x
+        self.lost = False
         self.display = x.XOpenDisplay(display.encode('ascii'))
         if not self.display: raise RuntimeError('x11_display_unavailable')
-        self.root = x.XDefaultRootWindow(self.display)
+        # libX11 1.7+ returns to the caller when this exit handler returns, instead of exit().
+        exit_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        def on_io_error(_display, _data):
+            self.lost = True
+        self._io_exit = exit_type(on_io_error)
+        x.XSetIOErrorExitHandler.argtypes = [ctypes.c_void_p, exit_type, ctypes.c_void_p]
+        x.XSetIOErrorExitHandler.restype = None
+        x.XSetIOErrorExitHandler(self.display, self._io_exit, None)
+        self.root = self.connected(x.XDefaultRootWindow(self.display))
+
+    def connected(self, value):
+        if self.lost or not self.display: raise RuntimeError('x11_connection_lost')
+        return value
 
     def atom(self, name):
-        return self.x.XInternAtom(self.display, name.encode('ascii'), False)
+        return self.connected(self.x.XInternAtom(self.connected(self.display), name.encode('ascii'), False))
 
     def selection_owner(self, name):
-        return self.x.XGetSelectionOwner(self.display, self.atom(name))
+        return self.connected(self.x.XGetSelectionOwner(self.display, self.atom(name)))
 
     def cardinals(self, window, name):
         """A format-32 property as a list, or None when the window or the property is absent."""
@@ -102,13 +121,15 @@ class X11:
         status = self.x.XGetWindowProperty(self.display, window, self.atom(name), 0, 4096, False, 0,
             ctypes.byref(kind), ctypes.byref(size), ctypes.byref(count), ctypes.byref(rest), ctypes.byref(data))
         try:
+            self.connected(None)
             if status != 0 or X11.errors != errors or size.value != 32 or not kind.value: return None
             return [data[index] for index in range(count.value)]
         finally:
             if data: self.x.XFree(data)
 
     def close(self):
-        if self.display: self.x.XCloseDisplay(self.display)
+        # A lost connection is already unusable; closing it would only report the loss again.
+        if self.display and not self.lost: self.x.XCloseDisplay(self.display)
         self.display = None
 
 
@@ -131,7 +152,8 @@ def active_window(x):
 
 
 def process_progress(pids, proc=Path('/proc')):
-    """Work counters of live processes: faults, CPU ticks and storage reads only grow while they work."""
+    """Work counters of live processes: faults, CPU ticks and storage reads only grow while they work.
+    Socket and pipe traffic (rchar) is not counted: an idle peer's chatter is not progress."""
     total = 0
     for pid in pids:
         try:
@@ -141,10 +163,20 @@ def process_progress(pids, proc=Path('/proc')):
             continue
         try:
             total += sum(int(line.split()[1]) for line in proc.joinpath(str(pid), 'io').read_text().splitlines()
-                         if line.startswith(('rchar:', 'read_bytes:')))
+                         if line.startswith('read_bytes:'))
         except (OSError, IndexError, ValueError):
             pass
     return total
+
+
+def tree_progress(tree, processes):
+    """Progress of an owned process tree, always including its unreaped root process.
+    The root counts even when it shares the caller's session or process group."""
+    tree.sample()
+    current = processes()
+    pids = {pid for pid, start in tree.known.items() if pid in current and current[pid]['start'] == start}
+    if tree.pid in current: pids.add(tree.pid)
+    return process_progress(sorted(pids))
 
 
 def wait_progressing(done, progress, stall, guard, failure, clock=time.monotonic, sleep=time.sleep):
@@ -331,14 +363,24 @@ def wayland_close(observer, window):
     return acknowledgement
 
 
+def driver_end(value, now):
+    """The launcher's absolute monotonic driver deadline, so the driver fails first with a named error."""
+    try:
+        end = float(value)
+    except (TypeError, ValueError):
+        return now + 28
+    if not now < end <= now + 60: raise ValueError('invalid_driver_deadline')
+    return end
+
+
 def main():
     if os.environ.get('SUBYARD_E2E_VM') != '1' or os.getuid() == 0:
         raise SystemExit('requires an allocated unprivileged VM')
     observer = None
     phase = 'arguments'
     x11_state = {}
-    end = time.monotonic() + 28  # Inside the launcher's 30-second driver bound.
     try:
+        end = driver_end(os.environ.get('VERANDA_PACKAGE_DRIVER_END'), time.monotonic())
         assert len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == '--wayland'), 'unexpected_arguments'
         pid = int(sys.argv[1])
         wayland = len(sys.argv) == 3
@@ -347,7 +389,7 @@ def main():
         observer = GtkObserver(pid)
         phase = 'readiness'
         package_diagnostic(phase, observer)
-        deadline = time.monotonic() + 20
+        deadline = min(end, time.monotonic() + 20)
         kind = None
         while time.monotonic() < deadline:
             kind = observer.ready(deadline)

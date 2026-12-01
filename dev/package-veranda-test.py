@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import os
+import sys
 import io
 import tarfile
 import tempfile
@@ -289,8 +290,9 @@ class PackageX11ReadinessTest(unittest.TestCase):
             for pid,stat,io in [(10,'10 (a b) S 1 1 1 0 -1 0 3 0 5 0 7 11 0 0','rchar: 100\nwchar: 9\nread_bytes: 4096\n'),(11,'11 (x) S 1 1 1 0 -1 0 1 0 0 0 1 1 0 0',None)]:
                 (proc/str(pid)).mkdir();(proc/str(pid)/'stat').write_text(stat)
                 if io:(proc/str(pid)/'io').write_text(io)
-            self.assertEqual(package_ui.process_progress([10],proc),3+5+7+11+100+4096)
-            self.assertEqual(package_ui.process_progress([10,11,12],proc),3+5+7+11+100+4096+1+1+1)
+            # Socket and pipe reads (rchar) are not progress; storage reads are.
+            self.assertEqual(package_ui.process_progress([10],proc),3+5+7+11+4096)
+            self.assertEqual(package_ui.process_progress([10,11,12],proc),3+5+7+11+4096+1+1+1)
         before=package_ui.process_progress([os.getpid()])
         sum(range(3_000_000))
         self.assertGreater(package_ui.process_progress([os.getpid()]),before)
@@ -366,7 +368,9 @@ class PackageX11ReadinessTest(unittest.TestCase):
                 self.assertFalse(package_ui.window_manager_ready(x))
                 self.assertEqual(package_ui.managed_windows(x,42),[])
                 self.assertIsNone(package_ui.active_window(x))
+                errors=package_ui.X11.errors
                 self.assertIsNone(x.cardinals(0x7fffff,'_NET_WM_PID'))  # BadWindow reads as absent.
+                self.assertGreater(package_ui.X11.errors,errors)
                 wm=package_ui.X11(display);lib=wm.x
                 lib.XCreateSimpleWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_int,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint,ctypes.c_ulong,ctypes.c_ulong]
                 lib.XCreateSimpleWindow.restype=ctypes.c_ulong
@@ -378,8 +382,9 @@ class PackageX11ReadinessTest(unittest.TestCase):
                 def put(target,name,kind,values):
                     data=(ctypes.c_ulong*len(values))(*values)
                     lib.XChangeProperty(wm.display,target,wm.atom(name),wm.atom(kind),32,0,data,len(values))
-                check,client=window(),window()
-                lib.XSetSelectionOwner(wm.display,wm.atom('WM_S0'),check,0)
+                owner,check,client=window(),window(),window()
+                # A separate selection owner keeps WM_S0 owned after the check window is destroyed.
+                lib.XSetSelectionOwner(wm.display,wm.atom('WM_S0'),owner,0)
                 put(wm.root,'_NET_SUPPORTING_WM_CHECK','WINDOW',[check]);lib.XSync(wm.display,False)
                 self.assertFalse(package_ui.window_manager_ready(x))  # The check window does not name itself yet.
                 put(check,'_NET_SUPPORTING_WM_CHECK','WINDOW',[check])
@@ -390,11 +395,67 @@ class PackageX11ReadinessTest(unittest.TestCase):
                 self.assertEqual(package_ui.managed_windows(x,42),[client])
                 self.assertEqual(package_ui.active_window(x),client)
                 lib.XDestroyWindow(wm.display,check);lib.XSync(wm.display,False)
+                errors=package_ui.X11.errors
+                self.assertTrue(x.selection_owner('WM_S0'))
                 self.assertFalse(package_ui.window_manager_ready(x))  # A stale check window is not a live manager.
-                self.assertGreater(package_ui.X11.errors,0)
+                self.assertGreater(package_ui.X11.errors,errors)
                 x.close();wm.close()
             finally:
                 server.terminate();server.wait(timeout=5)
+
+    def test_tree_progress_sees_a_real_root_with_or_without_its_own_session(self):
+        spec=importlib.util.spec_from_file_location('veranda_probe_progress',Path(__file__).with_name('measure-veranda.py'))
+        probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+        work='import sys\nfor line in sys.stdin: sum(range(2_000_000)); print(flush=True)\n'
+        for session in (False,True):
+            with self.subTest(new_session=session):
+                child=subprocess.Popen([sys.executable,'-I','-c',work],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                       text=True,start_new_session=session)
+                try:
+                    tree=probe.Tree(child.pid)
+                    def step():
+                        child.stdin.write('\n');child.stdin.flush();child.stdout.readline()
+                    step()
+                    before=package_ui.tree_progress(tree,probe.processes)
+                    step()
+                    after=package_ui.tree_progress(tree,probe.processes)
+                    self.assertGreater(before,0);self.assertGreater(after,before)
+                finally:
+                    child.stdin.close();child.wait(timeout=10);child.stdout.close()
+
+    def test_driver_deadline_comes_from_the_launcher(self):
+        self.assertEqual(package_ui.driver_end(None,100),128)
+        self.assertEqual(package_ui.driver_end('not a number',100),128)
+        self.assertEqual(package_ui.driver_end(repr(125.5),100),125.5)
+        for value in ('99','100','161','nan','inf'):
+            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'invalid_driver_deadline'):
+                package_ui.driver_end(value,100)
+
+    @unittest.skipUnless(shutil.which('Xvfb'), 'private Xvfb display')
+    def test_lost_x11_connection_raises_and_cleanup_runs(self):
+        code=(f"import importlib.util,sys\n"
+              f"spec=importlib.util.spec_from_file_location('ui',{str(Path(__file__).parent/'e2e/veranda-package-ui.py')!r})\n"
+              "ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui)\n"
+              "x=ui.X11(sys.argv[1]);print('connected',x.selection_owner('WM_S0'),flush=True);sys.stdin.readline()\n"
+              "try: x.cardinals(x.root,'_NET_CLIENT_LIST')\n"
+              "except RuntimeError as error: print(error)\n"
+              "finally: x.close();print('cleanup ran',flush=True)\n")
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-package-x11-lost-') as temporary:
+            read_fd,write_fd=os.pipe()
+            server=subprocess.Popen(['Xvfb','-displayfd',str(write_fd),'-screen','0','640x480x24','-nolisten','tcp'],
+                pass_fds=(write_fd,),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=dict(os.environ,TMPDIR=temporary))
+            os.close(write_fd)
+            try:
+                with os.fdopen(read_fd,'rb') as source:display=':'+source.readline().decode().strip()
+                client=subprocess.Popen([sys.executable,'-I','-B','-c',code,display],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE,text=True)
+                self.assertEqual(client.stdout.readline(),'connected 0\n')
+                server.terminate();server.wait(timeout=5)
+                output,errors=client.communicate('\n',timeout=10)
+                self.assertEqual(client.returncode,0,errors)
+                self.assertEqual(output,'x11_connection_lost\ncleanup ran\n')
+            finally:
+                if server.poll() is None:server.terminate();server.wait(timeout=5)
 
 
 class PackageGuiFailureReportTest(unittest.TestCase):

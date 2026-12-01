@@ -162,10 +162,7 @@ def service_log(name):
                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 
 def owned_progress(tree):
-    tree.sample()
-    current = probe.processes()
-    return package_ui.process_progress(pid for pid, start in tree.known.items()
-                                       if pid in current and current[pid]['start'] == start)
+    return package_ui.tree_progress(tree, probe.processes)
 
 cleanup_errors = []
 def stop_owned(process, tree):
@@ -183,7 +180,8 @@ try:
         server_log = service_log('xserver')
         try:
             server = subprocess.Popen(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
-                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=server_log)
+                                      pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=server_log,
+                                      start_new_session=True)
         finally:
             os.close(write_fd)
             os.close(server_log)
@@ -252,11 +250,13 @@ try:
         app, app_stderr=launch_logged(['/usr/bin/subyard-veranda'],'app',env=environment,stdout=subprocess.DEVNULL,start_new_session=True)
         stderr_workers.append(app_stderr)
         tree=probe.Tree(app.pid)
-        driver, driver_stderr=launch_logged(['/usr/bin/python3',str(root / 'dev/e2e/veranda-package-ui.py'),str(app.pid), *(['--wayland'] if backend == 'wayland' else [])],'driver',env=environment,stdout=subprocess.PIPE,start_new_session=True)
+        deadline=time.monotonic()+30
+        # The driver ends 2 seconds earlier, so its own named failure arrives first.
+        driver, driver_stderr=launch_logged(['/usr/bin/python3',str(root / 'dev/e2e/veranda-package-ui.py'),str(app.pid), *(['--wayland'] if backend == 'wayland' else [])],'driver',
+            env=dict(environment, VERANDA_PACKAGE_DRIVER_END=repr(deadline-2)),stdout=subprocess.PIPE,start_new_session=True)
         stderr_workers.append(driver_stderr)
         driver_tree=probe.Tree(driver.pid)
         try:
-            deadline=time.monotonic()+30
             while driver.poll() is None:
                 tree.sample()
                 if time.monotonic()>=deadline: raise RuntimeError('GTK package driver deadline exceeded')

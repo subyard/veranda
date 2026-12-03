@@ -7,6 +7,11 @@ import re
 import shlex
 import socket
 import stat
+import subprocess
+import time
+import pwd
+
+ROOT = Path(__file__).resolve().parents[1]
 
 HOST_RPC = ['yard', 'rpc', '--stdio']
 
@@ -172,3 +177,95 @@ def verify_block(arm, receipt, clients):
     client = match_manual(arm, receipt['peer'], clients)
     assert client is not None and client == receipt['client'], 'blocked_ssh_identity_changed'
     return client
+
+
+def private_text(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as output:
+        output.write(text)
+
+
+def sshd_option_supported(sshd, host_key, option, directory, env):
+    # OpenSSH before 9.8 (Ubuntu 24.04 has 9.6) rejects PerSourcePenalties, which it does not have.
+    # Only that rejection drops the option; any other failure stays for the real config check.
+    private_text(directory / 'sshd-option-check', 'HostKey ' + str(host_key) + '\n' + option + '\n')
+    check = subprocess.run([sshd, '-t', '-f', str(directory / 'sshd-option-check')], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           text=True, errors='replace', timeout=5)
+    return 'Bad configuration option' not in check.stderr
+
+
+def ssh_owner_argv(state, port, account, *, agent_only=False):
+    if not str(port).isdecimal() or not 0 < int(port) < 65536:
+        raise ValueError('invalid loopback port')
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]*', account):
+        raise ValueError('invalid fixture account')
+    argv = ['ssh', '-F', 'none', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+            '-o', 'UserKnownHostsFile=' + str(state / 'known_hosts'), '-o', 'GlobalKnownHostsFile=none',
+            '-p', str(port)]
+    if agent_only:
+        argv += ['-o', 'IdentityFile=none']
+    return argv + ['--', account + '@127.0.0.1', 'yard']
+
+
+def start(state, engine, env, remote_env, run, service, probe, *, sshd='/usr/sbin/sshd', log_level='QUIET'):
+    """Start the shared agent and rotating loopback sshd using caller-owned services."""
+    details = {}
+    for key in ('host-key', 'host-key-next', 'agent-key'):
+        run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(state / key)], env, state / (key + '.log'), 5)
+        (state / key).chmod(0o600)
+        (state / (key + '.pub')).chmod(0o600)
+    probe.private_file(state / 'authorized_keys', (state / 'agent-key.pub').read_text())
+    fingerprints = [subprocess.check_output(['ssh-keygen', '-lf', str(state / (key + '.pub')), '-E', 'sha256'], stderr=subprocess.DEVNULL, timeout=5).decode().split()[1] for key in ('host-key', 'host-key-next')]
+    env['SSH_AUTH_SOCK'] = str(state / 'agent.sock')
+    service('agent', ['ssh-agent', '-D', '-a', env['SSH_AUTH_SOCK']])
+    deadline = time.monotonic() + 5
+    while not (state / 'agent.sock').is_socket():
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    run(['ssh-add', str(state / 'agent-key')], env, state / 'ssh-add.log', 5)
+    remote_env['SSH_AUTH_SOCK'] = env['SSH_AUTH_SOCK']
+    captured_yards = sorted(path.name for path in (Path(remote_env['SUBYARD_CONFIG_HOME']) / 'yards').iterdir() if path.is_dir() and not path.is_symlink())
+    assert len(captured_yards) == 20 and all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', name) for name in captured_yards)
+    details['captured_rpc_yards'] = captured_yards
+    forced = '#!/usr/bin/python3\nimport importlib.util,os,pathlib,shlex,time\n'
+    forced += 'root=pathlib.Path(' + repr(str(state)) + ')\n'
+    forced += 'args=shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND",""))\n'
+    forced += 'spec=importlib.util.spec_from_file_location("ssh_fixture",' + repr(str(ROOT / 'desktop/ssh-fixture.py')) + ')\nhelper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)\n'
+    forced += 'assert helper.allowed_rpc(args,' + repr(captured_yards) + ')\n'
+    forced += 'if helper.maybe_block(root,args,os.environ.get("SSH_CONNECTION","")):\n time.sleep(60)\n'
+    forced += 'engine=' + repr(str(engine.resolve())) + '\nos.execve(engine,[engine]+args[1:],' + repr(remote_env) + ')\n'
+    probe.private_file(state / 'bin/owner-rpc', forced)
+    (state / 'bin/owner-rpc').chmod(0o700)
+    account = pwd.getpwuid(os.getuid()).pw_name
+    config = ['ListenAddress 127.0.0.1', 'HostKey ' + str(state / 'host-key'),
+              'PidFile ' + str(state / 'sshd.pid'), 'AuthorizedKeysFile ' + str(state / 'authorized_keys'),
+              'AllowUsers ' + account, 'AuthenticationMethods publickey', 'PasswordAuthentication no',
+              'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes no', 'AllowTcpForwarding no',
+              'AllowAgentForwarding no', 'X11Forwarding no', 'PermitTTY no', 'PermitUserRC no',
+              'LogLevel ' + log_level, 'ForceCommand ' + str(state / 'bin/owner-rpc')]
+    details['sshd_per_source_penalties'] = sshd_option_supported(
+        sshd, state / 'host-key', 'PerSourcePenalties no', state, env)
+    if details['sshd_per_source_penalties']:
+        config.append('PerSourcePenalties no')
+    probe.private_file(state / 'sshd_config', '\n'.join(config) + '\n')
+    for name in ('sshd.log', 'known_hosts', 'port'):
+        probe.private_file(state / name, '')
+    helper = 'source ' + shlex.quote(str(ROOT / 'dev/e2e/loopback-sshd.sh')) + '\n'
+    helper += 'start_loopback_sshd ' + shlex.quote(str(state)) + ' ' + shlex.quote(sshd) + ' 43771 || exit 1\n'
+    helper += 'trap \'kill "$sshd_pid"; wait "$sshd_pid" || true\' EXIT\n'
+    helper += 'printf "%s" "$port" > ' + shlex.quote(str(state / 'port')) + '\n'
+    helper += 'while [ ! -f ' + shlex.quote(str(state / 'rotate')) + ' ]; do kill -0 "$sshd_pid" || exit 1; sleep 0.05; done\n'
+    helper += 'kill "$sshd_pid"\nwait "$sshd_pid" || true\n'
+    helper += 'cp ' + shlex.quote(str(state / 'host-key-next')) + ' ' + shlex.quote(str(state / 'host-key')) + '\n'
+    helper += 'cp ' + shlex.quote(str(state / 'host-key-next.pub')) + ' ' + shlex.quote(str(state / 'host-key.pub')) + '\n'
+    helper += 'start_loopback_sshd ' + shlex.quote(str(state)) + ' ' + shlex.quote(sshd) + ' "$port" || exit 1\n'
+    helper += 'touch ' + shlex.quote(str(state / 'rotated')) + '\nwait "$sshd_pid"\n'
+    listener, _ = service('listener', ['/bin/bash', '-c', helper])
+    deadline = time.monotonic() + 15
+    while not (state / 'port').read_text():
+        assert listener.poll() is None and time.monotonic() < deadline
+        time.sleep(.05)
+    port = (state / 'port').read_text()
+    assert port.isdecimal()
+    return dict(details, fingerprints=fingerprints, account=account, port=port, listener=listener)

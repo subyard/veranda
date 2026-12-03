@@ -1,10 +1,10 @@
 name: E2E
 
-# Physical GUI lanes (docs/decisions.md#testing): each lane runs desktop/wayland-short.py directly on
-# a disposable hosted runner against a released engine from dev/engines.json. They run on every
-# pull request, daily and on demand. Without input the default lanes run: x11 and wayland on the
-# current engine, x11-previous on the oldest locked release. x11-remote-ui and wayland-ime run only when a
-# dispatch names them.
+# SSH and physical GUI lanes on disposable hosted runners against released engines.
+# GUI lanes run desktop/wayland-short.py; remote runs dev/e2e/veranda-remote.sh.
+# Defaults: x11 and wayland on current, x11-previous on previous, remote on current and
+# remote-previous when previous differs. x11-remote-ui and wayland-ime require dispatch.
+
 on:
   pull_request:
   schedule:
@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       lanes:
-        description: 'Lanes, space-separated: x11 wayland x11-previous x11-remote-ui wayland-ime'
+        description: 'Lanes, space-separated: x11 wayland x11-previous remote x11-remote-ui wayland-ime'
         type: string
-        default: x11 wayland x11-previous
+        default: x11 wayland x11-previous remote
 
 permissions:
   contents: read
@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      remote: ${{ steps.plan.outputs.remote }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +71,7 @@ jobs:
     # The check name stays stable across engine bumps; dev/engines.json alone sets the version.
     name: ${{ matrix.lane }}
     needs: [plan, gui]
+    if: needs.plan.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -109,3 +111,35 @@ jobs:
           path: ${{ runner.temp }}/evidence
           retention-days: 7
           if-no-files-found: warn
+
+  remote:
+    name: ${{ matrix.lane }}
+    needs: plan
+    if: needs.plan.outputs.remote != '{"include":[]}'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.remote) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install SSH prerequisites
+        run: bash dev/ci/apt-install.sh --no-install-recommends openssh-client openssh-server
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Run remote lane
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: bash dev/e2e/veranda-remote.sh "$ENGINE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-${{ matrix.lane }}-${{ matrix.engine }}
+          path: .build/veranda-remote.*/**/*.log
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

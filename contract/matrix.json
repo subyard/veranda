@@ -1,0 +1,528 @@
+{
+  "productVersion": "0.1.0",
+  "revisions": [
+    {
+      "revision": 3,
+      "capabilities": {
+        "snapshot": {
+          "since": 3,
+          "deprecated": null
+        },
+        "ordered-events": {
+          "since": 3,
+          "deprecated": null
+        },
+        "cancellation": {
+          "since": 3,
+          "deprecated": null
+        },
+        "deadlines": {
+          "since": 3,
+          "deprecated": null
+        },
+        "commands": {
+          "since": 3,
+          "deprecated": null
+        },
+        "context": {
+          "since": 3,
+          "deprecated": null
+        },
+        "projects": {
+          "since": 3,
+          "deprecated": null
+        },
+        "yard-status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "yard-status-profile-dashboards-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "credential-metadata": {
+          "since": 3,
+          "deprecated": null
+        },
+        "credential-status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation-plan": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation-execute": {
+          "since": 3,
+          "deprecated": null
+        },
+        "resync": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner-inventory-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "release-readiness-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "profile-list-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "settings-list-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "host-sync-status-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session-prepare-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "yard-bootstrap-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "credential-prepare-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation-exact-plan-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation-steps-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner-services-v1": {
+          "since": 3,
+          "deprecated": null
+        },
+        "rpc-v1": {
+          "since": 3,
+          "deprecated": null
+        }
+      },
+      "methods": {
+        "rpc.negotiate": {
+          "since": 3,
+          "deprecated": null
+        },
+        "command.list": {
+          "since": 3,
+          "deprecated": null
+        },
+        "context.get": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.route": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.plan": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.execute": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.discard": {
+          "since": 3,
+          "deprecated": null
+        },
+        "project.copy.finalize": {
+          "since": 3,
+          "deprecated": null
+        },
+        "project.copy.abort": {
+          "since": 3,
+          "deprecated": null
+        },
+        "keys.prepare": {
+          "since": 3,
+          "deprecated": null
+        },
+        "integration.status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "project.list": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner.inventory": {
+          "since": 3,
+          "deprecated": null
+        },
+        "release.readiness": {
+          "since": 3,
+          "deprecated": null
+        },
+        "yard.status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "yard.status.profile-dashboards": {
+          "since": 3,
+          "deprecated": null
+        },
+        "credential.list": {
+          "since": 3,
+          "deprecated": null
+        },
+        "credential.status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus.events": {
+          "since": 3,
+          "deprecated": null
+        },
+        "system.snapshot": {
+          "since": 3,
+          "deprecated": null
+        },
+        "system.resync": {
+          "since": 3,
+          "deprecated": null
+        },
+        "system.ping": {
+          "since": 3,
+          "deprecated": null
+        },
+        "profile.list": {
+          "since": 3,
+          "deprecated": null
+        },
+        "settings.list": {
+          "since": 3,
+          "deprecated": null
+        },
+        "host.sync.status": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session.prepare": {
+          "since": 3,
+          "deprecated": null
+        }
+      },
+      "errorCodes": {
+        "action_policy_invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "activation-ambiguous": {
+          "since": 3,
+          "deprecated": null
+        },
+        "adapter_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "cancelled": {
+          "since": 3,
+          "deprecated": null
+        },
+        "capability_missing": {
+          "since": 3,
+          "deprecated": null
+        },
+        "cleanup_recovery_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "command_not_found": {
+          "since": 3,
+          "deprecated": null
+        },
+        "command_not_mutating": {
+          "since": 3,
+          "deprecated": null
+        },
+        "confirmation-required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "confirmation_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "confirmation_required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "deadline_exceeded": {
+          "since": 3,
+          "deprecated": null
+        },
+        "dependency-unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "duplicate_operation": {
+          "since": 3,
+          "deprecated": null
+        },
+        "duplicate_plan": {
+          "since": 3,
+          "deprecated": null
+        },
+        "exact_plan_required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "host_sync_status_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "identity_recovery_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incompatible_version": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus_disconnected": {
+          "since": 3,
+          "deprecated": null
+        },
+        "interactive_or_payload_command": {
+          "since": 3,
+          "deprecated": null
+        },
+        "internal": {
+          "since": 3,
+          "deprecated": null
+        },
+        "invalid_params": {
+          "since": 3,
+          "deprecated": null
+        },
+        "invalid_request": {
+          "since": 3,
+          "deprecated": null
+        },
+        "journal-invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "method_not_found": {
+          "since": 3,
+          "deprecated": null
+        },
+        "migration-stale": {
+          "since": 3,
+          "deprecated": null
+        },
+        "mutation_gate_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "negotiation_required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation-declined": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation_capacity": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation_not_found": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation_steps_unsupported": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner_configuration_invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner_context_changed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "owner_inventory_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan-stale": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan_binding_invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan_cleanup_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan_not_found": {
+          "since": 3,
+          "deprecated": null
+        },
+        "plan_stale": {
+          "since": 3,
+          "deprecated": null
+        },
+        "precondition-blocked": {
+          "since": 3,
+          "deprecated": null
+        },
+        "profile_catalog_invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "project_copy_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "query_too_large": {
+          "since": 3,
+          "deprecated": null
+        },
+        "recovery-ambiguous": {
+          "since": 3,
+          "deprecated": null
+        },
+        "recovery-pending": {
+          "since": 3,
+          "deprecated": null
+        },
+        "registry-invalid": {
+          "since": 3,
+          "deprecated": null
+        },
+        "remote_owner_required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "resource-conflict": {
+          "since": 3,
+          "deprecated": null
+        },
+        "rollback-expired": {
+          "since": 3,
+          "deprecated": null
+        },
+        "rollback-incompatible": {
+          "since": 3,
+          "deprecated": null
+        },
+        "route_denied": {
+          "since": 3,
+          "deprecated": null
+        },
+        "secret_forbidden": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_host_key_unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_project_forbidden": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_project_unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_ssh_unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_tool_unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "session_yard_unavailable": {
+          "since": 3,
+          "deprecated": null
+        },
+        "state_commit_failed": {
+          "since": 3,
+          "deprecated": null
+        },
+        "too_many_plans": {
+          "since": 3,
+          "deprecated": null
+        },
+        "transition-required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "transition_required": {
+          "since": 3,
+          "deprecated": null
+        },
+        "unsupported-epoch": {
+          "since": 3,
+          "deprecated": null
+        },
+        "unsupported-kind": {
+          "since": 3,
+          "deprecated": null
+        },
+        "verification-failed": {
+          "since": 3,
+          "deprecated": null
+        }
+      },
+      "events": {
+        "snapshot.ready": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.started": {
+          "since": 3,
+          "deprecated": null
+        },
+        "operation.finished": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus.lifecycle": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus.operation": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus.logging": {
+          "since": 3,
+          "deprecated": null
+        },
+        "incus.network-acl": {
+          "since": 3,
+          "deprecated": null
+        }
+      }
+    }
+  ]
+}

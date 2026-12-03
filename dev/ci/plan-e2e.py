@@ -3,7 +3,7 @@
 
 Usage: plan-e2e.py [LANE...]; without lanes, the default ones. Each lane runs
 dev/e2e/veranda-short.sh with its desktop/wayland-short.py options against an engine from
-dev/engines.json: "current" is the newest, "previous" the oldest, the previous line's .0.
+dev/engines.json: "current" is the newest, "previous" the oldest, the oldest locked release.
 """
 import json
 from pathlib import Path

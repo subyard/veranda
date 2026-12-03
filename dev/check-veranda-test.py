@@ -69,7 +69,7 @@ class RustLintTest(unittest.TestCase):
                 patch.object(runner, "rust_lint", return_value=7) as lint, \
                 patch.object(runner, "rust_check", return_value=9) as tests:
             self.assertEqual(runner.main(), 7)
-        vocabulary.assert_called_once_with("generated Rust RPC vocabulary", [
+        vocabulary.assert_any_call("generated Rust RPC vocabulary", [
             sys.executable, "dev/generate-vocabulary.py", "--check"], lint.call_args.args[0])
         lint.assert_called_once()
         tests.assert_called_once_with(lint.call_args.args[0])

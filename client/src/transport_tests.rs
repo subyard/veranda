@@ -11,11 +11,6 @@ const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../contract/yard-rpc/v1/fixtures"
 );
-/// The minimum engine release's published fixtures; `release.json` beside them names it.
-const PREVIOUS_FIXTURE_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../contract/previous-engine/fixtures"
-);
 const OWNER: &str = r#"
 import datetime, json, os, struct, subprocess, sys, time
 mode, pid_file, fixtures = sys.argv[1:]
@@ -69,8 +64,10 @@ if mode == 'negotiation-blocked':
     while True:
         time.sleep(60)
 result = fixture('negotiate')['result']
-if mode == 'version-mismatch':
-    result['engineVersion'] = '0.31.0'
+if mode == 'revision-missing':
+    result.pop('contractRevision', None)
+elif mode == 'revision-too-old':
+    result['contractRevision'] = 2
 elif mode == 'wire-mismatch':
     result['version'] = 2
     result['protocolMin'] = 2
@@ -431,6 +428,8 @@ fn event_bursts_keep_order_and_do_not_starve_the_method_response() {
 }
 #[test]
 fn shared_golden_frames_decode_and_reencode_with_the_production_codec() {
+    let minimum = crate::minimum_contract_dir().join("fixtures");
+    let minimum = minimum.to_str().unwrap();
     for (dir, name) in [
         "negotiate",
         "owner-inventory",
@@ -445,7 +444,7 @@ fn shared_golden_frames_decode_and_reencode_with_the_production_codec() {
         "session-vscode",
     ]
     .into_iter()
-    .flat_map(|name| [(FIXTURE_DIR, name), (PREVIOUS_FIXTURE_DIR, name)])
+    .flat_map(|name| [(FIXTURE_DIR, name), (minimum, name)])
     {
         let bytes = fs::read(format!("{dir}/{name}.frame")).unwrap();
         let expected: Value =
@@ -578,7 +577,8 @@ fn responses_arriving_out_of_order_are_correlated_by_request_and_operation_id() 
 #[test]
 fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
     for (mode, code) in [
-        ("version-mismatch", "incompatible_engine"),
+        ("revision-missing", "incompatible_engine"),
+        ("revision-too-old", "incompatible_engine"),
         ("wire-mismatch", "incompatible_engine"),
         ("wire-outside-range", "invalid_response"),
         ("wire-inverted-range", "invalid_response"),
@@ -596,15 +596,24 @@ fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
 
 #[test]
 fn the_oldest_admitted_engine_release_is_admitted() {
-    use crate::compatibility::ENGINE_MINIMUM;
     let fixture = OwnerFixture::new();
     let client = RpcClient::open(
-        fixture.command_in("previous", PREVIOUS_FIXTURE_DIR),
+        fixture.command_in(
+            "previous",
+            crate::minimum_contract_dir()
+                .join("fixtures")
+                .to_str()
+                .unwrap(),
+        ),
         PRODUCT_VERSION,
         Arc::new(|_| {}),
     )
     .unwrap();
-    assert_eq!(client.engine_version, ENGINE_MINIMUM);
+    let release: Value = serde_json::from_slice(
+        &fs::read(crate::minimum_contract_dir().join("release.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(client.engine_version, release["version"].as_str().unwrap());
     client.close();
     #[cfg(unix)]
     fixture.assert_child_reaped();
@@ -1446,7 +1455,7 @@ fn closing_the_session_and_negotiation_failures_are_logged_only_when_they_are_fa
         vec![],
         "an intentional close is not a failure"
     );
-    for mode in ["version-mismatch", "capability-missing"] {
+    for mode in ["revision-missing", "capability-missing"] {
         assert!(logged(&fixture, &log, mode).is_err());
     }
     let missing = Command::new(fixture.store_root().join("missing-program"));

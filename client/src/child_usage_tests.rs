@@ -204,7 +204,7 @@ fn child_usage_framed_normal_rejected_and_failed_spawn_keep_original_errors() {
     client.close();
     let fixture = transport_tests::OwnerFixture::new();
     let rejected = RpcClient::open_observed(
-        fixture.command("version-mismatch"),
+        fixture.command("revision-missing"),
         "0.1.0-dev",
         Arc::new(|_| {}),
         None,

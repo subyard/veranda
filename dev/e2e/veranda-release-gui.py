@@ -817,36 +817,25 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
         assert result['failedCase'] is not None or set(result['passed']) == expected
 
 
-def engine_release(version):
-    """A stable MAJOR.MINOR.PATCH[+build] as a tuple, or None if not compared (client/src/compatibility.rs)."""
-    core, plus, build = version.partition('+')
-    if plus and not all(part and all(c.isascii() and (c.isalnum() or c == '-') for c in part)
-                        for part in build.split('.')): return None
-    parts = core.split('.')
-    if not (len(parts) == 3 and all(p.isascii() and p.isdigit() and (p == '0' or not p.startswith('0'))
-                                    and int(p) < 2 ** 64 for p in parts)): return None
-    return tuple(map(int, parts))
-
-
-def refusal_text(root, version, engine):
-    """The admission refusal Veranda shows for an engine below its minimum, or None if it is admitted."""
-    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engine']['minimum']
-    release = engine_release(engine)
-    if release is None or release >= engine_release(minimum): return None
-    return (f'Subyard {engine} is older than {minimum}, the oldest release Veranda {version} supports. '
-            'Update Subyard on the owner.')
+def refusal_text(root, version, engine, revision=None):
+    """Admission text for a negotiated revision; legacy fixture engines omit it."""
+    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']['minimumRevision']
+    if revision is not None and revision >= minimum: return None
+    reported = ('does not report a contract revision' if revision is None
+                else f'reports contract revision {revision}')
+    return (f'Subyard {engine} {reported}; Veranda {version} requires revision '
+            f'{minimum} or newer. Update Subyard on the owner.')
 
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
-    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['engine']['minimum']
-    major, minor, patch = map(int, minimum.split('.'))
-    assert refusal_text(root, '0.1.1', '0.1.0') == (f'Subyard 0.1.0 is older than {minimum}, the oldest release '
-                                                    'Veranda 0.1.1 supports. Update Subyard on the owner.')
-    assert refusal_text(root, '0.1.0', f'{major}.{minor - 1}.9+b') is not None
-    for admitted in [minimum, f'{minimum}-rc.1', '0.1.0-dev', '0.29.0-test', f'{major}.{minor + 1}.0',
-                     f'{major + 1}.0.0', 'v0.1.0', '0.31.9+b+c', '0.31.9+.']:
-        assert refusal_text(root, '0.1.0', admitted) is None, admitted
+    assert refusal_text(root, 'test', 'test') == (
+        'Subyard test does not report a contract revision; Veranda test requires revision 3 or newer. '
+        'Update Subyard on the owner.')
+    for revision in [None, 1, 2]:
+        assert 'requires revision 3 or newer' in refusal_text(root, 'test', 'test', revision)
+    for revision in [3, 4]:
+        assert refusal_text(root, 'test', 'test', revision) is None
 
 
 def summary_self_test():

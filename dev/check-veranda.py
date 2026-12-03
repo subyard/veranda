@@ -104,6 +104,9 @@ def main():
     contract = 0
     if sys.platform == "linux" and not args.rust_only:
         contract = check("contract mirror of the pinned Subyard ref", [sys.executable, "dev/check-contract.py"], env)
+    matrix_code = check("generated compatibility matrix", [sys.executable, "dev/generate-compatibility-matrix.py", "--check"], env)
+    if matrix_code:
+        return matrix_code
     code = check("generated Rust RPC vocabulary", [sys.executable, "dev/generate-vocabulary.py", "--check"], env)
     if code:
         return code

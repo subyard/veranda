@@ -181,6 +181,7 @@ struct Negotiation {
     protocol_min: u32,
     protocol_max: u32,
     engine_version: String,
+    contract_revision: Option<u32>,
     capabilities: Vec<String>,
 }
 
@@ -468,6 +469,7 @@ impl RpcClient {
             &negotiation.engine_version,
             protocol,
             &negotiation.capabilities,
+            negotiation.contract_revision,
         )
         .inspect_err(|error| {
             client.shared.record(

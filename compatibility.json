@@ -1,9 +1,6 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "productVersion": "0.1.0",
-  "engine": {
-    "minimum": "0.32.0"
-  },
   "rpc": {
     "minimum": 1,
     "maximum": 1
@@ -37,5 +34,8 @@
       "ordered-events"
     ]
   },
-  "contractRevision": 1
+  "contract": {
+    "revision": 3,
+    "minimumRevision": 3
+  }
 }

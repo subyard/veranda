@@ -1,4 +1,4 @@
-use crate::compatibility::ENGINE_MINIMUM;
+use crate::compatibility::CONTRACT_MINIMUM;
 use crate::vocabulary::{
     Capability, ErrorCode, EventName, Method, CONTRACT_REVISION, PROTOCOL_VERSION,
 };
@@ -59,10 +59,10 @@ fn generated_vocabulary_matches_vendored_contract() {
 #[test]
 fn compatibility_names_known_contract_and_capabilities() {
     let policy: Value = serde_json::from_str(include_str!("../../compatibility.json")).unwrap();
-    assert_eq!(policy["contractRevision"], CONTRACT_REVISION);
+    assert_eq!(policy["contract"]["revision"], CONTRACT_REVISION);
     assert_eq!(policy["rpc"]["minimum"], PROTOCOL_VERSION);
     assert_eq!(policy["rpc"]["maximum"], PROTOCOL_VERSION);
-    assert_eq!(policy["schemaVersion"], 2);
+    assert_eq!(policy["schemaVersion"], 3);
     let mut keys: Vec<&str> = policy
         .as_object()
         .unwrap()
@@ -73,8 +73,7 @@ fn compatibility_names_known_contract_and_capabilities() {
     assert_eq!(
         keys,
         [
-            "contractRevision",
-            "engine",
+            "contract",
             "featureCapabilities",
             "productVersion",
             "requiredCapabilities",
@@ -83,8 +82,8 @@ fn compatibility_names_known_contract_and_capabilities() {
         ]
     );
     assert_eq!(
-        policy["engine"],
-        serde_json::json!({"minimum": ENGINE_MINIMUM})
+        policy["contract"],
+        serde_json::json!({"revision": CONTRACT_REVISION, "minimumRevision": CONTRACT_MINIMUM})
     );
     assert_eq!(policy["productVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
@@ -115,25 +114,52 @@ fn compatibility_names_known_contract_and_capabilities() {
     assert_eq!(policy["featureCapabilities"], expected);
 }
 
-// A new engine minor line raises the minimum; docs/development.md#engine-admission has the step.
+// Revision fixtures preserve the oldest supported contract.
 #[test]
-fn previous_engine_snapshot_is_the_oldest_admitted_release() {
-    const STEP: &str = "refresh the previous-engine snapshot: docs/development.md#engine-admission";
-    let release: Value =
-        serde_json::from_str(include_str!("../../contract/previous-engine/release.json")).unwrap();
+fn revision_snapshot_is_the_oldest_admitted_contract() {
+    const STEP: &str = "refresh the revision snapshot: docs/development.md#engine-admission";
+    let directory = crate::minimum_contract_dir();
+    let negotiate: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("fixtures/negotiate.json")).unwrap())
+            .unwrap();
     assert_eq!(
-        release,
-        serde_json::json!({"version": ENGINE_MINIMUM}),
+        negotiate["result"]["contractRevision"], CONTRACT_MINIMUM,
         "{STEP}"
     );
-    let negotiate: Value = serde_json::from_str(include_str!(
-        "../../contract/previous-engine/fixtures/negotiate.json"
-    ))
-    .unwrap();
     let advertised = negotiate["result"]["capabilities"].as_array().unwrap();
     let policy: Value = serde_json::from_str(include_str!("../../compatibility.json")).unwrap();
     // A capability new on the current line can only be a feature capability.
     for required in policy["requiredCapabilities"].as_array().unwrap() {
         assert!(advertised.contains(required), "{required}: {STEP}");
+    }
+}
+
+#[test]
+fn supported_revision_matrix_admits_required_capabilities() {
+    let matrix: Value = serde_json::from_str(include_str!("../../contract/matrix.json")).unwrap();
+    let policy: Value = serde_json::from_str(include_str!("../../compatibility.json")).unwrap();
+    for column in matrix["revisions"].as_array().unwrap() {
+        let revision = column["revision"].as_u64().unwrap() as u32;
+        let caps: Vec<String> = column["capabilities"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for required in policy["requiredCapabilities"].as_array().unwrap() {
+            assert!(caps.contains(&required.as_str().unwrap().to_string()));
+        }
+        assert!(crate::compatibility::admit(
+            "test",
+            "release",
+            crate::compatibility::Protocol {
+                version: PROTOCOL_VERSION,
+                min: PROTOCOL_VERSION,
+                max: PROTOCOL_VERSION,
+            },
+            &caps,
+            Some(revision)
+        )
+        .is_ok());
     }
 }

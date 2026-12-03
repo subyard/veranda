@@ -2255,11 +2255,18 @@ mod tests {
             .join(format!("{name}.json"));
         serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()["result"].clone()
     }
-    /// The minimum engine release's published results must still decode.
+    /// The minimum contract revision's published results must still decode.
     #[test]
     fn shared_query_results_match_native_boundary() {
-        for set in ["yard-rpc/v1", "previous-engine"] {
-            let fixture = |name| fixture_in(set, name);
+        for directory in [
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/yard-rpc/v1"),
+            crate::minimum_contract_dir(),
+        ] {
+            let fixture = |name| {
+                let bytes =
+                    std::fs::read(directory.join("fixtures").join(format!("{name}.json"))).unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
+            };
             decode::<ProfileList>(fixture("profile-list"))
                 .unwrap()
                 .validate("default")

@@ -404,26 +404,17 @@ mod tests {
     use super::*;
     #[test]
     fn shared_launch_descriptors_bind_exact_context() {
-        for (fixture, kind) in [
-            (
-                include_str!("../../contract/yard-rpc/v1/fixtures/session-shell.json"),
-                "shell",
-            ),
-            (
-                include_str!("../../contract/yard-rpc/v1/fixtures/session-vscode.json"),
-                "vscode",
-            ),
-            // The minimum engine release's published descriptors.
-            (
-                include_str!("../../contract/previous-engine/fixtures/session-shell.json"),
-                "shell",
-            ),
-            (
-                include_str!("../../contract/previous-engine/fixtures/session-vscode.json"),
-                "vscode",
-            ),
+        let current =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/yard-rpc/v1");
+        for (directory, kind) in [
+            (&current, "shell"),
+            (&current, "vscode"),
+            (&crate::minimum_contract_dir(), "shell"),
+            (&crate::minimum_contract_dir(), "vscode"),
         ] {
-            let value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+            let bytes =
+                std::fs::read(directory.join(format!("fixtures/session-{kind}.json"))).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let descriptor: Descriptor = serde_json::from_value(value["result"].clone()).unwrap();
             descriptor
                 .validate(kind, "default", false, Some("Demo"))

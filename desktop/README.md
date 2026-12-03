@@ -205,7 +205,7 @@ PATH="$(dirname "${engine#*=}"):$PATH" .build/veranda-desktop/debug/veranda
 ```
 
 A GUI admits an engine by [engine admission](../docs/development.md#engine-admission): protocol
-range, required capabilities and the minimum release. Incompatible engines remain errors;
+range, required capabilities and the minimum contract revision. Incompatible engines remain errors;
 the shell does not parse CLI output or provide a compatibility bypass. App data
 uses `$XDG_DATA_HOME/subyard/veranda`, falling back to
 `$HOME/.local/share/subyard/veranda`.

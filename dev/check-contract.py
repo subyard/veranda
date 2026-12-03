@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Check that contract/yard-rpc/v1 equals api/yard-rpc/v1 of Subyard at the ref in dev/engines.json.
 
-Subyard does not publish the contract as a release asset yet, so the source archive of the ref is
-read instead. Every differing, missing and extra file is reported.
+The source archive of the pinned ref supplies the published contract tree. Every differing, missing and extra file is reported.
 """
 import io
 import json

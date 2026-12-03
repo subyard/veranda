@@ -15,3 +15,18 @@ pub mod vocabulary;
 
 #[cfg(test)]
 mod vocabulary_tests;
+
+#[cfg(test)]
+fn minimum_contract_dir() -> std::path::PathBuf {
+    let policy: serde_json::Value =
+        serde_json::from_str(include_str!("../../compatibility.json")).unwrap();
+    let revision = policy["contract"]["minimumRevision"].as_u64().unwrap();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../contract/revisions/r{revision}"));
+    assert!(
+        directory.is_dir(),
+        "missing minimum revision fixtures: {}",
+        directory.display()
+    );
+    directory
+}

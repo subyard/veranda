@@ -69,7 +69,7 @@ every pull request, daily and by dispatch.
 | --- | --- | --- | --- |
 | `x11` | current (newest in `dev/engines.json`) | `--x11` | pull request, daily, dispatch |
 | `wayland` | current | none | pull request, daily, dispatch |
-| `x11-previous` | previous `.0` (oldest) | `--x11` | pull request, daily, dispatch |
+| `x11-previous` | oldest locked release | `--x11` | pull request, daily, dispatch |
 | `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
 | `wayland-ime` | current | `--ime` | dispatch |
 
@@ -106,28 +106,24 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
   (`featureCapabilities`) only enable functions;
-- its version is not below the minimum release, `engine.minimum` in `compatibility.json` and
-  `ENGINE_MINIMUM` in the client. Only stable `MAJOR.MINOR.PATCH` versions, optionally with a
-  `+build` suffix of dot-separated `[0-9A-Za-z-]` identifiers, are compared. A prerelease, such as a `0.1.0-dev` source build or a test
-  build, and any other version are not compared.
+- it reports `contractRevision` at least `contract.minimumRevision` (3) in
+  `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-There is no upper bound: an older Veranda admits newer engines. The engine version is otherwise
-only shown in the UI, refusal texts and logs. The minimum release stands in for a contract
-revision bound until the engine reports its contract revision.
-[`contract/previous-engine/`](../contract/previous-engine/) holds the contract fixtures published
-with the minimum release, and its `release.json` names that release. Host-free tests decode them
-with the current client.
+The engine version is only shown in the UI, refusal texts and logs.
+[`contract/revisions/r3/`](../contract/revisions/r3/) holds the revision 3 fixtures
+published with Subyard 0.34.0. Host-free tests decode them with the current client.
+The generated `contract/matrix.json` records supported revisions and vocabulary
+from the contract's `since` and capability `deprecated` metadata. Regenerate it with
+`python3 dev/generate-compatibility-matrix.py`; methods inherit their capability's metadata.
+Deprecation records availability history; it does not remove a capability.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-At the first release of a new Subyard minor line (for example 0.34.0), not at patch releases:
-
-1. Set `engine.minimum` and `ENGINE_MINIMUM` to the `.0` release of the previous line (0.33.0).
-2. Replace `contract/previous-engine/fixtures` with `api/yard-rpc/v1/fixtures` of that release in
-   subyard/subyard, and set its version in `contract/previous-engine/release.json`.
-3. Run `python3 dev/check-veranda.py --rust-only`. A required capability the minimum release
-   lacks fails it; make that capability a feature capability instead.
+When a new release ships, update `dev/engines.json` with its archive hashes and contract
+ref, refresh the published contract and regenerate the vocabulary and compatibility matrix.
+Keep revision fixtures under `contract/revisions/rN/`. The oldest and newest locked releases
+serve the previous and current GUI lanes; both are 0.34.0 until the next release ships.
 

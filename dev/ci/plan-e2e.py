@@ -2,7 +2,7 @@
 """Print GUI and remote matrices for .github/workflows/e2e.yml as GITHUB_OUTPUT lines.
 
 Usage: plan-e2e.py [LANE...]; without lanes, the default ones. GUI lanes run
-dev/e2e/veranda-short.sh; remote runs dev/e2e/veranda-remote.sh on the current and previous engines.
+dev/e2e/veranda-short.sh; release-gui runs veranda-release-gui.py --admission; remote runs dev/e2e/veranda-remote.sh on the current and previous engines.
 In dev/engines.json, "current" is the newest and "previous" the oldest locked release.
 """
 import json
@@ -12,6 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 LANES = {
+    "release-gui": ("current", []),
     "remote": ("current", []),
     "x11": ("current", ["--x11"]),
     "wayland": ("current", []),
@@ -19,7 +20,7 @@ LANES = {
     "x11-remote-ui": ("current", ["--x11", "--remote", "--ui"]),
     "wayland-ime": ("current", ["--ime"]),
 }
-DEFAULT = ["x11", "wayland", "x11-previous", "remote"]
+DEFAULT = ["x11", "wayland", "x11-previous", "remote", "release-gui"]
 
 
 def main(names):

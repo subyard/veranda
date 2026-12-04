@@ -30,7 +30,9 @@ Windows and macOS platform acceptance are deferred.
    0.1/0.5 % of one logical CPU over 120 s; 30 fresh starts with p95 ≤ 2 s; latency targets for
    switching, local requests, events and reconnect; ordinary and stress fleets.
 8. [ ] Gate 6 — 20 measured recovery cycles: retained RSS 5/10 MiB, no growth of descriptors,
-   threads, sessions or orphans; network restore to a fresh fleet p95 ≤ 5 s; suspend and resume.
+   threads, sessions or orphans; network restore to a fresh fleet p95 ≤ 5 s; suspend and resume;
+   release GUI `--growth` and `--wayland-growth` run on their required disposable VM platform
+   (Debian 13, Weston 14, four CPUs), after updating their stale button names (e.g. `Reconcile yard`).
 9. [ ] Gate 7 — DEB package: fresh install, upgrade and rollback; desktop file, AppStream data,
    notices, crash diagnostics; compressed 20/40 MiB and installed 40/80 MiB.
 

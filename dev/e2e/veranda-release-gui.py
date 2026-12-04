@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Narrow release GUI acceptance; run only through veranda-release-gui.sh."""
+"""Release GUI admission on X11. Legacy and growth modes run through veranda-release-gui.sh."""
 import argparse
 import ctypes
 import importlib.util
@@ -1472,6 +1472,30 @@ def diagnostic_self_test():
         else: raise AssertionError('unsafe diagnostic accepted')
 
 
+def stop_owned(process, tree, measure):
+    tree.sample()
+    for sig in [signal.SIGTERM, signal.SIGKILL]:
+        live = measure.processes()
+        for pid, start in tree.known.items():
+            if live.get(pid, {}).get('start') == start:
+                try: os.kill(pid, sig)
+                except ProcessLookupError: pass
+        try: process.wait(timeout=3)
+        except subprocess.TimeoutExpired: continue
+        # The direct child exiting does not prove its WebKit/RPC descendants exited.
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            live = measure.processes()
+            remaining = [pid for pid, start in tree.known.items() if live.get(pid, {}).get('start') == start]
+            for pid in remaining:
+                try: os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError: pass
+            if not remaining: return
+            time.sleep(0.05)
+    live = measure.processes()
+    assert not any(live.get(pid, {}).get('start') == start for pid, start in tree.known.items())
+
+
 def main():
     growth, wayland, cycles_requested = growth_options(sys.argv[6:])
     import gi
@@ -1532,27 +1556,7 @@ def main():
         return process
 
     def stop(process, tree):
-        tree.sample()
-        for sig in [signal.SIGTERM, signal.SIGKILL]:
-            live = measure.processes()
-            for pid, start in tree.known.items():
-                if live.get(pid, {}).get('start') == start:
-                    try: os.kill(pid, sig)
-                    except ProcessLookupError: pass
-            try: process.wait(timeout=3)
-            except subprocess.TimeoutExpired: continue
-            # The direct child exiting does not prove its WebKit/RPC descendants exited.
-            end = time.monotonic() + 2
-            while time.monotonic() < end:
-                live = measure.processes()
-                remaining = [pid for pid, start in tree.known.items() if live.get(pid, {}).get('start') == start]
-                for pid in remaining:
-                    try: os.waitpid(pid, os.WNOHANG)
-                    except ChildProcessError: pass
-                if not remaining: return
-                time.sleep(0.05)
-        live = measure.processes()
-        assert not any(live.get(pid, {}).get('start') == start for pid, start in tree.known.items())
+        stop_owned(process, tree, measure)
 
     def wait(predicate, seconds=20):
         nonlocal yard_end
@@ -2276,24 +2280,22 @@ def main():
     return 0 if len(passed) == expected_count and cleanup else 1
 
 
-def session():
+def supervise(root, command, duration, *, stdout=None, stderr=None):
     """Reap the private bus and activated services, including independent groups."""
-    growth, wayland, cycles_requested = growth_options(sys.argv[7:])
-    root, fixture = map(Path, sys.argv[2:4]); private(fixture, True)
-    assert read(fixture / '.marker', 128) == 'subyard-veranda-release-gui-v1\n'
     assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
     spec = importlib.util.spec_from_file_location('measure', root / 'dev/measure-veranda.py')
     measure = importlib.util.module_from_spec(spec); spec.loader.exec_module(measure)
-    process = subprocess.Popen(['dbus-run-session', '--', sys.executable, __file__, *sys.argv[2:]], start_new_session=True)
-    tree = measure.Tree(process.pid); end = time.monotonic() + (1825 if growth else 325)
+    process = subprocess.Popen(command, start_new_session=True, stdout=stdout, stderr=stderr)
+    tree = measure.Tree(process.pid); end = time.monotonic() + duration
     def interrupted(*_): raise TimeoutError()
-    signal.signal(signal.SIGTERM, interrupted); signal.signal(signal.SIGINT, interrupted)
+    handlers = {sig: signal.signal(sig, interrupted) for sig in [signal.SIGTERM, signal.SIGINT]}
     try:
         while process.poll() is None and time.monotonic() < end:
             tree.sample(); time.sleep(0.05)
         rc = process.poll() if process.poll() is not None else 124
     except TimeoutError: rc = 124
     finally:
+        for sig in handlers: signal.signal(sig, signal.SIG_IGN)
         tree.sample()
         for pid, info in measure.processes().items():
             if info['parent'] == os.getpid(): tree.known[pid] = info['start']
@@ -2314,23 +2316,174 @@ def session():
         live = measure.processes()
         remaining = any(live.get(pid, {}).get('start') == start for pid, start in tree.known.items())
         if remaining: rc = 3
-        summary = fixture / 'summary.json'
-        result = json.loads(read(summary, 4096)) if summary.exists() else {
-            'passed': [], 'failedCase': 'preparation', 'cleanup': not remaining,
-            'failureStage': 'session', 'failureCategory': 'timeout' if rc == 124 else 'process', 'selectionState': None, 'selectionFailure': None}
-        if growth and 'growth' not in result: result['growth'] = growth_result([], 0, 0, cycles_requested, retention=wayland)
-        if wayland and 'wayland' not in result: result['wayland'] = wayland_growth_observation()
-        if remaining: result['cleanup'] = False
-        if rc != 0 and result['failureCategory'] is None:
-            result['failureStage'] = 'cleanup' if remaining else 'session'
-            result['failureCategory'] = 'cleanup' if remaining else 'timeout' if rc == 124 else 'process'
-        validate_summary(result, rc, growth, wayland, cycles_requested)
-        write(summary, json.dumps(result))
+        for sig, handler in handlers.items(): signal.signal(sig, handler)
+    return rc, remaining
+
+
+def session():
+    growth, wayland, cycles_requested = growth_options(sys.argv[7:])
+    root, fixture = map(Path, sys.argv[2:4]); private(fixture, True)
+    assert read(fixture / '.marker', 128) == 'subyard-veranda-release-gui-v1\n'
+    rc, remaining = supervise(root, ['dbus-run-session', '--', sys.executable, __file__, *sys.argv[2:]],
+                              1825 if growth else 325)
+    summary = fixture / 'summary.json'
+    result = json.loads(read(summary, 4096)) if summary.exists() else {
+        'passed': [], 'failedCase': 'preparation', 'cleanup': not remaining,
+        'failureStage': 'session', 'failureCategory': 'timeout' if rc == 124 else 'process', 'selectionState': None, 'selectionFailure': None}
+    if growth and 'growth' not in result: result['growth'] = growth_result([], 0, 0, cycles_requested, retention=wayland)
+    if wayland and 'wayland' not in result: result['wayland'] = wayland_growth_observation()
+    if remaining: result['cleanup'] = False
+    if rc != 0 and result['failureCategory'] is None:
+        result['failureStage'] = 'cleanup' if remaining else 'session'
+        result['failureCategory'] = 'cleanup' if remaining else 'timeout' if rc == 124 else 'process'
+    validate_summary(result, rc, growth, wayland, cycles_requested)
+    write(summary, json.dumps(result))
     return rc
+
+
+def admission_options(argv):
+    parser = argparse.ArgumentParser(description='Published-engine GTK admission and exact refusal text')
+    parser.add_argument('gui', type=Path)
+    parser.add_argument('version')
+    args = parser.parse_args(argv)
+    root = Path(__file__).resolve().parents[2]
+    lock = json.loads((root / 'dev/engines.json').read_text())
+    if args.version not in {entry['version'] for entry in lock['engines']}:
+        parser.error('admitted version must be locked in engines')
+    return args, lock
+
+
+def admission(argv):
+    """Retain private evidence and run all GUI children under a private session bus."""
+    import tempfile
+    args, lock = admission_options(argv)
+    root = Path(__file__).resolve().parents[2]
+    (root / '.build').mkdir(exist_ok=True)
+    state = Path(tempfile.mkdtemp(prefix='veranda-release-gui.', dir=root / '.build'))
+    state.chmod(0o700)
+    print('Release GUI evidence: ' + str(state), flush=True)
+    rc, remaining = 1, False
+    try:
+        with (state / 'lane.log').open('w') as log:
+            engines = []
+            for role, version in [('admitted', args.version), ('refused', lock['refusedEngine']['version'])]:
+                engine = subprocess.check_output([sys.executable, root / 'dev/fetch-engines.py', '--release',
+                                                  version, state / role], text=True, stderr=log).strip()
+                engines.append(engine)
+            rc, remaining = supervise(root, ['dbus-run-session', '--', sys.executable, __file__, '--admission-session',
+                                             str(args.gui.resolve()), str(state), *engines], 180, stdout=log, stderr=log)
+    finally:
+        if rc:
+            with (state / 'lane.log').open('rb') as log:
+                log.seek(0, os.SEEK_END)
+                log.seek(max(0, log.tell() - 16384))
+                print(log.read().decode('utf8', errors='replace'), file=sys.stderr, end='')
+    if remaining:
+        print('Release GUI cleanup left owned processes running', file=sys.stderr)
+
+    return rc
+
+
+def admission_session(argv):
+    """Real released RPC responses, real GTK client, no installed owner or running container."""
+    import contextlib
+    gui, state, admitted, refused = map(Path, argv)
+    assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+    root = Path(__file__).resolve().parents[2]
+    def load(name, path):
+        spec = importlib.util.spec_from_file_location(name, root / path)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        return module
+    measure = load('admission_measure', 'dev/measure-veranda.py')
+    owner_api = load('admission_owner', 'dev/e2e/veranda-owner.py')
+    measure.SUBYARD_ROOT = admitted.parent.parent
+    for name in ['home', 'config', 'data', 'fleet', 'bin', 'runtime']:
+        measure.private_dir(state / name)
+    env = dict(PATH=str(state / 'bin') + ':/usr/bin:/bin', LANG='C.UTF-8', HOME=str(state / 'home'),
+               SUBYARD_CONFIG_HOME=str(state / 'config'), SUBYARD_HOME=str(state / 'data'),
+               SUBYARD_OPERATOR_HOME=str(state / 'home'), SUBYARD_REPOSITORY_ROOT=str(measure.SUBYARD_ROOT),
+               YARD_ENGINE_PATH=str(admitted), SUBYARD_NO_AUDIT='1',
+               SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE='1', MIN_DISK_GIB='1',
+               XDG_RUNTIME_DIR=str(state / 'runtime'), DBUS_SESSION_BUS_ADDRESS=os.environ['DBUS_SESSION_BUS_ADDRESS'],
+               GDK_BACKEND='x11', GSK_RENDERER='cairo', GTK_A11Y='atspi')
+    (state / 'bin/yard').symlink_to(admitted.parent / 'yard')
+    with (state / 'fleet.log').open('w') as log, contextlib.redirect_stdout(log):
+        measure.configured_fleet(state / 'fleet', env, yard_states=('NOT_CREATED', 'UNKNOWN'))
+    minimum = json.loads((root / 'compatibility.json').read_text())['contract']['minimumRevision']
+    reported = subprocess.check_output([str(gui), '--version'], text=True, timeout=5).strip()
+    assert re.fullmatch(r'Subyard Veranda [0-9][0-9A-Za-z.+-]{0,63}', reported), reported
+    version = reported.removeprefix('Subyard Veranda ')
+    results = []
+    with contextlib.ExitStack() as stack:
+        readfd, writefd = os.pipe()
+        try:
+            server = subprocess.Popen(['Xvfb', '-displayfd', str(writefd), '-screen', '0', '1280x800x24',
+                                       '-nolisten', 'tcp'], pass_fds=(writefd,), start_new_session=True,
+                                      stdout=stack.enter_context((state / 'xvfb.log').open('w')),
+                                      stderr=subprocess.STDOUT)
+        finally:
+            os.close(writefd)
+        server_tree = measure.Tree(server.pid)
+        stack.callback(stop_owned, server, server_tree, measure)
+        try: env['DISPLAY'] = ':' + measure.read_display_number(readfd, time.monotonic() + 10)
+        finally: os.close(readfd)
+        for role, engine in [('admitted', admitted), ('refused', refused)]:
+            case = state / role / 'gui'
+            measure.private_dir(case)
+            for name in ['config', 'cache', 'data', 'bin']:
+                measure.private_dir(case / name)
+            case_env = dict(env, PATH=str(case / 'bin') + ':/usr/bin:/bin', XDG_CONFIG_HOME=str(case / 'config'), XDG_CACHE_HOME=str(case / 'cache'),
+                            XDG_DATA_HOME=str(case / 'data'), YARD_ENGINE_PATH=str(engine),
+                            SUBYARD_REPOSITORY_ROOT=str(engine.parent.parent))
+            # Use each release's unmodified launcher and engine for this client lifetime.
+            (case / 'bin/yard').symlink_to(engine.parent / 'yard')
+            owner = owner_api.Owner([str(engine)], env=case_env, timeout=10)
+            try: negotiated = owner.result('rpc.negotiate')
+            finally: owner.close()
+            revision = negotiated.get('contractRevision')
+            expected = refusal_text(root, version, negotiated['engineVersion'], revision)
+            if role == 'admitted':
+                assert revision is not None and revision >= minimum
+                assert expected is None
+            else:
+                assert 'contractRevision' not in negotiated
+                assert expected is not None
+            (case / 'negotiate.json').write_text(json.dumps({key: negotiated.get(key) for key in
+                                                         ['engineVersion', 'contractRevision']}) + '\n')
+            with (case / 'app.log').open('w') as log:
+                app, tree, _ = measure.launch(gui, case_env, 30, gtk=True, stderr=log)
+                try:
+                    observer = tree.gtk_observer
+                    items = observer.read(time.monotonic() + 10)
+                    labels = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LABEL]
+                    # Accessible names from desktop/src/pages.rs (mnemonic underscores removed).
+                    mutations = {node.get_name(): node.get_state_set().contains(observer.atspi.StateType.SENSITIVE)
+                                 for node in items if node.get_role() == observer.atspi.Role.PUSH_BUTTON
+                                 and (node.get_name() in {'Start', 'Stop', 'Reconcile', 'Execute reviewed plan'}
+                                      or (node.get_name() or '').startswith('Review '))}
+                    if role == 'admitted':
+                        assert {'Start', 'Stop', 'Reconcile'} <= {name for name, enabled in mutations.items() if enabled}, mutations
+                        assert tree.gtk_observation['kind'] == 'gtk-controllable-fleet'
+                        assert labels.count('Connected') == 1
+                        rows = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LIST_ITEM]
+                        assert len([name for name in rows if name.startswith('Local owner / ')]) == 20
+                    else:
+                        assert labels.count('incompatible_engine: ' + expected) == 1, labels
+                        assert 'Connected' not in labels
+                        assert not any(mutations.values()), mutations
+                    results.append({'role': role, 'engineVersion': negotiated['engineVersion'],
+                                    'contractRevision': revision, 'refusal': expected, 'mutationButtons': mutations})
+                finally:
+                    try: assert measure.screenshot(env['DISPLAY'], case / 'screen.png')
+                    finally: stop_owned(app, tree, measure)
+    (state / 'result.json').write_text(json.dumps({'passed': results}) + '\n')
+    return 0
 
 
 if __name__ == '__main__':
     sys.exit(wayland_growth_self_test() if sys.argv[1:] == ['--wayland-growth-self-test']
              else growth_self_test() if sys.argv[1:] == ['--growth-self-test']
              else summary_self_test() if sys.argv[1:] == ['--summary-self-test']
+             else admission(sys.argv[2:]) if sys.argv[1:2] == ['--admission']
+             else admission_session(sys.argv[2:]) if sys.argv[1:2] == ['--admission-session']
              else session() if sys.argv[1:2] == ['--session'] else main())

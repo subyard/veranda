@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copied from subyard/subyard tests/helpers/loopback-sshd.sh at ed92cc1870874049235f28e858c605e7996cfa57,
 # MIT License, Copyright (c) 2026 Dmitry Borodin (https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/LICENSE).
-# Sourced by desktop/wayland-short.py --remote: starts the fixture sshd on loopback and checks its host key.
+# Sourced by desktop/ssh-fixture.py (used by desktop/wayland-short.py --remote and dev/e2e/veranda-remote.py): starts the fixture sshd on loopback and checks its host key.
 
 start_loopback_sshd() { # temp-root sshd initial-port; sets port and sshd_pid
   local tmp="${1:?loopback sshd temp root is required}"

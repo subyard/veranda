@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 
@@ -27,7 +28,7 @@ def matrix(*names):
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         plan.main(list(names))
-    line = output.getvalue()
+    line = output.getvalue().splitlines()[0] + "\n"
     assert line.startswith("matrix=") and line.count("\n") == 1, line
     return json.loads(line.removeprefix("matrix="))
 
@@ -56,6 +57,47 @@ class PlanTests(unittest.TestCase):
                     plan.main([name])
                 self.assertIn("unknown lanes", str(error.exception))
                 self.assertEqual(output.getvalue(), "")
+
+
+class RemoteTests(unittest.TestCase):
+    def test_remote_versions_and_gui_independence(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            plan.main(['remote'])
+        rows = dict(line.split('=', 1) for line in output.getvalue().splitlines())
+        self.assertEqual(json.loads(rows['matrix']), {'include': []})
+        versions = [entry['version'] for entry in json.loads((HERE.parent / 'engines.json').read_text())['engines']]
+        self.assertEqual(sorted(row['engine'] for row in json.loads(rows['remote'])['include']), sorted({min(versions), max(versions)}))
+
+    def test_remote_role_names_select_only_current_and_previous(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'dev').mkdir()
+            (root / 'dev/engines.json').write_text(json.dumps({'engines': [
+                {'version': version} for version in ('0.10.0', '0.9.0', '0.11.0')]}))
+            output = io.StringIO()
+            with patch.object(plan, 'ROOT', root), contextlib.redirect_stdout(output):
+                plan.main(['remote'])
+            rows = dict(line.split('=', 1) for line in output.getvalue().splitlines())
+            self.assertEqual(json.loads(rows['remote'])['include'], [
+                {'lane': 'remote', 'engine': '0.11.0', 'options': ''},
+                {'lane': 'remote-previous', 'engine': '0.9.0', 'options': ''}])
+
+    def test_fixture_inputs(self):
+        spec = importlib.util.spec_from_file_location('remote', HERE.parent / 'e2e/veranda-remote.py')
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        self.assertEqual(remote.validate_version('0.34.0'), '0.34.0')
+        for value in ('--help', '0.34.0;id', '../0.34.0', '0.34.0\n'):
+            with self.assertRaises(ValueError):
+                remote.validate_version(value)
+        for port, account in ((0, 'user'), (65536, 'user'), ('22;id', 'user'), (22, '-oBad'), (22, 'user@host')):
+            with self.assertRaises(ValueError):
+                remote.ssh_owner_argv(Path('/synthetic'), port, account)
+        argv = remote.ssh_owner_argv(Path('/synthetic'), '2222', 'user')
+        self.assertEqual(argv[-3:], ['--', 'user@127.0.0.1', 'yard'])
+        self.assertIn('IdentityFile=none', argv)
+        self.assertIn('StrictHostKeyChecking=yes', argv)
 
 
 class EvidenceTests(unittest.TestCase):

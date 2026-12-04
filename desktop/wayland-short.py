@@ -28,6 +28,9 @@ spec = importlib.util.spec_from_file_location("gtk_short_fixture", ROOT / "dev/e
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 probe = fixture.probe
+spec = importlib.util.spec_from_file_location('short_ssh_fixture', ROOT / 'desktop/ssh-fixture.py')
+ssh_fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ssh_fixture)
 spec = importlib.util.spec_from_file_location("gtk_short_input", ROOT / "desktop/wayland-input.py")
 input_driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(input_driver)
@@ -99,11 +102,7 @@ def wait_x11_ready(display, manager, env, deadline, log):
             time.sleep(min(.05, max(0, deadline - time.monotonic())))
 
 
-def ssh_owner_argv(state, port, account):
-    # Owner appends its RPC subcommand after this transport/engine prefix.
-    return ['ssh', '-F', 'none', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-            '-o', 'UserKnownHostsFile=' + str(state / 'known_hosts'), '-o', 'GlobalKnownHostsFile=none',
-            '-p', port, '--', account + '@127.0.0.1', 'yard']
+ssh_owner_argv = ssh_fixture.ssh_owner_argv
 
 
 def retain_lifetime_snapshot(lifetime, tree, app):
@@ -216,14 +215,7 @@ def disposable_machine(env):
     return hosted or env.get('SUBYARD_E2E_VM') == '1'
 
 
-def sshd_option_supported(sshd, host_key, option, directory, env):
-    # OpenSSH before 9.8 (Ubuntu 24.04 has 9.6) rejects PerSourcePenalties, which it does not have.
-    # Only that rejection drops the option; any other failure stays for the real config check.
-    probe.private_file(directory / 'sshd-option-check', 'HostKey ' + str(host_key) + '\n' + option + '\n')
-    check = subprocess.run([sshd, '-t', '-f', str(directory / 'sshd-option-check')], env=env,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                           text=True, errors='replace', timeout=5)
-    return 'Bad configuration option' not in check.stderr
+sshd_option_supported = ssh_fixture.sshd_option_supported
 
 
 def short_scenarios(remote, owner_focus, ime=False, profile_diagnostic=False):
@@ -454,62 +446,12 @@ def main():
                 remote_env = dict(env, SUBYARD_CONFIG_HOME=str(state / 'remote-config'), SUBYARD_HOME=str(state / 'remote-data'))
                 with fixture.private_log(state / 'remote-fleet.log') as output, contextlib.redirect_stdout(output):
                     result['remote_fleet'] = probe.configured_fleet(state / 'remote-fleet', remote_env)
-                for key in ('host-key', 'host-key-next', 'agent-key'):
-                    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(state / key)], env, state / (key + '.log'), 5)
-                    (state / key).chmod(0o600)
-                    (state / (key + '.pub')).chmod(0o600)
-                probe.private_file(state / 'authorized_keys', (state / 'agent-key.pub').read_text())
-                fingerprints = [subprocess.check_output(['ssh-keygen', '-lf', str(state / (key + '.pub')), '-E', 'sha256'], stderr=subprocess.DEVNULL, timeout=5).decode().split()[1] for key in ('host-key', 'host-key-next')]
-                env['SSH_AUTH_SOCK'] = str(state / 'agent.sock')
-                service('agent', ['ssh-agent', '-D', '-a', env['SSH_AUTH_SOCK']])
-                deadline = time.monotonic() + 5
-                while not (state / 'agent.sock').is_socket():
-                    assert time.monotonic() < deadline
-                    time.sleep(.05)
-                run(['ssh-add', str(state / 'agent-key')], env, state / 'ssh-add.log', 5)
-                remote_env['SSH_AUTH_SOCK'] = env['SSH_AUTH_SOCK']
-                captured_yards = sorted(path.name for path in (state / 'remote-config/yards').iterdir() if path.is_dir() and not path.is_symlink())
-                assert len(captured_yards) == 20 and all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', name) for name in captured_yards)
+                details = ssh_fixture.start(state, args.engine, env, remote_env, run, service, probe)
+                fingerprints = details['fingerprints']
+                captured_yards = details['captured_rpc_yards']
+                account, port = details['account'], details['port']
                 result['captured_rpc_yards'] = captured_yards
-                forced = '#!/usr/bin/python3\nimport importlib.util,os,pathlib,shlex,time\n'
-                forced += 'root=pathlib.Path(' + repr(str(state)) + ')\n'
-                forced += 'args=shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND",""))\n'
-                forced += 'spec=importlib.util.spec_from_file_location("ssh_fixture",' + repr(str(ROOT / 'desktop/ssh-fixture.py')) + ')\nhelper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)\n'
-                forced += 'assert helper.allowed_rpc(args,' + repr(captured_yards) + ')\n'
-                forced += 'if helper.maybe_block(root,args,os.environ.get("SSH_CONNECTION","")):\n time.sleep(60)\n'
-                forced += 'engine=' + repr(str(args.engine.resolve())) + '\nos.execve(engine,[engine]+args[1:],' + repr(remote_env) + ')\n'
-                probe.private_file(state / 'bin/owner-rpc', forced)
-                (state / 'bin/owner-rpc').chmod(0o700)
-                account = pwd.getpwuid(os.getuid()).pw_name
-                config = ['ListenAddress 127.0.0.1', 'HostKey ' + str(state / 'host-key'),
-                          'PidFile ' + str(state / 'sshd.pid'), 'AuthorizedKeysFile ' + str(state / 'authorized_keys'),
-                          'AllowUsers ' + account, 'AuthenticationMethods publickey', 'PasswordAuthentication no',
-                          'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes no', 'AllowTcpForwarding no',
-                          'AllowAgentForwarding no', 'X11Forwarding no', 'PermitTTY no', 'PermitUserRC no',
-                          'LogLevel QUIET', 'ForceCommand ' + str(state / 'bin/owner-rpc')]
-                result['sshd_per_source_penalties'] = sshd_option_supported(
-                    '/usr/sbin/sshd', state / 'host-key', 'PerSourcePenalties no', state, env)
-                if result['sshd_per_source_penalties']:
-                    config.append('PerSourcePenalties no')
-                probe.private_file(state / 'sshd_config', '\n'.join(config) + '\n')
-                for name in ('sshd.log', 'known_hosts', 'port'):
-                    probe.private_file(state / name, '')
-                helper = 'source ' + shlex.quote(str(ROOT / 'dev/e2e/loopback-sshd.sh')) + '\n'
-                helper += 'start_loopback_sshd ' + shlex.quote(str(state)) + ' /usr/sbin/sshd 43771 || exit 1\n'
-                helper += 'printf "%s" "$port" > ' + shlex.quote(str(state / 'port')) + '\n'
-                helper += 'while [ ! -f ' + shlex.quote(str(state / 'rotate')) + ' ]; do kill -0 "$sshd_pid" || exit 1; sleep 0.05; done\n'
-                helper += 'kill "$sshd_pid"\nwait "$sshd_pid" || true\n'
-                helper += 'cp ' + shlex.quote(str(state / 'host-key-next')) + ' ' + shlex.quote(str(state / 'host-key')) + '\n'
-                helper += 'cp ' + shlex.quote(str(state / 'host-key-next.pub')) + ' ' + shlex.quote(str(state / 'host-key.pub')) + '\n'
-                helper += 'start_loopback_sshd ' + shlex.quote(str(state)) + ' /usr/sbin/sshd "$port" || exit 1\n'
-                helper += 'touch ' + shlex.quote(str(state / 'rotated')) + '\nwait "$sshd_pid"\n'
-                listener, _ = service('listener', ['/bin/bash', '-c', helper])
-                deadline = time.monotonic() + 15
-                while not (state / 'port').read_text():
-                    assert listener.poll() is None and time.monotonic() < deadline
-                    time.sleep(.05)
-                port = (state / 'port').read_text()
-                assert port.isdecimal()
+                result['sshd_per_source_penalties'] = details['sshd_per_source_penalties']
                 destination = account + '@127.0.0.1:' + port
                 # Minimum prerequisite: actual authenticated RPC inventory before
                 # GTK actions; no mocked frames or compatibility rewrites.

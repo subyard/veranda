@@ -62,7 +62,7 @@ hosted runners against released engines from `dev/engines.json`. A build job bui
 lane job prepares the runner with `dev/ci/prepare-runner.sh` and runs
 `dev/e2e/veranda-short.sh`, which stages the release assets with
 `dev/fetch-engines.py --release`, installs Incus with the release's Phase 1 installer and runs the
-scenario. The lanes change the host, so they run only in CI, never locally. The default lanes run on
+scenario. The GUI lanes change the host, so they run only in CI, never locally. The default lanes run on
 every pull request, daily and by dispatch.
 
 | Lane | Engine | `wayland-short.py` options | Runs |
@@ -70,6 +70,7 @@ every pull request, daily and by dispatch.
 | `x11` | current (newest in `dev/engines.json`) | `--x11` | pull request, daily, dispatch |
 | `wayland` | current | none | pull request, daily, dispatch |
 | `x11-previous` | oldest locked release | `--x11` | pull request, daily, dispatch |
+| `remote` | current and previous (when distinct) | GUI-free SSH trust and discovery | pull request, daily, dispatch |
 | `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
 | `wayland-ime` | current | `--ime` | dispatch |
 
@@ -81,8 +82,13 @@ ones run:
 gh workflow run e2e.yml --ref BRANCH -f lanes='x11-remote-ui wayland-ime'
 ```
 
-Each lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
+Each GUI lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
 screenshots, and the full log `short.log`.
+
+The `remote` lane runs `dev/e2e/veranda-remote.sh ENGINE_VERSION` independently of the GUI build.
+It installs the staged runtime in private fixture state and checks system-agent SSH, typed trust,
+pinned keys, changed-key refusal and owner discovery. It needs OpenSSH server/client and Rust;
+it makes no system changes. On failure it uploads private fixture logs as `e2e-LANE-VERSION`.
 
 ## Delivery gates
 

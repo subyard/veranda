@@ -534,7 +534,7 @@ def isolated_defaults(directory, env):
     env['SUBYARD_CONFIG_DIR'] = str(shipped)
 
 
-def configured_fleet(directory, env):
+def configured_fleet(directory, env, *, yard_states=('NOT_CREATED',)):
     """Seed only this fresh fixture; production inventory validates the stored records."""
     config = Path(env['SUBYARD_CONFIG_HOME'])
     isolated_defaults(directory, env)
@@ -581,15 +581,15 @@ def configured_fleet(directory, env):
         if ('owner-inventory-v1' not in negotiated.get('capabilities', [])
                 or inventory.get('schema') != 1
                 or sorted(item['name'] for item in yards) != sorted(names)
-                or any(len(item.get('projects', [])) != 10 or item.get('state') != 'NOT_CREATED' for item in yards)
+                or any(len(item.get('projects', [])) != 10 or item.get('state') not in yard_states for item in yards)
                 or sum(len(item['projects']) for item in yards) != 200):
-            raise RuntimeError('configured fleet inventory does not match 20 uncreated yards and 200 projects')
+            raise RuntimeError('configured fleet inventory does not match 20 yards and 200 projects')
         for method in ('profile.list', 'settings.list'):
             response = owner.call(method)
             print('VERANDA_FLEET_QUERY ' + json.dumps({'method': method, 'response': response}), flush=True)
             if 'result' not in response or 'error' in response:
                 raise RuntimeError('configured fleet query failed: ' + method)
-        return {**FLEET_COUNTS, 'yard_state': 'NOT_CREATED', 'engine_version': negotiated.get('engineVersion')}
+        return {**FLEET_COUNTS, 'yard_state': next(iter({item.get('state') for item in yards})) if len({item.get('state') for item in yards}) == 1 else 'MIXED', 'engine_version': negotiated.get('engineVersion')}
     finally:
         owner.close()
 

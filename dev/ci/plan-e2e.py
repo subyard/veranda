@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Print the lane matrix of .github/workflows/e2e.yml as the GITHUB_OUTPUT line matrix=JSON.
+"""Print GUI and remote matrices for .github/workflows/e2e.yml as GITHUB_OUTPUT lines.
 
-Usage: plan-e2e.py [LANE...]; without lanes, the default ones. Each lane runs
-dev/e2e/veranda-short.sh with its desktop/wayland-short.py options against an engine from
-dev/engines.json: "current" is the newest, "previous" the oldest, the oldest locked release.
+Usage: plan-e2e.py [LANE...]; without lanes, the default ones. GUI lanes run
+dev/e2e/veranda-short.sh; remote runs dev/e2e/veranda-remote.sh on the current and previous engines.
+In dev/engines.json, "current" is the newest and "previous" the oldest locked release.
 """
 import json
 from pathlib import Path
@@ -12,13 +12,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 LANES = {
+    "remote": ("current", []),
     "x11": ("current", ["--x11"]),
     "wayland": ("current", []),
     "x11-previous": ("previous", ["--x11"]),
     "x11-remote-ui": ("current", ["--x11", "--remote", "--ui"]),
     "wayland-ime": ("current", ["--ime"]),
 }
-DEFAULT = ["x11", "wayland", "x11-previous"]
+DEFAULT = ["x11", "wayland", "x11-previous", "remote"]
 
 
 def main(names):
@@ -33,9 +34,14 @@ def main(names):
         versions.append(entry["version"])
     versions.sort(key=lambda version: tuple(map(int, version.split("."))))
     engines = {"current": versions[-1], "previous": versions[0]}
-    include = [{"lane": name, "engine": engines[LANES[name][0]], "options": " ".join(LANES[name][1])}
-               for name in names]
-    print("matrix=" + json.dumps({"include": include}, separators=(",", ":")))
+    include = []
+    for name in names:
+        include.append({"lane": name, "engine": engines[LANES[name][0]], "options": " ".join(LANES[name][1])})
+        if name == "remote" and engines["previous"] != engines["current"]:
+            include.append({"lane": "remote-previous", "engine": engines["previous"], "options": ""})
+    for output, remote in (("matrix", False), ("remote", True)):
+        rows = [row for row in include if (row["lane"] in ("remote", "remote-previous")) == remote]
+        print(output + "=" + json.dumps({"include": rows}, separators=(",", ":")))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@ name: E2E
 # SSH and physical GUI lanes on disposable hosted runners against released engines.
 # GUI lanes run desktop/wayland-short.py; remote runs dev/e2e/veranda-remote.sh.
 # Defaults: x11 and wayland on current, x11-previous on previous, remote on current and
-# remote-previous when previous differs. x11-remote-ui and wayland-ime require dispatch.
+# remote-previous when previous differs; release-gui checks admission/refusal.
+# x11-remote-ui and wayland-ime require dispatch.
 
 on:
   pull_request:
@@ -12,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       lanes:
-        description: 'Lanes, space-separated: x11 wayland x11-previous remote x11-remote-ui wayland-ime'
+        description: 'Lanes, space-separated: x11 wayland x11-previous remote release-gui x11-remote-ui wayland-ime'
         type: string
-        default: x11 wayland x11-previous remote
+        default: x11 wayland x11-previous remote release-gui
 
 permissions:
   contents: read
@@ -88,7 +89,30 @@ jobs:
           path: ${{ runner.temp }}/gui
       - name: Prepare the runner
         run: bash dev/ci/prepare-runner.sh
+      - name: Run release GUI admission
+        if: matrix.lane == 'release-gui'
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          bash dev/ci/apt-install.sh --no-install-recommends libgtk-4-1 xvfb dbus python3-gi gir1.2-atspi-2.0 at-spi2-core
+          chmod +x "$RUNNER_TEMP/gui/veranda"
+          /usr/bin/python3 dev/e2e/veranda-release-gui.py --admission "$RUNNER_TEMP/gui/veranda" "$ENGINE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && matrix.lane == 'release-gui'
+        with:
+          name: e2e-release-gui-${{ matrix.engine }}
+          path: |
+            .build/veranda-release-gui.*/lane.log
+            .build/veranda-release-gui.*/fleet.log
+            .build/veranda-release-gui.*/xvfb.log
+            .build/veranda-release-gui.*/result.json
+            .build/veranda-release-gui.*/admitted/gui/**
+            .build/veranda-release-gui.*/refused/gui/**
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Run the lane
+        if: matrix.lane != 'release-gui'
         env:
           ENGINE: ${{ matrix.engine }}
           OPTIONS: ${{ matrix.options }}
@@ -105,7 +129,7 @@ jobs:
           python3 dev/ci/e2e-evidence.py "$evidence/short.log" "$evidence" || true
           exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && matrix.lane != 'release-gui'
         with:
           name: e2e-${{ matrix.lane }}-${{ matrix.engine }}
           path: ${{ runner.temp }}/evidence

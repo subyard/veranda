@@ -12,5 +12,12 @@
         "linux-arm64": "c2c28566ddcbaba728ce005b79a0dcb9be63654015abcee4ecb3c68c277055d4"
       }
     }
-  ]
+  ],
+  "refusedEngine": {
+    "version": "0.33.0",
+    "sha256": {
+      "linux-amd64": "0b9e8801d6cda3b08b548b51b2f837074fb35ee0813ad6f2997d665fedaa63a6",
+      "linux-arm64": "f1b07735051c445b7c6b66ce255cbde0f5eda4689a33692d69a1ac462d640ec8"
+    }
+  }
 }

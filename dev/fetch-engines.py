@@ -6,7 +6,7 @@ the SHA-256 in the lock file and extracted once into .build/engines/VERSION-linu
 its bin/yard, which serves `yard rpc --stdio` without setup (docs/decisions.md#testing).
 
 `--release VERSION DIR` stages what a physical lane installs instead: the locked archive of
-VERSION with its `.sha256`, `.manifest.json` and `.provenance.json`, the release installer
+VERSION (including the separate refusedEngine fixture) with its `.sha256`, `.manifest.json` and `.provenance.json`, the release installer
 `subyard-install-runtime-release.sh`, and the archive extracted to DIR/runtime. DIR must not
 exist. The installer must equal the archive's scripts/install-runtime-release.sh, so the lock
 digest covers it too. Prints DIR/runtime/bin/yard-engine.
@@ -103,7 +103,8 @@ def main():
         if len(sys.argv) != 4:
             raise SystemExit("usage: fetch-engines.py [--release VERSION DIR]")
         version, directory = sys.argv[2], Path(sys.argv[3]).absolute()
-        entries = [entry for entry in lock["engines"] if entry["version"] == version]
+        entries = [entry for entry in [*lock["engines"], *([lock["refusedEngine"]] if "refusedEngine" in lock else [])]
+                   if entry["version"] == version]
         if len(entries) != 1:
             raise SystemExit(f"{version} is not an engine in dev/engines.json")
         print(release(lock["repository"], version, arch, entries[0]["sha256"][f"linux-{arch}"], directory))

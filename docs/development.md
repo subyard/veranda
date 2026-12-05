@@ -70,6 +70,7 @@ every pull request, daily and by dispatch.
 | `x11` | current (newest in `dev/engines.json`) | `--x11` | pull request, daily, dispatch |
 | `wayland` | current | none | pull request, daily, dispatch |
 | `x11-previous` | oldest locked release | `--x11` | pull request, daily, dispatch |
+| `release-gui` | current, plus the separate refused release | GTK engine admission and exact refusal text | pull request, daily, dispatch |
 | `remote` | current and previous (when distinct) | GUI-free SSH trust and discovery | pull request, daily, dispatch |
 | `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
 | `wayland-ime` | current | `--ime` | dispatch |
@@ -82,7 +83,18 @@ ones run:
 gh workflow run e2e.yml --ref BRANCH -f lanes='x11-remote-ui wayland-ime'
 ```
 
-Each GUI lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
+The `release-gui` lane shares the GTK build and runner preparation, then runs
+`/usr/bin/python3 dev/e2e/veranda-release-gui.py --admission GUI ENGINE_VERSION`. It stages
+verified release archives and uses an isolated Xvfb display and session bus, with a configured
+fleet that needs no running containers. The current engine must connect; `refusedEngine` in
+`dev/engines.json` must show the exact contract-revision refusal and no enabled mutation buttons.
+The same button check must find enabled Start, Stop and Reconcile controls for the admitted engine.
+The separate refused lock does not participate in current/previous selection. On failure it
+uploads private logs, negotiation records and screenshots as `e2e-release-gui-VERSION`.
+The `--growth` and `--wayland-growth` modes retain their dedicated disposable VM contract
+(Debian 13, Weston 14, four CPUs); they do not run in this hosted lane.
+
+Each SHORT GUI lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
 screenshots, and the full log `short.log`.
 
 The `remote` lane runs `dev/e2e/veranda-remote.sh ENGINE_VERSION` independently of the GUI build.

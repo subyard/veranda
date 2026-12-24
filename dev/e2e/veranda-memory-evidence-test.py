@@ -1621,7 +1621,34 @@ class EvidenceChecks(unittest.TestCase):
                 with self.subTest(fault=fault), self.assertRaises(AssertionError):
                     driver.focus_control(lambda: dict(state), send, 'Projects')
                 self.assertEqual(commands[0], 'F6')
-                self.assertLessEqual(len(commands), 2)
+                self.assertEqual(commands, ['F6', 'Tab', 'F6', 'shift+Tab']
+                                 if fault == 'tab-enters-navigation' else commands[:2])
+
+    def test_control_focus_searches_backwards_when_f6_returns_past_the_target(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        # The recorded x11-remote-ui page: F6 returns to the retained action button.
+        page = ['Connected', 'Overview', 'Yards', 'Sync', 'Resources (htop)', 'Refresh']
+        for target, expected in (('Yards', ['F6', 'Tab', 'Tab', 'F6', 'shift+Tab', 'shift+Tab', 'shift+Tab']),
+                                 ('Refresh', ['F6', 'Tab']), ('Missing', None)):
+            state, commands = {'at': -1, 'last': 4}, []  # -1 is the navigator row.
+            def read():
+                return {'order': ['owner'], 'owners': [True], 'scope': 'owner', 'heading': True,
+                        'focused': 0 if state['at'] < 0 else None,
+                        'matched': state['at'] >= 0 and page[state['at']] == target}
+            def send(key):
+                commands.append(key)
+                if key == 'F6': state['at'] = state['last']; return
+                state['at'] += 1 if key == 'Tab' else -1
+                if state['at'] == len(page): state['at'] = -1
+                if state['at'] >= 0: state['last'] = state['at']
+            with self.subTest(target=target):
+                if expected is None:
+                    with self.assertRaises(AssertionError): driver.focus_control(read, send, target)
+                    self.assertEqual(commands.count('F6'), 2)
+                else:
+                    driver.focus_control(read, send, target)
+                    self.assertEqual(commands, expected)
 
     def test_control_focus_retries_read_without_redispatching_f6(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
@@ -1846,7 +1873,7 @@ class EvidenceChecks(unittest.TestCase):
                     with self.assertRaises(AssertionError):namespace['tab']('Sync','owner')
                 self.assertEqual(commands,['Tab','F6','Tab',('-k','space')] if fault=='valid'
                                  else ['Tab'] if fault=='changed-selection' else ['Tab','F6']
-                                 if fault=='f6-stays' else ['Tab','F6','Tab'])
+                                 if fault=='f6-stays' else ['Tab','F6','Tab','F6','shift+Tab'])
 
         host=next(node for node in ast.walk(ast.parse((ROOT/'desktop/wayland-input.py').read_text()))
                   if isinstance(node,ast.FunctionDef) and node.name=='host')

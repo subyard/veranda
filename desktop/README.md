@@ -43,7 +43,7 @@ Navigation stays disabled until initial selection restoration finishes. Reads an
 preference writes and trust operations run on a bounded worker outside the GTK thread. Closing the
 window calls native shutdown and waits off-thread for the worker and owned
 engine/SSH cleanup before allowing GTK to close. While an operation is submitted or
-running, closing asks first: keep the window open, or cancel the operation and close
+an owner still runs one, closing asks first: keep the window open, or cancel the operation and close
 when its outcome is known. The transport sends the cancellation, ends the input and
 waits up to 210 seconds, longer than the clean yard stop that an engine shields from
 cancellation, before it terminates the engine. An outcome that stays unknown is

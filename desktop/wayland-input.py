@@ -566,8 +566,9 @@ def editor_continuity(items, pid, atspi, original, text, caret, selections):
 
 
 def focus_control(read, send, name, trace=None):
-    baseline = None
-    left_navigation = False
+    # F6 returns to the control last used in the workspace, which may lie past the
+    # target. Tab then wraps into the navigator once; from there, search backwards.
+    baseline, key, step, exits = None, None, 'Tab', 0
     for count in range(65):
         snapshot = read()
         context = (tuple(snapshot['order']), tuple(snapshot['owners']), snapshot['scope'])
@@ -577,12 +578,15 @@ def focus_control(read, send, name, trace=None):
         if trace is not None:
             trace.append({**{key: snapshot[key] for key in ('focused', 'scope', 'heading', 'matched')},
                           'target': name, 'step': count})
-        if left_navigation:
-            assert snapshot['focused'] is None, 'focus_target_unavailable'
+        if snapshot['focused'] is not None:
+            assert key != 'F6' and exits < 2, 'focus_target_unavailable'
         if snapshot['matched']: return
         assert count < 64, 'focus_target_unavailable'
-        key = 'F6' if snapshot['focused'] is not None else 'Tab'
-        left_navigation |= key == 'F6'
+        if snapshot['focused'] is not None:
+            key, exits = 'F6', exits + 1
+            if exits == 2: step = 'shift+Tab'
+        else:
+            key = step
         if trace is not None: trace[-1]['physical_key'] = key
         send(key)
 
@@ -1067,7 +1071,8 @@ def main():
                     return snapshot
                 return nodes(observe, 'named-focus:' + name)
             focus_target(lambda: nodes(lambda items: focus_matches(items, pid, name, Atspi), 'named-focus:' + name),
-                         read_control, lambda key: keys('-k', key), name, workspace,
+                         read_control, lambda key: keys(*(('-M', 'shift', '-k', 'ISO_Left_Tab', '-m', 'shift')
+                             if key == 'shift+Tab' else ('-k', key))), name, workspace,
                          result.setdefault('scope_focus_trace', []))
         def activate(name, workspace=False):
             focus(name, workspace=workspace)

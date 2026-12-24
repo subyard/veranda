@@ -631,7 +631,7 @@ impl Client {
     }
 
     fn session(&self, key: SessionKey) -> Result<Arc<Session>, NativeError> {
-        self.session_with_open(key, |key| self.open_session(key))
+        self.session_with_open(key, false, |key| self.open_session(key))
     }
 
     // Keep sessions -> store ordering. A different app process can change saved
@@ -713,6 +713,7 @@ impl Client {
     fn session_with_open(
         &self,
         key: SessionKey,
+        mut explicit: bool,
         open: impl FnOnce(&SessionKey) -> Result<Arc<Session>, NativeError>,
     ) -> Result<Arc<Session>, NativeError> {
         if self.stopped.load(Ordering::Acquire) {
@@ -740,7 +741,15 @@ impl Client {
                     }
                 }
             };
-            opening.wait()?;
+            match opening.wait() {
+                // That attempt began before the user asked, so it does not answer for
+                // the state they asked about.
+                Err(_) if explicit => {
+                    explicit = false;
+                    self.reset_reconnect(&key.connection);
+                }
+                result => result?,
+            }
         };
         let result = self.open_cached(&key, open);
         slot.result = result.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -789,8 +798,15 @@ impl Client {
         let _ = self.wake.try_send(());
     }
 
-    /// A user refresh starts the automatic reconnects of a connection afresh.
-    pub fn reset_reconnect(&self, connection: &Option<String>) {
+    /// When the monitor may reopen a lost session, or never if the user has to act.
+    fn reconnect_at(&self, connection: &Option<String>) -> Option<Instant> {
+        match self.backoff.lock().ok()?.get(connection) {
+            Some(backoff) => backoff.next,
+            None => Some(Instant::now()),
+        }
+    }
+
+    fn reset_reconnect(&self, connection: &Option<String>) {
         if let Ok(mut backoff) = self.backoff.lock() {
             backoff.remove(connection);
         }
@@ -921,6 +937,20 @@ impl Client {
             connection,
             yard: None,
         })?;
+        self.snapshot_observed(&session)
+    }
+    /// A read the user asked for: it starts the automatic reconnects afresh and does
+    /// not settle for the failure of an attempt that was already under way.
+    pub fn refresh_observed(
+        &self,
+        connection: Option<String>,
+    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
+        self.reset_reconnect(&connection);
+        let key = SessionKey {
+            connection,
+            yard: None,
+        };
+        let session = self.session_with_open(key, true, |key| self.open_session(key))?;
         self.snapshot_observed(&session)
     }
     pub fn yard(
@@ -1431,6 +1461,10 @@ impl Client {
             });
         }
     }
+    /// Whether an owner still runs an operation of this client. Never waits for one.
+    pub fn executing(&self) -> bool {
+        self.processes.executing()
+    }
     /// Ends every session. A running operation is cancelled and given time to report
     /// its outcome, which is emitted before this returns.
     pub fn shutdown(&self) {
@@ -1441,12 +1475,15 @@ impl Client {
             |_| Vec::new(),
             |mut sessions| sessions.drain().map(|(_, session)| session).collect(),
         );
-        thread::scope(|scope| {
-            for session in &sessions {
-                scope.spawn(|| session.rpc.close());
-            }
-        });
+        // Retire first, so that cached engines and those already unwinding end side by
+        // side within one bound.
+        for session in &sessions {
+            session.rpc.retire();
+        }
         self.processes.shutdown();
+        for session in &sessions {
+            session.rpc.close();
+        }
         // Every transport has ended, so each waiter reports without further waiting.
         if let Ok(waiters) = self.waiters.lock() {
             let _ = self
@@ -1489,14 +1526,12 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
             }
             let closed = session.rpc.is_closed();
             if closed {
-                if let Ok(backoff) = client.backoff.lock() {
-                    if let Some(backoff) = backoff.get(&session.key.connection) {
-                        let Some(next) = backoff.next else { continue };
-                        if Instant::now() < next {
-                            deadline = Some(deadline.map_or(next, |value| value.min(next)));
-                            continue;
-                        }
-                    }
+                let Some(next) = client.reconnect_at(&session.key.connection) else {
+                    continue;
+                };
+                if Instant::now() < next {
+                    deadline = Some(deadline.map_or(next, |value| value.min(next)));
+                    continue;
                 }
             }
             if session.refreshing.load(Ordering::Acquire)
@@ -1515,7 +1550,6 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
                     (client.emit)(state_event(&session, "reconnecting", None));
                     match client
                         .session(session.key.clone())
-                        .inspect_err(|error| client.opened(&session.key.connection, Some(error)))
                         .and_then(|next| client.snapshot_observed(&next).map(|read| (next, read)))
                     {
                         Ok((next, read)) => (client.emit)(read_event(&next, read)),

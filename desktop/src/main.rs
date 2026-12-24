@@ -684,10 +684,13 @@ impl View {
     }
 
     fn render_remote_actions(&self, model: &Model) {
-        let available = model.selection.connection_id.is_some()
+        // The worker holds one trust request at a time, so a removal excludes a flow.
+        let idle = model.initialized
             && self.flow.borrow().is_none()
             && !self.removing.get()
             && !self.closing.get();
+        self.add_remote.set_sensitive(idle);
+        let available = idle && model.selection.connection_id.is_some();
         self.repair.set_sensitive(available);
         self.remove.set_sensitive(available);
         if model.host().host_key_changed() {
@@ -733,11 +736,9 @@ impl View {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
                 return;
             };
-            let confirmed = answer == Ok(1);
-            view.worker.borrow().remove(connection, token, confirmed);
-            if !confirmed {
-                view.finish_removal();
-            }
+            view.worker
+                .borrow()
+                .remove(connection, token, answer == Ok(1));
         });
     }
     fn finish_removal(&self) {
@@ -745,7 +746,16 @@ impl View {
         self.render_remote_actions(&self.model.borrow());
     }
 
-    /// Closing would end a submitted operation, so the user decides first.
+    /// An operation is submitted here, or an owner still runs one that this window no
+    /// longer waits for.
+    fn executing(&self) -> bool {
+        self.operation
+            .borrow()
+            .as_ref()
+            .is_some_and(Operation::submitted)
+            || self.worker.borrow().executing()
+    }
+    /// Closing would end a running operation, so the user decides first.
     fn ask_to_close(&self) {
         if self.close_question.borrow().is_some() {
             return;
@@ -773,12 +783,7 @@ impl View {
     }
     /// The window stays open to show an outcome that arrived during the question.
     fn withdraw_close_question(&self) {
-        if self
-            .operation
-            .borrow()
-            .as_ref()
-            .is_some_and(Operation::submitted)
-        {
+        if self.close_question.borrow().is_none() || self.executing() {
             return;
         }
         let question = self.close_question.borrow().clone();
@@ -804,23 +809,16 @@ impl View {
             self.cancel_remote();
         }
         self.navigation.set_sensitive(false);
-        self.status.set_text(
-            if self
-                .operation
-                .borrow()
-                .as_ref()
-                .is_some_and(Operation::submitted)
-            {
-                "Cancelling the operation. The window closes when the owner reports the outcome…"
-            } else {
-                "Closing connections…"
-            },
-        );
+        self.status.set_text(if self.executing() {
+            "Cancelling the operation. The window closes when the owner reports the outcome…"
+        } else {
+            "Closing connections…"
+        });
         self.worker.borrow_mut().close();
     }
 
     fn open_remote(&self, repair: bool) {
-        if self.flow.borrow().is_some() || !self.model.borrow().initialized {
+        if self.flow.borrow().is_some() || self.removing.get() || !self.model.borrow().initialized {
             return;
         }
         let (id, destination) = if repair {
@@ -923,7 +921,6 @@ impl View {
         self.workspace_content.set_visible(true);
         self.navigation.set_sensitive(true);
         self.refresh.set_sensitive(true);
-        self.add_remote.set_sensitive(true);
         self.render_remote_actions(&self.model.borrow());
     }
 
@@ -978,7 +975,6 @@ impl View {
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.save_state();
                     self.render_operation();
-                    self.withdraw_close_question();
                 } else if self.operation.borrow().as_ref().is_some_and(|operation| {
                     operation.operation_id.as_ref() == Some(id)
                         && matches!(
@@ -994,6 +990,7 @@ impl View {
                 }
             }
         }
+        self.withdraw_close_question();
         let mut changed = false;
         let mut read = false;
         for (connection, available) in self.worker.borrow().take_events() {
@@ -1363,13 +1360,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         if view.closed.get() {
             return glib::Propagation::Proceed;
         }
-        if view
-            .operation
-            .borrow()
-            .as_ref()
-            .is_some_and(Operation::submitted)
-            && !view.closing.get()
-        {
+        if !view.closing.get() && view.executing() {
             view.ask_to_close();
         } else {
             view.close();
@@ -1434,7 +1425,6 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     view.stack.set_sensitive(true);
                     view.switcher.set_sensitive(true);
                     view.refresh.set_sensitive(true);
-                    view.add_remote.set_sensitive(true);
                     view.render();
                     view.request_details();
                     if let Some(error) = preference_error {
@@ -1598,6 +1588,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                         view.status.set_text(&error.summary());
                     }
                 },
+                Update::RemovalDeclined => view.finish_removal(),
                 Update::Removed { connection, result } => {
                     view.finish_removal();
                     if let Err(error) = result {

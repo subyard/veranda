@@ -115,7 +115,13 @@ while True:
         if mode.endswith('slow-unwind'):
             # Like the engine: finish the accepted call after end of input, then exit.
             record('eof')
-            time.sleep(1)
+            if 'gated' in mode:
+                release = os.path.join(os.path.dirname(pid_file), 'release')
+                end = time.monotonic() + 60
+                while not os.path.exists(release) and time.monotonic() < end:
+                    time.sleep(0.01)
+            else:
+                time.sleep(1)
             if unwinding is not None:
                 record('finished')
                 reply(unwinding, error='cancelled')
@@ -252,7 +258,7 @@ while True:
                 with os.fdopen(fd, 'w') as output:
                     output.write(str(execute_count))
                 os._exit(0)
-            if mode in ('manager-cancel', 'manager-slow-unwind', 'manager-ignores-cancel'):
+            if mode in ('manager-cancel', 'manager-slow-unwind', 'manager-gated-slow-unwind'):
                 held_requests[operation] = request
                 continue
             exact = plans.pop(operation)
@@ -371,6 +377,10 @@ impl OwnerFixture {
             .unwrap_or_default()
             .trim()
             .into()
+    }
+    /// Lets an owner in a gated mode finish unwinding.
+    pub(crate) fn release(&self) {
+        fs::write(self.root.join("release"), "").unwrap();
     }
     fn open(&self, mode: &str) -> (RpcClient, mpsc::Receiver<Event>) {
         let (sender, receiver) = mpsc::channel();
@@ -1552,23 +1562,34 @@ fn closing_lets_a_slow_owner_unwind_its_operation_and_report_the_outcome() {
 fn an_owner_that_outlives_the_bound_is_terminated_and_its_outcome_stays_unknown() {
     let fixture = OwnerFixture::new();
     let (client, notifications) = fixture.open("ignores-cancel");
-    *client.engine.grace.lock().unwrap() = Grace {
-        operation: Duration::from_millis(300),
-        ..GRACE
-    };
     let call = client
         .begin("operation.execute", "operation-1", json!({}))
         .unwrap();
     assert_eq!(receive(&notifications).event, "operation.started");
-    let started = Instant::now();
-    client.close();
-    assert!(started.elapsed() < Duration::from_secs(4));
+    client.engine.close_within(Grace {
+        operation: Duration::from_millis(300),
+        ..GRACE
+    });
     assert_eq!(fixture.unwound(), "cancel eof terminated");
     assert_eq!(
         client.wait(call, Duration::from_secs(2)).unwrap_err().code,
         "disconnected"
     );
     fixture.assert_child_reaped();
+}
+
+#[test]
+fn closing_cancels_an_operation_whose_earlier_cancellation_was_lost() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("slow-unwind");
+    let _call = client
+        .begin("operation.execute", "operation-1", json!({}))
+        .unwrap();
+    assert_eq!(receive(&notifications).event, "operation.started");
+    // What a timed-out waiter leaves behind when the queue refuses its cancellation.
+    client.engine.shared.pending.lock().unwrap().clear();
+    client.close();
+    assert_eq!(fixture.unwound(), "cancel eof finished");
 }
 
 #[test]

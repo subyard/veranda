@@ -7,7 +7,7 @@ use crate::protocol::MAX_ARRAY_ITEMS;
 use crate::vocabulary::{ErrorCode, Method, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -92,8 +92,10 @@ struct Fault {
 struct Shared {
     pending: Mutex<HashMap<String, Pending>>,
     /// Admitted operation.execute requests the owner has not answered, including
-    /// those whose waiter timed out.
-    executing: Mutex<HashSet<String>>,
+    /// those whose waiter timed out, with their operations.
+    executing: Mutex<HashMap<String, String>>,
+    /// The owner's output ended, so it no longer runs anything.
+    ended: AtomicBool,
     /// Cancellations the writer sends after every queued request, before end of input.
     farewell: Mutex<Vec<Value>>,
     closed: AtomicBool,
@@ -153,7 +155,6 @@ struct Engine {
     outgoing: Mutex<Option<mpsc::SyncSender<Value>>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
-    grace: Mutex<Grace>,
 }
 
 impl Engine {
@@ -170,12 +171,21 @@ impl Engine {
             // Taking the sender under the lock keeps an execute from being queued
             // behind its own cancellation.
             if let Some(outgoing) = outgoing.take() {
-                if let Ok(mut farewell) = self.shared.farewell.lock() {
+                if let (Ok(executing), Ok(mut farewell)) =
+                    (self.shared.executing.lock(), self.shared.farewell.lock())
+                {
+                    // An operation whose waiter gave up is no longer pending, and the
+                    // cancellation sent then may not have fitted into the queue.
+                    let operations: BTreeSet<_> = pending
+                        .values()
+                        .map(|request| &request.operation_id)
+                        .chain(executing.values())
+                        .filter(|operation| !operation.is_empty())
+                        .collect();
                     farewell.extend(
-                        pending
-                            .values()
-                            .filter(|request| !request.operation_id.is_empty())
-                            .map(|request| cancellation(&self.request_id(), &request.operation_id)),
+                        operations
+                            .into_iter()
+                            .map(|operation| cancellation(&self.request_id(), operation)),
                     );
                 }
                 drop(outgoing);
@@ -186,6 +196,9 @@ impl Engine {
     /// Waits for the child to exit and ends it when its time is over. An engine
     /// without an executing operation gets only the short idle grace.
     fn close(&self) {
+        self.close_within(GRACE);
+    }
+    fn close_within(&self, grace: Grace) {
         self.retire();
         let Ok(mut owned) = self.child.lock() else {
             return;
@@ -193,7 +206,6 @@ impl Engine {
         let Some(mut child) = owned.take() else {
             return;
         };
-        let grace = self.grace.lock().map_or(GRACE, |grace| *grace);
         let deadline = Instant::now() + grace.operation;
         let mut idle = None;
         let exited = loop {
@@ -215,11 +227,12 @@ impl Engine {
             terminate(&mut child, grace.terminate);
         }
         stop_child(&mut child);
+        self.shared.ended.store(true, Ordering::Release);
     }
 
-    /// Ends an idle child at once; an executing one as `close` does.
+    /// Ends a child that never served a session at once, any other as `close` does.
     fn stop(&self) {
-        if self.shared.executing() {
+        if self.shared.executing() || self.shared.closing.load(Ordering::Acquire) {
             self.close();
         } else if let Ok(mut child) = self.child.lock() {
             if let Some(mut child) = child.take() {
@@ -323,11 +336,21 @@ impl Processes {
         let mut children = self.children.lock().map_err(|_| disconnected())?;
         children.retain(|child| child.strong_count() != 0);
         if self.stopped.load(Ordering::Acquire) || children.len() >= 32 {
+            drop(children);
             engine.stop();
             return Err(disconnected());
         }
         children.push(Arc::downgrade(engine));
         Ok(())
+    }
+    /// Whether any owner still runs an operation, including one whose waiter gave up
+    /// or whose session was closed. Never waits for a child.
+    pub(crate) fn executing(&self) -> bool {
+        self.children.lock().is_ok_and(|children| {
+            children.iter().filter_map(Weak::upgrade).any(|engine| {
+                engine.shared.executing() && !engine.shared.ended.load(Ordering::Acquire)
+            })
+        })
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
@@ -459,10 +482,13 @@ impl RpcClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let program = Program::of(&command);
+        let tool = std::path::Path::new(command.get_program())
+            .file_stem()
+            .unwrap_or_default()
+            .to_os_string();
         let mut child =
             OwnedChild::spawn(&mut command, usage.as_ref(), child_kind).map_err(|error| {
-                let error = program.not_started(&error);
+                let error = not_started(&tool, &error);
                 if let Some(log) = &diagnostics {
                     log.record(
                         Class::TransportUnavailable,
@@ -479,7 +505,8 @@ impl RpcClient {
             Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
-            executing: Mutex::new(HashSet::new()),
+            executing: Mutex::new(HashMap::new()),
+            ended: AtomicBool::new(false),
             farewell: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
@@ -587,6 +614,10 @@ impl RpcClient {
                 stale: true,
                 receipt: None,
             });
+            // An owner that broke the protocol may still unwind an operation. Reading on
+            // keeps its writes from failing and shows when it is done.
+            let _ = std::io::copy(&mut output, &mut std::io::sink());
+            reader_shared.ended.store(true, Ordering::Release);
         });
         let (outgoing, writes) = mpsc::sync_channel::<Value>(16);
         let writer_shared = shared.clone();
@@ -619,7 +650,6 @@ impl RpcClient {
                 outgoing: Mutex::new(Some(outgoing)),
                 shared,
                 next_id: AtomicU64::new(1),
-                grace: Mutex::new(GRACE),
             }),
             reader: Mutex::new(Some(reader)),
             writer: Mutex::new(Some(writer)),
@@ -641,7 +671,10 @@ impl RpcClient {
                 if error.code == "disconnected" {
                     if let Some(code) = client.engine.exit_code(Duration::from_secs(2)) {
                         let _ = stderr_finished.recv_timeout(Duration::from_millis(200));
-                        if let Some(cause) = program.failed(code, &stderr.take()) {
+                        if let Some(cause) = (tool == "ssh")
+                            .then(|| ssh_exit(code, &stderr.take()))
+                            .flatten()
+                        {
                             client.engine.shared.record(
                                 Class::Disconnected,
                                 "rpc.negotiate",
@@ -889,7 +922,7 @@ impl RpcClient {
                 .executing
                 .lock()
                 .map_err(|_| disconnected())?
-                .insert(id.clone());
+                .insert(id.clone(), operation_id.into());
         }
         let request = json!({"version":PROTOCOL_VERSION,"type":kind,"id":id,"method":method,"operationId":operation_id,"params":params});
         let result = (|| {
@@ -1079,66 +1112,45 @@ fn disconnected() -> NativeError {
     )
 }
 
-/// The tool a session starts, which decides how its failure to open is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Program {
-    Yard,
-    Ssh,
-    Other,
+fn not_started(tool: &std::ffi::OsStr, error: &std::io::Error) -> NativeError {
+    let missing = error.kind() == std::io::ErrorKind::NotFound;
+    let (code, message) = if missing && tool == "yard" {
+        (
+            "yard_not_found",
+            "Veranda could not find the yard command on this computer. Install Subyard, or add yard to PATH and reopen Veranda.",
+        )
+    } else if missing && tool == "ssh" {
+        (
+            "ssh_tool_unavailable",
+            "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
+        )
+    } else {
+        (
+            "transport_unavailable",
+            "Veranda could not start Yard or SSH. Check the installed tools and authentication reference.",
+        )
+    };
+    NativeError::new(code, message)
 }
 
-impl Program {
-    fn of(command: &Command) -> Self {
-        match std::path::Path::new(command.get_program())
-            .file_stem()
-            .and_then(|name| name.to_str())
-        {
-            Some("yard") => Self::Yard,
-            Some("ssh") => Self::Ssh,
-            _ => Self::Other,
+/// Why ssh ended before a session opened, when its exit code and one of its fixed
+/// phrases say so. The captured text never leaves this function.
+fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
+    // OpenSSH exits with 255 for its own failures and otherwise with the remote
+    // status, which is 127 when the remote shell does not find the command.
+    let (code, message) = match code {
+        127 => (
+            "yard_not_installed",
+            "SSH connected, but the owner has no yard command. Install Subyard there, or add yard to the PATH of its non-interactive shell, then try again.",
+        ),
+        255 => {
+            let stderr = String::from_utf8_lossy(stderr);
+            // The last matching line decides: a server banner comes earlier.
+            stderr.lines().rev().find_map(|line| ssh_failure(line.trim()))?
         }
-    }
-
-    fn not_started(self, error: &std::io::Error) -> NativeError {
-        let (code, message) = match (self, error.kind() == std::io::ErrorKind::NotFound) {
-            (Self::Yard, true) => (
-                "yard_not_found",
-                "Veranda could not find the yard command on this computer. Install Subyard, or add yard to PATH and reopen Veranda.",
-            ),
-            (Self::Ssh, true) => (
-                "ssh_tool_unavailable",
-                "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
-            ),
-            _ => (
-                "transport_unavailable",
-                "Veranda could not start Yard or SSH. Check the installed tools and authentication reference.",
-            ),
-        };
-        NativeError::new(code, message)
-    }
-
-    /// Why the tool ended before a session opened, when its exit code and one of
-    /// OpenSSH's fixed phrases say so. The captured text never leaves this function.
-    fn failed(self, code: i32, stderr: &[u8]) -> Option<NativeError> {
-        if self != Self::Ssh {
-            return None;
-        }
-        // OpenSSH exits with 255 for its own failures and otherwise with the remote
-        // status, which is 127 when the remote shell does not find the command.
-        let (code, message) = match code {
-            127 => (
-                "yard_not_installed",
-                "SSH connected, but the owner has no yard command. Install Subyard there, or add yard to the PATH of its non-interactive shell, then try again.",
-            ),
-            255 => {
-                let stderr = String::from_utf8_lossy(stderr);
-                // The last matching line decides: a server banner comes earlier.
-                stderr.lines().rev().find_map(|line| ssh_failure(line.trim()))?
-            }
-            _ => return None,
-        };
-        Some(NativeError::new(code, message))
-    }
+        _ => return None,
+    };
+    Some(NativeError::new(code, message))
 }
 
 fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {

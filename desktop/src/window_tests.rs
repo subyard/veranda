@@ -483,6 +483,39 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     fixture.wait("the remote owner", || {
         fixture.shows("Owner: remote-owner") && fixture.shows("Connected")
     });
+    // F6 leaves the navigator for the control last used in the page, and a reply that
+    // arrives afterwards does not move the focus.
+    let used = fixture.button("Resources (htop)").unwrap();
+    assert!(used.grab_focus());
+    // Tab leaves the page, which is when the panes note the control.
+    assert!(fixture.window().child_focus(gtk::DirectionType::TabForward));
+    fixture.set("hold-reads", "");
+    fixture.click("Refresh");
+    fixture.wait("a pending read", || !fixture.shows("Connected"));
+    assert!(fixture.navigation().selected_row().unwrap().grab_focus());
+    let panes = fixture
+        .widgets()
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::Paned>().ok())
+        .unwrap();
+    assert!(panes.emit_by_name::<bool>("cycle-child-focus", &[&false]));
+    assert_eq!(fixture.focus().as_ref(), Some(used.upcast_ref()));
+    fixture.unset("hold-reads");
+    fixture.wait("the late reply", || fixture.shows("Connected"));
+    assert_eq!(fixture.focus().as_ref(), Some(used.upcast_ref()));
+    // A removal waits behind a blocked read; no other trust request may replace it.
+    fixture.set("hold-reads", "");
+    fixture.click("Refresh");
+    fixture.pump(Duration::from_millis(100));
+    fixture.click("Remove connection");
+    let add = fixture.button("Connect remote host").unwrap();
+    assert!(!add.is_sensitive());
+    add.emit_clicked();
+    assert!(fixture.button("Review host key").is_none());
+    fixture.unset("hold-reads");
+    fixture.wait("the question", || fixture.shows("Remove user@owner.test?"));
+    fixture.click("Keep connection");
+    fixture.wait("the kept connection", || add.is_sensitive());
     fixture.set(
         "ssh-failure",
         "private-marker\nHost key verification failed.\n",
@@ -509,4 +542,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         !fixture.shows("owner.test") && fixture.shows("Local owner / default")
     });
     assert!(!fixture.stored("connections").contains("owner.test"));
+    // The crashed owner runs nothing any more, so closing does not ask.
+    fixture.window().close();
+    fixture.wait("the closed window", || fixture.app.windows().is_empty());
 }

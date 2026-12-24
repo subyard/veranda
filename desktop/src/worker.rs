@@ -48,6 +48,7 @@ pub enum Update {
         connection: String,
         result: Result<Removal, NativeError>,
     },
+    RemovalDeclined,
     Removed {
         connection: String,
         result: Result<(), NativeError>,
@@ -840,7 +841,7 @@ impl Worker {
                             ..
                         } => {
                             let _ = native.cancel_assessment(&token);
-                            Update::Events
+                            Update::RemovalDeclined
                         }
                         TrustCommand::Remove {
                             connection, token, ..
@@ -910,13 +911,17 @@ impl Worker {
                         .permits_read(connection, *explicit)
                 });
                 if let Some(((generation, connection, yard, explicit), observation)) = read {
-                    if explicit {
-                        native.reset_reconnect(&connection);
-                    }
                     let invalidation = invalidations.lock().unwrap().version(&connection);
-                    let result = native
-                        .retain_read_scope(connection.clone(), yard)
-                        .and_then(|()| native.fleet_observed(connection.clone()));
+                    let result =
+                        native
+                            .retain_read_scope(connection.clone(), yard)
+                            .and_then(|()| {
+                                if explicit {
+                                    native.refresh_observed(connection.clone())
+                                } else {
+                                    native.fleet_observed(connection.clone())
+                                }
+                            });
                     let (result, observation) = finish_read(result, observation);
                     invalidations
                         .lock()
@@ -1147,6 +1152,11 @@ impl Worker {
             .lock()
             .map(|mut events| events.links.drain().collect())
             .unwrap_or_default()
+    }
+
+    /// Whether an owner still runs an operation, even one no longer shown here.
+    pub fn executing(&self) -> bool {
+        self.client.executing()
     }
 
     pub fn read_is_current(&self, connection: &Option<String>, invalidation: u64) -> bool {

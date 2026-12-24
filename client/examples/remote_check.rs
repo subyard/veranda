@@ -37,7 +37,7 @@ fn main() {
                 .fleet(Some(registered[0].id.clone()))
                 .unwrap_err()
                 .code,
-            "disconnected"
+            "ssh_host_key_changed"
         );
     }
     client.shutdown();

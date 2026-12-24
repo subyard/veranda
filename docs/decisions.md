@@ -20,6 +20,32 @@ Current decisions only. Change an entry in place when a decision changes.
   revision 6, first shipped in Subyard 0.39.0. Subyard removes a capability no earlier than two
   minor lines after it is deprecated.
 
+## Use without a terminal
+
+- A user never needs a terminal. Veranda does not answer with a command to run; a function that
+  Subyard does not offer to clients yet is named as missing.
+- Veranda manages Subyard and its setup. It shows no agent status and is no project launcher.
+- A yard is connected to an app (Herdr, Orca, VS Code) on a computer without Subyard by Veranda: the
+  owner authorizes the computer's key by a reviewed plan, and the SSH connection goes through the
+  owner. Tailscale is only for phones and other computers.
+- The administrator password is entered in a Veranda dialog and passed to `sudo` through its helper
+  mechanism. It is never stored, logged or sent as an RPC parameter. No permanent root helper is
+  installed.
+- Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
+  verified download, after showing the changes.
+
+## Settings on several hosts
+
+- A setting is shared by all hosts connected to the settings repository. A host that is not chosen
+  keeps its value as an exception in its own layer; Veranda keeps no groups of hosts. A host that
+  connects later follows the shared value.
+- Every host makes and executes its own plans. Veranda reports a host as in line only after reading it
+  again; an unreachable host is unknown.
+- Veranda does not lend the desktop's SSH key to a host for the Git server.
+- When a host's settings and the shared copy have diverged, Veranda offers one way out: take the
+  shared version and set the host's own changes aside on that host. Nothing is deleted. It never
+  overwrites the shared copy.
+
 ## Yard identity
 
 - Selection, drafts, operation notes and editor profiles belong to a connection (the local owner or

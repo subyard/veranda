@@ -1195,7 +1195,7 @@ class EvidenceChecks(unittest.TestCase):
                  patch.object(fixture.prepared, 'image_remote', side_effect=image):
                 with fixture.prepared_platform(state, engine, prepared_assets=assets): events.append('gui')
             release.assert_called_once_with(state, engine, env, assets)
-            self.assertEqual(events, ['image-open', ['init'], ['teardown', '--keep-data'], 'gui', ['teardown'], 'image-close'])
+            self.assertEqual(events, ['image-open', ['init'], 'gui', ['teardown'], 'image-close'])
 
     def test_prepared_image_public_remote_is_pinned_and_owned_cleanup_runs_on_failure(
             self, state_name='veranda-wayland-owned', expected_remote='veranda-assets-owned-image',
@@ -3740,7 +3740,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual(release.call_args.args[2]['SUBYARD_CONFIG_HOME'], str(state / 'prepare-config'))
                     self.assertEqual(release.call_args.args[2]['SUBYARD_HOME'], str(state / 'prepare-data'))
                     self.assertEqual([argv[3:-1] for argv in commands],
-                                     [['init'], ['teardown', '--keep-data'], ['teardown']])
+                                     [['init'], ['teardown']])
                     names = {argv[2] for argv in commands}
                     self.assertEqual(len(names), 1)
                     self.assertEqual([path.name for path in (state / 'prepare-config/yards').iterdir()], list(names))
@@ -3824,9 +3824,9 @@ class EvidenceChecks(unittest.TestCase):
                 self.assertEqual(env['SUBYARD_OPERATOR_HOME'], str(home))
                 self.assertEqual(env['STORAGE_PATH'], str(platform / 'incus/incus/storage'))
                 self.assertEqual(env['SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE'], '1')
-                lifecycle = commands[index * 3:(index + 1) * 3]
+                lifecycle = commands[index * 2:(index + 1) * 2]
                 self.assertEqual([argv[3:-1] for argv, _ in lifecycle],
-                                 [['init'], ['teardown', '--keep-data'], ['teardown']])
+                                 [['init'], ['teardown']])
                 self.assertTrue(all(current == env for _, current in lifecycle))
             self.assertEqual(canary.read_text(), 'unrelated fixture unit\n')
             self.assertEqual(canary.stat().st_mode & 0o777, 0o600)

@@ -116,7 +116,7 @@ def recorded_state(observer=None):
     def export_logs():
         # The observer redirects complete evidence privately; never echo it in chat.
         logs = {name: (state / name).read_text(errors='replace')
-                for name in ('apt-update.log', 'apt-install.log', 'platform-stop-check.log', 'platform-prepare.log', 'platform-remove.log',
+                for name in ('apt-update.log', 'apt-install.log', 'platform-stop-check.log', 'platform-prepare.log',
                              'platform-cleanup.log', 'platform-release-install.log',
                              'platform-release-config.log', 'platform-release-migrate.log', 'platform-release-check.log',
                              'platform-prepared-image.log', 'weston.log', 'compositor.log', 'xvfb.log', 'window-manager.log',
@@ -288,7 +288,7 @@ def platform_environment(state, engine):
 
 @contextlib.contextmanager
 def prepared_platform(state, engine, observer=None, prepared_assets=None):
-    """Use the product reconciler; keep the temporary yard outside the measured fleet."""
+    """Use the product reconciler; its stopped temporary yard stays outside the measured fleet."""
     platform, name, env = platform_environment(state, engine)
     product_stop_check(state, env)
     prepare_release(state, engine, env, prepared_assets) if prepared_assets is not None else prepare_release(state, engine, env)
@@ -323,7 +323,6 @@ def prepared_platform(state, engine, observer=None, prepared_assets=None):
                 config.write('YARD_IMAGE=' + reference + '\nYARD_IMAGE_FALLBACK=' + reference + '\n')
         assets_context.enter_context(cleanup_on_exit(lambda: product(['teardown'], 'platform-cleanup.log'), 'platform', observer))
         product(['init'], 'platform-prepare.log')
-        product(['teardown', '--keep-data'], 'platform-remove.log')
         substrate = platform / 'incus'
         if substrate.is_symlink() or not substrate.is_dir():
             raise RuntimeError('product preparation did not create the platform substrate')

@@ -22,7 +22,9 @@ Current decisions only. Change an entry in place when a decision changes.
 
 ## Yard identity
 
-- Selection, drafts, operation notes and editor profiles belong to an owner host ID and a yard ID.
+- Selection, drafts, operation notes and editor profiles belong to a connection (the local owner or
+  a saved connection, which pins its owner host ID) and a yard ID. Drafts and notes also record the
+  host ID. The host ID alone does not separate owners: it defaults to the hostname.
   The yard name is used only when the owner sends no ID, and never matches a yard that has one.
   RPC calls use the yard's current name from the inventory.
 - State saved in an older format is discarded, without a migration.

@@ -908,6 +908,7 @@ mod tests {
             yard: None,
         };
         let key = StateKey {
+            connection: None,
             host: "owner".into(),
             yard: None,
         };

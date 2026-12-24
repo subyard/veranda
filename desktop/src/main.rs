@@ -301,7 +301,7 @@ impl View {
                 operation.scope.yard.as_deref().unwrap_or("Host"),
                 operation.text
             ));
-            let unknown = self.state.borrow().operations.iter().filter(|note| note.outcome == "unknown" && Some(note.operation_id.as_str()) != operation.operation_id.as_deref()).map(|note| format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", note.owner_id, note.command, note.operation_id)).collect::<Vec<_>>().join("\n");
+            let unknown = self.state.borrow().operations.iter().filter(|note| note.outcome == "unknown" && Some(note.operation_id.as_str()) != operation.operation_id.as_deref()).map(|note| format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", self.model.borrow().owner_name(&note.scope), note.command, note.operation_id)).collect::<Vec<_>>().join("\n");
             if !unknown.is_empty() {
                 self.pages
                     .operation_text
@@ -341,7 +341,7 @@ impl View {
             self.pages
                 .operation
                 .set_visible(!unknown.is_empty() || !self.state_writable.get());
-            self.pages.operation_text.set_text(&unknown.iter().map(|note| format!("Outcome unknown after interruption · Owner {} · {} · {}. Refresh owner state and prepare a fresh plan before retrying.", note.owner_id, note.command, note.operation_id)).collect::<Vec<_>>().join("\n"));
+            self.pages.operation_text.set_text(&unknown.iter().map(|note| format!("Outcome unknown after interruption · Owner {} · {} · {}. Refresh owner state and prepare a fresh plan before retrying.", self.model.borrow().owner_name(&note.scope), note.command, note.operation_id)).collect::<Vec<_>>().join("\n"));
             if !self.state_writable.get() {
                 self.pages.operation_text.set_text("Draft storage is unavailable or changed in another process. Reopen Veranda before editing drafts or executing owner operations.");
             }
@@ -371,8 +371,7 @@ impl View {
             return;
         };
         let note = OperationNote {
-            owner_id: key.host,
-            yard: key.yard,
+            scope: key,
             operation_id: plan.operation_id.clone(),
             command: operation.command.clone(),
             outcome: "unknown".into(),

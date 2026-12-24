@@ -163,6 +163,7 @@ mod profile_tests {
     #[test]
     fn ordered_intent_survives_hidden_catalog_entries_refresh_and_restart() {
         let scope = StateKey {
+            connection: None,
             host: "owner".into(),
             yard: Some(YardKey::Name("default".into())),
         };
@@ -206,10 +207,12 @@ mod profile_tests {
     #[test]
     fn legacy_consolidation_is_atomic_at_storage_limit_and_preserves_other_scopes() {
         let scope = StateKey {
+            connection: None,
             host: "owner".into(),
             yard: Some(YardKey::Name("default".into())),
         };
         let other = StateKey {
+            connection: None,
             host: "owner".into(),
             yard: Some(YardKey::Name("other".into())),
         };
@@ -248,6 +251,7 @@ mod profile_tests {
     #[test]
     fn long_ordered_drafts_fit_the_original_text_budget_without_json_overhead() {
         let scope = StateKey {
+            connection: None,
             host: "owner".into(),
             yard: Some(YardKey::Name("default".into())),
         };

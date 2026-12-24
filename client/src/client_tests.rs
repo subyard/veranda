@@ -2125,23 +2125,18 @@ fn a_yard_that_takes_over_a_name_gets_neither_the_old_session_nor_the_old_editor
     let id = |digit: &str| format!("{}-0000-4000-8000-000000000000", digit.repeat(8));
     let manager = ManagerFixture::new("manager-yard-id");
     let current = manager.owner.store_root().with_file_name("yard-id");
-    assert_eq!(
-        current_yard_key(&manager.session).unwrap(),
-        YardKey::Name("default".into())
-    );
     manager.client.fleet(None).unwrap();
     assert_eq!(manager.client.sessions.lock().unwrap().len(), 1);
 
-    let mut profiles = HashSet::from([editor_id(None, &YardKey::Name("default".into()))]);
-    for digit in ["a", "b"] {
-        std::fs::write(&current, id(digit)).unwrap();
-        let key = current_yard_key(&manager.session).unwrap();
-        assert_eq!(key, YardKey::Id(id(digit)));
-        profiles.insert(editor_id(None, &key));
-    }
-    profiles.insert(editor_id(None, &YardKey::Name(id("a"))));
+    let profiles = HashSet::from([
+        editor_id(None, &YardKey::Name("default".into())),
+        editor_id(None, &YardKey::Id(id("a"))),
+        editor_id(None, &YardKey::Id(id("b"))),
+        editor_id(None, &YardKey::Name(id("a"))),
+    ]);
     assert_eq!(profiles.len(), 4);
 
+    std::fs::write(&current, id("b")).unwrap();
     let plan = manager.plan();
     let snapshot = manager.client.fleet(None).unwrap();
     assert_eq!(snapshot.owner.yards[0].id, Some(id("b")));
@@ -2155,6 +2150,96 @@ fn a_yard_that_takes_over_a_name_gets_neither_the_old_session_nor_the_old_editor
             .code,
         "plan_stale"
     );
+}
+
+#[test]
+fn only_a_remote_editor_launch_has_a_profile_and_it_belongs_to_the_session_yard() {
+    let local = ManagerFixture::new("manager");
+    assert_eq!(editor_profile(&local.session, "vscode").unwrap(), None);
+    let remote = ManagerFixture::with_registration("manager", true);
+    assert_eq!(editor_profile(&remote.session, "shell").unwrap(), None);
+    let connection = remote.session.key.connection.as_deref();
+    assert!(connection.is_some());
+    assert_eq!(
+        editor_profile(&remote.session, "vscode").unwrap(),
+        Some(editor_id(connection, &YardKey::Name("default".into())))
+    );
+}
+
+#[test]
+fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
+    const ID: &str = "aaaaaaaa-0000-4000-8000-000000000000";
+    let manager = ManagerFixture::new("manager-yard-id");
+    let rpc = RpcClient::open(
+        manager.owner.command("manager-cancel"),
+        product_version(),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    let yard = manager.owner.store_root().with_file_name("yard-id");
+    std::fs::write(&yard, format!("{ID} work")).unwrap();
+    let key = SessionKey {
+        connection: None,
+        yard: Some("work".into()),
+    };
+    let session = Arc::new(Session {
+        rpc,
+        observation: None,
+        _pin: None,
+        key: key.clone(),
+        host_id: "example-owner".into(),
+        current_yard: "work".into(),
+        yard_key: Some(YardKey::Id(ID.into())),
+        initial_snapshot: Mutex::new(None),
+        dirty: Arc::new(AtomicBool::new(false)),
+        epoch: Arc::new(AtomicU64::new(0)),
+        retired: Arc::new(AtomicBool::new(false)),
+        last_used: Mutex::new(Instant::now()),
+        refreshing: AtomicBool::new(false),
+        retry: Mutex::new(None),
+    });
+    let cached = &manager.client.sessions;
+    cached.lock().unwrap().insert(key.clone(), session.clone());
+    let plan = manager
+        .client
+        .plan(
+            None,
+            key.yard.clone(),
+            "config".into(),
+            vec!["set".into(), "SSH_PORT".into(), "2223".into()],
+        )
+        .unwrap();
+    let started = manager
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    manager.client.fleet(None).unwrap();
+    assert!(cached.lock().unwrap().contains_key(&key));
+
+    std::fs::write(&yard, format!("{ID} lab")).unwrap();
+    let snapshot = manager.client.fleet(None).unwrap();
+    assert_eq!(snapshot.owner.yards[1].name, "lab");
+    assert!(!cached.lock().unwrap().contains_key(&key));
+    let session = {
+        let retired = Arc::downgrade(&session);
+        drop(session);
+        retired
+    };
+    assert!(!session.upgrade().unwrap().rpc.is_closed());
+
+    manager.client.cancel(&started.operation_id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let event = loop {
+        let event = manager
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if event.operation_id.as_deref() == Some(&started.operation_id) {
+            break event;
+        }
+    };
+    assert_eq!(event.state, "cancelled");
+    assert_eq!(event.yard.as_deref(), Some("work"));
 }
 
 #[test]

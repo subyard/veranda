@@ -297,7 +297,11 @@ while True:
     if method == 'owner.inventory' and mode == 'manager-yard-id' and os.path.exists(yard_id):
         result = fixture('owner-inventory')['result']
         with open(yard_id, encoding='ascii') as source:
-            result['yards'][0]['id'] = source.read()
+            identity, *second = source.read().split()
+        if second:
+            result['yards'].append(dict(result['yards'][0], id=identity, name=second[0]))
+        else:
+            result['yards'][0]['id'] = identity
         reply(request, result)
         continue
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',

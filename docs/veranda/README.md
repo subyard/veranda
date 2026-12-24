@@ -141,6 +141,9 @@ score. Its initial fields include:
 - VS Code and service readiness;
 - storage, managed mounts, and security facts.
 
+Yard readiness is what the owner reported at the last inventory read: the owner may refresh its check
+after that read without an event, so newer results appear with the next refresh.
+
 Missing facts are displayed as `Unavailable`. Unrecognized enumerated response values are
 displayed as `unknown`; they do not invalidate the response.
 

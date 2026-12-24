@@ -1,7 +1,7 @@
 //! A subprocess isolates PATH while exercising the actual worker, native RPC,
 //! private atomic store, shutdown and reopen boundary. No GTK or live owner.
 use super::*;
-use crate::state::OperationNote;
+use crate::state::{OperationNote, StateKey};
 use std::fs;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::process::{Command, Stdio};
@@ -454,8 +454,11 @@ fn reopen_actor() {
         }
         state
             .intent(OperationNote {
-                yard: None,
-                owner_id: "example-owner".into(),
+                scope: StateKey {
+                    connection: None,
+                    host: "example-owner".into(),
+                    yard: None,
+                },
                 operation_id: id.clone(),
                 command: "config".into(),
                 outcome: "unknown".into(),
@@ -529,8 +532,11 @@ fn reopen_actor() {
     let operation_id = plan.operation_id.clone();
     state
         .intent(OperationNote {
-            yard: None,
-            owner_id: "example-owner".into(),
+            scope: StateKey {
+                connection: None,
+                host: "example-owner".into(),
+                yard: None,
+            },
             operation_id: operation_id.clone(),
             command: "config".into(),
             outcome: "unknown".into(),
@@ -562,8 +568,11 @@ fn reopen_actor() {
     drop(lock);
     state
         .intent(OperationNote {
-            owner_id: "example-owner".into(),
-            yard: None,
+            scope: StateKey {
+                connection: None,
+                host: "example-owner".into(),
+                yard: None,
+            },
             operation_id: operation_id.clone(),
             command: "config".into(),
             outcome: "unknown".into(),

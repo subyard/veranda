@@ -23,6 +23,15 @@ pub struct FleetAcceptance<'a> {
     pub current: bool,
     pub action: &'a ReadAction,
 }
+impl FleetAcceptance<'_> {
+    /// The model decided this against the generation it had before the update:
+    /// applying a replaced yard moves the model to a new generation.
+    pub fn applied(&self, model: &Model) -> bool {
+        *self.action == ReadAction::Applied
+            && self.generation <= model.generation
+            && model.selection.connection_id == *self.connection
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
@@ -316,10 +325,10 @@ impl ViewObservation {
         metadata: Option<ReadObservation>,
     ) {
         let FleetAcceptance {
-            generation,
             connection,
             current,
             action,
+            ..
         } = acceptance;
         if *action == ReadAction::Retry {
             if let Some(metadata) = &metadata {
@@ -327,7 +336,7 @@ impl ViewObservation {
             }
             return;
         }
-        if *action != ReadAction::Applied || !model.accepts_reply(generation, connection) {
+        if !acceptance.applied(model) {
             self.reject_metadata(metadata);
             return;
         }
@@ -709,6 +718,42 @@ mod tests {
             observer.terminals()[0].outcome,
             TerminalOutcome::Retired(Retirement::Unknown)
         );
+        assert_eq!(observer.counts().pending, 0);
+    }
+    #[test]
+    fn an_applied_read_that_replaces_the_selected_yard_is_kept() {
+        let observer = Observation::new();
+        let mut view = ViewObservation::new(observer.clone());
+        let mut model = loaded();
+        view.changed(&model);
+        let scope = Key::model(&model).scope;
+        let generation = model.generation;
+        let mut fleet = model.host().snapshot.clone().unwrap();
+        fleet.owner.yards[0].id = Some("0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c".into());
+        let batch = observer.view_start(observer.view(), false, false);
+        let action = model.read_complete(generation, &None, true, Ok(fleet));
+        assert_eq!(action, ReadAction::Applied);
+        assert_eq!(model.generation, generation + 1);
+        view.fleet(
+            &model,
+            FleetAcceptance {
+                generation,
+                connection: &None,
+                current: true,
+                action: &action,
+            },
+            0,
+            true,
+            Some(ReadObservation {
+                scope: scope.clone(),
+                hint_scope: Some(scope),
+                batch,
+                proof: None,
+            }),
+        );
+        assert_eq!(view.key, Some(Key::model(&model)));
+        assert_eq!(observer.counts().pending, 1, "the read must not be retired");
+        view.close();
         assert_eq!(observer.counts().pending, 0);
     }
     #[test]

@@ -102,12 +102,23 @@ impl Model {
     ) -> Option<StateKey> {
         let host = self.hosts.iter().find(|h| h.connection == *connection)?;
         Some(StateKey {
+            connection: connection.clone(),
             host: host.host_id.clone()?,
             yard: yard.map(|name| {
                 host.yard_named(name)
                     .map_or_else(|| YardKey::Name(name.into()), LocalYard::key)
             }),
         })
+    }
+
+    /// The host ID alone may be shared by two owners.
+    pub fn owner_name(&self, key: &StateKey) -> String {
+        let label = self
+            .hosts
+            .iter()
+            .find(|host| host.connection == key.connection)
+            .map_or("connection removed", |host| &host.label);
+        format!("{} ({label})", key.host)
     }
 
     fn select_yard(&mut self, yard: Option<(String, Option<String>)>) {
@@ -479,15 +490,30 @@ mod tests {
         assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
     }
     #[test]
-    fn saved_state_belongs_to_the_owner_host_and_not_to_the_connection() {
+    fn owners_that_report_the_same_host_id_keep_separate_saved_state() {
         let mut model = Model::new(vec![remote()]);
+        let remote = Some("remote".to_owned());
         assert_eq!(model.state_key(), None);
-        let host = model.state_key_for(&Some("remote".into()), None).unwrap();
-        assert_eq!((host.host.as_str(), host.yard), ("host", None));
+        assert!(model.state_key_for(&remote, None).is_some());
         model.update(&None, Ok(fleet(None)));
+        model.update(&remote, Ok(fleet(remote.clone())));
+        assert_eq!(model.hosts[0].host_id, model.hosts[1].host_id);
+        let mut state = crate::state::AppState::default();
+        for yard in [None, Some("default"), Some("new")] {
+            let local = model.state_key_for(&None, yard).unwrap();
+            let other = model.state_key_for(&remote, yard).unwrap();
+            state
+                .remember(local, "setting:LABEL".into(), "local".into())
+                .unwrap();
+            assert_eq!(state.value(&other, "setting:LABEL"), None);
+        }
         assert_eq!(
-            model.state_key_for(&None, Some("new")),
-            model.state_key_for(&Some("remote".into()), Some("new"))
+            model.owner_name(&model.state_key_for(&None, None).unwrap()),
+            "host (Local owner)"
+        );
+        assert_eq!(
+            model.owner_name(&model.state_key_for(&remote, None).unwrap()),
+            "host (dev@example)"
         );
     }
     #[test]

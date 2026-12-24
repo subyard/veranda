@@ -1212,13 +1212,8 @@ impl Client {
         project: Option<String>,
         kind: String,
     ) -> Result<Launch, NativeError> {
-        let (session, descriptor) =
-            self.session_descriptor(connection.clone(), yard, project, &kind)?;
-        let editor_id = if kind == "vscode" {
-            editor_id(connection.as_deref(), &current_yard_key(&session)?)
-        } else {
-            String::new()
-        };
+        let (session, descriptor) = self.session_descriptor(connection, yard, project, &kind)?;
+        let editor_id = editor_profile(&session, &kind)?.unwrap_or_default();
         let mut store = self.store.lock().map_err(|_| unavailable())?;
         if session.rpc.is_closed() {
             return Err(unavailable());
@@ -1502,23 +1497,18 @@ fn snapshot_observed(session: &Session) -> Result<Observed<LocalFleetSnapshot>, 
         proof,
     })
 }
-/// The yard a session's current name belongs to now, not when it was opened.
-fn current_yard_key(session: &Session) -> Result<YardKey, NativeError> {
-    let inventory: OwnerInventory = query(session, "owner.inventory")?;
-    inventory
-        .into_snapshot(
-            session.rpc.engine_version.clone(),
-            session.current_yard.clone(),
-        )?
-        .owner
-        .yard(&session.current_yard)
-        .map(LocalYard::key)
-        .ok_or_else(|| {
-            NativeError::new(
-                "yard_unavailable",
-                "This yard is no longer in the owner inventory. Refresh and try again.",
-            )
-        })
+/// Only a remote VS Code window uses an app-local profile.
+fn editor_profile(session: &Session, kind: &str) -> Result<Option<String>, NativeError> {
+    if kind != "vscode" || session._pin.is_none() {
+        return Ok(None);
+    }
+    let yard = session.yard_key.as_ref().ok_or_else(|| {
+        NativeError::new(
+            "yard_unavailable",
+            "This yard is not in the owner inventory. Refresh and try again.",
+        )
+    })?;
+    Ok(Some(editor_id(session.key.connection.as_deref(), yard)))
 }
 /// The connection pins its owner host. The infix keeps a yard named like an ID
 /// apart from that ID.

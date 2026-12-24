@@ -883,9 +883,9 @@ class EvidenceChecks(unittest.TestCase):
         for fault in faults:
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-unicode-', dir='/tmp') as temporary:
                 root = Path(temporary) / 'subyard/veranda'; root.mkdir(parents=True, mode=0o700)
-                def document(host=accepted, copies=1):
+                def document(connection=accepted, copies=1):
                     path = root / 'desktop.json'
-                    path.write_text(json.dumps({'drafts': [{'scope': {'host': host, 'yard': None},
+                    path.write_text(json.dumps({'drafts': [{'scope': {'connection': connection, 'host': 'shared-host', 'yard': None},
                         'field': 'create:name', 'value': expected}] * copies})); path.chmod(0o600)
                 if fault != 'file-pending':
                     document(foreign if fault == 'foreign-scope' else accepted, 3 if fault == 'duplicate-draft' else 1)
@@ -924,7 +924,7 @@ class EvidenceChecks(unittest.TestCase):
                         clock[0] += 1
                     raise TimeoutError(namespace['stage'])
                 namespace = dict(vars(driver), pid=7, destination=destination, unicode_draft=expected, Atspi=atspi,
-                    saved=json.dumps({'connections': [{'id': 'connection', 'hostId': accepted}]}), result=result, nodes=nodes, wait=wait,
+                    saved=json.dumps({'connections': [{'id': accepted, 'hostId': 'shared-host'}]}), result=result, nodes=nodes, wait=wait,
                     keys=keys, names=lambda: {'Yard name'}, focus=lambda name: None,
                     tab=lambda name, scope: self.assertEqual((name, scope), ('Yards', destination)),
                     time=SimpleNamespace(monotonic=monotonic), persisted_host_draft=draft)
@@ -2978,12 +2978,11 @@ class EvidenceChecks(unittest.TestCase):
             root = Path(temporary); root.chmod(0o700)
             self.assertTrue(driver.local_ime_draft(root, ''))
             self.assertFalse(driver.local_ime_draft(root))
-            (root / 'connections.json').write_text(json.dumps({'connections': [{'id': 'connection', 'hostId': 'remote'}]}))
-            for scope, field, value, expected in (({'host': 'local', 'yard': None}, 'create:name', '\uac00', True),
-                    ({'host': 'remote', 'yard': None}, 'create:name', '\uac00', False),
-                    ({'host': 'local', 'yard': {'name': 'default'}}, 'create:name', '\uac00', False),
-                    ({'host': 'local', 'yard': None}, 'setting:LABEL', '\uac00', False),
-                    ({'host': 'local', 'yard': None}, 'create:name', 'rk', False)):
+            for scope, field, value, expected in (({'connection': None, 'host': 'shared', 'yard': None}, 'create:name', '\uac00', True),
+                    ({'connection': 'remote', 'host': 'shared', 'yard': None}, 'create:name', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': {'name': 'default'}}, 'create:name', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': None}, 'setting:LABEL', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': None}, 'create:name', 'rk', False)):
                 (root / 'desktop.json').write_text(json.dumps({'drafts': [{'scope': scope, 'field': field, 'value': value}]}))
                 (root / 'desktop.json').chmod(0o600)
                 self.assertEqual(driver.local_ime_draft(root), expected)

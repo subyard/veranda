@@ -12,10 +12,13 @@ pub struct Scope {
     pub yard: Option<String>,
 }
 
-/// What saved state belongs to: an owner host, or one yard on it.
+/// What saved state belongs to: an owner host, or one yard on it. The host ID
+/// defaults to the hostname, so two owners can report the same one; the
+/// connection, None for the local owner, keeps them apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateKey {
+    pub connection: Option<String>,
     pub host: String,
     pub yard: Option<YardKey>,
 }
@@ -31,8 +34,7 @@ pub struct Draft {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationNote {
-    pub owner_id: String,
-    pub yard: Option<YardKey>,
+    pub scope: StateKey,
     pub operation_id: String,
     pub command: String,
     /// Saved before execute is sent; a restart cannot imply a confirmed outcome.
@@ -100,7 +102,9 @@ fn profile_list_value(value: &str) -> bool {
 }
 impl StateKey {
     fn valid(&self) -> bool {
-        identity(&self.host) && self.yard.as_ref().is_none_or(YardKey::valid)
+        self.connection.as_deref().is_none_or(identity)
+            && identity(&self.host)
+            && self.yard.as_ref().is_none_or(YardKey::valid)
     }
 }
 
@@ -190,8 +194,7 @@ impl AppState {
             }
         }
         if self.operations.iter().any(|note| {
-            !identity(&note.owner_id)
-                || !note.yard.as_ref().is_none_or(YardKey::valid)
+            !note.scope.valid()
                 || !identity(&note.operation_id)
                 || !identity(&note.command)
                 || !matches!(
@@ -301,6 +304,7 @@ mod tests {
     use super::*;
     fn scope(yard: Option<&str>) -> StateKey {
         StateKey {
+            connection: Some("remote".into()),
             host: "owner".into(),
             yard: yard.map(|name| YardKey::Name(name.into())),
         }
@@ -329,6 +333,7 @@ mod tests {
     fn a_yard_id_and_the_same_text_as_a_name_keep_separate_state_across_restart() {
         let id = "0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c";
         let key = |yard| StateKey {
+            connection: Some("remote".into()),
             host: "owner".into(),
             yard: Some(yard),
         };
@@ -369,8 +374,7 @@ mod tests {
         let mut state = AppState::default();
         state
             .intent(OperationNote {
-                yard: None,
-                owner_id: "owner".into(),
+                scope: scope(None),
                 operation_id: "operation-1".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
@@ -402,8 +406,7 @@ mod tests {
             let id = format!("operation-{index}");
             state
                 .intent(OperationNote {
-                    yard: None,
-                    owner_id: "owner".into(),
+                    scope: scope(None),
                     operation_id: id.clone(),
                     command: "init".into(),
                     outcome: "unknown".into(),
@@ -415,8 +418,7 @@ mod tests {
         }
         state
             .intent(OperationNote {
-                yard: None,
-                owner_id: "owner".into(),
+                scope: scope(None),
                 operation_id: "admitted".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
@@ -431,8 +433,7 @@ mod tests {
     fn full_unknown_history_and_invalid_intent_are_atomic() {
         let mut state = AppState::default();
         let note = |index| OperationNote {
-            yard: None,
-            owner_id: "owner".into(),
+            scope: scope(None),
             operation_id: format!("operation-{index}"),
             command: "init".into(),
             outcome: "unknown".into(),
@@ -446,7 +447,7 @@ mod tests {
         state.outcome("operation-0", "completed");
         let before = state.encode().unwrap();
         let mut invalid = note(32);
-        invalid.owner_id = "bad/owner".into();
+        invalid.scope.host = "bad/owner".into();
         assert!(state.intent(invalid).is_err());
         assert_eq!(state.encode().unwrap(), before);
         state.intent(note(32)).unwrap();

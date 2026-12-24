@@ -77,7 +77,7 @@ The operation panel survives navigation. Review plans and trust capabilities are
 never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
-bounded private `desktop.json`, keyed by owner host ID and yard ID; a yard whose owner
+bounded private `desktop.json`, keyed by connection, owner host ID and yard ID; a yard whose owner
 sends no ID is keyed by its name. State in an older format is discarded. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
 mutations until reopen. Unknown operation history is retained; restart requires an

@@ -2591,11 +2591,14 @@ class EvidenceChecks(unittest.TestCase):
                 def key(value):
                     keys.append(value)
                     if value == 'shift+Tab': position[0] += 1
+                def view(deadline):
+                    return driver.default_observation(items(), atspi)
                 def default_key(value, deadline, expected_focus):
-                    driver.default_input(items(), atspi, expected_focus, deadline, lambda: key(value))
+                    driver.default_input(view, expected_focus, deadline, lambda: key(value))
                 def wait(predicate, **kwargs):
                     result = predicate(); self.assertTrue(result); return result
-                namespace = dict(vars(driver), Atspi=atspi, after=after, default_nodes=items, nodes=items,
+                namespace = dict(vars(driver), Atspi=atspi, after=after, default_view=view,
+                                 current_focus=lambda: view(None)['focused'],
                                  local_key=key, default_key=default_key, wait=wait)
                 with patch.object(driver.time, 'monotonic', return_value=0):
                     if focus == summary:
@@ -2629,12 +2632,59 @@ class EvidenceChecks(unittest.TestCase):
                         patch.object(driver.time, 'monotonic', return_value=0), \
                         patch.object(driver, 'x11_key') as key:
                     with self.assertRaises(AssertionError):
-                        driver.default_input(items, atspi, (role, name), 1, lambda: key(77, physical_key))
+                        driver.default_input(lambda deadline: driver.default_observation(items, atspi),
+                                             (role, name), 1, lambda: key(77, physical_key))
                     key.assert_not_called()
             with patch.object(driver.time, 'monotonic', return_value=0), \
                     patch.object(driver, 'x11_key') as key:
-                driver.default_input([selected, body, correct], atspi, (role, name), 1, lambda: key(77, physical_key))
+                driver.default_input(lambda deadline: driver.default_observation([selected, body, correct], atspi),
+                                     (role, name), 1, lambda: key(77, physical_key))
                 key.assert_called_once_with(77, physical_key)
+
+    def test_a_node_vanishing_in_the_default_scope_discards_the_observation_but_never_repeats_a_key(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32),
+                                StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
+        class ApiError(Exception):
+            def __init__(self, code, domain='atspi_error'): self.code, self.domain = code, domain
+        def node(role, name, *states):
+            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
+                                   get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
+        def vanished(*error):
+            def fail(): raise ApiError(*error)
+            return SimpleNamespace(get_role=fail, get_name=fail, get_state_set=fail)
+        focus = (43, 'Refresh')
+        body = [node(32, 'Local owner / default', 'showing', 'selected'), node(29, 'Local owner / default', 'showing')]
+        ready = body + [node(*focus, 'showing', 'focused')]
+        other_scope = [body[0], node(29, 'Local owner / fleet-01', 'showing'), ready[2]]
+        other_focus = body + [node(43, 'Stop', 'showing', 'focused')]
+        for name, trees, expected, reads in (
+                ('vanished', [[vanished(1)] + ready, [vanished(0)] + ready, ready], None, 3),
+                ('then other scope', [[vanished(1)] + ready, other_scope, ready], 'local_scope_changed', 2),
+                ('then other focus', [[vanished(1)] + ready, other_focus, ready], 'focus_target_unavailable', 2),
+                ('other code', [[vanished(2)] + ready, ready], ApiError, 1),
+                ('other domain', [[vanished(1, 'g-io-error-quark')] + ready, ready], ApiError, 1),
+                ('never coherent', [[vanished(1)] + ready] * 9, TimeoutError, 2)):
+            now, sent, count, diagnostics = [0.0], [], [0], {}
+            def read_tree(deadline):
+                count[0] += 1
+                return trees[count[0] - 1]
+            def read(deadline):
+                return driver.coherent_observation(read_tree, lambda items: driver.default_observation(items, atspi),
+                                                   deadline, diagnostics, ApiError, 'default-scope')
+            def advance(seconds): now[0] += seconds
+            with self.subTest(name), patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
+                    patch.object(driver.time, 'sleep', side_effect=advance):
+                def run(): driver.default_input(read, focus, .1 if expected is TimeoutError else 1, lambda: sent.append('space'))
+                if expected is None: run()
+                elif isinstance(expected, str):
+                    with self.assertRaisesRegex(AssertionError, expected): run()
+                else:
+                    with self.assertRaises(expected): run()
+                self.assertEqual(sent, ['space'] if expected is None else [])
+                self.assertEqual(count[0], reads)
+                self.assertLessEqual(now[0], .1)
 
     def test_whole_accessible_tree_retry_never_authorizes_partial_or_unowned_input(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')

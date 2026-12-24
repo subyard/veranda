@@ -19,7 +19,7 @@ reads or writes CLI registrations or handles private keys, passwords or tokens.
 
 `Remove connection` deletes only the selected remote's saved connection, drafts and pinned
 host key, after a confirmation that says so. The remote host and its yards are
-unchanged. Drafts and unknown outcomes of that connection stay.
+unchanged. Unknown outcomes of that connection stay until dismissed.
 
 Cancel revokes an unconsumed review or the provisional SSH child and prevents
 registration when cancellation wins the native publication lock. If registration
@@ -154,6 +154,7 @@ checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda -
   python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
+  a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
   a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \

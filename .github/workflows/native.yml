@@ -94,6 +94,7 @@ jobs:
             python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
           for check in \
             refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
+            a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
             a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
             rows_and_plans_follow_the_yard_and_not_its_name \
             closing_during_an_operation_asks_and_records_the_real_outcome \

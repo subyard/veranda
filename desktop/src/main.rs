@@ -626,8 +626,11 @@ impl View {
             }
         }
         self.render_list(names);
-        self.list_page.set_title(list_name);
-        self.list_page.set_name(list_name);
+        // Each assignment rebuilds the tab's label, even with an equal text.
+        if self.list_page.name().as_deref() != Some(list_name) {
+            self.list_page.set_title(list_name);
+            self.list_page.set_name(list_name);
+        }
         self.stack.set_visible_child_name(&model.selection.tab);
         drop(model);
         let details_rendered = self.render_details();
@@ -974,13 +977,7 @@ impl View {
             }
         }
         if admitted {
-            self.worker.borrow().details(
-                model.generation,
-                Scope {
-                    connection: model.selection.connection_id.clone(),
-                    yard: model.selection.yard_name.clone(),
-                },
-            );
+            // The details are requested once this read is applied.
             drop(model);
             let status = self.model.borrow_mut().reading();
             self.status.set_text(status);

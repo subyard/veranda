@@ -77,6 +77,7 @@ while True:
         if request['operationId'] in running: running[request['operationId']].set()
         continue
     method = request['method']
+    with lock, open(path('requests'), 'a') as log: log.write(method + '\n')
     if method in ('operation.plan', 'operation.execute'):
         if method == 'operation.execute': running[request['operationId']] = threading.Event()
         threads.append(threading.Thread(target=plan if method == 'operation.plan' else execute, args=[request]))
@@ -460,6 +461,37 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
         .button("Execute reviewed plan")
         .unwrap()
         .is_sensitive());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
+    let fixture = Fixture::open(&["default", "work"]);
+    let quiet = || {
+        fixture.wait("usable actions", || {
+            fixture
+                .button("Shell")
+                .is_some_and(|shell| shell.is_sensitive())
+        });
+        fixture.pump(Duration::from_millis(300));
+    };
+    // A yard, then its owner host.
+    for (row, details) in [(1, "yard.status"), (0, "host.sync.status")] {
+        fixture.select(row);
+        quiet();
+        let before = fixture.widgets();
+        fixture.set("requests", "");
+        fixture.refresh();
+        quiet();
+        assert!(fixture.widgets() == before, "row {row}: replaced widgets");
+        let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+        let count = |method| requests.lines().filter(|line| *line == method).count();
+        assert_eq!(
+            (count("owner.inventory"), count(details)),
+            (1, 1),
+            "{requests}"
+        );
+    }
 }
 
 #[test]

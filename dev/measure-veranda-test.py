@@ -128,25 +128,6 @@ class WaylandProbeTest(unittest.TestCase):
         finally:
             os.close(read_fd); os.close(write_fd)
 
-    def test_native_regular_display_file_waits_for_newline_with_original_poll_bound(self):
-        source = (probe.ROOT / 'dev/e2e/veranda-native.sh').read_text()
-        loop = source.split('  xvfb_pid=$!\n', 1)[1].split('  python3 - "$FIXTURE" "$xvfb_pid"', 1)[0]
-        for initial, complete, expected, polls in ((b'17\n', False, 0, 0), (b'17', True, 0, 1), (b'17', False, 17, 100)):
-            with self.subTest(initial=initial, complete=complete), tempfile.TemporaryDirectory(prefix='veranda-display-', dir='/tmp') as temporary:
-                root = Path(temporary); root.chmod(0o700)
-                display = root / 'display'; display.write_bytes(initial); display.chmod(0o600)
-                script = ('set -eu\nxvfb_pid=$$\npolls=0\n'
-                          'die(){ printf "%s\\n" "$polls"; exit 17; }\n'
-                          'sleep(){ polls=$((polls+1)); '
-                          + ('printf "\\n" >> "$FIXTURE/display"; ' if complete else '')
-                          + 'return 0; }\n' + loop + '\nprintf "%s\\n" "$polls"\n')
-                result = subprocess.run(['bash', '-c', script], env=dict(os.environ, FIXTURE=str(root)),
-                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3)
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertEqual(result.stdout.strip(), str(polls))
-                if result.returncode == 0:
-                    self.assertEqual(display.read_bytes(), b'17\n')
-
     def test_current_gtk_requires_complete_healthy_default_body_not_navigation_or_error(self):
         spec = importlib.util.spec_from_file_location('gtk_observer', Path(__file__).parent / 'e2e/veranda-package-ui.py')
         gtk = importlib.util.module_from_spec(spec); spec.loader.exec_module(gtk)

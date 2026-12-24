@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release GUI admission on X11. Legacy and growth modes run through veranda-release-gui.sh."""
+"""Release GUI admission on X11, and the release-version and growth sessions of a disposable owner."""
 import argparse
 import ctypes
 import importlib.util
@@ -818,7 +818,7 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
 
 
 def refusal_text(root, version, engine, revision=None):
-    """Admission text for a negotiated revision; legacy fixture engines omit it."""
+    """Admission refusal for a negotiated revision, or None when it is admitted."""
     minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']['minimumRevision']
     if revision is not None and revision >= minimum: return None
     reported = ('does not report a contract revision' if revision is None
@@ -830,11 +830,11 @@ def refusal_text(root, version, engine, revision=None):
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
     assert refusal_text(root, 'test', 'test') == (
-        'Subyard test does not report a contract revision; Veranda test requires revision 3 or newer. '
+        'Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. '
         'Update Subyard on the owner.')
-    for revision in [None, 1, 2]:
-        assert 'requires revision 3 or newer' in refusal_text(root, 'test', 'test', revision)
-    for revision in [3, 4]:
+    for revision in [None, 3, 5]:
+        assert 'requires revision 6 or newer' in refusal_text(root, 'test', 'test', revision)
+    for revision in [6, 7]:
         assert refusal_text(root, 'test', 'test', revision) is None
 
 
@@ -2446,7 +2446,7 @@ def admission_session(argv):
                 assert revision is not None and revision >= minimum
                 assert expected is None
             else:
-                assert 'contractRevision' not in negotiated
+                assert revision is not None and revision < minimum
                 assert expected is not None
             (case / 'negotiate.json').write_text(json.dumps({key: negotiated.get(key) for key in
                                                          ['engineVersion', 'contractRevision']}) + '\n')

@@ -573,11 +573,13 @@ mod tests {
                 owner: LocalOwnerHost {
                     id: "synthetic".into(),
                     yards: vec![LocalYard {
+                        id: None,
                         name: "default".into(),
                         kind: "local".into(),
                         role: None,
                         state: "RUNNING".into(),
                         projects: vec![],
+                        readiness: None,
                     }],
                 },
                 connection_id: None,

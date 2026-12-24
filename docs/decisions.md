@@ -12,19 +12,25 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Compatibility with Subyard
 
 - Compatibility is by API, not by Subyard release. The protocol range (`protocolMin`/`protocolMax`)
-  and contract revision (at least 3, required in negotiation) are hard admission. A required capability admits the
+  and contract revision (at least 6, required in negotiation) are hard admission. A required capability admits the
   engine; a feature capability enables a function. The engine version is only shown in the UI,
   refusal texts and logs.
-- A contract revision is a column of the compatibility matrix and a fixture set, not a runtime
-  branch. The "Veranda × revision" matrix is generated from `since` and `deprecated`.
+- A contract revision is not a runtime branch. Only the mirrored contract is kept and tested.
 - An older Veranda admits newer engines, with no upper bound. The lower bound is contract
-  revision 3, first shipped in Subyard 0.34.0. Subyard removes a capability no earlier than two
+  revision 6, first shipped in Subyard 0.39.0. Subyard removes a capability no earlier than two
   minor lines after it is deprecated.
+
+## Yard identity
+
+- Selection, drafts, operation notes and editor profiles belong to an owner host ID and a yard ID.
+  The yard name is used only when the owner sends no ID, and never matches a yard that has one.
+  RPC calls use the yard's current name from the inventory.
+- State saved in an older format is discarded, without a migration.
 
 ## Testing
 
 - Veranda is tested only in this repository's CI, against published Subyard releases. A lock file
-  pins the oldest and newest engines under test (both 0.34.0 until the next release), with the
+  pins the oldest and newest engines under test (0.39.0 and 0.41.0), with the
   SHA-256 of each archive per architecture. Bumping it is a scheduled pull request.
 - Subyard does not run Veranda tests and is not gated by them. Subyard is responsible for providing
   the API and not breaking it.

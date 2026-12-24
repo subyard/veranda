@@ -1,5 +1,6 @@
+use crate::state::StateKey;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
-use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError};
+use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
 
 /// Stable owner identity for native session preparation; names are display text.
 pub fn session_project(project: &veranda_lib::local_fleet::LocalProject) -> String {
@@ -8,11 +9,26 @@ pub fn session_project(project: &veranda_lib::local_fleet::LocalProject) -> Stri
 
 pub struct Host {
     pub connection: Option<String>,
+    /// Pinned at registration; the local owner reports it with its inventory.
+    host_id: Option<String>,
     pub label: String,
     pub snapshot: Option<LocalFleetSnapshot>,
     pub status: String,
     pub fresh: bool,
     failed: bool,
+}
+
+impl Host {
+    fn yard_named(&self, name: &str) -> Option<&LocalYard> {
+        self.snapshot.as_ref()?.owner.yard(name)
+    }
+    fn yard_keyed(&self, key: &YardKey) -> Option<&LocalYard> {
+        let yards = &self.snapshot.as_ref()?.owner.yards;
+        yards.iter().find(|yard| yard.key() == *key)
+    }
+    fn current_yard(&self) -> Option<&LocalYard> {
+        self.yard_named(&self.snapshot.as_ref()?.current_yard_name)
+    }
 }
 
 pub struct Model {
@@ -34,6 +50,7 @@ impl Model {
     pub fn new(connections: Vec<ConnectionSummary>) -> Self {
         let mut hosts = vec![Host {
             connection: None,
+            host_id: None,
             label: "Local owner".into(),
             snapshot: None,
             status: "Connecting…".into(),
@@ -42,6 +59,7 @@ impl Model {
         }];
         hosts.extend(connections.into_iter().map(|connection| Host {
             connection: Some(connection.id),
+            host_id: Some(connection.host_id),
             label: connection.destination,
             snapshot: None,
             status: "Not connected".into(),
@@ -50,12 +68,7 @@ impl Model {
         }));
         Self {
             hosts,
-            selection: NavigationSelection {
-                schema_version: 1,
-                connection_id: None,
-                yard_name: None,
-                tab: "Overview".into(),
-            },
+            selection: NavigationSelection::new(None, "Overview"),
             generation: 0,
             initialized: false,
         }
@@ -69,14 +82,39 @@ impl Model {
     }
 
     pub fn yard(&self) -> Option<&LocalYard> {
-        let name = self.selection.yard_name.as_ref()?;
-        self.host()
-            .snapshot
-            .as_ref()?
-            .owner
-            .yards
-            .iter()
-            .find(|yard| &yard.name == name)
+        self.host().yard_keyed(&self.selection.yard_key()?)
+    }
+
+    /// Where saved drafts and operation notes of the selection belong. None
+    /// until the owner host is known.
+    pub fn state_key(&self) -> Option<StateKey> {
+        self.state_key_for(
+            &self.selection.connection_id,
+            self.selection.yard_name.as_deref(),
+        )
+    }
+
+    /// A yard outside the inventory, such as one being created, has only a name.
+    pub fn state_key_for(
+        &self,
+        connection: &Option<String>,
+        yard: Option<&str>,
+    ) -> Option<StateKey> {
+        let host = self.hosts.iter().find(|h| h.connection == *connection)?;
+        Some(StateKey {
+            host: host.host_id.clone()?,
+            yard: yard.map(|name| {
+                host.yard_named(name)
+                    .map_or_else(|| YardKey::Name(name.into()), LocalYard::key)
+            }),
+        })
+    }
+
+    fn select_yard(&mut self, yard: Option<(String, Option<String>)>) {
+        (self.selection.yard_name, self.selection.yard_id) = match yard {
+            Some((name, id)) => (Some(name), id),
+            None => (None, None),
+        };
     }
 
     pub fn update(
@@ -94,6 +132,7 @@ impl Model {
         match result {
             Ok(snapshot) => {
                 host.status = "Connected".into();
+                host.host_id = Some(snapshot.owner.id.clone());
                 host.snapshot = Some(snapshot);
                 host.fresh = true;
                 host.failed = false;
@@ -171,24 +210,17 @@ impl Model {
         if let Some(saved) = saved.filter(|saved| {
             self.hosts.iter().any(|host| {
                 host.connection == saved.connection_id
-                    && host.snapshot.as_ref().is_some_and(|snapshot| {
-                        saved.yard_name.as_ref().is_none_or(|name| {
-                            snapshot.owner.yards.iter().any(|yard| &yard.name == name)
-                        })
-                    })
+                    && host.snapshot.is_some()
+                    && saved
+                        .yard_key()
+                        .is_none_or(|key| host.yard_keyed(&key).is_some())
             })
         }) {
             self.selection = saved;
         } else {
             self.selection.connection_id = None;
-            self.selection.yard_name = self.hosts[0].snapshot.as_ref().and_then(|snapshot| {
-                snapshot
-                    .owner
-                    .yards
-                    .iter()
-                    .find(|yard| yard.name == snapshot.current_yard_name)
-                    .map(|yard| yard.name.clone())
-            });
+            let current = self.hosts[0].current_yard().map(name_and_id);
+            self.select_yard(current);
             self.selection.tab = "Overview".into();
         }
         self.normalize();
@@ -200,7 +232,14 @@ impl Model {
         }
         let changed_owner = self.selection.connection_id != connection;
         self.selection.connection_id = connection;
-        self.selection.yard_name = yard;
+        let yard = yard.map(|name| {
+            let id = self
+                .host()
+                .yard_named(&name)
+                .and_then(|yard| yard.id.clone());
+            (name, id)
+        });
+        self.select_yard(yard);
         self.selection.tab = "Overview".into();
         self.generation += 1;
         self.normalize();
@@ -217,15 +256,27 @@ impl Model {
     }
 
     fn normalize(&mut self) {
-        if self.selection.yard_name.is_some() && self.yard().is_none() {
-            self.selection.yard_name = self.host().snapshot.as_ref().and_then(|snapshot| {
-                snapshot
-                    .owner
-                    .yards
-                    .iter()
-                    .find(|yard| yard.name == snapshot.current_yard_name)
-                    .map(|yard| yard.name.clone())
-            });
+        if let Some(name) = self.selection.yard_name.clone() {
+            let id = self.selection.yard_id.clone();
+            let host = self.host();
+            let yard = self
+                .yard()
+                // The owner started or stopped reporting IDs: stay on the yard.
+                .or_else(|| {
+                    host.yard_named(&name)
+                        .filter(|yard| yard.id.is_none() || id.is_none())
+                })
+                .or_else(|| host.current_yard())
+                .map(name_and_id);
+            // The scope alone cannot tell a yard from its namesake, so details
+            // and forms of the previous yard are retired by generation.
+            if yard
+                .as_ref()
+                .is_some_and(|(next, next_id)| *next == name && *next_id != id)
+            {
+                self.generation += 1;
+            }
+            self.select_yard(yard);
         }
         let list_tab = if self.selection.yard_name.is_some() {
             "Projects"
@@ -257,6 +308,7 @@ impl Model {
             .iter_mut()
             .find(|host| host.connection.as_deref() == Some(&connection.id))
         {
+            host.host_id = Some(connection.host_id);
             host.label = connection.destination;
             host.snapshot = None;
             host.fresh = false;
@@ -264,6 +316,7 @@ impl Model {
         } else {
             self.hosts.push(Host {
                 connection: Some(connection.id.clone()),
+                host_id: Some(connection.host_id),
                 label: connection.destination,
                 snapshot: None,
                 status: "Refreshing…".into(),
@@ -273,6 +326,10 @@ impl Model {
         }
         self.select(Some(connection.id), None);
     }
+}
+
+fn name_and_id(yard: &LocalYard) -> (String, Option<String>) {
+    (yard.name.clone(), yard.id.clone())
 }
 
 #[cfg(test)]
@@ -287,6 +344,7 @@ mod tests {
             owner: LocalOwnerHost {
                 id: "host".into(),
                 yards: vec![LocalYard {
+                    id: None,
                     name: "default".into(),
                     kind: "local".into(),
                     role: None,
@@ -295,6 +353,7 @@ mod tests {
                         id: "p".into(),
                         name: "Project α".into(),
                     }],
+                    readiness: None,
                 }],
             },
             connection_id: connection,
@@ -326,16 +385,119 @@ mod tests {
         assert_eq!(super::session_project(&projects[1]), "project-b");
         assert_eq!(projects[1].name, "庭院 Project α with spaces");
     }
+    /// The current yard "default" without an ID, and the given named yards.
+    fn fleet_with(yards: &[(&str, Option<&str>)]) -> LocalFleetSnapshot {
+        let mut fleet = fleet(None);
+        for (name, id) in yards {
+            let mut yard = fleet.owner.yards[0].clone();
+            yard.name = (*name).into();
+            yard.id = id.map(str::to_owned);
+            fleet.owner.yards.push(yard);
+        }
+        fleet
+    }
+    fn on_work(id: Option<&str>) -> Model {
+        let mut model = Model::new(vec![]);
+        model.update(&None, Ok(fleet_with(&[("work", id)])));
+        model.initialize(None);
+        model.select(None, Some("work".into()));
+        model
+            .hosts
+            .iter()
+            .for_each(|host| assert!(host.host_id.is_some()));
+        model
+    }
+    #[test]
+    fn a_renamed_yard_keeps_its_selection_and_saved_state() {
+        let mut model = on_work(Some("id-a"));
+        let key = model.state_key();
+        let saved = model.selection.clone();
+        let renamed = fleet_with(&[("other", Some("id-b")), ("lab", Some("id-a"))]);
+        model.update(&None, Ok(renamed.clone()));
+        assert_eq!(model.selection.yard_name.as_deref(), Some("lab"));
+        assert_eq!(model.yard().unwrap().name, "lab");
+        assert_eq!(model.state_key(), key);
+
+        let mut restarted = Model::new(vec![]);
+        restarted.update(&None, Ok(renamed));
+        restarted.initialize(Some(saved));
+        assert_eq!(restarted.selection, model.selection);
+        assert_eq!(restarted.state_key(), key);
+    }
+    #[test]
+    fn a_yard_that_reuses_a_name_inherits_neither_selection_nor_saved_state() {
+        let mut model = on_work(Some("id-a"));
+        let key = model.state_key();
+        let saved = model.selection.clone();
+        let reused = fleet_with(&[("work", Some("id-b"))]);
+        model.update(&None, Ok(reused.clone()));
+        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+        assert_ne!(model.state_key_for(&None, Some("work")), key);
+        let mut restarted = Model::new(vec![]);
+        restarted.update(&None, Ok(reused));
+        restarted.initialize(Some(saved));
+        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+
+        // The selected current yard is replaced under its own name.
+        let current = |id: &str| {
+            let mut fleet = fleet(None);
+            fleet.owner.yards[0].id = Some(id.into());
+            fleet
+        };
+        let mut model = Model::new(vec![]);
+        model.update(&None, Ok(current("id-a")));
+        model.initialize(None);
+        let (key, generation) = (model.state_key(), model.generation);
+        model.update(&None, Ok(current("id-a")));
+        assert_eq!(model.generation, generation);
+        model.update(&None, Ok(current("id-b")));
+        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+        assert_ne!(model.state_key(), key);
+        assert!(!model.accepts_reply(generation, &None));
+    }
+    #[test]
+    fn a_yard_without_an_id_is_keyed_by_a_name_that_no_id_matches() {
+        let mut model = on_work(None);
+        let key = model.state_key().unwrap();
+        assert_eq!(key.yard, Some(YardKey::Name("work".into())));
+        let (saved, generation) = (model.selection.clone(), model.generation);
+        assert_eq!(saved.yard_id, None);
+
+        // The open yard stays selected when its ID appears; its key changes.
+        let identified = fleet_with(&[("work", Some("work"))]);
+        model.update(&None, Ok(identified.clone()));
+        assert_eq!(model.selection.yard_name.as_deref(), Some("work"));
+        assert_eq!(
+            model.state_key().unwrap().yard,
+            Some(YardKey::Id("work".into()))
+        );
+        assert!(model.generation > generation);
+
+        let mut restarted = Model::new(vec![]);
+        restarted.update(&None, Ok(identified));
+        restarted.initialize(Some(saved));
+        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+    }
+    #[test]
+    fn saved_state_belongs_to_the_owner_host_and_not_to_the_connection() {
+        let mut model = Model::new(vec![remote()]);
+        assert_eq!(model.state_key(), None);
+        let host = model.state_key_for(&Some("remote".into()), None).unwrap();
+        assert_eq!((host.host.as_str(), host.yard), ("host", None));
+        model.update(&None, Ok(fleet(None)));
+        assert_eq!(
+            model.state_key_for(&None, Some("new")),
+            model.state_key_for(&Some("remote".into()), Some("new"))
+        );
+    }
     #[test]
     fn restores_available_remote_and_projects_tab() {
         let mut model = Model::new(vec![remote()]);
         model.update(&None, Ok(fleet(None)));
         model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
         let saved = NavigationSelection {
-            schema_version: 1,
-            connection_id: Some("remote".into()),
             yard_name: Some("default".into()),
-            tab: "Projects".into(),
+            ..NavigationSelection::new(Some("remote".into()), "Projects")
         };
         model.restore(Some(saved.clone()));
         assert_eq!(model.selection, saved);
@@ -363,10 +525,8 @@ mod tests {
                 let mut model = Model::new(vec![]);
                 model.update(&None, Ok(fleet(None)));
                 model.initialize(Some(NavigationSelection {
-                    schema_version: 1,
-                    connection_id: None,
                     yard_name: yard.map(str::to_owned),
-                    tab: tab.into(),
+                    ..NavigationSelection::new(None, tab)
                 }));
                 assert_eq!(model.selection.tab, tab);
                 model.select_tab(if yard.is_some() { "Sync" } else { "Profiles" }.into());
@@ -381,10 +541,8 @@ mod tests {
             model.update(&None, Ok(fleet(None)));
             model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
             let saved = NavigationSelection {
-                schema_version: 1,
-                connection_id: Some(connection.into()),
                 yard_name: name,
-                tab: "Projects".into(),
+                ..NavigationSelection::new(Some(connection.into()), "Projects")
             };
             model.restore(Some(saved));
             assert_eq!(model.selection.connection_id, None);
@@ -400,10 +558,8 @@ mod tests {
             Err(NativeError::new("disconnected", "Connection lost.")),
         );
         model.initialize(Some(NavigationSelection {
-            schema_version: 1,
-            connection_id: Some("remote".into()),
             yard_name: Some("default".into()),
-            tab: "Projects".into(),
+            ..NavigationSelection::new(Some("remote".into()), "Projects")
         }));
         assert_eq!(model.selection.connection_id, None);
         assert_eq!(model.selection.yard_name.as_deref(), Some("default"));

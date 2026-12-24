@@ -15,7 +15,7 @@ use veranda_lib::observation::{Batch, Observation, Observed, ReadProof, Retireme
 pub enum Update {
     Initialized {
         connections: Vec<ConnectionSummary>,
-        selection: Option<NavigationSelection>,
+        selection: Option<Box<NavigationSelection>>,
         local: Result<LocalFleetSnapshot, NativeError>,
         remote: Option<(Option<String>, Result<LocalFleetSnapshot, NativeError>)>,
         preference_error: Option<NativeError>,
@@ -619,7 +619,7 @@ impl Worker {
             if replies
                 .send_blocking(Update::Initialized {
                     connections,
-                    selection,
+                    selection: selection.map(Box::new),
                     local,
                     remote,
                     preference_error,

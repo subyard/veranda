@@ -1,4 +1,4 @@
-use crate::protocol::{YardKind, YardRole, MAX_ARRAY_ITEMS};
+use crate::protocol::{ReadinessFreshness, YardKind, YardRole, MAX_ARRAY_ITEMS};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Value;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use crate::vocabulary::PROTOCOL_VERSION;
+const MAX_READINESS_COUNT: u32 = 65536;
 const MAX_FRAME_SIZE: usize = 1024 * 1024;
 #[cfg(test)]
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,17 +34,71 @@ pub struct LocalProject {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalYard {
+    /// Stable across a rename; absent when the owner has no identity record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub kind: YardKind,
     pub role: Option<YardRole>,
     pub state: String,
     pub projects: Vec<LocalProject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<YardReadiness>,
+}
+
+/// What saved state records a yard under: its stable ID, or its name when the
+/// owner sends no ID. The two forms never compare equal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum YardKey {
+    Id(String),
+    Name(String),
+}
+
+impl YardKey {
+    pub fn new(id: Option<&str>, name: &str) -> Self {
+        match id {
+            Some(id) => Self::Id(id.into()),
+            None => Self::Name(name.into()),
+        }
+    }
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Id(id) => yard_id(id),
+            Self::Name(name) => safe_name(name),
+        }
+    }
+}
+
+impl LocalYard {
+    pub fn key(&self) -> YardKey {
+        YardKey::new(self.id.as_deref(), &self.name)
+    }
+}
+
+/// The owner's condensed result of its last check of a yard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YardReadiness {
+    pub freshness: ReadinessFreshness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+    pub findings: u32,
+    pub unknown: u32,
+    #[serde(default)]
+    pub security_fail: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalOwnerHost {
     pub id: String,
     pub yards: Vec<LocalYard>,
+}
+
+impl LocalOwnerHost {
+    pub fn yard(&self, name: &str) -> Option<&LocalYard> {
+        self.yards.iter().find(|yard| yard.name == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -172,11 +227,13 @@ pub(crate) struct OwnerInventory {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnerYard {
+    id: Option<String>,
     name: String,
     kind: YardKind,
     role: Option<YardRole>,
     state: String,
     projects: Vec<OwnerProject>,
+    readiness: Option<YardReadiness>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -365,10 +422,7 @@ impl OwnerInventory {
         {
             return Err(invalid_response("Yard returned an invalid owner identity."));
         }
-        if self.observed_at.is_empty()
-            || self.observed_at.len() > 64
-            || self.observed_at.chars().any(char::is_control)
-        {
+        if !observation_time(&self.observed_at) {
             return Err(invalid_response(
                 "Yard returned an invalid observation time.",
             ));
@@ -378,10 +432,29 @@ impl OwnerInventory {
         }
 
         let mut yard_names = HashSet::with_capacity(self.yards.len());
+        let mut yard_ids = HashSet::new();
         let mut yards = Vec::with_capacity(self.yards.len());
         for yard in self.yards {
             if !safe_name(&yard.name) || !yard_names.insert(yard.name.clone()) {
                 return Err(invalid_response("Yard returned an invalid local yard."));
+            }
+            // A shared ID would let one yard's saved state reach another.
+            if yard
+                .id
+                .as_ref()
+                .is_some_and(|id| !yard_id(id) || !yard_ids.insert(id.clone()))
+            {
+                return Err(invalid_response("Yard returned an invalid yard identity."));
+            }
+            if yard.readiness.as_ref().is_some_and(|readiness| {
+                readiness.findings > MAX_READINESS_COUNT
+                    || readiness.unknown > MAX_READINESS_COUNT
+                    || readiness
+                        .observed_at
+                        .as_ref()
+                        .is_some_and(|time| !observation_time(time))
+            }) {
+                return Err(invalid_response("Yard returned invalid yard readiness."));
             }
             if !safe_id(yard.kind.as_str(), 128)
                 || yard
@@ -418,11 +491,13 @@ impl OwnerInventory {
                 });
             }
             yards.push(LocalYard {
+                id: yard.id,
                 name: yard.name,
                 kind: yard.kind,
                 role: yard.role,
                 state: yard.state,
                 projects,
+                readiness: yard.readiness,
             });
         }
 
@@ -497,6 +572,19 @@ pub(crate) fn read_frame_captured<T: DeserializeOwned>(
 
 fn invalid_response(message: &'static str) -> NativeError {
     NativeError::new("invalid_response", message)
+}
+
+fn observation_time(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
+}
+
+/// The contract's lowercase UUID form.
+pub(crate) fn yard_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
 pub(crate) fn safe_id(value: &str, max_len: usize) -> bool {
@@ -730,6 +818,49 @@ mod tests {
         inventory["yards"][0]["projects"][0]["projectId"] = json!("../escape");
         let (result, _) = run_exchange(success_frames(json!(["owner-inventory-v1"]), inventory));
         assert_eq!(result.unwrap_err().code, "invalid_response");
+    }
+
+    #[test]
+    fn yard_identity_and_readiness_are_optional_and_validated() {
+        let snapshot = |inventory| {
+            let (result, _) =
+                run_exchange(success_frames(json!(["owner-inventory-v1"]), inventory));
+            result.map(|snapshot| snapshot.owner.yards)
+        };
+        let id = "0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c";
+        let yards = snapshot(valid_inventory()).unwrap();
+        assert_eq!(yards[0].key(), YardKey::Name("default".into()));
+        assert_eq!(yards[0].readiness, None);
+
+        let mut inventory = valid_inventory();
+        inventory["yards"][0]["id"] = json!(id);
+        inventory["yards"][0]["readiness"] =
+            json!({"freshness": "future-freshness", "findings": 2, "unknown": 0});
+        let yards = snapshot(inventory.clone()).unwrap();
+        assert_eq!(yards[0].key(), YardKey::Id(id.into()));
+        let readiness = yards[0].readiness.as_ref().unwrap();
+        assert_eq!(readiness.freshness.label(), "unknown");
+        assert_eq!((readiness.findings, readiness.security_fail), (2, false));
+
+        let mut second = inventory["yards"][0].clone();
+        second["name"] = json!("copy");
+        let mut shared = inventory.clone();
+        shared["yards"].as_array_mut().unwrap().push(second);
+        assert_eq!(snapshot(shared).unwrap_err().code, "invalid_response");
+        for (field, value) in [
+            ("/yards/0/id", json!("default")),
+            ("/yards/0/id", json!(id.to_uppercase())),
+            ("/yards/0/readiness/findings", json!(65537)),
+            ("/yards/0/readiness/unknown", json!(-1)),
+        ] {
+            let mut invalid = inventory.clone();
+            *invalid.pointer_mut(field).unwrap() = value;
+            assert_eq!(
+                snapshot(invalid).unwrap_err().code,
+                "invalid_response",
+                "{field}"
+            );
+        }
     }
 
     #[test]

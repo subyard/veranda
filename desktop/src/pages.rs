@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use subyard_veranda::presentation::{profile_selection, toggle_profile, FormLifetime};
-use subyard_veranda::state::{repository_url, AppState, Scope, PROFILE_SELECTION};
+use subyard_veranda::state::{repository_url, AppState, Scope, StateKey, PROFILE_SELECTION};
 use subyard_veranda::worker::Details;
 use veranda_lib::client::{Fact, HostSyncStatus, Profile, Provenance, Setting};
 
@@ -22,6 +22,8 @@ pub type Callback = Rc<dyn Fn(Action)>;
 pub struct PageContext<'a> {
     pub generation: u64,
     pub scope: &'a Scope,
+    /// Where this scope's drafts are saved.
+    pub key: &'a StateKey,
     pub state: &'a AppState,
 }
 
@@ -391,6 +393,7 @@ impl Pages {
         let PageContext {
             generation,
             scope,
+            key,
             state,
         } = context;
         self.context(generation, scope);
@@ -423,7 +426,7 @@ impl Pages {
                     .collect();
                 *forms.selected.borrow_mut() = profile_selection(
                     state,
-                    scope,
+                    key,
                     details.selection().present(),
                     details.selection().requested(),
                     details.selection().effective(),
@@ -621,7 +624,7 @@ impl Pages {
                 let field = format!("setting:{}", setting.name());
                 editor.buffer().set_text(
                     state
-                        .value(scope, &field)
+                        .value(context.key, &field)
                         .unwrap_or_else(|| setting.value().unwrap_or("")),
                 );
                 editor.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -705,7 +708,7 @@ impl Pages {
             let entry = entry(
                 &self.creation,
                 "Yard name",
-                state.value(scope, "create:name").unwrap_or(""),
+                state.value(context.key, "create:name").unwrap_or(""),
                 "create:name",
                 callback,
             );
@@ -779,7 +782,7 @@ impl Pages {
                 .borrow()
                 .get(creation.preset.selected() as usize)
                 .cloned()
-                .or_else(|| state.value(scope, "create:preset").map(str::to_owned));
+                .or_else(|| state.value(context.key, "create:preset").map(str::to_owned));
             let strings: Vec<_> = options.iter().map(String::as_str).collect();
             creation
                 .preset
@@ -825,7 +828,7 @@ impl Pages {
             let repository = entry(
                 &self.sync,
                 "Credential-free Git repository (SSH or HTTPS)",
-                state.value(scope, "sync:repository").unwrap_or(""),
+                state.value(context.key, "sync:repository").unwrap_or(""),
                 "sync:repository",
                 callback,
             );
@@ -904,10 +907,15 @@ mod tests {
             connection: None,
             yard: None,
         };
+        let key = StateKey {
+            host: "owner".into(),
+            yard: None,
+        };
         let state = AppState::default();
         let context = PageContext {
             generation: 1,
             scope: &scope,
+            key: &key,
             state: &state,
         };
         let callback: Callback = Rc::new(|_| {});

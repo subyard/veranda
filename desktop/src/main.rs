@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
+use subyard_veranda::presentation::{readiness_detail, readiness_summary};
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::state::{AppState, OperationNote, Scope};
 use subyard_veranda::trace_sink::{
@@ -126,8 +127,9 @@ impl View {
     fn render_details(&self) -> bool {
         let scope = self.scope();
         let generation = self.model.borrow().generation;
+        let key = self.model.borrow().state_key();
         let details = self.details.borrow();
-        if let Some((_, _, _, details)) = details.as_ref().filter(|(g, s, invalidation, _)| {
+        let current = details.as_ref().filter(|(g, s, invalidation, _)| {
             *g == generation
                 && *s == scope
                 && self.model.borrow().host().fresh
@@ -135,13 +137,15 @@ impl View {
                     .worker
                     .borrow()
                     .read_is_current(&scope.connection, *invalidation)
-        }) {
+        });
+        if let (Some((_, _, _, details)), Some(key)) = (current, &key) {
             let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
                 &self.stack,
                 pages::PageContext {
                     generation,
                     scope: &scope,
+                    key,
                     state: &self.state.borrow(),
                 },
                 details,
@@ -219,7 +223,10 @@ impl View {
                 if !self.state_writable.get() {
                     return;
                 }
-                match self.state.borrow_mut().remember(self.scope(), field, value) {
+                let Some(key) = self.model.borrow().state_key() else {
+                    return;
+                };
+                match self.state.borrow_mut().remember(key, field, value) {
                     Ok(()) => {}
                     Err(error) => {
                         self.status.set_text(&error.summary());
@@ -356,17 +363,16 @@ impl View {
         let Some(plan) = operation.executable_review() else {
             return;
         };
-        let owner_id = self
+        let Some(key) = self
             .model
             .borrow()
-            .host()
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.owner.id.clone())
-            .unwrap_or_default();
+            .state_key_for(&operation.scope.connection, operation.scope.yard.as_deref())
+        else {
+            return;
+        };
         let note = OperationNote {
-            scope: operation.scope.clone(),
-            owner_id,
+            owner_id: key.host,
+            yard: key.yard,
             operation_id: plan.operation_id.clone(),
             command: operation.command.clone(),
             outcome: "unknown".into(),
@@ -461,7 +467,12 @@ impl View {
             rows.push((host.connection.clone(), None));
             if let Some(snapshot) = &host.snapshot {
                 for yard in &snapshot.owner.yards {
+                    let readiness = yard.readiness.as_ref().and_then(readiness_summary);
                     let label = gtk::Label::new(Some(&yard.name));
+                    if let Some(readiness) = &readiness {
+                        label.set_text(&format!("{} · {readiness}", yard.name));
+                        label.set_wrap(true);
+                    }
                     label.set_xalign(0.0);
                     label.set_margin_start(28);
                     label.set_margin_end(12);
@@ -473,6 +484,11 @@ impl View {
                         "{} / {}",
                         host.label, yard.name
                     ))]);
+                    if let Some(readiness) = &readiness {
+                        row.update_property(&[gtk::accessible::Property::Description(&format!(
+                            "Readiness: {readiness}"
+                        ))]);
+                    }
                     self.navigation.append(&row);
                     if host.connection == model.selection.connection_id
                         && model.selection.yard_name.as_ref() == Some(&yard.name)
@@ -501,13 +517,19 @@ impl View {
             self.heading
                 .set_text(&format!("{} / {}", model.host().label, yard.name));
             self.detail.set_text(&format!(
-                "Yard state: {}\nKind: {}{}\n{} projects\nObserved: {}",
+                "Yard state: {}\nKind: {}{}\n{} projects{}\nObserved: {}",
                 yard.state,
                 yard.kind.label(),
                 yard.role
                     .as_ref()
                     .map_or_else(String::new, |role| format!("\nRole: {}", role.label())),
                 yard.projects.len(),
+                yard.readiness
+                    .as_ref()
+                    .map_or_else(String::new, |readiness| format!(
+                        "\n{}",
+                        readiness_detail(readiness)
+                    )),
                 model.host().snapshot.as_ref().unwrap().observed_at
             ));
             list_name = "Projects";
@@ -1156,7 +1178,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     if let Some((connection, result)) = remote {
                         model.update(&connection, result);
                     }
-                    model.initialize(selection);
+                    model.initialize(selection.map(|selection| *selection));
                     *view.model.borrow_mut() = model;
                     view.events();
                     view.navigation.set_sensitive(true);

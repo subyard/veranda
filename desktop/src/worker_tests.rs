@@ -86,6 +86,10 @@ while True:
     else:
         names = {'rpc.negotiate':'negotiate', 'owner.inventory':'owner-inventory', 'context.get':'context', 'profile.list':'profile-list', 'settings.list':'settings-list', 'host.sync.status':'host-sync-status', 'yard.status':'yard-status'}
         result = fixture(names[method]) if method in names else {'pong':True}
+    if method == 'rpc.negotiate':
+        # The published golden is illustrative and keeps an older revision.
+        with open(os.path.join(fixtures, '..', 'vocabulary.json'), encoding='utf8') as source:
+            result['contractRevision'] = json.load(source)['revision']
     if details_only and method == 'owner.inventory':
         result['yards'].append(dict(result['yards'][0], name='secondary'))
     if details_only and '-Y' in sys.argv and method in ('context.get', 'profile.list', 'settings.list'):
@@ -450,7 +454,7 @@ fn reopen_actor() {
         }
         state
             .intent(OperationNote {
-                scope: scope.clone(),
+                yard: None,
                 owner_id: "example-owner".into(),
                 operation_id: id.clone(),
                 command: "config".into(),
@@ -525,7 +529,7 @@ fn reopen_actor() {
     let operation_id = plan.operation_id.clone();
     state
         .intent(OperationNote {
-            scope,
+            yard: None,
             owner_id: "example-owner".into(),
             operation_id: operation_id.clone(),
             command: "config".into(),
@@ -558,11 +562,8 @@ fn reopen_actor() {
     drop(lock);
     state
         .intent(OperationNote {
-            scope: Scope {
-                connection: None,
-                yard: None,
-            },
             owner_id: "example-owner".into(),
+            yard: None,
             operation_id: operation_id.clone(),
             command: "config".into(),
             outcome: "unknown".into(),

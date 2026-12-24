@@ -51,8 +51,9 @@ The resource probe `dev/measure-veranda.py` takes Subyard's shipped config and t
 `VERANDA_SUBYARD_ROOT`: a Subyard checkout or an extracted engine from `.build/engines/`.
 
 To move to a new Subyard release, take its runtime archive digests from the release page, update
-`dev/engines.json`, copy `api/yard-rpc/v1` of the new ref into the mirror, run
-`python3 dev/generate-vocabulary.py` and the checks.
+`dev/engines.json`, copy `api/yard-rpc/v1` of the new ref into the mirror, set
+`contract.revision` in `compatibility.json`, run `python3 dev/generate-vocabulary.py` and the
+checks.
 
 ## Physical lanes
 
@@ -91,8 +92,8 @@ fleet that needs no running containers. The current engine must connect; `refuse
 The same button check must find enabled Start, Stop and Reconcile controls for the admitted engine.
 The separate refused lock does not participate in current/previous selection. On failure it
 uploads private logs, negotiation records and screenshots as `e2e-release-gui-VERSION`.
-The `--growth` and `--wayland-growth` modes retain their dedicated disposable VM contract
-(Debian 13, Weston 14, four CPUs); they do not run in this hosted lane.
+The `--growth` and `--wayland-growth` measurement modes need a prepared disposable Debian 13 VM
+with Weston 14 and four CPUs. No workflow or script here prepares one.
 
 Each SHORT GUI lane uploads its evidence as the artifact `e2e-LANE-VERSION`: `result.json`, the logs and
 screenshots, and the full log `short.log`.
@@ -124,24 +125,16 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
   (`featureCapabilities`) only enable functions;
-- it reports `contractRevision` at least `contract.minimumRevision` (3) in
+- it reports `contractRevision` at least `contract.minimumRevision` (6) in
   `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
 The engine version is only shown in the UI, refusal texts and logs.
-[`contract/revisions/r3/`](../contract/revisions/r3/) holds the revision 3 fixtures
-published with Subyard 0.34.0. Host-free tests decode them with the current client.
-The generated `contract/matrix.json` records supported revisions and vocabulary
-from the contract's `since` and capability `deprecated` metadata. Regenerate it with
-`python3 dev/generate-compatibility-matrix.py`; methods inherit their capability's metadata.
-Deprecation records availability history; it does not remove a capability.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-When a new release ships, update `dev/engines.json` with its archive hashes and contract
-ref, refresh the published contract and regenerate the vocabulary and compatibility matrix.
-Keep revision fixtures under `contract/revisions/rN/`. The oldest and newest locked releases
-serve the previous and current GUI lanes; both are 0.34.0 until the next release ships.
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.39.0 and
+0.41.0. `refusedEngine` is 0.38.0, whose contract revision is 5.
 

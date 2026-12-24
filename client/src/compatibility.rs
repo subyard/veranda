@@ -5,7 +5,7 @@ use crate::local_fleet::NativeError;
 use crate::vocabulary::{Capability, PROTOCOL_VERSION};
 
 /// The oldest admitted Yard RPC contract revision; there is no upper bound.
-pub const CONTRACT_MINIMUM: u32 = 3;
+pub const CONTRACT_MINIMUM: u32 = 6;
 const REQUIRED: &str = Capability::OwnerInventoryV1.as_str();
 
 /// The Yard RPC versions an engine reports in `rpc.negotiate`: the version
@@ -89,16 +89,16 @@ mod tests {
             max: 1,
         };
         let caps = vec![REQUIRED.into()];
-        for revision in [None, Some(0), Some(2)] {
-            let error = admit("test", "0.34.0", rpc, &caps, revision).unwrap_err();
+        for revision in [None, Some(0), Some(5)] {
+            let error = admit("test", "0.38.0", rpc, &caps, revision).unwrap_err();
             assert_eq!(error.code, "incompatible_engine");
-            assert!(error.message.contains("requires revision 3 or newer"));
+            assert!(error.message.contains("requires revision 6 or newer"));
         }
-        for revision in [3, 4, u32::MAX] {
+        for revision in [6, 7, u32::MAX] {
             assert!(admit("test", "dev", rpc, &caps, Some(revision)).is_ok());
         }
         assert_eq!(
-            admit("test", "dev", rpc, &[], Some(3)).unwrap_err().code,
+            admit("test", "dev", rpc, &[], Some(6)).unwrap_err().code,
             "capability_missing"
         );
         assert!(admit(
@@ -110,7 +110,7 @@ mod tests {
                 max: 2
             },
             &caps,
-            Some(3)
+            Some(6)
         )
         .unwrap_err()
         .message
@@ -130,14 +130,14 @@ mod refusal_tests {
             max: 1,
         };
         for (protocol, revision, capable, code, message) in [
-            (rpc, None, true, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 3 or newer. Update Subyard on the owner."),
-            (rpc, Some(2), true, "incompatible_engine", "Subyard test reports contract revision 2; Veranda test requires revision 3 or newer. Update Subyard on the owner."),
-            (rpc, None, false, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 3 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner."),
-            (Protocol { version: 0, min: 0, max: 0 }, Some(3), true, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Update Subyard on the owner."),
-            (Protocol { version: 2, min: 1, max: 2 }, Some(3), true, "incompatible_engine", "Subyard test speaks Yard RPC 2; Veranda test speaks Yard RPC 1. Update Veranda."),
-            (Protocol { version: 1, min: 2, max: 1 }, Some(3), true, "incompatible_engine", "Subyard test speaks Yard RPC 1; Veranda test speaks Yard RPC 1. Install a supported Subyard release on the owner."),
-            (Protocol { version: 0, min: 0, max: 0 }, Some(2), false, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Subyard test reports contract revision 2; Veranda test requires revision 3 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner."),
-            (rpc, Some(3), false, "capability_missing", "Subyard test does not support owner-inventory-v1. Install a supported Subyard release on the owner."),
+            (rpc, None, true, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. Update Subyard on the owner."),
+            (rpc, Some(5), true, "incompatible_engine", "Subyard test reports contract revision 5; Veranda test requires revision 6 or newer. Update Subyard on the owner."),
+            (rpc, None, false, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner."),
+            (Protocol { version: 0, min: 0, max: 0 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Update Subyard on the owner."),
+            (Protocol { version: 2, min: 1, max: 2 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 2; Veranda test speaks Yard RPC 1. Update Veranda."),
+            (Protocol { version: 1, min: 2, max: 1 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 1; Veranda test speaks Yard RPC 1. Install a supported Subyard release on the owner."),
+            (Protocol { version: 0, min: 0, max: 0 }, Some(5), false, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Subyard test reports contract revision 5; Veranda test requires revision 6 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner."),
+            (rpc, Some(6), false, "capability_missing", "Subyard test does not support owner-inventory-v1. Install a supported Subyard release on the owner."),
         ] {
             let caps = if capable { vec![REQUIRED.into()] } else { vec![] };
             let error = admit("test", "test", protocol, &caps, revision).unwrap_err();

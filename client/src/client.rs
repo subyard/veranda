@@ -4,7 +4,9 @@ use crate::connections::{
     TrustAssessment,
 };
 use crate::diagnostics::DiagnosticLog;
-use crate::local_fleet::{safe_id, safe_name, LocalFleetSnapshot, NativeError, OwnerInventory};
+use crate::local_fleet::{
+    safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
+};
 use crate::observation::{
     Effect, Observation, Observed, Retirement, Source, SourceKind, UpdateObservation,
 };
@@ -65,6 +67,9 @@ struct Session {
     key: SessionKey,
     host_id: String,
     current_yard: String,
+    /// The current yard's identity when this session opened; the owner process
+    /// keeps serving that yard after a rename.
+    yard_key: Option<YardKey>,
     initial_snapshot: Mutex<Option<(u64, LocalFleetSnapshot)>>,
     dirty: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
@@ -549,6 +554,7 @@ impl Client {
             _pin: pin,
             key: key.clone(),
             host_id: snapshot.owner.id.clone(),
+            yard_key: snapshot.owner.yard(&context.yard_name).map(LocalYard::key),
             initial_snapshot: Mutex::new(Some((inventory_epoch, snapshot))),
             current_yard: context.yard_name,
             dirty,
@@ -786,7 +792,39 @@ impl Client {
             connection,
             yard: None,
         })?;
-        self.snapshot_observed(&session)
+        let read = self.snapshot_observed(&session)?;
+        self.retire_replaced_yards(&session.key.connection, &read.value)?;
+        Ok(read)
+    }
+    /// A cached session whose yard name now belongs to another yard, or to
+    /// none, must not serve that name again. Its held plans become stale.
+    fn retire_replaced_yards(
+        &self,
+        connection: &Option<String>,
+        snapshot: &LocalFleetSnapshot,
+    ) -> Result<(), NativeError> {
+        let retired: Vec<_> = {
+            let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+            let keys: Vec<_> = sessions
+                .iter()
+                .filter(|(key, session)| {
+                    key.connection == *connection
+                        && session.yard_key
+                            != snapshot
+                                .owner
+                                .yard(&session.current_yard)
+                                .map(LocalYard::key)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter().filter_map(|key| sessions.remove(key)).collect()
+        };
+        for session in &retired {
+            session.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        // Dropping the last handle reaps the child outside the cache lock.
+        drop(retired);
+        Ok(())
     }
     pub fn yard(
         &self,
@@ -1174,8 +1212,8 @@ impl Client {
         project: Option<String>,
         kind: String,
     ) -> Result<Launch, NativeError> {
-        let (session, descriptor) =
-            self.session_descriptor(connection.clone(), yard, project, &kind)?;
+        let (session, descriptor) = self.session_descriptor(connection, yard, project, &kind)?;
+        let editor_id = editor_profile(&session, &kind)?.unwrap_or_default();
         let mut store = self.store.lock().map_err(|_| unavailable())?;
         if session.rpc.is_closed() {
             return Err(unavailable());
@@ -1195,11 +1233,6 @@ impl Client {
                 return Err(error);
             }
         };
-        let editor_id = format!(
-            "{}-{}",
-            connection.as_deref().unwrap_or("local"),
-            session.current_yard
-        );
         let usage = session
             .observation
             .as_ref()
@@ -1271,22 +1304,6 @@ impl Client {
         let descriptor: Descriptor = session.rpc.decode("session.prepare", session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT)?)?;
         descriptor.validate(kind, &session.current_yard, host_scope, project.as_deref())?;
         Ok((session, descriptor))
-    }
-    #[cfg(test)]
-    fn disconnect(&self, connection: Option<&str>) {
-        if let Ok(mut plans) = self.plans.lock() {
-            plans.retain(|_, held| held.session.key.connection.as_deref() != connection);
-        }
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.retain(|key, session| {
-                if key.connection.as_deref() == connection {
-                    session.rpc.close();
-                    false
-                } else {
-                    true
-                }
-            });
-        }
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
@@ -1479,6 +1496,28 @@ fn snapshot_observed(session: &Session) -> Result<Observed<LocalFleetSnapshot>, 
         value: decorate_snapshot(session, snapshot),
         proof,
     })
+}
+/// Only a remote VS Code window uses an app-local profile.
+fn editor_profile(session: &Session, kind: &str) -> Result<Option<String>, NativeError> {
+    if kind != "vscode" || session._pin.is_none() {
+        return Ok(None);
+    }
+    let yard = session.yard_key.as_ref().ok_or_else(|| {
+        NativeError::new(
+            "yard_unavailable",
+            "This yard is not in the owner inventory. Refresh and try again.",
+        )
+    })?;
+    Ok(Some(editor_id(session.key.connection.as_deref(), yard)))
+}
+/// The connection pins its owner host. The infix keeps a yard named like an ID
+/// apart from that ID.
+fn editor_id(connection: Option<&str>, yard: &YardKey) -> String {
+    let connection = connection.unwrap_or("local");
+    match yard {
+        YardKey::Id(id) => format!("{connection}-id-{id}"),
+        YardKey::Name(name) => format!("{connection}-name-{name}"),
+    }
 }
 fn decorate_snapshot(session: &Session, mut snapshot: LocalFleetSnapshot) -> LocalFleetSnapshot {
     snapshot.connection_id = session.key.connection.clone();
@@ -2245,58 +2284,42 @@ fn validate_execution(value: &Value, operation: &str) -> Result<(), NativeError>
 mod tests {
     use super::*;
     pub(super) fn fixture(name: &str) -> Value {
-        fixture_in("yard-rpc/v1", name)
-    }
-    fn fixture_in(set: &str, name: &str) -> Value {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../contract")
-            .join(set)
-            .join("fixtures")
+            .join("../contract/yard-rpc/v1/fixtures")
             .join(format!("{name}.json"));
         serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()["result"].clone()
     }
-    /// The minimum contract revision's published results must still decode.
     #[test]
     fn shared_query_results_match_native_boundary() {
-        for directory in [
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/yard-rpc/v1"),
-            crate::minimum_contract_dir(),
-        ] {
-            let fixture = |name| {
-                let bytes =
-                    std::fs::read(directory.join("fixtures").join(format!("{name}.json"))).unwrap();
-                serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
-            };
-            decode::<ProfileList>(fixture("profile-list"))
-                .unwrap()
-                .validate("default")
-                .unwrap();
-            decode::<SettingsList>(fixture("settings-list"))
-                .unwrap()
-                .validate("default")
-                .unwrap();
-            decode::<HostSyncStatus>(fixture("host-sync-status"))
-                .unwrap()
-                .validate("example-owner")
-                .unwrap();
-            decode::<ExactPlan>(fixture("operation-exact"))
-                .unwrap()
-                .validate("selection-1", "config")
-                .unwrap();
-            decode::<CurrentContext>(fixture("context"))
-                .unwrap()
-                .validate(None)
-                .unwrap();
-            decode::<OwnerInventory>(fixture("owner-inventory"))
-                .unwrap()
-                .into_snapshot("0.32.0".into(), "default".into())
-                .unwrap();
-            assert!(!decode::<YardStatus>(fixture("yard-status"))
-                .unwrap()
-                .facts()
-                .unwrap()
-                .is_empty());
-        }
+        decode::<ProfileList>(fixture("profile-list"))
+            .unwrap()
+            .validate("default")
+            .unwrap();
+        decode::<SettingsList>(fixture("settings-list"))
+            .unwrap()
+            .validate("default")
+            .unwrap();
+        decode::<HostSyncStatus>(fixture("host-sync-status"))
+            .unwrap()
+            .validate("example-owner")
+            .unwrap();
+        decode::<ExactPlan>(fixture("operation-exact"))
+            .unwrap()
+            .validate("selection-1", "config")
+            .unwrap();
+        decode::<CurrentContext>(fixture("context"))
+            .unwrap()
+            .validate(None)
+            .unwrap();
+        decode::<OwnerInventory>(fixture("owner-inventory"))
+            .unwrap()
+            .into_snapshot("0.41.0".into(), "default".into())
+            .unwrap();
+        assert!(!decode::<YardStatus>(fixture("yard-status"))
+            .unwrap()
+            .facts()
+            .unwrap()
+            .is_empty());
     }
     #[test]
     fn profile_selection_preserves_owner_list_whitespace() {

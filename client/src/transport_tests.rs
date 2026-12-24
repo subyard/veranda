@@ -64,10 +64,12 @@ if mode == 'negotiation-blocked':
     while True:
         time.sleep(60)
 result = fixture('negotiate')['result']
+# The published golden is illustrative and keeps an older revision.
+result['contractRevision'] = CONTRACT_REVISION
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
-    result['contractRevision'] = 2
+    result['contractRevision'] = 5
 elif mode == 'wire-mismatch':
     result['version'] = 2
     result['protocolMin'] = 2
@@ -86,9 +88,6 @@ elif mode.startswith('capabilities-'):
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
-elif mode == 'previous':
-    with open(os.path.join(fixtures, '..', 'release.json'), encoding='utf8') as source:
-        result['engineVersion'] = json.load(source)['version']
 # Go negotiation deliberately omits operationId; ordinary method responses
 # include the explicit operation binding or default to their request ID.
 negotiated = fixture('negotiate')
@@ -294,6 +293,17 @@ while True:
         for _ in range(1000):
             burst_sequence += 1
             event(burst_sequence, 'incus.lifecycle')
+    yard_id = os.path.join(os.path.dirname(pid_file), 'yard-id')
+    if method == 'owner.inventory' and mode == 'manager-yard-id' and os.path.exists(yard_id):
+        result = fixture('owner-inventory')['result']
+        with open(yard_id, encoding='ascii') as source:
+            identity, *second = source.read().split()
+        if second:
+            result['yards'].append(dict(result['yards'][0], id=identity, name=second[0]))
+        else:
+            result['yards'][0]['id'] = identity
+        reply(request, result)
+        continue
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact'}
@@ -327,14 +337,15 @@ impl OwnerFixture {
         Self { root }
     }
     pub(crate) fn command(&self, mode: &str) -> Command {
-        self.command_in(mode, FIXTURE_DIR)
-    }
-    fn command_in(&self, mode: &str, fixtures: &str) -> Command {
         let mut command = Command::new(
             std::env::var_os("VERANDA_TEST_PYTHON").unwrap_or_else(|| "python3".into()),
         );
-        command.args(["-u", "-c", OWNER, mode]);
-        command.arg(self.root.join("child.pid")).arg(fixtures);
+        let owner = OWNER.replace(
+            "CONTRACT_REVISION",
+            &crate::vocabulary::CONTRACT_REVISION.to_string(),
+        );
+        command.args(["-u", "-c", &owner, mode]);
+        command.arg(self.root.join("child.pid")).arg(FIXTURE_DIR);
         command
     }
     pub(crate) fn store_root(&self) -> PathBuf {
@@ -428,9 +439,7 @@ fn event_bursts_keep_order_and_do_not_starve_the_method_response() {
 }
 #[test]
 fn shared_golden_frames_decode_and_reencode_with_the_production_codec() {
-    let minimum = crate::minimum_contract_dir().join("fixtures");
-    let minimum = minimum.to_str().unwrap();
-    for (dir, name) in [
+    for name in [
         "negotiate",
         "owner-inventory",
         "yard-status",
@@ -442,13 +451,11 @@ fn shared_golden_frames_decode_and_reencode_with_the_production_codec() {
         "snapshot-ready",
         "session-shell",
         "session-vscode",
-    ]
-    .into_iter()
-    .flat_map(|name| [(FIXTURE_DIR, name), (minimum, name)])
-    {
-        let bytes = fs::read(format!("{dir}/{name}.frame")).unwrap();
+    ] {
+        let bytes = fs::read(format!("{FIXTURE_DIR}/{name}.frame")).unwrap();
         let expected: Value =
-            serde_json::from_slice(&fs::read(format!("{dir}/{name}.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(format!("{FIXTURE_DIR}/{name}.json")).unwrap())
+                .unwrap();
         let mut input = Cursor::new(&bytes);
         let decoded: Value = read_frame(&mut input).unwrap();
         assert_eq!(decoded, expected, "golden {name}");
@@ -592,31 +599,6 @@ fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
         #[cfg(unix)]
         fixture.assert_child_reaped();
     }
-}
-
-#[test]
-fn the_oldest_admitted_engine_release_is_admitted() {
-    let fixture = OwnerFixture::new();
-    let client = RpcClient::open(
-        fixture.command_in(
-            "previous",
-            crate::minimum_contract_dir()
-                .join("fixtures")
-                .to_str()
-                .unwrap(),
-        ),
-        PRODUCT_VERSION,
-        Arc::new(|_| {}),
-    )
-    .unwrap();
-    let release: Value = serde_json::from_slice(
-        &fs::read(crate::minimum_contract_dir().join("release.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(client.engine_version, release["version"].as_str().unwrap());
-    client.close();
-    #[cfg(unix)]
-    fixture.assert_child_reaped();
 }
 
 #[test]

@@ -19,6 +19,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
           "role": {"type": "string", "maxLength": 8192, "examples": ["infrastructure-service"]},
           "service": {"type": "string", "maxLength": 128},
           "pool": {"type": "string", "maxLength": 128},
@@ -120,6 +121,19 @@
               "maxLength": 8192
             },
             "maxItems": 1024
+          },
+          "readiness": {
+            "type": "object",
+            "properties": {
+              "freshness": {"enum": ["absent", "outdated", "stale", "current"]},
+              "observedAt": {"type": "string", "format": "date-time"},
+              "findings": {"type": "integer", "minimum": 0, "maximum": 65536},
+              "unknown": {"type": "integer", "minimum": 0, "maximum": 65536},
+              "securityFail": {"type": "boolean"},
+              "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            },
+            "required": ["freshness", "findings", "unknown"],
+            "additionalProperties": false
           }
         },
         "required": [

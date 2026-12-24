@@ -1,5 +1,5 @@
 {
-  "revision": 3,
+  "revision": 6,
   "rpcVersion": 1,
   "capabilities": {
     "snapshot": {
@@ -120,6 +120,22 @@
     },
     "owner-inventory-v1": {
       "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-identity-v1": {
+      "since": 4,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-readiness-v1": {
+      "since": 6,
       "stability": "stable",
       "sessions": [
         "workspace"

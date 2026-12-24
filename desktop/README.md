@@ -33,6 +33,10 @@ preference writes and trust operations run on a bounded worker outside the GTK t
 window calls native shutdown and waits off-thread for the worker and owned
 engine/SSH cleanup before allowing GTK to close. No timer polls the owner while idle.
 
+The navigator adds the owner's readiness facts to a yard name as text when there is
+something to report: a security failure, findings, unknown checks, or an outdated or stale
+check. Overview shows them with the time of the check, or that the yard is not checked yet.
+
 ## Owner pages and operation review
 
 Host tabs are Overview, Yards, Sync, Diagnostics and Settings. Yard tabs are
@@ -73,7 +77,8 @@ The operation panel survives navigation. Review plans and trust capabilities are
 never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
-bounded private `desktop.json`. Native permission/ACL checks, atomic replacement
+bounded private `desktop.json`, keyed by connection, owner host ID and yard ID; a yard whose owner
+sends no ID is keyed by its name. State in an older format is discarded. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
 mutations until reopen. Unknown operation history is retained; restart requires an
 authoritative refresh and a fresh plan. Draft text uses GTK text widgets, including

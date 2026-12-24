@@ -24,7 +24,7 @@ requests and ordered events; a lost or inconsistent stream triggers an authorita
 An interrupted mutation stays unknown until the owner provides a confirmed result.
 
 The native boundary checks the
-[engine admission](../development.md#engine-admission) (RPC v1, contract revision 3 or newer) and
+[engine admission](../development.md#engine-admission) (RPC v1, contract revision 6 or newer) and
 required capabilities before exposing each surface. The language-neutral contracts and production-codec fixtures live in
 [`contract/yard-rpc/v1/`](../../contract/yard-rpc/v1/), the mirror of Subyard's `api/yard-rpc/v1`; the client requirements are recorded in
 [`compatibility.json`](../../compatibility.json). The frontend receives narrow
@@ -140,6 +140,9 @@ score. Its initial fields include:
 - SSH configuration, IP, and development user;
 - VS Code and service readiness;
 - storage, managed mounts, and security facts.
+
+Yard readiness is what the owner reported at the last inventory read: the owner may refresh its check
+after that read without an event, so newer results appear with the next refresh.
 
 Missing facts are displayed as `Unavailable`. Unrecognized enumerated response values are
 displayed as `unknown`; they do not invalidate the response.

@@ -885,7 +885,7 @@ class EvidenceChecks(unittest.TestCase):
                 root = Path(temporary) / 'subyard/veranda'; root.mkdir(parents=True, mode=0o700)
                 def document(connection=accepted, copies=1):
                     path = root / 'desktop.json'
-                    path.write_text(json.dumps({'drafts': [{'scope': {'connection': connection, 'yard': None},
+                    path.write_text(json.dumps({'drafts': [{'scope': {'connection': connection, 'host': 'shared-host', 'yard': None},
                         'field': 'create:name', 'value': expected}] * copies})); path.chmod(0o600)
                 if fault != 'file-pending':
                     document(foreign if fault == 'foreign-scope' else accepted, 3 if fault == 'duplicate-draft' else 1)
@@ -924,7 +924,7 @@ class EvidenceChecks(unittest.TestCase):
                         clock[0] += 1
                     raise TimeoutError(namespace['stage'])
                 namespace = dict(vars(driver), pid=7, destination=destination, unicode_draft=expected, Atspi=atspi,
-                    saved=json.dumps({'connections': [{'id': accepted}]}), result=result, nodes=nodes, wait=wait,
+                    saved=json.dumps({'connections': [{'id': accepted, 'hostId': 'shared-host'}]}), result=result, nodes=nodes, wait=wait,
                     keys=keys, names=lambda: {'Yard name'}, focus=lambda name: None,
                     tab=lambda name, scope: self.assertEqual((name, scope), ('Yards', destination)),
                     time=SimpleNamespace(monotonic=monotonic), persisted_host_draft=draft)
@@ -1195,7 +1195,7 @@ class EvidenceChecks(unittest.TestCase):
                  patch.object(fixture.prepared, 'image_remote', side_effect=image):
                 with fixture.prepared_platform(state, engine, prepared_assets=assets): events.append('gui')
             release.assert_called_once_with(state, engine, env, assets)
-            self.assertEqual(events, ['image-open', ['init'], ['teardown', '--keep-data'], 'gui', ['teardown'], 'image-close'])
+            self.assertEqual(events, ['image-open', ['init'], 'gui', ['teardown'], 'image-close'])
 
     def test_prepared_image_public_remote_is_pinned_and_owned_cleanup_runs_on_failure(
             self, state_name='veranda-wayland-owned', expected_remote='veranda-assets-owned-image',
@@ -2978,11 +2978,11 @@ class EvidenceChecks(unittest.TestCase):
             root = Path(temporary); root.chmod(0o700)
             self.assertTrue(driver.local_ime_draft(root, ''))
             self.assertFalse(driver.local_ime_draft(root))
-            for scope, field, value, expected in (({'connection': None, 'yard': None}, 'create:name', '\uac00', True),
-                    ({'connection': 'remote', 'yard': None}, 'create:name', '\uac00', False),
-                    ({'connection': None, 'yard': 'default'}, 'create:name', '\uac00', False),
-                    ({'connection': None, 'yard': None}, 'setting:LABEL', '\uac00', False),
-                    ({'connection': None, 'yard': None}, 'create:name', 'rk', False)):
+            for scope, field, value, expected in (({'connection': None, 'host': 'shared', 'yard': None}, 'create:name', '\uac00', True),
+                    ({'connection': 'remote', 'host': 'shared', 'yard': None}, 'create:name', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': {'name': 'default'}}, 'create:name', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': None}, 'setting:LABEL', '\uac00', False),
+                    ({'connection': None, 'host': 'shared', 'yard': None}, 'create:name', 'rk', False)):
                 (root / 'desktop.json').write_text(json.dumps({'drafts': [{'scope': scope, 'field': field, 'value': value}]}))
                 (root / 'desktop.json').chmod(0o600)
                 self.assertEqual(driver.local_ime_draft(root), expected)
@@ -3739,7 +3739,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual(release.call_args.args[2]['SUBYARD_CONFIG_HOME'], str(state / 'prepare-config'))
                     self.assertEqual(release.call_args.args[2]['SUBYARD_HOME'], str(state / 'prepare-data'))
                     self.assertEqual([argv[3:-1] for argv in commands],
-                                     [['init'], ['teardown', '--keep-data'], ['teardown']])
+                                     [['init'], ['teardown']])
                     names = {argv[2] for argv in commands}
                     self.assertEqual(len(names), 1)
                     self.assertEqual([path.name for path in (state / 'prepare-config/yards').iterdir()], list(names))
@@ -3823,9 +3823,9 @@ class EvidenceChecks(unittest.TestCase):
                 self.assertEqual(env['SUBYARD_OPERATOR_HOME'], str(home))
                 self.assertEqual(env['STORAGE_PATH'], str(platform / 'incus/incus/storage'))
                 self.assertEqual(env['SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE'], '1')
-                lifecycle = commands[index * 3:(index + 1) * 3]
+                lifecycle = commands[index * 2:(index + 1) * 2]
                 self.assertEqual([argv[3:-1] for argv, _ in lifecycle],
-                                 [['init'], ['teardown', '--keep-data'], ['teardown']])
+                                 [['init'], ['teardown']])
                 self.assertTrue(all(current == env for _, current in lifecycle))
             self.assertEqual(canary.read_text(), 'unrelated fixture unit\n')
             self.assertEqual(canary.stat().st_mode & 0o777, 0o600)

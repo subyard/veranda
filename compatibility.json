@@ -35,7 +35,7 @@
     ]
   },
   "contract": {
-    "revision": 3,
-    "minimumRevision": 3
+    "revision": 6,
+    "minimumRevision": 6
   }
 }

@@ -50,6 +50,9 @@ macro_rules! open_enum {
     };
 }
 
+open_enum!(ReadinessFreshness {
+    Absent => "absent", Outdated => "outdated", Stale => "stale", Current => "current"
+});
 open_enum!(SettingKind { Scalar => "scalar", File => "file" });
 open_enum!(SettingType {
     String => "string", Boolean => "boolean", Integer => "integer", Port => "port",

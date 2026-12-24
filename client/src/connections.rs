@@ -1,5 +1,5 @@
 //! Veranda owns this store; it never reads or writes the Yard CLI controller store.
-use crate::local_fleet::NativeError;
+use crate::local_fleet::{NativeError, YardKey};
 use crate::ssh::{self, Endpoint, HostKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,8 @@ const ASSESSMENT_LIMIT: usize = 32;
 const ASSESSMENT_TTL: Duration = Duration::from_secs(120);
 const STORE_FILE: &str = "connections.json";
 const NAVIGATION_FILE: &str = "navigation.json";
+/// Version 2 records the yard ID. Older selections are discarded.
+const NAVIGATION_SCHEMA: u32 = 2;
 const DESKTOP_FILE: &str = "desktop.json";
 const DESKTOP_LIMIT: usize = 128 * 1024;
 
@@ -25,17 +27,35 @@ const DESKTOP_LIMIT: usize = 128 * 1024;
 pub struct NavigationSelection {
     pub schema_version: u32,
     pub connection_id: Option<String>,
+    /// The yard's current name; it identifies the yard only without `yard_id`.
     pub yard_name: Option<String>,
+    pub yard_id: Option<String>,
     pub tab: String,
 }
 impl NavigationSelection {
+    pub fn new(connection_id: Option<String>, tab: &str) -> Self {
+        Self {
+            schema_version: NAVIGATION_SCHEMA,
+            connection_id,
+            yard_name: None,
+            yard_id: None,
+            tab: tab.into(),
+        }
+    }
+    pub fn yard_key(&self) -> Option<YardKey> {
+        self.yard_name
+            .as_deref()
+            .map(|name| YardKey::new(self.yard_id.as_deref(), name))
+    }
     fn validate(&self) -> Result<(), NativeError> {
-        if self.schema_version != 1
+        if self.schema_version != NAVIGATION_SCHEMA
             || self.connection_id.as_deref().is_some_and(|id| !safe_id(id))
             || self
                 .yard_name
                 .as_deref()
                 .is_some_and(|yard| !crate::local_fleet::safe_name(yard))
+            || self.yard_id.is_some() && self.yard_name.is_none()
+            || self.yard_key().is_some_and(|key| !key.valid())
             || !matches!(
                 self.tab.as_str(),
                 "Overview"
@@ -328,8 +348,16 @@ impl ConnectionStore {
         if bytes.len() > 4096 {
             return Err(invalid_store());
         }
-        let selection: NavigationSelection =
+        let document: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        if document["schemaVersion"]
+            .as_u64()
+            .is_some_and(|schema| schema < u64::from(NAVIGATION_SCHEMA))
+        {
+            return Ok(None);
+        }
+        let selection: NavigationSelection =
+            serde_json::from_value(document).map_err(|_| invalid_store())?;
         selection.validate()?;
         Ok(Some(selection))
     }
@@ -753,7 +781,7 @@ impl ConnectionStore {
             baseline,
             action: Action::Remove(record),
         })?;
-        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Remove this app's connection and pinned SSH host key. The remote host and its yards are unchanged.".into()] })
+        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Remove this app's connection, its drafts and its pinned SSH host key. The remote host and its yards are unchanged.".into()] })
     }
 
     pub fn remove(
@@ -1835,9 +1863,10 @@ mod tests {
         let removal = fixture.store.prepare_remove(&record.id).unwrap();
         let trust_before = fixture.store.read().unwrap().0;
         let selection = NavigationSelection {
-            schema_version: 1,
+            schema_version: NAVIGATION_SCHEMA,
             connection_id: Some(record.id.clone()),
             yard_name: Some("synthetic-yard".into()),
+            yard_id: Some("0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c".into()),
             tab: "Settings".into(),
         };
         fixture.store.save_navigation_selection(&selection).unwrap();
@@ -1851,6 +1880,7 @@ mod tests {
         for tab in ["Yards", "About"] {
             let host_selection = NavigationSelection {
                 yard_name: None,
+                yard_id: None,
                 tab: tab.into(),
                 ..selection.clone()
             };
@@ -1876,8 +1906,18 @@ mod tests {
         assert!(reloaded.save_navigation_selection(&selection).is_err());
         for invalid in [
             NavigationSelection {
-                schema_version: 2,
+                schema_version: 1,
                 connection_id: None,
+                ..selection.clone()
+            },
+            NavigationSelection {
+                connection_id: None,
+                yard_name: None,
+                ..selection.clone()
+            },
+            NavigationSelection {
+                connection_id: None,
+                yard_id: Some("synthetic-yard".into()),
                 ..selection.clone()
             },
             NavigationSelection {
@@ -1897,6 +1937,21 @@ mod tests {
         ] {
             assert!(reloaded.save_navigation_selection(&invalid).is_err());
         }
+        let local = NavigationSelection {
+            connection_id: None,
+            ..selection.clone()
+        };
+        atomic_private_replace(
+            &fixture.store.root.join(NAVIGATION_FILE),
+            br#"{"schemaVersion":1,"connectionId":null,"yardName":"synthetic-yard","tab":"Settings"}"#,
+        )
+        .unwrap();
+        assert_eq!(reloaded.navigation_selection().unwrap(), None);
+        reloaded.save_navigation_selection(&local).unwrap();
+        assert_eq!(
+            reloaded.navigation_selection().unwrap(),
+            Some(local.clone())
+        );
         #[cfg(unix)]
         {
             let target = fixture.parent.join("unrelated.json");
@@ -1911,10 +1966,6 @@ mod tests {
                 reloaded.navigation_selection().unwrap_err().code,
                 "unsafe_connection_store"
             );
-            let local = NavigationSelection {
-                connection_id: None,
-                ..selection
-            };
             assert!(reloaded.save_navigation_selection(&local).is_err());
             assert_eq!(fs::read(target).unwrap(), b"preserve");
         }

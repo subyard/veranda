@@ -95,6 +95,7 @@ jobs:
           for check in \
             refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
             a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+            rows_and_plans_follow_the_yard_and_not_its_name \
             closing_during_an_operation_asks_and_records_the_real_outcome \
             unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
             GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \

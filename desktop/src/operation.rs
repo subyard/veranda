@@ -1,5 +1,5 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
-use crate::state::Scope;
+use crate::state::{Scope, StateKey};
 use veranda_lib::client::{retryable_not_submitted, OperationPlan};
 use veranda_lib::local_fleet::NativeError;
 
@@ -25,6 +25,8 @@ pub const OWNER_BUSY_CANCEL: &str = "Another owner request is queued. Cancellati
 pub struct Operation<P = OperationPlan> {
     pub request: u64,
     pub scope: Scope,
+    /// Whose yard the plan was requested for; its name may pass to another one.
+    pub key: Option<StateKey>,
     pub command: String,
     pub phase: Phase,
     pub plan: Option<P>,
@@ -39,6 +41,7 @@ impl<P> Operation<P> {
         Self {
             request,
             scope,
+            key: None,
             command,
             phase: Phase::Planning,
             plan: None,

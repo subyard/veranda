@@ -496,14 +496,19 @@ def committed_host_editor(items, pid, scope, expected, atspi, observation):
     return value == expected
 
 
-def persisted_host_draft(root, connection_id, expected, observation):
+def host_scope(record):
+    """The saved scope of a remote owner host, from its connections.json record."""
+    return {'connection': record['id'], 'host': record['hostId'], 'yard': None}
+
+
+def persisted_host_draft(root, record, expected, observation):
     path = root / 'desktop.json'
     present = path.exists()
     observation.update(file_present=present, draft_read_complete=False, matching_scope=False,
                        matching_draft_count=0, draft_value_equal=False)
     if not present: return False
     drafts = json.loads(path.read_bytes())['drafts']
-    scoped = [draft for draft in drafts if draft['scope'] == {'connection': connection_id, 'yard': None}]
+    scoped = [draft for draft in drafts if draft['scope'] == host_scope(record)]
     matches = [draft for draft in scoped if draft['field'] == 'create:name']
     equal = len(matches) == 1 and matches[0]['value'] == expected
     observation.update(draft_read_complete=True, matching_scope=bool(scoped),
@@ -847,7 +852,8 @@ def local_ime_draft(root, committed='\uac00'):
     assert (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
             and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= 128 * 1024), 'ime_draft_unavailable'
     drafts = [draft for draft in json.loads(path.read_bytes())['drafts']
-              if draft['scope'] == {'connection': None, 'yard': None} and draft['field'] == 'create:name']
+              if draft['scope'].keys() == {'connection', 'host', 'yard'} and draft['scope']['connection'] is None
+              and draft['scope']['yard'] is None and draft['field'] == 'create:name']
     return (not drafts and committed == '') or len(drafts) == 1 and drafts[0]['value'] == committed
 
 
@@ -1418,8 +1424,8 @@ def main():
                 focus('Yard name')
                 accepted_connections = json.loads(saved)['connections']
                 assert len(accepted_connections) == 1
-                accepted_connection_id = accepted_connections[0]['id']
-                assert isinstance(accepted_connection_id, str) and accepted_connection_id
+                accepted = accepted_connections[0]
+                assert all(isinstance(accepted[key], str) and accepted[key] for key in ('id', 'hostId'))
                 stage = 'host-unicode-physical-typing'
                 keys('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', unicode_draft)
                 deadline = time.monotonic() + 20
@@ -1429,7 +1435,7 @@ def main():
                 wait(lambda: nodes(lambda items: committed_host_editor(items, pid, destination,
                     unicode_draft, Atspi, observation), stage), deadline=deadline)
                 stage = 'host-unicode-persisted-draft'
-                wait(lambda: persisted_host_draft(root, accepted_connection_id, unicode_draft, observation), deadline=deadline)
+                wait(lambda: persisted_host_draft(root, accepted, unicode_draft, observation), deadline=deadline)
                 node = next(node for node in nodes() if node.get_name() == 'Yard name' and node.get_state_set().contains(Atspi.StateType.FOCUSED))
                 assert interface_text(node.get_text_iface(), Atspi.Text) == unicode_draft, 'unicode_gtk_text_mismatch'
                 result['unicode_rtl_gtk_draft_saved'] = True
@@ -1460,7 +1466,8 @@ def main():
                 # This lifetime already switched to local/default above. Inspect
                 # the private saved draft without changing the selected local yard.
                 root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-                assert any(draft['scope']['connection'] is not None and draft['scope']['yard'] is None and draft['field'] == 'create:name' and draft['value'] == unicode_draft for draft in json.loads((root / 'desktop.json').read_bytes())['drafts']), 'draft_restart_missing'
+                remote_scope = host_scope(json.loads((root / 'connections.json').read_bytes())['connections'][0])
+                assert any(draft['scope'] == remote_scope and draft['field'] == 'create:name' and draft['value'] == unicode_draft for draft in json.loads((root / 'desktop.json').read_bytes())['drafts']), 'draft_restart_missing'
                 result['draft_restart_preserved'] = True
             elif scenario == 'local-restore':
                 stage = 'host-draft-rendered-after-owner-reselection'

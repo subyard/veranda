@@ -158,7 +158,7 @@ fn yard_kind_and_role_accept_future_values() {
     value["yards"][0]["futureMember"] = json!(42);
     let snapshot = decode::<OwnerInventory>(value)
         .unwrap()
-        .into_snapshot("0.33.0".into(), "default".into())
+        .into_snapshot("0.41.0".into(), "default".into())
         .unwrap();
     let yard = &snapshot.owner.yards[0];
     assert_eq!(yard.kind, YardKind::Unknown("future-kind".into()));
@@ -224,7 +224,7 @@ fn closed_exact_plan_fields_still_refuse_unknown_values() {
     value["schema"] = json!(2);
     assert!(decode::<OwnerInventory>(value)
         .unwrap()
-        .into_snapshot("0.33.0".into(), "default".into())
+        .into_snapshot("0.41.0".into(), "default".into())
         .is_err());
 }
 
@@ -402,7 +402,7 @@ fn inventory_arrays_use_the_contract_bound() {
             assert_eq!(
                 decode::<OwnerInventory>(value)
                     .unwrap()
-                    .into_snapshot("0.33.0".into(), "default".into())
+                    .into_snapshot("0.41.0".into(), "default".into())
                     .is_ok(),
                 count == MAX_ARRAY_ITEMS,
                 "{field} {count}"

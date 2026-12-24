@@ -89,10 +89,14 @@ while True:
     if method == 'owner.inventory':
         while os.path.exists(path('hold-reads')): time.sleep(0.01)
         template = result['yards'][0]
+        template.pop('readiness', None)
         with open(path('remote-yards' if remote else 'yards')) as source: yards = json.load(source)
         result['yards'] = [dict(template, name=name, projects=[
             dict(template['projects'][0], name=project, projectId=project, target=name) for project in projects])
-            for name, projects in yards]
+            for name, projects, _ in yards]
+        for yard, (_, _, facts) in zip(result['yards'], yards): yard.update(facts)
+    # The golden negotiation keeps an older revision.
+    if method == 'rpc.negotiate': result['contractRevision'] = CONTRACT_REVISION
     if remote and 'hostId' in result: result['hostId'] = 'remote-owner'
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
     reply(request, result)
@@ -109,9 +113,13 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("veranda-window-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = OWNER.replace(
+            "CONTRACT_REVISION",
+            &veranda_lib::vocabulary::CONTRACT_REVISION.to_string(),
+        );
         for (tool, script) in [
-            ("yard", OWNER),
-            ("ssh", OWNER),
+            ("yard", owner.as_str()),
+            ("ssh", &owner),
             ("ssh-add", "#!/bin/sh\necho 256 synthetic key\n"),
             (
                 "ssh-keyscan",
@@ -154,9 +162,14 @@ impl Fixture {
     }
     /// Every yard has two projects.
     fn yards(&self, file: &str, yards: &[&str]) {
+        let yards: Vec<_> = yards.iter().map(|name| (*name, "{}".into())).collect();
+        self.yards_with(file, &yards);
+    }
+    /// Yards with further inventory fields as JSON.
+    fn yards_with(&self, file: &str, yards: &[(&str, String)]) {
         let yards: Vec<_> = yards
             .iter()
-            .map(|name| format!("[{name:?}, [\"{name}-one\", \"{name}-two\"]]"))
+            .map(|(name, facts)| format!("[{name:?}, [\"{name}-one\", \"{name}-two\"], {facts}]"))
             .collect();
         fs::write(self.root.join(file), format!("[{}]", yards.join(","))).unwrap();
     }
@@ -380,6 +393,73 @@ fn refreshes_and_selection_keep_rows_buttons_focus_and_scroll() {
         fixture.focus().as_ref() == Some(code.upcast_ref())
     });
     assert!(fixture.button("Code").as_ref() == Some(&code));
+}
+
+fn yard_id(digit: char) -> String {
+    let group = digit.to_string();
+    format!(
+        r#"{{"id": "{}-0000-4000-8000-000000000000"}}"#,
+        group.repeat(8)
+    )
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn rows_and_plans_follow_the_yard_and_not_its_name() {
+    let fixture = Fixture::open(&["default"]);
+    let show = |yards: &[(&str, String)]| {
+        fixture.yards_with("yards", yards);
+        fixture.refresh();
+    };
+    show(&[("default", yard_id('d')), ("work", yard_id('a'))]);
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    let before = fixture.rows();
+
+    // Renamed, with a check result: the same row with new texts.
+    let checked = yard_id('a').replace(
+        '}',
+        r#", "readiness": {"freshness": "current", "findings": 2, "unknown": 0}}"#,
+    );
+    show(&[("default", yard_id('d')), ("lab", checked)]);
+    assert!(fixture.rows() == before, "a rename replaced rows");
+    assert!(fixture.shows("Local owner / lab") && fixture.shows("lab · 2 findings"));
+    assert!(fixture.shows("Readiness: 2 findings") && !fixture.shows("work"));
+    let row = &before[2];
+    let described = || gtk::test_accessible_has_property(row, gtk::AccessibleProperty::Description);
+    assert!(described());
+    assert_eq!(fixture.focus().as_ref(), Some(row));
+    assert_eq!(
+        fixture.navigation().selected_row().as_ref(),
+        row.downcast_ref()
+    );
+    show(&[("default", yard_id('d')), ("lab", yard_id('a'))]);
+    assert!(!fixture.shows("findings") && !described());
+
+    // Another yard under the same name: a new row, and the selection does not pass on.
+    show(&[("default", yard_id('d')), ("lab", yard_id('b'))]);
+    let after = fixture.rows();
+    assert!(after[..2] == before[..2] && after[2] != before[2]);
+    assert!(fixture.shows("Local owner / default"));
+    assert_eq!(fixture.focus().as_ref(), Some(&after[1]));
+
+    // A reviewed plan cannot reach the yard that took over its name.
+    fixture.plan("Stop");
+    assert!(fixture
+        .button("Execute reviewed plan")
+        .unwrap()
+        .is_sensitive());
+    show(&[("default", yard_id('c')), ("lab", yard_id('b'))]);
+    fixture.wait("the details of the new yard", || {
+        fixture
+            .button("Stop")
+            .is_some_and(|stop| stop.is_sensitive())
+    });
+    assert!(fixture.shows("Local owner / default") && fixture.rows()[1] != before[1]);
+    assert!(!fixture
+        .button("Execute reviewed plan")
+        .unwrap()
+        .is_sensitive());
 }
 
 #[test]

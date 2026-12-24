@@ -1,18 +1,32 @@
 //! Nonsecret presentation drafts. No trust or operation-plan capabilities persist.
 use serde::{Deserialize, Serialize};
-use veranda_lib::local_fleet::NativeError;
+use veranda_lib::local_fleet::{NativeError, YardKey};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Version 2 keys state by host and yard identity. Version 1 is discarded.
+const SCHEMA: u32 = 2;
+
+/// Runtime address of an owner request: a connection and a yard's current name.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub connection: Option<String>,
     pub yard: Option<String>,
 }
 
+/// What saved state belongs to: an owner host, or one yard on it. The host ID
+/// defaults to the hostname, so two owners can report the same one; the
+/// connection, None for the local owner, keeps them apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateKey {
+    pub connection: Option<String>,
+    pub host: String,
+    pub yard: Option<YardKey>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
-    pub scope: Scope,
+    pub scope: StateKey,
     pub field: String,
     pub value: String,
 }
@@ -20,8 +34,7 @@ pub struct Draft {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationNote {
-    pub scope: Scope,
-    pub owner_id: String,
+    pub scope: StateKey,
     pub operation_id: String,
     pub command: String,
     /// Saved before execute is sent; a restart cannot imply a confirmed outcome.
@@ -39,7 +52,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            schema: 1,
+            schema: SCHEMA,
             drafts: vec![],
             operations: vec![],
         }
@@ -87,9 +100,11 @@ pub const PROFILE_SELECTION: &str = "profiles:selection";
 fn profile_list_value(value: &str) -> bool {
     value.split_whitespace().all(identity)
 }
-impl Scope {
+impl StateKey {
     fn valid(&self) -> bool {
-        self.connection.as_deref().is_none_or(identity) && self.yard.as_deref().is_none_or(identity)
+        self.connection.as_deref().is_none_or(identity)
+            && identity(&self.host)
+            && self.yard.as_ref().is_none_or(YardKey::valid)
     }
 }
 
@@ -128,12 +143,19 @@ impl AppState {
         if bytes.len() > 128 * 1024 {
             return Err(invalid());
         }
-        let state: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+        let document: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+        if document["schema"]
+            .as_u64()
+            .is_some_and(|schema| schema < u64::from(SCHEMA))
+        {
+            return Ok(Self::default());
+        }
+        let state: Self = serde_json::from_value(document).map_err(|_| invalid())?;
         state.validate()?;
         Ok(state)
     }
     fn validate(&self) -> Result<(), NativeError> {
-        if self.schema != 1 || self.drafts.len() > 128 || self.operations.len() > 32 {
+        if self.schema != SCHEMA || self.drafts.len() > 128 || self.operations.len() > 32 {
             return Err(invalid());
         }
         for (index, draft) in self.drafts.iter().enumerate() {
@@ -173,7 +195,6 @@ impl AppState {
         }
         if self.operations.iter().any(|note| {
             !note.scope.valid()
-                || !identity(&note.owner_id)
                 || !identity(&note.operation_id)
                 || !identity(&note.command)
                 || !matches!(
@@ -193,7 +214,7 @@ impl AppState {
         }
         Ok(bytes)
     }
-    pub fn value<'a>(&'a self, scope: &Scope, field: &str) -> Option<&'a str> {
+    pub fn value<'a>(&'a self, scope: &StateKey, field: &str) -> Option<&'a str> {
         self.drafts
             .iter()
             .find(|draft| &draft.scope == scope && draft.field == field)
@@ -201,7 +222,7 @@ impl AppState {
     }
     pub fn remember(
         &mut self,
-        scope: Scope,
+        scope: StateKey,
         field: String,
         value: String,
     ) -> Result<(), NativeError> {
@@ -263,6 +284,11 @@ impl AppState {
     pub fn not_submitted(&mut self, id: &str, _proof: &crate::worker::NotSubmitted) {
         self.operations.retain(|note| note.operation_id != id);
     }
+    /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
+    pub fn forget_drafts(&mut self, connection: &str) {
+        self.drafts
+            .retain(|draft| draft.scope.connection.as_deref() != Some(connection));
+    }
     /// Forgets an unknown outcome at the user's request. Nothing is retried.
     pub fn dismiss(&mut self, id: &str) {
         self.operations
@@ -289,10 +315,11 @@ fn invalid() -> NativeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn scope(yard: Option<&str>) -> Scope {
-        Scope {
+    fn scope(yard: Option<&str>) -> StateKey {
+        StateKey {
             connection: Some("remote".into()),
-            yard: yard.map(str::to_owned),
+            host: "owner".into(),
+            yard: yard.map(|name| YardKey::Name(name.into())),
         }
     }
     #[test]
@@ -316,12 +343,51 @@ mod tests {
         assert_eq!(restored.value(&scope(None), "create:name"), Some("named"));
     }
     #[test]
+    fn a_yard_id_and_the_same_text_as_a_name_keep_separate_state_across_restart() {
+        let id = "0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c";
+        let key = |yard| StateKey {
+            connection: Some("remote".into()),
+            host: "owner".into(),
+            yard: Some(yard),
+        };
+        let (by_id, by_name) = (key(YardKey::Id(id.into())), key(YardKey::Name(id.into())));
+        let mut state = AppState::default();
+        for (key, value) in [(&by_id, "id"), (&by_name, "name")] {
+            state
+                .remember(key.clone(), "setting:LABEL".into(), value.into())
+                .unwrap();
+        }
+        let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert_eq!(restored.value(&by_id, "setting:LABEL"), Some("id"));
+        assert_eq!(restored.value(&by_name, "setting:LABEL"), Some("name"));
+        assert!(state
+            .remember(
+                key(YardKey::Id("default".into())),
+                "setting:LABEL".into(),
+                "malformed".into()
+            )
+            .is_err());
+    }
+    #[test]
+    fn state_of_the_name_keyed_schema_is_discarded_and_damaged_state_is_refused() {
+        let old = br#"{"schema":1,"drafts":[{"scope":{"connection":null,"yard":"default"},"field":"setting:LABEL","value":"old"}],"operations":[]}"#;
+        let state = AppState::decode(old).unwrap();
+        assert!(state.drafts.is_empty());
+        assert!(state.encode().is_ok());
+        for damaged in [
+            br#"{"schema":3,"drafts":[],"operations":[]}"#.as_slice(),
+            br#"{"drafts":[],"operations":[]}"#,
+            b"{",
+        ] {
+            assert!(AppState::decode(damaged).is_err());
+        }
+    }
+    #[test]
     fn restart_preserves_unknown_without_any_executable_capability() {
         let mut state = AppState::default();
         state
             .intent(OperationNote {
                 scope: scope(None),
-                owner_id: "owner".into(),
                 operation_id: "operation-1".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
@@ -335,7 +401,7 @@ mod tests {
             "unknown"
         );
         assert!(AppState::decode(
-            br#"{"schema":1,"drafts":[],"operations":[],"plan_id":"capability"}"#
+            br#"{"schema":2,"drafts":[],"operations":[],"plan_id":"capability"}"#
         )
         .is_err());
         state.outcome("operation-1", "running");
@@ -345,7 +411,6 @@ mod tests {
     #[test]
     fn definite_nonstart_releases_history_but_admitted_unknown_survives_restart() {
         let mut state = AppState::default();
-        let scope = scope(None);
         let proof = crate::worker::NotSubmitted(NativeError::new(
             "arbitrary_static_error",
             "Not admitted.",
@@ -354,8 +419,7 @@ mod tests {
             let id = format!("operation-{index}");
             state
                 .intent(OperationNote {
-                    scope: scope.clone(),
-                    owner_id: "owner".into(),
+                    scope: scope(None),
                     operation_id: id.clone(),
                     command: "init".into(),
                     outcome: "unknown".into(),
@@ -367,8 +431,7 @@ mod tests {
         }
         state
             .intent(OperationNote {
-                scope,
-                owner_id: "owner".into(),
+                scope: scope(None),
                 operation_id: "admitted".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
@@ -384,7 +447,6 @@ mod tests {
         let mut state = AppState::default();
         let note = |index| OperationNote {
             scope: scope(None),
-            owner_id: "owner".into(),
             operation_id: format!("operation-{index}"),
             command: "init".into(),
             outcome: "unknown".into(),
@@ -401,7 +463,7 @@ mod tests {
         state.outcome("operation-0", "completed");
         let before = state.encode().unwrap();
         let mut invalid = note(32);
-        invalid.owner_id = "bad/owner".into();
+        invalid.scope.host = "bad/owner".into();
         assert!(state.intent(invalid).is_err());
         assert_eq!(state.encode().unwrap(), before);
         state.intent(note(32)).unwrap();
@@ -416,7 +478,6 @@ mod tests {
         let mut state = AppState::default();
         let note = |index| OperationNote {
             scope: scope(None),
-            owner_id: "owner".into(),
             operation_id: format!("operation-{index}"),
             command: "init".into(),
             outcome: "unknown".into(),
@@ -435,6 +496,32 @@ mod tests {
             .operations
             .iter()
             .all(|note| note.operation_id != "operation-0"));
+    }
+    #[test]
+    fn a_removed_connection_leaves_no_drafts_but_its_unknown_outcomes() {
+        let mut state = AppState::default();
+        let local = StateKey {
+            connection: None,
+            ..scope(None)
+        };
+        for key in [local.clone(), scope(None), scope(Some("default"))] {
+            state
+                .remember(key, "setting:LABEL".into(), "kept".into())
+                .unwrap();
+        }
+        state
+            .intent(OperationNote {
+                scope: scope(Some("default")),
+                operation_id: "operation-1".into(),
+                command: "init".into(),
+                outcome: "unknown".into(),
+            })
+            .unwrap();
+        state.forget_drafts("remote");
+        let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert_eq!(restored.drafts.len(), 1);
+        assert_eq!(restored.value(&local, "setting:LABEL"), Some("kept"));
+        assert_eq!(restored.operations.len(), 1);
     }
     #[test]
     fn credentials_and_invalid_fields_never_enter_persisted_drafts() {

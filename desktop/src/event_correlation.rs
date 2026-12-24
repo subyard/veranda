@@ -108,16 +108,11 @@ impl Cohorts {
         metadata: Option<&crate::worker::ReadObservation>,
     ) {
         let crate::view_observation::FleetAcceptance {
-            generation,
             connection,
             current,
-            action,
+            ..
         } = *acceptance;
-        if self.sealed
-            || !current
-            || *action != crate::model::ReadAction::Applied
-            || !model.accepts_reply(generation, connection)
-        {
+        if self.sealed || !current || !acceptance.applied(model) {
             return;
         }
         let Some(owner) = returned_owner else {
@@ -170,7 +165,8 @@ impl Cohorts {
         for ordinal in matches {
             self.bind(ordinal, context, source, Role::Fleet);
             if !self.frozen {
-                self.fleet.insert(ordinal, (generation, scope.clone()));
+                self.fleet
+                    .insert(ordinal, (model.generation, scope.clone()));
             }
         }
     }

@@ -17,7 +17,7 @@ the status names that action and the button is highlighted. Failed compatibility
 owner identity or stale metadata cannot replace a registration. The desktop never
 reads or writes CLI registrations or handles private keys, passwords or tokens.
 
-`Remove connection` deletes only the selected remote's saved connection and pinned
+`Remove connection` deletes only the selected remote's saved connection, drafts and pinned
 host key, after a confirmation that says so. The remote host and its yards are
 unchanged. Drafts and unknown outcomes of that connection stay.
 
@@ -53,6 +53,10 @@ owner while idle.
 Navigator, action, project and yard rows are updated in place by key. Selecting,
 refreshing and reconnecting keep their widgets, accessible objects, focus and scroll
 position.
+
+The navigator adds the owner's readiness facts to a yard name as text when there is
+something to report: a security failure, findings, unknown checks, or an outdated or stale
+check. Overview shows them with the time of the check, or that the yard is not checked yet.
 
 ## Owner pages and operation review
 
@@ -96,7 +100,8 @@ The operation panel survives navigation. Review plans and trust capabilities are
 never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
-bounded private `desktop.json`. Native permission/ACL checks, atomic replacement
+bounded private `desktop.json`, keyed by connection, owner host ID and yard ID; a yard whose owner
+sends no ID is keyed by its name. State in an older format is discarded. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
 mutations until reopen. Each unknown outcome stays in the operation panel
 until the user dismisses it; dismissing never retries, and a retry needs an
@@ -150,6 +155,7 @@ checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda -
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
   a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+  rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \
   unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \

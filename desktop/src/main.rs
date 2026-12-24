@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
+use subyard_veranda::presentation::{readiness_detail, readiness_summary};
 use subyard_veranda::remote::{Flow, Phase};
-use subyard_veranda::state::{AppState, OperationNote, Scope};
+use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::trace_sink::{
     TraceRun, TraceView, CORRELATION_ENV, ENV_NAME, OBSERVATION_ENV,
 };
@@ -22,6 +23,7 @@ use subyard_veranda::{
     view_observation::{Parts, ViewObservation},
 };
 use veranda_lib::client::product_version;
+use veranda_lib::local_fleet::LocalYard;
 
 struct View {
     observation: Option<RefCell<ViewObservation>>,
@@ -201,8 +203,9 @@ impl View {
     fn render_pages(&self) -> bool {
         let scope = self.scope();
         let generation = self.model.borrow().generation;
+        let key = self.model.borrow().state_key();
         let details = self.details.borrow();
-        if let Some((_, _, _, details)) = details.as_ref().filter(|(g, s, invalidation, _)| {
+        let current = details.as_ref().filter(|(g, s, invalidation, _)| {
             *g == generation
                 && *s == scope
                 && self.model.borrow().host().fresh
@@ -210,13 +213,15 @@ impl View {
                     .worker
                     .borrow()
                     .read_is_current(&scope.connection, *invalidation)
-        }) {
+        });
+        if let (Some((_, _, _, details)), Some(key)) = (current, &key) {
             let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
                 &self.stack,
                 pages::PageContext {
                     generation,
                     scope: &scope,
+                    key,
                     state: &self.state.borrow(),
                 },
                 details,
@@ -257,7 +262,10 @@ impl View {
                 if !self.state_writable.get() {
                     return;
                 }
-                match self.state.borrow_mut().remember(self.scope(), field, value) {
+                let Some(key) = self.model.borrow().state_key() else {
+                    return;
+                };
+                match self.state.borrow_mut().remember(key, field, value) {
                     Ok(()) => {}
                     Err(error) => {
                         self.status.set_text(&error.summary());
@@ -308,8 +316,13 @@ impl View {
                     arguments,
                 }) {
                     self.plan_focus.set(self.focus().as_ref());
-                    *self.operation.borrow_mut() =
-                        Some(Operation::planning(request, scope, command));
+                    let key = self
+                        .model
+                        .borrow()
+                        .state_key_for(&scope.connection, scope.yard.as_deref());
+                    let mut operation = Operation::planning(request, scope, command);
+                    operation.key = key;
+                    *self.operation.borrow_mut() = Some(operation);
                     self.render_operation();
                 } else {
                     self.status.set_text(
@@ -349,6 +362,7 @@ impl View {
                 && operation.is_some_and(|operation| {
                     operation.executable_review().is_some()
                         && operation.scope.connection == self.scope().connection
+                        && self.reviewed_key(operation).is_some()
                 })
                 && self.model.borrow().host().fresh,
         );
@@ -393,10 +407,10 @@ impl View {
                 .iter()
                 .find(|note| &note.operation_id == id)
                 .expect("each key names a note");
-            let row = OutcomeRow::new(
-                &format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", note.owner_id, note.command, note.operation_id),
-                &format!("Dismiss unknown outcome of {} {}", note.command, note.operation_id),
-            );
+            let row = OutcomeRow::new(&format!(
+                "Dismiss unknown outcome of {} {}",
+                note.command, note.operation_id
+            ));
             let weak = self.weak.borrow().clone();
             let id = id.clone();
             row.dismiss.connect_clicked(move |_| {
@@ -406,7 +420,9 @@ impl View {
             });
             row
         });
-        for (_, row) in rows.iter() {
+        let model = self.model.borrow();
+        for ((_, row), note) in rows.iter().zip(&unknown) {
+            row.set(&format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", model.owner_name(&note.scope), note.command, note.operation_id));
             row.dismiss.set_sensitive(self.state_writable.get());
         }
         self.pages.outcomes_scroll.set_visible(!unknown.is_empty());
@@ -438,6 +454,13 @@ impl View {
             None => self.refresh.grab_focus(),
         };
     }
+    /// The state key of a plan's yard, unless its name now addresses another yard.
+    fn reviewed_key(&self, operation: &Operation) -> Option<StateKey> {
+        self.model
+            .borrow()
+            .state_key_for(&operation.scope.connection, operation.scope.yard.as_deref())
+            .filter(|key| operation.key.as_ref() == Some(key))
+    }
     fn execute_operation(&self) {
         if !self.state_writable.get() || self.closing.get() {
             return;
@@ -451,17 +474,11 @@ impl View {
         let Some(plan) = operation.executable_review() else {
             return;
         };
-        let owner_id = self
-            .model
-            .borrow()
-            .host()
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.owner.id.clone())
-            .unwrap_or_default();
+        let Some(key) = self.reviewed_key(operation) else {
+            return;
+        };
         let note = OperationNote {
-            scope: operation.scope.clone(),
-            owner_id,
+            scope: key,
             operation_id: plan.operation_id.clone(),
             command: operation.command.clone(),
             outcome: "unknown".into(),
@@ -533,7 +550,7 @@ impl View {
         let model = self.model.borrow();
         let selection = (
             model.selection.connection_id.clone(),
-            model.yard().map(rows::yard_key),
+            model.yard().map(LocalYard::key),
         );
         self.render_navigation(&model, &selection);
         set_text(&self.status, &model.host().status);
@@ -548,13 +565,19 @@ impl View {
             set_text(
                 &self.detail,
                 &format!(
-                    "Yard state: {}\nKind: {}{}\n{} projects\nObserved: {}",
+                    "Yard state: {}\nKind: {}{}\n{} projects{}\nObserved: {}",
                     yard.state,
                     yard.kind.label(),
                     yard.role
                         .as_ref()
                         .map_or_else(String::new, |role| format!("\nRole: {}", role.label())),
                     yard.projects.len(),
+                    yard.readiness
+                        .as_ref()
+                        .map_or_else(String::new, |readiness| format!(
+                            "\n{}",
+                            readiness_detail(readiness)
+                        )),
                     model.host().snapshot.as_ref().unwrap().observed_at
                 ),
             );
@@ -590,7 +613,7 @@ impl View {
                             .as_ref()
                             .map_or_else(String::new, |role| format!(" · {}", role.label()))
                     );
-                    names.push((ListKey::Yard(rows::yard_key(yard)), text));
+                    names.push((ListKey::Yard(yard.key()), text));
                 }
                 if snapshot.owner.yards.is_empty() {
                     names.push((ListKey::Empty("No yards"), "No yards".into()));
@@ -618,16 +641,22 @@ impl View {
         let follow = self.navigation_visibility.following();
         let mut texts = vec![];
         for host in &model.hosts {
-            texts.push(((host.connection.clone(), None), host.label.clone(), None));
+            let key = (host.connection.clone(), None);
+            texts.push((key, host.label.clone(), None, None));
             for yard in host
                 .snapshot
                 .iter()
                 .flat_map(|snapshot| &snapshot.owner.yards)
             {
+                let readiness = yard.readiness.as_ref().and_then(readiness_summary);
                 texts.push((
-                    (host.connection.clone(), Some(rows::yard_key(yard))),
-                    yard.name.clone(),
+                    (host.connection.clone(), Some(yard.key())),
+                    readiness.as_ref().map_or_else(
+                        || yard.name.clone(),
+                        |readiness| format!("{} · {readiness}", yard.name),
+                    ),
                     Some(format!("{} / {}", host.label, yard.name)),
+                    readiness.map(|readiness| format!("Readiness: {readiness}")),
                 ));
             }
         }
@@ -638,8 +667,8 @@ impl View {
             texts.iter().map(|(key, ..)| key.clone()).collect(),
             |(_, yard)| NavigationRow::new(yard.is_some()),
         );
-        for ((_, row), (_, text, accessible)) in rows.iter().zip(&texts) {
-            row.set(text, accessible.as_deref());
+        for ((_, row), (_, text, accessible, description)) in rows.iter().zip(texts) {
+            row.set(&text, accessible.as_deref(), description);
         }
         let Some(row) = rows.get(selection).map(|row| row.row.clone()) else {
             return;
@@ -1303,6 +1332,14 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         else {
             return;
         };
+        // The row stands for a yard, not for whichever yard has its name now.
+        let yard = match yard {
+            None => None,
+            Some(key) => match view.model.borrow().yard_name(&connection, &key) {
+                Some(name) => Some(name),
+                None => return,
+            },
+        };
         let selection_start = view.observation.as_ref().map(|observation| {
             observation.borrow_mut().selection_start(
                 &view.model.borrow(),
@@ -1418,7 +1455,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     if let Some((connection, result)) = remote {
                         model.update(&connection, result);
                     }
-                    model.initialize(selection);
+                    model.initialize(selection.map(|selection| *selection));
                     *view.model.borrow_mut() = model;
                     view.events();
                     view.navigation.set_sensitive(true);
@@ -1595,6 +1632,8 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                         view.status.set_text(&error.summary());
                         continue;
                     }
+                    view.state.borrow_mut().forget_drafts(&connection);
+                    view.save_state();
                     let read = view.model.borrow_mut().removed(&connection);
                     if read.is_some() {
                         view.worker

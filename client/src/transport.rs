@@ -663,10 +663,14 @@ impl RpcClient {
         if let Some(attempt) = attempt {
             attempt.track(&client.engine)?;
         }
-        let call = client.begin("rpc.negotiate", "", json!({}))?;
-        let request = call.id.clone();
+        let mut request = String::new();
+        // The child may have ended before the request is queued; its cause counts too.
         let raw = client
-            .wait_unrecorded(call, Duration::from_secs(8))
+            .begin("rpc.negotiate", "", json!({}))
+            .and_then(|call| {
+                request.clone_from(&call.id);
+                client.wait_unrecorded(call, Duration::from_secs(8))
+            })
             .map_err(|error| {
                 if error.code == "disconnected" {
                     if let Some(code) = client.engine.exit_code(Duration::from_secs(2)) {

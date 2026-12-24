@@ -8,7 +8,7 @@
 use crate::observation::SourceKind;
 use serde::Serialize;
 use std::io;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -421,6 +421,30 @@ impl OwnedChild {
     }
     pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.child.stdout.take()
+    }
+    pub(crate) fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.child.stderr.take()
+    }
+    /// The exit code of a child that has exited, without reaping it on Unix.
+    pub(crate) fn exit_code(&mut self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            (result == 0 && unsafe { info.si_pid() } != 0 && info.si_code == libc::CLD_EXITED)
+                .then(|| unsafe { info.si_status() })
+        }
+        #[cfg(not(unix))]
+        {
+            self.child.try_wait().ok()??.code()
+        }
     }
     pub(crate) fn kill(&mut self) -> io::Result<()> {
         self.child.kill()

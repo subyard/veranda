@@ -12,7 +12,30 @@ pub struct Host {
     pub snapshot: Option<LocalFleetSnapshot>,
     pub status: String,
     pub fresh: bool,
-    failed: bool,
+    /// The last failure, kept until a read succeeds.
+    error: Option<NativeError>,
+}
+
+/// What the native monitor does with a lost connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    Reconnecting,
+    Failed(NativeError),
+}
+
+impl Host {
+    pub fn host_key_changed(&self) -> bool {
+        self.error
+            .as_ref()
+            .is_some_and(|error| error.code == "ssh_host_key_changed")
+    }
+    fn reading(&self) -> &'static str {
+        if self.error.is_none() && self.snapshot.is_some() {
+            "Refreshing…"
+        } else {
+            "Connecting…"
+        }
+    }
 }
 
 pub struct Model {
@@ -38,7 +61,7 @@ impl Model {
             snapshot: None,
             status: "Connecting…".into(),
             fresh: false,
-            failed: false,
+            error: None,
         }];
         hosts.extend(connections.into_iter().map(|connection| Host {
             connection: Some(connection.id),
@@ -46,7 +69,7 @@ impl Model {
             snapshot: None,
             status: "Not connected".into(),
             fresh: false,
-            failed: false,
+            error: None,
         }));
         Self {
             hosts,
@@ -96,13 +119,13 @@ impl Model {
                 host.status = "Connected".into();
                 host.snapshot = Some(snapshot);
                 host.fresh = true;
-                host.failed = false;
+                host.error = None;
             }
             Err(error) => {
                 // Retain the last authoritative view, visibly marked unavailable.
                 host.status = error.summary();
                 host.fresh = false;
-                host.failed = true;
+                host.error = Some(error);
             }
         }
         if self.selection.connection_id == *connection {
@@ -138,12 +161,45 @@ impl Model {
             return false;
         };
         host.fresh = false;
-        if !host.failed {
+        if host.error.is_none() {
             host.status = "Inventory changed; refreshing…".into();
         }
         self.initialized
             && self.selection.connection_id == *connection
-            && (!host.failed || available)
+            && (host.error.is_none() || available)
+    }
+
+    /// Shows a read of the selected owner that has started.
+    pub fn reading(&mut self) -> &'static str {
+        let selected = self.selection.connection_id.clone();
+        let Some(host) = self
+            .hosts
+            .iter_mut()
+            .find(|host| host.connection == selected)
+        else {
+            return "Connecting…";
+        };
+        let status = host.reading();
+        host.status = status.into();
+        status
+    }
+
+    /// Shows an automatic reconnect. The cause of the last failure stays visible.
+    pub fn link(&mut self, connection: &Option<String>, link: Link) {
+        let Some(host) = self
+            .hosts
+            .iter_mut()
+            .find(|host| &host.connection == connection && !host.fresh)
+        else {
+            return;
+        };
+        host.status = match link {
+            Link::Reconnecting => host.error.as_ref().map_or_else(
+                || "Reconnecting…".into(),
+                |error| format!("Reconnecting…\n{}", error.summary()),
+            ),
+            Link::Failed(error) => host.error.insert(error).summary(),
+        };
     }
 
     pub fn read_complete(
@@ -181,17 +237,32 @@ impl Model {
             self.selection = saved;
         } else {
             self.selection.connection_id = None;
-            self.selection.yard_name = self.hosts[0].snapshot.as_ref().and_then(|snapshot| {
-                snapshot
-                    .owner
-                    .yards
-                    .iter()
-                    .find(|yard| yard.name == snapshot.current_yard_name)
-                    .map(|yard| yard.name.clone())
-            });
+            self.selection.yard_name = self.local_yard();
             self.selection.tab = "Overview".into();
         }
         self.normalize();
+    }
+
+    fn local_yard(&self) -> Option<String> {
+        self.hosts[0].snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .owner
+                .yards
+                .iter()
+                .find(|yard| yard.name == snapshot.current_yard_name)
+                .map(|yard| yard.name.clone())
+        })
+    }
+
+    /// Forgets a removed connection. If it was selected, the local owner replaces it
+    /// and the result says whether that needs a read.
+    pub fn removed(&mut self, connection: &str) -> Option<bool> {
+        self.hosts
+            .retain(|host| host.connection.as_deref() != Some(connection));
+        (self.selection.connection_id.as_deref() == Some(connection)).then(|| {
+            let yard = self.local_yard();
+            self.select(None, yard)
+        })
     }
 
     pub fn select(&mut self, connection: Option<String>, yard: Option<String>) -> bool {
@@ -211,7 +282,7 @@ impl Model {
                 .find(|host| host.connection == self.selection.connection_id)
                 .unwrap();
             host.fresh = false;
-            host.status = "Refreshing…".into();
+            host.status = host.reading().into();
         }
         changed_owner || !self.host().fresh
     }
@@ -260,15 +331,15 @@ impl Model {
             host.label = connection.destination;
             host.snapshot = None;
             host.fresh = false;
-            host.failed = false;
+            host.error = None;
         } else {
             self.hosts.push(Host {
                 connection: Some(connection.id.clone()),
                 label: connection.destination,
                 snapshot: None,
-                status: "Refreshing…".into(),
+                status: "Connecting…".into(),
                 fresh: false,
-                failed: false,
+                error: None,
             });
         }
         self.select(Some(connection.id), None);
@@ -409,7 +480,51 @@ mod tests {
         assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
         assert_eq!(model.hosts.len(), 2);
         assert!(model.select(Some("remote".into()), None));
-        assert!(model.host().status.contains("Refreshing"));
+        assert_eq!(model.host().status, "Connecting…");
+    }
+
+    #[test]
+    fn reconnecting_is_distinct_and_keeps_the_cause_until_a_read_succeeds() {
+        let mut model = Model::new(vec![remote()]);
+        let connection = Some("remote".to_string());
+        model.initialize(None);
+        assert!(model.select(connection.clone(), None));
+        assert_eq!(model.reading(), "Connecting…");
+        model.update(&connection, Ok(fleet(connection.clone())));
+        assert_eq!(model.reading(), "Refreshing…");
+        // A late monitor event cannot replace the state of a live connection.
+        model.link(&connection, Link::Reconnecting);
+        assert_eq!(model.host().status, "Refreshing…");
+        model.invalidate(&connection, false);
+        model.link(&connection, Link::Reconnecting);
+        assert_eq!(model.host().status, "Reconnecting…");
+        let failure = NativeError::new("ssh_host_key_changed", "Repair the key.");
+        model.link(&connection, Link::Failed(failure));
+        assert_eq!(model.host().status, "ssh_host_key_changed: Repair the key.");
+        assert!(model.host().host_key_changed());
+        model.link(&connection, Link::Reconnecting);
+        assert_eq!(
+            model.host().status,
+            "Reconnecting…\nssh_host_key_changed: Repair the key."
+        );
+        model.update(&connection, Ok(fleet(connection.clone())));
+        assert_eq!(model.host().status, "Connected");
+        assert!(!model.host().host_key_changed());
+    }
+
+    #[test]
+    fn removing_the_selected_connection_returns_to_the_local_yard() {
+        let mut model = Model::new(vec![remote()]);
+        model.update(&None, Ok(fleet(None)));
+        model.initialize(None);
+        assert_eq!(model.removed("absent"), None);
+        model.select(Some("remote".into()), None);
+        let generation = model.generation;
+        assert_eq!(model.removed("remote"), Some(true));
+        assert_eq!(model.hosts.len(), 1);
+        assert_eq!(model.selection.connection_id, None);
+        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+        assert!(model.generation > generation);
     }
 
     #[test]

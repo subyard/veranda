@@ -12,9 +12,14 @@ host or `user@host`, optionally `:port` (brackets for IPv6), and review the publ
 SSH fingerprint and native consequences. Explicit acceptance precedes SSH agent
 authentication, exact product/RPC/capability negotiation, owner discovery and
 registration. A changed key requires the separate selected-owner `Repair host
-key` action and another public-fingerprint review. Failed compatibility, changed
+key` action and another public-fingerprint review; when OpenSSH reports a changed key,
+the status names that action and the button is highlighted. Failed compatibility, changed
 owner identity or stale metadata cannot replace a registration. The desktop never
 reads or writes CLI registrations or handles private keys, passwords or tokens.
+
+`Remove connection` deletes only the selected remote's saved connection and pinned
+host key, after a confirmation that says so. The remote host and its yards are
+unchanged. Drafts and unknown outcomes of that connection stay.
 
 Cancel revokes an unconsumed review or the provisional SSH child and prevents
 registration when cancellation wins the native publication lock. If registration
@@ -27,11 +32,27 @@ writes, single-use consent, pin binding and stale baselines.
 Refresh and native event hints trigger authoritative inventory reads. Event
 payloads never replace inventory: a read invalidated while in flight is discarded
 and refreshed, and returning to an owner refreshes its cached view. A failed read
-remains explicit until Refresh or a native recovery hint. Navigation stays disabled
-until initial selection restoration finishes. Reads and
+remains explicit until Refresh or a native recovery hint. The status separates
+Connecting, Refreshing and Reconnecting. A failed connection names the next action:
+a changed host key, refused authentication, an unreachable host, no `yard` on the
+owner and no local `yard` or `ssh` have their own messages, read from exit statuses
+and fixed OpenSSH phrases; anything else stays generic, and the captured text is
+never shown or logged. Automatic reconnects wait longer after each failure, up to
+five minutes, and stop when only the user can fix the cause; Refresh starts afresh.
+Navigation stays disabled until initial selection restoration finishes. Reads and
 preference writes and trust operations run on a bounded worker outside the GTK thread. Closing the
 window calls native shutdown and waits off-thread for the worker and owned
-engine/SSH cleanup before allowing GTK to close. No timer polls the owner while idle.
+engine/SSH cleanup before allowing GTK to close. While an operation is submitted or
+running, closing asks first: keep the window open, or cancel the operation and close
+when its outcome is known. The transport sends the cancellation, ends the input and
+waits up to 210 seconds, longer than the clean yard stop that an engine shields from
+cancellation, before it terminates the engine. An outcome that stays unknown is
+recorded as Unknown. Idle engines close within half a second. No timer polls the
+owner while idle.
+
+Navigator, action, project and yard rows are updated in place by key. Selecting,
+refreshing and reconnecting keep their widgets, accessible objects, focus and scroll
+position.
 
 ## Owner pages and operation review
 
@@ -69,14 +90,18 @@ target can still be confirmed because the confirmation choice comes from the clo
 outcome. Connection loss or interrupted execution remains Unknown, never success.
 Definite pre-admission execution rejection is typed as Not submitted and releases
 its interrupted-intent record; admitted work with transport loss remains Unknown.
+The review text takes focus, so that it is read out, only if focus did not move since
+the plan was requested; Execute never takes focus by itself.
 The operation panel survives navigation. Review plans and trust capabilities are
 never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
 bounded private `desktop.json`. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
-mutations until reopen. Unknown operation history is retained; restart requires an
-authoritative refresh and a fresh plan. Draft text uses GTK text widgets, including
+mutations until reopen. Each unknown outcome stays in the operation panel
+until the user dismisses it; dismissing never retries, and a retry needs an
+authoritative refresh and a fresh plan. At 32 unknown outcomes one must be dismissed
+before another operation starts. Draft text uses GTK text widgets, including
 multiline and Unicode values, and survives tab/scope changes, Refresh and restart.
 Same-selection background reads retain editor widgets and buffers while updating
 authoritative labels and mutation gates in place. Deliberate navigation may rebuild
@@ -88,15 +113,15 @@ pending read/detail/state requests coalesce and owner commands have bounded admi
 
 Use current stable Rust selected by [`rust-toolchain.toml`](../rust-toolchain.toml),
 `pkg-config`, and system GTK4 development files
-(`libgtk-4-dev` on Debian/Ubuntu). The Rust bindings use GTK's baseline APIs,
-including Ubuntu 24.04's GTK4.14. Build output stays outside the source directory:
+(`libgtk-4-dev` on Debian/Ubuntu). The desktop needs GTK 4.10 or newer;
+Ubuntu 24.04 has 4.14. Build output stays outside the source directory:
 
 ```sh
 CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo.toml --locked
 CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked
 ```
 
-Default tests run without a display. The navigator, sync safety and opt-in paint adapter widget
+Default tests run without a display. The window, navigator, sync safety and opt-in paint adapter
 regressions are explicitly ignored there and run separately on Linux with `xvfb`
 and `xauth` installed:
 
@@ -120,7 +145,21 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   cargo test --manifest-path desktop/Cargo.toml --locked --lib \
   paint::tests::adapter_tracks_real_child_frames_and_cancels_owned_lifetimes \
   -- --ignored --exact --test-threads=1
+checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
+  python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+for check in \
+  refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
+  a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+  closing_during_an_operation_asks_and_records_the_real_outcome \
+  unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+  GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
+    XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+    "$checks" "window_tests::$check" --ignored --exact --test-threads=1
+done
 ```
+
+The window checks open the real window with a synthetic owner and tools in their own
+directory. Each runs in its own process.
 
 This private display and Cairo renderer belong only to the widget check; resource
 measurements use their own renderer and lifecycle policy. CI runs both the default

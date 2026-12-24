@@ -130,12 +130,12 @@ fn child_usage_live_poll_then_terminal_reserves_pid_until_ordinary_wait() {
     let source = observation.source(SourceKind::Local);
     let mut child = owned(Some(&source), "import signal; signal.pause()");
     let pid = child.0.id();
-    assert!(!child_exited(&mut child.0));
+    assert!(!child.0.exited());
     unsafe {
         libc::kill(pid as i32, libc::SIGTERM);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !child_exited(&mut child.0) {
+    while !child.0.exited() {
         assert!(Instant::now() < deadline);
         thread::yield_now();
     }
@@ -171,8 +171,8 @@ fn child_usage_concurrent_close_and_two_registries_reap_once_canary_survives() {
     let registry = Arc::new(Processes::default());
     let attempt = Arc::new(Processes::default());
     let client = Arc::new(framed(&observation, "unresponsive", Some(&registry)));
-    attempt.track(&client.child).unwrap();
-    let pid = client.child.lock().unwrap().as_ref().unwrap().id();
+    attempt.track(&client.engine).unwrap();
+    let pid = client.engine.child.lock().unwrap().as_ref().unwrap().id();
     let mut canary = owned(None, "import signal; signal.pause()");
     let closing = client.clone();
     let shutdown = registry.clone();

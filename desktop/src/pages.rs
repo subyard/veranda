@@ -52,6 +52,14 @@ struct Synchronization {
     repository: gtk::Entry,
     actions: Vec<gtk::Button>,
 }
+/// An Overview action. The buttons exist once, so a refresh or another selection
+/// keeps their focus and accessible objects.
+struct ActionButton {
+    button: gtk::Button,
+    /// Offered for hosts (false), yards (true) or both.
+    yard: Option<bool>,
+    plans: bool,
+}
 #[derive(Default)]
 struct Forms {
     lifetime: FormLifetime,
@@ -72,6 +80,12 @@ pub struct Pages {
     pub sync: gtk::Box,
     pub operation: gtk::Box,
     pub operation_text: gtk::Label,
+    operation_scroll: gtk::ScrolledWindow,
+    pub outcomes: gtk::Box,
+    pub outcomes_scroll: gtk::ScrolledWindow,
+    action_buttons: Vec<ActionButton>,
+    /// The selection the kept action buttons act on.
+    action_target: Rc<RefCell<Option<(Scope, Callback)>>>,
     pub execute: gtk::Button,
     pub discard: gtk::Button,
     pub cancel: gtk::Button,
@@ -224,6 +238,12 @@ impl Pages {
             .propagate_natural_height(true)
             .build();
         operation.append(&scroll);
+        let outcomes = column();
+        let outcomes_scroll = gtk::ScrolledWindow::builder()
+            .child(&outcomes)
+            .max_content_height(220)
+            .propagate_natural_height(true)
+            .build();
         let row = gtk::Box::new(Orientation::Horizontal, 12);
         let execute = gtk::Button::with_mnemonic("_Execute reviewed plan");
         let discard = gtk::Button::with_mnemonic("_Discard plan");
@@ -232,15 +252,54 @@ impl Pages {
         row.append(&discard);
         row.append(&cancel);
         operation.append(&row);
+        operation.append(&outcomes_scroll);
         operation.set_visible(false);
+        let actions = gtk::Box::new(Orientation::Horizontal, 8);
+        let action_target = Rc::new(RefCell::new(None::<(Scope, Callback)>));
+        let action_buttons = [
+            ("_Shell", None, "shell", false),
+            ("_Copy shell command", None, "shell", true),
+            ("_Start", Some(true), "start", false),
+            ("S_top", Some(true), "stop", false),
+            ("_Reconcile", Some(true), "init", false),
+            ("_Resources (htop)", Some(false), "resources", false),
+        ]
+        .into_iter()
+        .map(|(title, yard, name, copy)| {
+            let plans = yard == Some(true);
+            let button = gtk::Button::with_mnemonic(title);
+            let target = action_target.clone();
+            button.connect_clicked(move |_| {
+                let Some((scope, callback)) = target.borrow().clone() else {
+                    return;
+                };
+                callback(if plans {
+                    plan(&scope, name, &[])
+                } else {
+                    Action::Session(None, name.into(), copy)
+                });
+            });
+            actions.append(&button);
+            ActionButton {
+                button,
+                yard,
+                plans,
+            }
+        })
+        .collect();
         Self {
-            actions: gtk::Box::new(Orientation::Horizontal, 8),
+            actions,
             creation: column(),
             profiles,
             settings,
             sync,
             operation,
             operation_text,
+            operation_scroll: scroll,
+            outcomes,
+            outcomes_scroll,
+            action_buttons,
+            action_target,
             execute,
             discard,
             cancel,
@@ -295,7 +354,6 @@ impl Pages {
         self.context(generation, scope);
         self.visibility(stack, scope, None);
         self.diagnostic_facts.set_text(message);
-        clear(&self.actions);
         let forms = self.forms.borrow();
         if let Some(selection) = &forms.selection {
             selection
@@ -345,39 +403,26 @@ impl Pages {
             && supports(caps, "operation-exact-plan-v1")
             && supports(caps, "operation-steps-v1");
         let sessions = enabled && supports(caps, "session-prepare-v1");
-        clear(&self.actions);
-        button(
-            &self.actions,
-            "_Shell",
-            callback,
-            Action::Session(None, "shell".into(), false),
-        )
-        .set_sensitive(sessions);
-        button(
-            &self.actions,
-            "_Copy shell command",
-            callback,
-            Action::Session(None, "shell".into(), true),
-        )
-        .set_sensitive(sessions);
-        if scope.yard.is_some() {
-            for (title, command) in [
-                ("_Start", "start"),
-                ("S_top", "stop"),
-                ("_Reconcile", "init"),
-            ] {
-                button(&self.actions, title, callback, plan(scope, command, &[]))
-                    .set_sensitive(plans);
-            }
-        } else {
-            button(
-                &self.actions,
-                "_Resources (htop)",
-                callback,
-                Action::Session(None, "resources".into(), false),
-            )
-            .set_sensitive(sessions);
+        *self.action_target.borrow_mut() = Some((scope.clone(), callback.clone()));
+        for action in &self.action_buttons {
+            action
+                .button
+                .set_visible(action.yard.is_none_or(|yard| yard == scope.yard.is_some()));
+            action
+                .button
+                .set_sensitive(if action.plans { plans } else { sessions });
         }
+    }
+    /// Without a known owner there is nothing to act on.
+    pub fn hide_actions(&self) {
+        self.action_target.borrow_mut().take();
+        for action in &self.action_buttons {
+            action.button.set_visible(false);
+        }
+    }
+    pub fn set_operation_text(&self, text: &str) {
+        crate::rows::set_text(&self.operation_text, text);
+        self.operation_scroll.set_visible(!text.is_empty());
     }
     pub fn render(
         &self,

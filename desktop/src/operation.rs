@@ -128,16 +128,18 @@ impl<P> Operation<P> {
     pub fn cancel_refused(&self) -> &'static str {
         OWNER_BUSY_CANCEL
     }
+    /// Handed to the owner without a known outcome yet.
+    pub fn submitted(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Starting | Phase::Running | Phase::Cancelling
+        )
+    }
     pub fn busy(&self) -> bool {
         self.phase != Phase::Finished
     }
     pub fn terminal(&mut self, id: &str, outcome: &str, message: &str) -> bool {
-        if self.operation_id.as_deref() != Some(id)
-            || !matches!(
-                self.phase,
-                Phase::Starting | Phase::Running | Phase::Cancelling
-            )
-        {
+        if self.operation_id.as_deref() != Some(id) || !self.submitted() {
             return false;
         }
         if matches!(outcome, "completed" | "cancelled" | "failed" | "unknown") {
@@ -295,15 +297,18 @@ mod tests {
     #[test]
     fn cancellation_targets_only_a_running_operation_and_reports_refusal() {
         let mut op = reviewing();
-        assert!(op.cancel_target().is_none());
+        assert!(op.cancel_target().is_none() && !op.submitted());
         assert!(op.take_review().is_some());
-        assert!(op.cancel_target().is_none());
+        assert!(op.cancel_target().is_none() && op.submitted());
         op.phase = Phase::Running;
         assert_eq!(op.cancel_target(), Some("operation-1"));
         assert_eq!(op.cancel_refused(), OWNER_BUSY_CANCEL);
         assert_eq!(op.phase, Phase::Running);
         op.cancel_admitted();
         assert_eq!(op.phase, Phase::Cancelling);
-        assert!(op.cancel_target().is_none());
+        assert!(op.cancel_target().is_none() && op.submitted());
+        op.operation_id = Some("operation-1".into());
+        assert!(op.terminal("operation-1", "cancelled", ""));
+        assert!(!op.submitted());
     }
 }

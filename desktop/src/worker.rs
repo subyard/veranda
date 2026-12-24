@@ -1,3 +1,4 @@
+use crate::model::Link;
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
 use std::collections::HashMap;
@@ -6,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    VerandaEvent, YardDetails,
+    Removal, VerandaEvent, YardDetails,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
@@ -42,6 +43,14 @@ pub enum Update {
     },
     Cancelled {
         id: u64,
+    },
+    RemovalAssessed {
+        connection: String,
+        result: Result<Removal, NativeError>,
+    },
+    Removed {
+        connection: String,
+        result: Result<(), NativeError>,
     },
     Details {
         generation: u64,
@@ -166,6 +175,24 @@ fn record_operation(events: &mut HashMap<String, VerandaEvent>, id: String, even
     events.insert(id, event);
 }
 
+/// Outcomes that arrived while the window was closing. Any other operation stays
+/// recorded as unknown, which is what it was saved as before it was submitted.
+fn save_outcomes(
+    native: &Client,
+    mut baseline: Result<Vec<u8>, NativeError>,
+    events: HashMap<String, VerandaEvent>,
+) -> Result<(), NativeError> {
+    let bytes = baseline.as_ref().map_err(Clone::clone)?;
+    let mut state = AppState::decode(bytes)?;
+    for (id, event) in &events {
+        state.outcome(id, &event.state);
+    }
+    if state.encode()? == *bytes {
+        return Ok(());
+    }
+    save_state(native, &mut baseline, &state)
+}
+
 fn save_state(
     native: &Client,
     baseline: &mut Result<Vec<u8>, NativeError>,
@@ -197,6 +224,7 @@ fn save_state(
 #[derive(Default)]
 pub(crate) struct Invalidations {
     hints: HashMap<Option<String>, Hint>,
+    links: HashMap<Option<String>, Link>,
     observation: Option<Observation>,
 }
 
@@ -345,6 +373,15 @@ struct Pending {
 }
 
 enum TrustCommand {
+    AssessRemoval {
+        connection: String,
+    },
+    /// Removes the reviewed connection, or keeps it when the user declined.
+    Remove {
+        connection: String,
+        token: String,
+        confirmed: bool,
+    },
     Assess {
         id: u64,
         destination: String,
@@ -506,6 +543,17 @@ fn receive_event(
     } else if let Ok(mut pending) = events.lock() {
         // Monitor read proofs and snapshot values are never authoritative Worker results.
         let batch = event.observation.map(|metadata| metadata.batch);
+        if event.yard.is_none() {
+            let link = match event.error {
+                Some(error) => Some(Link::Failed(error)),
+                None if event.state == "reconnecting" => Some(Link::Reconnecting),
+                None => None,
+            };
+            match link {
+                Some(link) => pending.links.insert(event.connection_id.clone(), link),
+                None => pending.links.remove(&event.connection_id),
+            };
+        }
         pending.hint_observed(
             event.connection_id,
             event.yard,
@@ -536,7 +584,8 @@ pub struct Worker {
     events: Arc<Mutex<Invalidations>>,
     client: Arc<Client>,
     updates: Sender<Update>,
-    thread: Option<JoinHandle<()>>,
+    /// Ends with the last saved desktop document.
+    thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
 }
@@ -627,7 +676,7 @@ impl Worker {
                 })
                 .is_err()
             {
-                return;
+                return document;
             }
             let mut review_token = ReviewedToken::default();
             loop {
@@ -646,7 +695,11 @@ impl Worker {
                         pending = wake.wait(pending).unwrap();
                     }
                     if pending.stopped {
-                        if let Some((revision, state)) = pending.state.take() {
+                        let owner = pending.owner.take();
+                        if let Some((revision, mut state)) = pending.state.take() {
+                            if let Some(OwnerCommand::Execute { plan, .. }) = &owner {
+                                state.not_submitted(&plan.operation_id, &NotSubmitted(closed()));
+                            }
                             drop(pending);
                             let result = save_state(&native, &mut document, &state);
                             let _ = replies.send_blocking(Update::StateSaved { revision, result });
@@ -707,6 +760,14 @@ impl Worker {
                                     .map(|started| started.operation_id().to_owned())
                                     .map_err(|error| NotSubmitted(error.into_error()))
                             });
+                            if let Err(proof) = &result {
+                                // The window no longer applies replies once it is closing.
+                                if requests.0.lock().unwrap().stopped {
+                                    let mut state = state;
+                                    state.not_submitted(&plan.operation_id, proof);
+                                    let _ = save_state(&native, &mut document, &state);
+                                }
+                            }
                             if result
                                 .as_ref()
                                 .is_err_and(|proof| !retryable_not_submitted(&proof.0))
@@ -769,6 +830,24 @@ impl Worker {
                 }
                 if let Some(trust) = trust {
                     let update = match trust {
+                        TrustCommand::AssessRemoval { connection } => {
+                            let result = native.assess_removal(&connection);
+                            Update::RemovalAssessed { connection, result }
+                        }
+                        TrustCommand::Remove {
+                            token,
+                            confirmed: false,
+                            ..
+                        } => {
+                            let _ = native.cancel_assessment(&token);
+                            Update::Events
+                        }
+                        TrustCommand::Remove {
+                            connection, token, ..
+                        } => {
+                            let result = native.remove(&token, true);
+                            Update::Removed { connection, result }
+                        }
                         TrustCommand::Assess {
                             id,
                             destination,
@@ -830,7 +909,10 @@ impl Worker {
                         .unwrap()
                         .permits_read(connection, *explicit)
                 });
-                if let Some(((generation, connection, yard, _), observation)) = read {
+                if let Some(((generation, connection, yard, explicit), observation)) = read {
+                    if explicit {
+                        native.reset_reconnect(&connection);
+                    }
                     let invalidation = invalidations.lock().unwrap().version(&connection);
                     let result = native
                         .retain_read_scope(connection.clone(), yard)
@@ -902,6 +984,7 @@ impl Worker {
             if let Some((_, token)) = review_token.0 {
                 let _ = native.cancel_assessment(&token);
             }
+            document
         });
         (
             Self {
@@ -937,6 +1020,18 @@ impl Worker {
             id,
             review,
             attempt,
+        });
+    }
+
+    pub fn assess_removal(&self, connection: String) {
+        self.trust(TrustCommand::AssessRemoval { connection });
+    }
+
+    pub fn remove(&self, connection: String, token: String, confirmed: bool) {
+        self.trust(TrustCommand::Remove {
+            connection,
+            token,
+            confirmed,
         });
     }
 
@@ -1046,12 +1141,21 @@ impl Worker {
             .unwrap_or_default()
     }
 
+    /// The latest automatic reconnect state of each owner that changed.
+    pub fn take_links(&self) -> Vec<(Option<String>, Link)> {
+        self.events
+            .lock()
+            .map(|mut events| events.links.drain().collect())
+            .unwrap_or_default()
+    }
+
     pub fn read_is_current(&self, connection: &Option<String>, invalidation: u64) -> bool {
         self.events.lock().unwrap().version(connection) == invalidation
     }
 
     /// Interrupt native I/O and reap tracked engine/SSH children off the GTK
-    /// thread. Closed is emitted only after both shutdown and the worker join.
+    /// thread. A running operation is cancelled and its outcome saved. Closed is
+    /// emitted only after shutdown, the worker join and that save.
     pub fn close(&mut self) {
         let Some(worker) = self.thread.take() else {
             return;
@@ -1068,12 +1172,15 @@ impl Worker {
         let native = self.client.clone();
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
+        let operations = self.operation_events.clone();
         thread::spawn(move || {
             native.shutdown();
             if let Some(cancellation) = cancellation {
                 let _ = cancellation.join();
             }
-            let _ = worker.join();
+            if let (Ok(document), Ok(mut operations)) = (worker.join(), operations.lock()) {
+                let _ = save_outcomes(&native, document, std::mem::take(&mut *operations));
+            }
             if let Some(selection) = final_selection {
                 let result = native.save_navigation_selection(&selection);
                 let _ = replies.send_blocking(Update::Saved { selection, result });
@@ -1081,6 +1188,13 @@ impl Worker {
             let _ = replies.send_blocking(Update::Closed);
         });
     }
+}
+
+fn closed() -> NativeError {
+    NativeError::new(
+        "native_unavailable",
+        "Veranda closed before it submitted the operation.",
+    )
 }
 
 fn cancelled() -> NativeError {
@@ -1107,6 +1221,7 @@ mod tests {
             operation_id: Some(id.into()),
             state: state.into(),
             message: None,
+            error: None,
             snapshot: None,
             observation: None,
         };
@@ -1350,6 +1465,7 @@ mod tests {
             operation_id,
             state: "running".into(),
             message: None,
+            error: None,
             snapshot: None,
             observation: Some(UpdateObservation {
                 batch: source.batch(),

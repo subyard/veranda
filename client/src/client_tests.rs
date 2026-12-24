@@ -982,7 +982,6 @@ impl ManagerFixture {
             retired: Arc::new(AtomicBool::new(false)),
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
-            retry: Mutex::new(None),
         });
         client.sessions.lock().unwrap().insert(key, session.clone());
         Self {
@@ -1474,7 +1473,6 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 retired: Arc::new(AtomicBool::new(false)),
                 last_used: Mutex::new(Instant::now()),
                 refreshing: AtomicBool::new(false),
-                retry: Mutex::new(None),
             });
             ready.send(session.clone()).unwrap();
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2109,6 +2107,169 @@ fn shutdown_closes_cached_children_and_rejects_new_native_work() {
         "native_unavailable"
     );
     assert!(!fixture.owner.store_root().exists());
+}
+
+fn execute_until_held(fixture: &ManagerFixture) -> String {
+    let plan = fixture.plan();
+    let started = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    // A later answer proves the owner already accepted the execute request.
+    fixture.stats();
+    started.operation_id
+}
+fn outcome(fixture: &ManagerFixture, id: &str) -> Option<String> {
+    fixture
+        .events
+        .try_iter()
+        .find(|event| event.operation_id.as_deref() == Some(id))
+        .map(|event| event.state)
+}
+
+#[test]
+fn shutdown_waits_for_a_running_operation_and_reports_its_outcome_first() {
+    let fixture = ManagerFixture::new("manager-slow-unwind");
+    let id = execute_until_held(&fixture);
+    fixture.client.shutdown();
+    assert_eq!(fixture.owner.unwound(), "cancel eof finished");
+    assert_eq!(outcome(&fixture, &id).as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn removing_a_connection_returns_at_once_while_its_operation_unwinds() {
+    let fixture = ManagerFixture::with_registration("manager-slow-unwind", true);
+    let plan = fixture
+        .client
+        .plan(
+            fixture.session.key.connection.clone(),
+            None,
+            "config".into(),
+            vec![],
+        )
+        .unwrap();
+    let id = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap()
+        .operation_id;
+    fixture.stats();
+    let removal = fixture
+        .client
+        .assess_removal(fixture.session.key.connection.as_deref().unwrap())
+        .unwrap();
+    let started = Instant::now();
+    fixture.client.remove(removal.id(), true).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(800));
+    assert!(fixture.session.rpc.is_closed());
+    assert!(fixture.client.connections().unwrap().is_empty());
+    // Shutdown still waits for the operation that the removal left unwinding.
+    fixture.client.shutdown();
+    assert_eq!(fixture.owner.unwound(), "cancel eof finished");
+    assert_eq!(outcome(&fixture, &id).as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn a_read_during_another_opening_waits_and_shares_its_result() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    let key = SessionKey {
+        connection: None,
+        yard: None,
+    };
+    let failure = NativeError::new("ssh_unreachable", "Synthetic.");
+    for error in [Some(failure), None] {
+        let (opened, opening) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (first, other) = (client.clone(), client.clone());
+        let (first_key, other_key) = (key.clone(), key.clone());
+        let expected = error.clone();
+        let command = owner.command("manager");
+        let first = thread::spawn(move || {
+            first.session_with_open(first_key, |key| {
+                opened.send(()).unwrap();
+                released.recv().unwrap();
+                match error {
+                    Some(error) => Err(error),
+                    None => first.launch_session(key, None, command),
+                }
+            })
+        });
+        opening.recv().unwrap();
+        let other = thread::spawn(move || {
+            other.session_with_open(other_key, |_| panic!("the same scope opened twice"))
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(!other.is_finished(), "a second read did not wait");
+        release.send(()).unwrap();
+        let (first, other) = (first.join().unwrap(), other.join().unwrap());
+        match expected {
+            Some(error) => {
+                assert_eq!(first.err().unwrap(), error);
+                assert_eq!(other.err().unwrap(), error);
+            }
+            None => assert!(Arc::ptr_eq(&first.unwrap(), &other.unwrap())),
+        }
+    }
+    assert!(client.opening.lock().unwrap().is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn reconnects_back_off_to_minutes_stop_for_the_user_and_restart_on_refresh() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    let connection = Some("remote".to_string());
+    let fail = |code: &str| client.opened(&connection, Some(&NativeError::new(code, "")));
+    let wait = || {
+        client.backoff.lock().unwrap()[&connection]
+            .next
+            .map(|next| (next - Instant::now()).as_secs_f64().ceil() as u64)
+    };
+    let expire = || {
+        client
+            .backoff
+            .lock()
+            .unwrap()
+            .get_mut(&connection)
+            .unwrap()
+            .next = Some(Instant::now())
+    };
+    for expected in [2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+        fail("ssh_unreachable");
+        assert_eq!(wait(), Some(expected));
+        // Another scope failing in the same window is not another failure.
+        fail("disconnected");
+        assert_eq!(wait(), Some(expected));
+        expire();
+    }
+    for code in ["ssh_authentication_failed", "ssh_host_key_changed"] {
+        client.reset_reconnect(&connection);
+        fail(code);
+        assert_eq!(wait(), None, "{code}");
+    }
+    client.reset_reconnect(&connection);
+    fail("ssh_unreachable");
+    assert_eq!(wait(), Some(2));
+    client.opened(&connection, None);
+    assert!(client.backoff.lock().unwrap().is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn the_monitor_does_not_retry_a_connection_that_needs_the_user() {
+    let fixture = ManagerFixture::with_registration("manager", true);
+    fixture.client.opened(
+        &fixture.session.key.connection,
+        Some(&NativeError::new("ssh_authentication_failed", "")),
+    );
+    fixture.session.rpc.close();
+    let _ = fixture.client.wake.try_send(());
+    thread::sleep(Duration::from_millis(300));
+    assert!(fixture
+        .events
+        .try_iter()
+        .all(|event| event.state != "reconnecting"));
 }
 
 struct SmokeShutdown(Arc<Client>);

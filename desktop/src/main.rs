@@ -1,8 +1,10 @@
 mod navigation;
 mod pages;
-use gtk::glib;
+mod rows;
 use gtk::prelude::*;
+use gtk::{gio, glib};
 use gtk::{Application, ApplicationWindow, Orientation};
+use rows::{set_text, ListKey, ListRow, NavigationKey, NavigationRow, OutcomeRow, Rows};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -10,7 +12,7 @@ use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
 use subyard_veranda::presentation::{readiness_detail, readiness_summary};
 use subyard_veranda::remote::{Flow, Phase};
-use subyard_veranda::state::{AppState, OperationNote, Scope};
+use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::trace_sink::{
     TraceRun, TraceView, CORRELATION_ENV, ENV_NAME, OBSERVATION_ENV,
 };
@@ -21,6 +23,7 @@ use subyard_veranda::{
     view_observation::{Parts, ViewObservation},
 };
 use veranda_lib::client::product_version;
+use veranda_lib::local_fleet::LocalYard;
 
 struct View {
     observation: Option<RefCell<ViewObservation>>,
@@ -46,6 +49,7 @@ struct View {
     refresh: gtk::Button,
     add_remote: gtk::Button,
     repair: gtk::Button,
+    remove: gtk::Button,
     remote_panel: gtk::Box,
     workspace_content: gtk::Box,
     destination: gtk::Entry,
@@ -56,7 +60,18 @@ struct View {
     cancel: gtk::Button,
     flow: RefCell<Option<Flow>>,
     next_flow: Cell<u64>,
-    rows: RefCell<Vec<(Option<String>, Option<String>)>>,
+    rows: RefCell<Rows<NavigationKey, NavigationRow>>,
+    list_rows: RefCell<Rows<ListKey, ListRow>>,
+    outcome_rows: RefCell<Rows<String, OutcomeRow>>,
+    /// The selection shown by the last render.
+    shown: RefCell<Option<NavigationKey>>,
+    /// The control that lost focus because a refresh disabled it.
+    lost_focus: glib::WeakRef<gtk::Widget>,
+    /// What had focus when the user requested a plan.
+    plan_focus: glib::WeakRef<gtk::Widget>,
+    close_question: RefCell<Option<gio::Cancellable>>,
+    /// A connection removal is being reviewed or carried out.
+    removing: Cell<bool>,
     model: RefCell<Model>,
     worker: RefCell<Worker>,
     rendering: Cell<bool>,
@@ -125,6 +140,67 @@ impl View {
         }
     }
     fn render_details(&self) -> bool {
+        let focus = self.focus();
+        let rendered = self.render_pages();
+        self.render_project_actions(rendered);
+        self.keep_focus(focus);
+        rendered
+    }
+    fn focus(&self) -> Option<gtk::Widget> {
+        RootExt::focus(&self.window)
+    }
+    /// Returns focus to a control that a refresh disabled, once it is enabled again
+    /// and unless the user moved focus in the meantime.
+    fn keep_focus(&self, before: Option<gtk::Widget>) {
+        if self.focus().is_some() {
+            self.lost_focus.set(None);
+            return;
+        }
+        if let Some(before) = before {
+            // Execute never gets focus by itself, so its review does.
+            if before == self.pages.execute {
+                self.focus_review();
+                return;
+            }
+            self.lost_focus.set(Some(&before));
+        }
+        if let Some(widget) = self.lost_focus.upgrade() {
+            if widget.is_mapped() && widget.is_sensitive() && widget.grab_focus() {
+                self.lost_focus.set(None);
+            }
+        }
+    }
+    /// Reads the review out without preselecting its text.
+    fn focus_review(&self) {
+        self.pages.operation_text.grab_focus();
+        self.pages.operation_text.select_region(0, 0);
+    }
+    /// Sessions of projects use owner descriptors; the rows contain names only.
+    fn render_project_actions(&self, enabled: bool) {
+        let model = self.model.borrow();
+        let offered = model.host().snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .capabilities
+                .iter()
+                .any(|cap| cap == "session-prepare-v1")
+        });
+        let enabled = enabled && self.flow.borrow().is_none();
+        for (_, row) in self.list_rows.borrow().iter() {
+            row.set_actions(offered, enabled);
+        }
+    }
+    fn open_project(&self, id: &str, kind: &str) {
+        let project = self
+            .model
+            .borrow()
+            .yard()
+            .and_then(|yard| yard.projects.iter().find(|project| project.id == id))
+            .map(subyard_veranda::model::session_project);
+        if project.is_some() {
+            self.action(pages::Action::Session(project, kind.into(), false));
+        }
+    }
+    fn render_pages(&self) -> bool {
         let scope = self.scope();
         let generation = self.model.borrow().generation;
         let key = self.model.borrow().state_key();
@@ -153,46 +229,6 @@ impl View {
                 self.state_writable.get(),
                 self.callback(),
             );
-            // Project rows contain names only. Sessions use owner descriptors.
-            if let Some(yard) = self.model.borrow().yard() {
-                if details
-                    .capabilities()
-                    .iter()
-                    .any(|cap| cap == "session-prepare-v1")
-                {
-                    while let Some(child) = self.list.first_child() {
-                        self.list.remove(&child);
-                    }
-                    let callback = self.callback();
-                    for project in &yard.projects {
-                        let row = gtk::Box::new(Orientation::Horizontal, 8);
-                        let name = gtk::Label::new(Some(&project.name));
-                        name.set_xalign(0.0);
-                        name.set_hexpand(true);
-                        row.append(&name);
-                        for (title, kind) in [("_Code", "vscode"), ("_Shell", "shell")] {
-                            let button = gtk::Button::with_mnemonic(title);
-                            button.set_sensitive(enabled);
-                            button.update_property(&[gtk::accessible::Property::Label(&format!(
-                                "{} {}",
-                                title.trim_start_matches('_'),
-                                project.name
-                            ))]);
-                            let cb = callback.clone();
-                            let project = subyard_veranda::model::session_project(project);
-                            button.connect_clicked(move |_| {
-                                cb(pages::Action::Session(
-                                    Some(project.clone()),
-                                    kind.into(),
-                                    false,
-                                ))
-                            });
-                            row.append(&button);
-                        }
-                        self.list.append(&row);
-                    }
-                }
-            }
             true
         } else {
             self.pages.unavailable(
@@ -202,14 +238,17 @@ impl View {
                 "Details unavailable. Select an available owner or Refresh.",
                 self.state_writable.get(),
             );
-            if let Some(snapshot) = &self.model.borrow().host().snapshot {
+            let model = self.model.borrow();
+            if let Some(snapshot) = &model.host().snapshot {
                 self.pages.render_actions(
                     &scope,
                     &snapshot.capabilities,
-                    self.model.borrow().host().fresh,
+                    model.host().fresh,
                     self.state_writable.get(),
                     &self.callback(),
                 );
+            } else {
+                self.pages.hide_actions();
             }
             false
         }
@@ -276,8 +315,14 @@ impl View {
                     command: command.clone(),
                     arguments,
                 }) {
-                    *self.operation.borrow_mut() =
-                        Some(Operation::planning(request, scope, command));
+                    self.plan_focus.set(self.focus().as_ref());
+                    let key = self
+                        .model
+                        .borrow()
+                        .state_key_for(&scope.connection, scope.yard.as_deref());
+                    let mut operation = Operation::planning(request, scope, command);
+                    operation.key = key;
+                    *self.operation.borrow_mut() = Some(operation);
                     self.render_operation();
                 } else {
                     self.status.set_text(
@@ -289,9 +334,13 @@ impl View {
     }
     fn render_operation(&self) {
         let operations = self.operation.borrow();
-        if let Some(operation) = operations.as_ref() {
-            self.pages.operation.set_visible(true);
-            self.pages.operation_text.set_text(&format!(
+        let operation = operations.as_ref();
+        let shown = |phases: &[OperationPhase]| {
+            operation.is_some_and(|operation| phases.contains(&operation.phase))
+        };
+        let writable = self.state_writable.get();
+        let mut text = operation.map_or_else(String::new, |operation| {
+            format!(
                 "Owner operation · {} / {}\n{}",
                 operation
                     .scope
@@ -300,55 +349,117 @@ impl View {
                     .unwrap_or("Local owner"),
                 operation.scope.yard.as_deref().unwrap_or("Host"),
                 operation.text
-            ));
-            let unknown = self.state.borrow().operations.iter().filter(|note| note.outcome == "unknown" && Some(note.operation_id.as_str()) != operation.operation_id.as_deref()).map(|note| format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", self.model.borrow().owner_name(&note.scope), note.command, note.operation_id)).collect::<Vec<_>>().join("\n");
-            if !unknown.is_empty() {
-                self.pages
-                    .operation_text
-                    .set_text(&format!("{}\n\n{}", operation.text, unknown));
-            }
-            self.pages
-                .execute
-                .set_visible(operation.phase == OperationPhase::Review);
-            self.pages.execute.set_sensitive(
-                self.state_writable.get()
-                    && operation.executable_review().is_some()
-                    && operation.scope.connection == self.scope().connection
-                    && self.model.borrow().host().fresh,
-            );
-            self.pages.discard.set_visible(matches!(
-                operation.phase,
-                OperationPhase::Planning | OperationPhase::Review | OperationPhase::Discarding
-            ));
-            self.pages.discard.set_sensitive(matches!(
-                operation.phase,
-                OperationPhase::Planning | OperationPhase::Review
-            ));
-            self.pages.cancel.set_visible(matches!(
-                operation.phase,
-                OperationPhase::Starting | OperationPhase::Running | OperationPhase::Cancelling
-            ));
-            self.pages
-                .cancel
-                .set_sensitive(operation.phase == OperationPhase::Running);
-        } else {
-            let state = self.state.borrow();
-            let unknown: Vec<_> = state
-                .operations
-                .iter()
-                .filter(|note| note.outcome == "unknown")
-                .collect();
-            self.pages
-                .operation
-                .set_visible(!unknown.is_empty() || !self.state_writable.get());
-            self.pages.operation_text.set_text(&unknown.iter().map(|note| format!("Outcome unknown after interruption · Owner {} · {} · {}. Refresh owner state and prepare a fresh plan before retrying.", self.model.borrow().owner_name(&note.scope), note.command, note.operation_id)).collect::<Vec<_>>().join("\n"));
-            if !self.state_writable.get() {
-                self.pages.operation_text.set_text("Draft storage is unavailable or changed in another process. Reopen Veranda before editing drafts or executing owner operations.");
-            }
-            self.pages.execute.set_visible(false);
-            self.pages.discard.set_visible(false);
-            self.pages.cancel.set_visible(false);
+            )
+        });
+        if !writable && operation.is_none() {
+            text = "Draft storage is unavailable or changed in another process. Reopen Veranda before editing drafts or executing owner operations.".into();
         }
+        let pages = &self.pages;
+        pages.set_operation_text(&text);
+        pages.execute.set_visible(shown(&[OperationPhase::Review]));
+        pages.execute.set_sensitive(
+            writable
+                && operation.is_some_and(|operation| {
+                    operation.executable_review().is_some()
+                        && operation.scope.connection == self.scope().connection
+                        && self.reviewed_key(operation).is_some()
+                })
+                && self.model.borrow().host().fresh,
+        );
+        pages.discard.set_visible(shown(&[
+            OperationPhase::Planning,
+            OperationPhase::Review,
+            OperationPhase::Discarding,
+        ]));
+        pages
+            .discard
+            .set_sensitive(shown(&[OperationPhase::Planning, OperationPhase::Review]));
+        pages.cancel.set_visible(shown(&[
+            OperationPhase::Starting,
+            OperationPhase::Running,
+            OperationPhase::Cancelling,
+        ]));
+        pages
+            .cancel
+            .set_sensitive(shown(&[OperationPhase::Running]));
+        let outcomes = self.render_outcomes(operation);
+        pages.operation.set_visible(!text.is_empty() || outcomes);
+    }
+    /// Unknown outcomes stay until the user dismisses them. The outcome of a
+    /// submitted operation is still awaited, not unknown.
+    fn render_outcomes(&self, operation: Option<&Operation>) -> bool {
+        let awaited = operation
+            .filter(|operation| operation.submitted())
+            .and_then(|operation| operation.operation_id.as_deref());
+        let state = self.state.borrow();
+        let unknown: Vec<_> = state
+            .operations
+            .iter()
+            .filter(|note| note.outcome == "unknown" && Some(note.operation_id.as_str()) != awaited)
+            .collect();
+        let keys = unknown
+            .iter()
+            .map(|note| note.operation_id.clone())
+            .collect();
+        let mut rows = self.outcome_rows.borrow_mut();
+        rows.update(&self.pages.outcomes, keys, |id| {
+            let note = unknown
+                .iter()
+                .find(|note| &note.operation_id == id)
+                .expect("each key names a note");
+            let row = OutcomeRow::new(&format!(
+                "Dismiss unknown outcome of {} {}",
+                note.command, note.operation_id
+            ));
+            let weak = self.weak.borrow().clone();
+            let id = id.clone();
+            row.dismiss.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.dismiss_outcome(&id);
+                }
+            });
+            row
+        });
+        let model = self.model.borrow();
+        for ((_, row), note) in rows.iter().zip(&unknown) {
+            row.set(&format!("Outcome unknown · Owner {} · {} · {}. Refresh and prepare a fresh plan before retrying.", model.owner_name(&note.scope), note.command, note.operation_id));
+            row.dismiss.set_sensitive(self.state_writable.get());
+        }
+        self.pages.outcomes_scroll.set_visible(!unknown.is_empty());
+        !unknown.is_empty()
+    }
+    fn dismiss_outcome(&self, id: &str) {
+        if !self.state_writable.get() || self.closing.get() {
+            return;
+        }
+        let position = self
+            .outcome_rows
+            .borrow()
+            .iter()
+            .position(|(key, _)| key == id);
+        self.state.borrow_mut().dismiss(id);
+        self.save_state();
+        let mut operation = self.operation.borrow_mut();
+        if operation.as_ref().is_some_and(|operation| {
+            !operation.busy() && operation.operation_id.as_deref() == Some(id)
+        }) {
+            operation.take();
+        }
+        drop(operation);
+        self.render_operation();
+        // Focus goes to the next outcome, or to the action the text recommended.
+        let rows = self.outcome_rows.borrow();
+        match position.and_then(|index| rows.iter().nth(index).or_else(|| rows.iter().last())) {
+            Some((_, row)) => row.dismiss.grab_focus(),
+            None => self.refresh.grab_focus(),
+        };
+    }
+    /// The state key of a plan's yard, unless its name now addresses another yard.
+    fn reviewed_key(&self, operation: &Operation) -> Option<StateKey> {
+        self.model
+            .borrow()
+            .state_key_for(&operation.scope.connection, operation.scope.yard.as_deref())
+            .filter(|key| operation.key.as_ref() == Some(key))
     }
     fn execute_operation(&self) {
         if !self.state_writable.get() || self.closing.get() {
@@ -363,11 +474,7 @@ impl View {
         let Some(plan) = operation.executable_review() else {
             return;
         };
-        let Some(key) = self
-            .model
-            .borrow()
-            .state_key_for(&operation.scope.connection, operation.scope.yard.as_deref())
-        else {
+        let Some(key) = self.reviewed_key(operation) else {
             return;
         };
         let note = OperationNote {
@@ -439,119 +546,65 @@ impl View {
 
     fn render(&self) {
         self.rendering.set(true);
-        self.navigation_visibility.cancel();
-        let focused = self.navigation.has_focus() || self.navigation.focus_child().is_some();
-        while let Some(child) = self.navigation.first_child() {
-            self.navigation.remove(&child);
-        }
+        let focus = self.focus();
         let model = self.model.borrow();
-        let mut rows = self.rows.borrow_mut();
-        rows.clear();
-        let mut selected = None;
-        for host in &model.hosts {
-            let label = gtk::Label::new(Some(&host.label));
-            label.set_xalign(0.0);
-            label.set_margin_top(10);
-            label.set_margin_bottom(10);
-            label.set_margin_start(12);
-            label.set_margin_end(12);
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&label));
-            self.navigation.append(&row);
-            if host.connection == model.selection.connection_id
-                && model.selection.yard_name.is_none()
-            {
-                selected = Some(row);
-            }
-            rows.push((host.connection.clone(), None));
-            if let Some(snapshot) = &host.snapshot {
-                for yard in &snapshot.owner.yards {
-                    let readiness = yard.readiness.as_ref().and_then(readiness_summary);
-                    let label = gtk::Label::new(Some(&yard.name));
-                    if let Some(readiness) = &readiness {
-                        label.set_text(&format!("{} · {readiness}", yard.name));
-                        label.set_wrap(true);
-                    }
-                    label.set_xalign(0.0);
-                    label.set_margin_start(28);
-                    label.set_margin_end(12);
-                    label.set_margin_top(8);
-                    label.set_margin_bottom(8);
-                    let row = gtk::ListBoxRow::new();
-                    row.set_child(Some(&label));
-                    row.update_property(&[gtk::accessible::Property::Label(&format!(
-                        "{} / {}",
-                        host.label, yard.name
-                    ))]);
-                    if let Some(readiness) = &readiness {
-                        row.update_property(&[gtk::accessible::Property::Description(&format!(
-                            "Readiness: {readiness}"
-                        ))]);
-                    }
-                    self.navigation.append(&row);
-                    if host.connection == model.selection.connection_id
-                        && model.selection.yard_name.as_ref() == Some(&yard.name)
-                    {
-                        selected = Some(row);
-                    }
-                    rows.push((host.connection.clone(), Some(yard.name.clone())));
-                }
-            }
-        }
-        if let Some(row) = selected {
-            self.navigation.select_row(Some(&row));
-            if focused {
-                row.grab_focus();
-                self.navigation_visibility.reveal(&row);
-            }
-        }
-        self.status.set_text(&model.host().status);
-        self.repair
-            .set_sensitive(model.selection.connection_id.is_some() && self.flow.borrow().is_none());
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
+        let selection = (
+            model.selection.connection_id.clone(),
+            model.yard().map(LocalYard::key),
+        );
+        self.render_navigation(&model, &selection);
+        set_text(&self.status, &model.host().status);
+        self.render_remote_actions(&model);
+        let mut names = vec![];
         let list_name;
         if let Some(yard) = model.yard() {
-            self.heading
-                .set_text(&format!("{} / {}", model.host().label, yard.name));
-            self.detail.set_text(&format!(
-                "Yard state: {}\nKind: {}{}\n{} projects{}\nObserved: {}",
-                yard.state,
-                yard.kind.label(),
-                yard.role
-                    .as_ref()
-                    .map_or_else(String::new, |role| format!("\nRole: {}", role.label())),
-                yard.projects.len(),
-                yard.readiness
-                    .as_ref()
-                    .map_or_else(String::new, |readiness| format!(
-                        "\n{}",
-                        readiness_detail(readiness)
-                    )),
-                model.host().snapshot.as_ref().unwrap().observed_at
-            ));
+            set_text(
+                &self.heading,
+                &format!("{} / {}", model.host().label, yard.name),
+            );
+            set_text(
+                &self.detail,
+                &format!(
+                    "Yard state: {}\nKind: {}{}\n{} projects{}\nObserved: {}",
+                    yard.state,
+                    yard.kind.label(),
+                    yard.role
+                        .as_ref()
+                        .map_or_else(String::new, |role| format!("\nRole: {}", role.label())),
+                    yard.projects.len(),
+                    yard.readiness
+                        .as_ref()
+                        .map_or_else(String::new, |readiness| format!(
+                            "\n{}",
+                            readiness_detail(readiness)
+                        )),
+                    model.host().snapshot.as_ref().unwrap().observed_at
+                ),
+            );
             list_name = "Projects";
             for project in &yard.projects {
-                self.add_name(&project.name);
+                names.push((ListKey::Project(project.id.clone()), project.name.clone()));
             }
             if yard.projects.is_empty() {
-                self.add_name("No projects");
+                names.push((ListKey::Empty("No projects"), "No projects".into()));
             }
         } else {
-            self.heading.set_text(&model.host().label);
+            set_text(&self.heading, &model.host().label);
             list_name = "Yards";
             if let Some(snapshot) = &model.host().snapshot {
-                self.detail.set_text(&format!(
-                    "Owner: {}\nYard {} · Veranda {}\n{} yards\nObserved: {}",
-                    snapshot.owner.id,
-                    snapshot.engine_version,
-                    product_version(),
-                    snapshot.owner.yards.len(),
-                    snapshot.observed_at
-                ));
+                set_text(
+                    &self.detail,
+                    &format!(
+                        "Owner: {}\nYard {} · Veranda {}\n{} yards\nObserved: {}",
+                        snapshot.owner.id,
+                        snapshot.engine_version,
+                        product_version(),
+                        snapshot.owner.yards.len(),
+                        snapshot.observed_at
+                    ),
+                );
                 for yard in &snapshot.owner.yards {
-                    self.add_name(&format!(
+                    let text = format!(
                         "{} — {} · {}{}",
                         yard.name,
                         yard.state,
@@ -559,29 +612,245 @@ impl View {
                         yard.role
                             .as_ref()
                             .map_or_else(String::new, |role| format!(" · {}", role.label()))
-                    ));
+                    );
+                    names.push((ListKey::Yard(yard.key()), text));
                 }
                 if snapshot.owner.yards.is_empty() {
-                    self.add_name("No yards");
+                    names.push((ListKey::Empty("No yards"), "No yards".into()));
                 }
             } else {
-                self.detail
-                    .set_text("Select this owner or Refresh to load its fleet.");
+                set_text(
+                    &self.detail,
+                    "Select this owner or Refresh to load its fleet.",
+                );
             }
         }
-        self.list_page.set_title(list_name);
-        self.list_page.set_name(list_name);
+        self.render_list(names);
+        // Each assignment rebuilds the tab's label, even with an equal text.
+        if self.list_page.name().as_deref() != Some(list_name) {
+            self.list_page.set_title(list_name);
+            self.list_page.set_name(list_name);
+        }
         self.stack.set_visible_child_name(&model.selection.tab);
-        drop(rows);
         drop(model);
         let details_rendered = self.render_details();
         self.render_operation();
+        self.keep_focus(focus);
         self.rendering.set(false);
         self.observation_rendered(details_rendered);
     }
 
+    fn render_navigation(&self, model: &Model, selection: &NavigationKey) {
+        let follow = self.navigation_visibility.following();
+        let mut texts = vec![];
+        for host in &model.hosts {
+            let key = (host.connection.clone(), None);
+            texts.push((key, host.label.clone(), None, None));
+            for yard in host
+                .snapshot
+                .iter()
+                .flat_map(|snapshot| &snapshot.owner.yards)
+            {
+                let readiness = yard.readiness.as_ref().and_then(readiness_summary);
+                texts.push((
+                    (host.connection.clone(), Some(yard.key())),
+                    readiness.as_ref().map_or_else(
+                        || yard.name.clone(),
+                        |readiness| format!("{} · {readiness}", yard.name),
+                    ),
+                    Some(format!("{} / {}", host.label, yard.name)),
+                    readiness.map(|readiness| format!("Readiness: {readiness}")),
+                ));
+            }
+        }
+        let mut rows = self.rows.borrow_mut();
+        let focused = self.navigation.focus_child();
+        rows.update(
+            &self.navigation,
+            texts.iter().map(|(key, ..)| key.clone()).collect(),
+            |(_, yard)| NavigationRow::new(yard.is_some()),
+        );
+        for ((_, row), (_, text, accessible, description)) in rows.iter().zip(texts) {
+            row.set(&text, accessible.as_deref(), description);
+        }
+        let Some(row) = rows.get(selection).map(|row| row.row.clone()) else {
+            return;
+        };
+        drop(rows);
+        if self.navigation.selected_row().as_ref() != Some(&row) {
+            self.navigation.select_row(Some(&row));
+        }
+        // A removed focused row hands its focus to the selection.
+        if focused.is_some_and(|focused| focused.parent().is_none()) {
+            row.grab_focus();
+        }
+        let changed = self.shown.replace(Some(selection.clone())).as_ref() != Some(selection);
+        if changed || follow {
+            self.navigation_visibility.reveal(&row);
+        } else {
+            self.navigation_visibility.leave();
+        }
+    }
+
+    fn render_list(&self, names: Vec<(ListKey, String)>) {
+        let mut rows = self.list_rows.borrow_mut();
+        rows.update(
+            &self.list,
+            names.iter().map(|(key, _)| key.clone()).collect(),
+            |key| {
+                let ListKey::Project(id) = key else {
+                    return ListRow::name("");
+                };
+                let weak = self.weak.borrow().clone();
+                let id = id.clone();
+                ListRow::project(Rc::new(move |kind| {
+                    if let Some(view) = weak.upgrade() {
+                        view.open_project(&id, kind);
+                    }
+                }))
+            },
+        );
+        for ((_, row), (_, text)) in rows.iter().zip(&names) {
+            row.set(text);
+        }
+    }
+
+    fn render_remote_actions(&self, model: &Model) {
+        // The worker holds one trust request at a time, so a removal excludes a flow.
+        let idle = model.initialized
+            && self.flow.borrow().is_none()
+            && !self.removing.get()
+            && !self.closing.get();
+        self.add_remote.set_sensitive(idle);
+        let available = idle && model.selection.connection_id.is_some();
+        self.repair.set_sensitive(available);
+        self.remove.set_sensitive(available);
+        if model.host().host_key_changed() {
+            self.repair.add_css_class("suggested-action");
+        } else {
+            self.repair.remove_css_class("suggested-action");
+        }
+    }
+
+    /// Asks the native client what removing the selected connection would do.
+    fn assess_removal(&self) {
+        let model = self.model.borrow();
+        let Some(connection) = model.selection.connection_id.clone() else {
+            return;
+        };
+        if self.flow.borrow().is_some() || self.removing.get() {
+            return;
+        }
+        if self.operation.borrow().as_ref().is_some_and(|operation| {
+            operation.busy() && operation.scope.connection.as_ref() == Some(&connection)
+        }) {
+            self.status.set_text(
+                "Finish or discard the current owner operation before removing this connection.",
+            );
+            return;
+        }
+        self.removing.set(true);
+        self.render_remote_actions(&model);
+        self.worker.borrow().assess_removal(connection);
+    }
+    fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
+        let question = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(format!("Remove {}?", removal.connection().destination))
+            .detail(removal.consequences().join("\n"))
+            .buttons(["Keep connection", "Remove"])
+            .default_button(0)
+            .cancel_button(0)
+            .build();
+        let weak = self.weak.borrow().clone();
+        let token = removal.id().to_owned();
+        question.choose(Some(&self.window), gio::Cancellable::NONE, move |answer| {
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            view.worker
+                .borrow()
+                .remove(connection, token, answer == Ok(1));
+        });
+    }
+    fn finish_removal(&self) {
+        self.removing.set(false);
+        self.render_remote_actions(&self.model.borrow());
+    }
+
+    /// An operation is submitted here, or an owner still runs one that this window no
+    /// longer waits for.
+    fn executing(&self) -> bool {
+        self.operation
+            .borrow()
+            .as_ref()
+            .is_some_and(Operation::submitted)
+            || self.worker.borrow().executing()
+    }
+    /// Closing would end a running operation, so the user decides first.
+    fn ask_to_close(&self) {
+        if self.close_question.borrow().is_some() {
+            return;
+        }
+        let question = gtk::AlertDialog::builder()
+            .modal(true)
+            .message("An owner operation is still running")
+            .detail("Keep the window open to let it finish. Or cancel the operation: the window closes when the owner reports the outcome, which can take a few minutes.")
+            .buttons(["Keep window open", "Cancel operation and close"])
+            .default_button(0)
+            .cancel_button(0)
+            .build();
+        let cancellable = gio::Cancellable::new();
+        *self.close_question.borrow_mut() = Some(cancellable.clone());
+        let weak = self.weak.borrow().clone();
+        question.choose(Some(&self.window), Some(&cancellable), move |answer| {
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            view.close_question.take();
+            if answer == Ok(1) {
+                view.close();
+            }
+        });
+    }
+    /// The window stays open to show an outcome that arrived during the question.
+    fn withdraw_close_question(&self) {
+        if self.close_question.borrow().is_none() || self.executing() {
+            return;
+        }
+        let question = self.close_question.borrow().clone();
+        if let Some(question) = question {
+            question.cancel();
+        }
+    }
+    fn close(&self) {
+        if self.closing.replace(true) {
+            return;
+        }
+        if let Some(observation) = &self.observation {
+            observation.borrow_mut().close();
+        }
+        self.navigation_visibility.cancel();
+        self.refresh.set_sensitive(false);
+        self.add_remote.set_sensitive(false);
+        self.repair.set_sensitive(false);
+        self.remove.set_sensitive(false);
+        self.remote_panel.set_sensitive(false);
+        self.pages.operation.set_sensitive(false);
+        if self.flow.borrow().is_some() {
+            self.cancel_remote();
+        }
+        self.navigation.set_sensitive(false);
+        self.status.set_text(if self.executing() {
+            "Cancelling the operation. The window closes when the owner reports the outcome…"
+        } else {
+            "Closing connections…"
+        });
+        self.worker.borrow_mut().close();
+    }
+
     fn open_remote(&self, repair: bool) {
-        if self.flow.borrow().is_some() || !self.model.borrow().initialized {
+        if self.flow.borrow().is_some() || self.removing.get() || !self.model.borrow().initialized {
             return;
         }
         let (id, destination) = if repair {
@@ -624,6 +893,7 @@ impl View {
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
         self.repair.set_sensitive(false);
+        self.remove.set_sensitive(false);
         self.destination.grab_focus();
     }
 
@@ -683,17 +953,7 @@ impl View {
         self.workspace_content.set_visible(true);
         self.navigation.set_sensitive(true);
         self.refresh.set_sensitive(true);
-        self.add_remote.set_sensitive(true);
-        self.repair
-            .set_sensitive(self.model.borrow().selection.connection_id.is_some());
-    }
-
-    fn add_name(&self, name: &str) {
-        let label = gtk::Label::new(Some(name));
-        label.set_xalign(0.0);
-        label.set_selectable(true);
-        label.set_wrap(true);
-        self.list.append(&label);
+        self.render_remote_actions(&self.model.borrow());
     }
 
     fn read(&self, explicit: bool) {
@@ -717,14 +977,10 @@ impl View {
             }
         }
         if admitted {
-            self.status.set_text("Refreshing…");
-            self.worker.borrow().details(
-                model.generation,
-                Scope {
-                    connection: model.selection.connection_id.clone(),
-                    yard: model.selection.yard_name.clone(),
-                },
-            );
+            // The details are requested once this read is applied.
+            drop(model);
+            let status = self.model.borrow_mut().reading();
+            self.status.set_text(status);
         }
     }
 
@@ -760,11 +1016,16 @@ impl View {
                 }
             }
         }
+        self.withdraw_close_question();
         let mut changed = false;
         let mut read = false;
         for (connection, available) in self.worker.borrow().take_events() {
             changed = true;
             read |= self.model.borrow_mut().invalidate(&connection, available);
+        }
+        for (connection, link) in self.worker.borrow().take_links() {
+            changed = true;
+            self.model.borrow_mut().link(&connection, link);
         }
         if changed {
             self.render();
@@ -833,6 +1094,9 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
     add_remote.set_sensitive(false);
     let repair = gtk::Button::with_mnemonic("Repair host _key");
     repair.set_sensitive(false);
+    let remove = gtk::Button::with_mnemonic("Remove connec_tion");
+    remove.set_sensitive(false);
+    bar.append(&remove);
     bar.append(&repair);
     bar.append(&refresh);
     shell.append(&bar);
@@ -953,6 +1217,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         refresh,
         add_remote,
         repair,
+        remove,
         remote_panel,
         workspace_content,
         destination,
@@ -963,7 +1228,14 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         cancel,
         flow: RefCell::new(None),
         next_flow: Cell::new(0),
-        rows: RefCell::new(vec![]),
+        rows: RefCell::default(),
+        list_rows: RefCell::default(),
+        outcome_rows: RefCell::default(),
+        shown: RefCell::new(None),
+        lost_focus: glib::WeakRef::new(),
+        plan_focus: glib::WeakRef::new(),
+        close_question: RefCell::new(None),
+        removing: Cell::new(false),
         model: RefCell::new(Model::new(vec![])),
         worker: RefCell::new(worker),
         rendering: Cell::new(false),
@@ -1015,6 +1287,12 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         }
     });
     let weak = Rc::downgrade(&view);
+    view.remove.connect_clicked(move |_| {
+        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+            view.assess_removal();
+        }
+    });
+    let weak = Rc::downgrade(&view);
     view.assess.connect_clicked(move |_| {
         if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
             view.assess_remote();
@@ -1047,9 +1325,17 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
             return;
         };
         let Some((connection, yard)) =
-            row.and_then(|row| view.rows.borrow().get(row.index() as usize).cloned())
+            row.and_then(|row| view.rows.borrow().key(row.index() as usize).cloned())
         else {
             return;
+        };
+        // The row stands for a yard, not for whichever yard has its name now.
+        let yard = match yard {
+            None => None,
+            Some(key) => match view.model.borrow().yard_name(&connection, &key) {
+                Some(name) => Some(name),
+                None => return,
+            },
         };
         let selection_start = view.observation.as_ref().map(|observation| {
             observation.borrow_mut().selection_start(
@@ -1108,21 +1394,10 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         if view.closed.get() {
             return glib::Propagation::Proceed;
         }
-        if !view.closing.replace(true) {
-            if let Some(observation) = &view.observation {
-                observation.borrow_mut().close();
-            }
-            view.navigation_visibility.cancel();
-            view.refresh.set_sensitive(false);
-            view.add_remote.set_sensitive(false);
-            view.repair.set_sensitive(false);
-            view.remote_panel.set_sensitive(false);
-            if view.flow.borrow().is_some() {
-                view.cancel_remote();
-            }
-            view.navigation.set_sensitive(false);
-            view.status.set_text("Closing connections…");
-            view.worker.borrow_mut().close();
+        if !view.closing.get() && view.executing() {
+            view.ask_to_close();
+        } else {
+            view.close();
         }
         glib::Propagation::Stop
     });
@@ -1184,7 +1459,6 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     view.stack.set_sensitive(true);
                     view.switcher.set_sensitive(true);
                     view.refresh.set_sensitive(true);
-                    view.add_remote.set_sensitive(true);
                     view.render();
                     view.request_details();
                     if let Some(error) = preference_error {
@@ -1341,6 +1615,38 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                         view.finish_remote();
                     }
                 }
+                Update::RemovalAssessed { connection, result } => match result {
+                    Ok(removal) => view.review_removal(connection, removal),
+                    Err(error) => {
+                        view.finish_removal();
+                        view.status.set_text(&error.summary());
+                    }
+                },
+                Update::RemovalDeclined => view.finish_removal(),
+                Update::Removed { connection, result } => {
+                    view.finish_removal();
+                    if let Err(error) = result {
+                        view.status.set_text(&error.summary());
+                        continue;
+                    }
+                    view.state.borrow_mut().forget_drafts(&connection);
+                    view.save_state();
+                    let read = view.model.borrow_mut().removed(&connection);
+                    if read.is_some() {
+                        view.worker
+                            .borrow()
+                            .save(view.model.borrow().selection.clone());
+                    }
+                    view.render();
+                    if view.focus().is_none() {
+                        if let Some(row) = view.navigation.selected_row() {
+                            row.grab_focus();
+                        }
+                    }
+                    if read == Some(true) {
+                        view.read(true);
+                    }
+                }
                 Update::Details {
                     generation,
                     scope,
@@ -1425,21 +1731,17 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                         view.discard_operation();
                     }
                     view.render_operation();
-                    if let Some(operation) = view
+                    // The review takes focus only if the user stayed where the plan was
+                    // requested. Its text does, never a button, so that it is read out
+                    // and no key press acts on it by accident.
+                    let reviewing = view
                         .operation
                         .borrow()
                         .as_ref()
-                        .filter(|op| op.phase == OperationPhase::Review)
-                    {
-                        if operation
-                            .plan
-                            .as_ref()
-                            .is_some_and(|plan| plan.confirmation() == "prompt-default-no")
-                        {
-                            view.pages.discard.grab_focus();
-                        } else {
-                            view.pages.execute.grab_focus();
-                        }
+                        .is_some_and(|op| op.phase == OperationPhase::Review);
+                    let focus = view.focus();
+                    if reviewing && (focus.is_none() || focus == view.plan_focus.upgrade()) {
+                        view.focus_review();
                     }
                 }
                 Update::Executed { request, result } => {
@@ -1463,6 +1765,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     }
                     drop(operations);
                     view.render_operation();
+                    view.withdraw_close_question();
                 }
                 Update::Discarded { request, result } => {
                     if let Some(operation) = view.operation.borrow_mut().as_mut().filter(|op| {
@@ -1600,6 +1903,9 @@ fn main() -> glib::ExitCode {
     }
     code
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests;
 
 #[cfg(test)]
 mod startup_tests {

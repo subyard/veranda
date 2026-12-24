@@ -330,6 +330,8 @@ pub(crate) fn rpc_command(
         "yard rpc --stdio".into()
     };
     command.args(["--", &endpoint.host, &remote_command]);
+    // The transport reads OpenSSH's fixed phrases; this environment is not sent.
+    command.env("LC_ALL", "C");
     Ok(command)
 }
 

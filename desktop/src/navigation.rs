@@ -1,6 +1,6 @@
 use gtk::glib;
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct Pending {
@@ -22,18 +22,32 @@ impl State {
     }
 }
 
-/// Reveals the current focused selection after rebuilt navigator rows are allocated.
+/// Reveals the current focused selection after changed navigator rows are allocated.
 /// Only one request can survive; it never changes focus or schedules frames.
 pub struct Visibility {
     state: Rc<State>,
     navigation: glib::WeakRef<gtk::ListBox>,
     scroll: glib::WeakRef<gtk::ScrolledWindow>,
+    /// The user scrolled the focused row out of view, so nothing waits for it.
+    left: Cell<bool>,
     unmap: Option<glib::SignalHandlerId>,
 }
 
 impl Visibility {
     /// Read actual allocated target bounds at snapshot, not pending-callback state.
     pub fn snapshot_ready(&self) -> bool {
+        self.left.get() || self.focused_selection_visible()
+    }
+    /// The focused selection is in view, or about to be. Ask before changing rows.
+    pub fn following(&self) -> bool {
+        self.state.pending.borrow().is_some() || self.focused_selection_visible()
+    }
+    /// Keeps the scroll position that the user chose.
+    pub fn leave(&self) {
+        self.cancel();
+        self.left.set(true);
+    }
+    fn focused_selection_visible(&self) -> bool {
         let (Some(nav), Some(scroll)) = (self.navigation.upgrade(), self.scroll.upgrade()) else {
             return false;
         };
@@ -72,6 +86,7 @@ impl Visibility {
             state,
             navigation: navigation.downgrade(),
             scroll: scroll.downgrade(),
+            left: Cell::new(false),
             unmap: Some(unmap),
         }
     }
@@ -82,6 +97,7 @@ impl Visibility {
 
     pub fn reveal(&self, row: &gtk::ListBoxRow) {
         self.cancel();
+        self.left.set(false);
         let Some(navigation) = self.navigation.upgrade().filter(|nav| nav.is_mapped()) else {
             return;
         };
@@ -156,7 +172,6 @@ impl Drop for Visibility {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     fn rows(navigation: &gtk::ListBox) -> gtk::ListBoxRow {

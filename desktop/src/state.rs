@@ -267,7 +267,10 @@ impl AppState {
                 .iter()
                 .position(|old| old.outcome != "unknown")
             else {
-                return Err(invalid());
+                return Err(NativeError::new(
+                    "outcome_history_full",
+                    "Dismiss an unknown outcome before starting another operation.",
+                ));
             };
             next.operations.remove(index);
         }
@@ -280,6 +283,16 @@ impl AppState {
     /// remains in history until an authoritative owner outcome is received.
     pub fn not_submitted(&mut self, id: &str, _proof: &crate::worker::NotSubmitted) {
         self.operations.retain(|note| note.operation_id != id);
+    }
+    /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
+    pub fn forget_drafts(&mut self, connection: &str) {
+        self.drafts
+            .retain(|draft| draft.scope.connection.as_deref() != Some(connection));
+    }
+    /// Forgets an unknown outcome at the user's request. Nothing is retried.
+    pub fn dismiss(&mut self, id: &str) {
+        self.operations
+            .retain(|note| note.operation_id != id || note.outcome != "unknown");
     }
     pub fn outcome(&mut self, id: &str, outcome: &str) {
         if !matches!(outcome, "completed" | "failed" | "cancelled" | "unknown") {
@@ -442,7 +455,10 @@ mod tests {
             state.intent(note(index)).unwrap();
         }
         let before = state.encode().unwrap();
-        assert!(state.intent(note(32)).is_err());
+        assert_eq!(
+            state.intent(note(32)).unwrap_err().code,
+            "outcome_history_full"
+        );
         assert_eq!(state.encode().unwrap(), before);
         state.outcome("operation-0", "completed");
         let before = state.encode().unwrap();
@@ -456,6 +472,56 @@ mod tests {
             .operations
             .iter()
             .any(|op| op.operation_id == "operation-32" && op.outcome == "unknown"));
+    }
+    #[test]
+    fn dismissing_an_unknown_outcome_frees_its_place_and_touches_nothing_else() {
+        let mut state = AppState::default();
+        let note = |index| OperationNote {
+            scope: scope(None),
+            operation_id: format!("operation-{index}"),
+            command: "init".into(),
+            outcome: "unknown".into(),
+        };
+        for index in 0..32 {
+            state.intent(note(index)).unwrap();
+        }
+        state.outcome("operation-1", "completed");
+        state.dismiss("operation-1");
+        state.dismiss("operation-0");
+        let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert_eq!(restored.operations.len(), 31);
+        assert_eq!(restored.operations[0].operation_id, "operation-1");
+        state.intent(note(32)).unwrap();
+        assert!(state
+            .operations
+            .iter()
+            .all(|note| note.operation_id != "operation-0"));
+    }
+    #[test]
+    fn a_removed_connection_leaves_no_drafts_but_its_unknown_outcomes() {
+        let mut state = AppState::default();
+        let local = StateKey {
+            connection: None,
+            ..scope(None)
+        };
+        for key in [local.clone(), scope(None), scope(Some("default"))] {
+            state
+                .remember(key, "setting:LABEL".into(), "kept".into())
+                .unwrap();
+        }
+        state
+            .intent(OperationNote {
+                scope: scope(Some("default")),
+                operation_id: "operation-1".into(),
+                command: "init".into(),
+                outcome: "unknown".into(),
+            })
+            .unwrap();
+        state.forget_drafts("remote");
+        let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert_eq!(restored.drafts.len(), 1);
+        assert_eq!(restored.value(&local, "setting:LABEL"), Some("kept"));
+        assert_eq!(restored.operations.len(), 1);
     }
     #[test]
     fn credentials_and_invalid_fields_never_enter_persisted_drafts() {

@@ -781,7 +781,7 @@ impl ConnectionStore {
             baseline,
             action: Action::Remove(record),
         })?;
-        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Remove this app's connection and pinned SSH host key. The remote host and its yards are unchanged.".into()] })
+        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Remove this app's connection, its drafts and its pinned SSH host key. The remote host and its yards are unchanged.".into()] })
     }
 
     pub fn remove(

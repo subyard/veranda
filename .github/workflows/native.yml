@@ -90,6 +90,19 @@ jobs:
             cargo test --manifest-path desktop/Cargo.toml --locked --lib \
             paint::tests::adapter_tracks_real_child_frames_and_cancels_owned_lifetimes \
             -- --ignored --exact --test-threads=1
+          checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
+            python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+          for check in \
+            refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
+            a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
+            a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+            rows_and_plans_follow_the_yard_and_not_its_name \
+            closing_during_an_operation_asks_and_records_the_real_outcome \
+            unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+            GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
+              XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+              "$checks" "window_tests::$check" --ignored --exact --test-threads=1
+          done
       - name: Build GTK desktop
         run: cargo build --manifest-path desktop/Cargo.toml --locked
       # The release GUI helpers use AT-SPI through PyGObject, which only the system Python has.

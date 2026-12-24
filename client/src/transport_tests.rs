@@ -12,7 +12,7 @@ const FIXTURE_DIR: &str = concat!(
     "/../contract/yard-rpc/v1/fixtures"
 );
 const OWNER: &str = r#"
-import datetime, json, os, struct, subprocess, sys, time
+import datetime, json, os, signal, struct, subprocess, sys, time
 mode, pid_file, fixtures = sys.argv[1:]
 with open(pid_file + '.tmp', 'w', encoding='ascii') as output:
     output.write(str(os.getpid()))
@@ -102,14 +102,41 @@ execute_count = 0
 discard_count = 0
 burst_sequence = 0
 observation_armed = None
+unwinding = None
+def record(name):
+    with open(os.path.join(os.path.dirname(pid_file), 'unwound'), 'a') as output:
+        output.write(name + ' ')
+if mode.endswith('ignores-cancel'):
+    signal.signal(signal.SIGTERM, lambda *_: (record('terminated'), os._exit(0)))
 while True:
     request = read()
     if request is None:
+        if mode.endswith('slow-unwind'):
+            # Like the engine: finish the accepted call after end of input, then exit.
+            record('eof')
+            if 'gated' in mode:
+                release = os.path.join(os.path.dirname(pid_file), 'release')
+                end = time.monotonic() + 60
+                while not os.path.exists(release) and time.monotonic() < end:
+                    time.sleep(0.01)
+            else:
+                time.sleep(1)
+            if unwinding is not None:
+                record('finished')
+                reply(unwinding, error='cancelled')
+            break
+        if mode.endswith('ignores-cancel'):
+            record('eof')
+            time.sleep(60)
         if mode == 'unresponsive':
             while True:
                 time.sleep(60)
         break
     operation = request.get('operationId') or request['id']
+    if request['type'] == 'cancel' and operation in held_requests and mode.endswith(('slow-unwind', 'ignores-cancel')):
+        record('cancel')
+        unwinding = held_requests.pop(operation)
+        continue
     if request['type'] == 'cancel':
         if operation in held_requests:
             reply(held_requests.pop(operation), error='cancelled')
@@ -194,6 +221,10 @@ while True:
             if armed == 'synthetic.arm-gap':
                 burst_sequence += 2
                 event(burst_sequence, 'incus.lifecycle', '')
+    if mode in ('slow-unwind', 'ignores-cancel') and method == 'operation.execute':
+        held_requests[operation] = request
+        event(1, 'operation.started', operation)
+        continue
     if mode.startswith('manager'):
         if method == 'operation.plan':
             exact = fixture('operation-exact')['result']
@@ -226,7 +257,7 @@ while True:
                 with os.fdopen(fd, 'w') as output:
                     output.write(str(execute_count))
                 os._exit(0)
-            if mode == 'manager-cancel':
+            if mode in ('manager-cancel', 'manager-slow-unwind', 'manager-gated-slow-unwind'):
                 held_requests[operation] = request
                 continue
             exact = plans.pop(operation)
@@ -351,6 +382,17 @@ impl OwnerFixture {
     pub(crate) fn store_root(&self) -> PathBuf {
         self.root.join("connections")
     }
+    /// What an owner that unwinds an operation recorded, in order.
+    pub(crate) fn unwound(&self) -> String {
+        fs::read_to_string(self.root.join("unwound"))
+            .unwrap_or_default()
+            .trim()
+            .into()
+    }
+    /// Lets an owner in a gated mode finish unwinding.
+    pub(crate) fn release(&self) {
+        fs::write(self.root.join("release"), "").unwrap();
+    }
     fn open(&self, mode: &str) -> (RpcClient, mpsc::Receiver<Event>) {
         let (sender, receiver) = mpsc::channel();
         let notify: Notify = Arc::new(move |event| {
@@ -385,7 +427,7 @@ fn receive(receiver: &mpsc::Receiver<Event>) -> Event {
 fn await_no_pending(client: &RpcClient) {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        if client.shared.pending.lock().unwrap().is_empty() {
+        if client.engine.shared.pending.lock().unwrap().is_empty() {
             return;
         }
         assert!(
@@ -519,7 +561,7 @@ fn released_engines_negotiate_with_native_rust_client() {
             "{version}"
         );
         client.close();
-        assert!(client.child.lock().unwrap().is_none());
+        assert!(client.engine.child.lock().unwrap().is_none());
     }
 }
 
@@ -549,7 +591,7 @@ fn subprocess_negotiation_and_queries_use_shared_golden_results_and_operation_bi
         assert_eq!(result, expected["result"]);
     }
     client.close();
-    assert!(client.child.lock().unwrap().is_none());
+    assert!(client.engine.child.lock().unwrap().is_none());
 }
 
 #[test]
@@ -626,7 +668,7 @@ fn malformed_envelopes_and_wrong_operation_binding_close_the_transport() {
         assert!(notification.stale);
         assert!(client.is_closed());
         client.close();
-        assert!(client.child.lock().unwrap().is_none());
+        assert!(client.engine.child.lock().unwrap().is_none());
     }
 }
 
@@ -837,7 +879,7 @@ fn bounded_pending_capacity_still_allows_cancellation() {
         .cancel("held-0")
         .expect("cancellation must remain available at request capacity");
     let deadline = Instant::now() + Duration::from_secs(1);
-    while client.shared.pending.lock().unwrap().len() != MAX_PENDING - 1 {
+    while client.engine.shared.pending.lock().unwrap().len() != MAX_PENDING - 1 {
         assert!(
             Instant::now() < deadline,
             "cancelled subscription did not release its response slot"
@@ -846,7 +888,10 @@ fn bounded_pending_capacity_still_allows_cancellation() {
     }
     client.subscribe("replacement").unwrap();
     assert_eq!(receive(&notifications).operation_id, "replacement");
-    assert_eq!(client.shared.pending.lock().unwrap().len(), MAX_PENDING);
+    assert_eq!(
+        client.engine.shared.pending.lock().unwrap().len(),
+        MAX_PENDING
+    );
     client.close();
 }
 
@@ -858,9 +903,17 @@ fn close_remains_bounded_after_parent_exit_with_descendant_inherited_pipes() {
     client
         .call("synthetic.inherited", "", json!({}), Duration::from_secs(2))
         .unwrap();
-    let pid = client.child.lock().unwrap().as_ref().unwrap().id() as i32;
+    let pid = client.engine.child.lock().unwrap().as_ref().unwrap().id() as i32;
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !child_exited(client.child.lock().unwrap().as_mut().unwrap()) {
+    while !client
+        .engine
+        .child
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .exited()
+    {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     }
@@ -892,7 +945,7 @@ fn close_kills_unresponsive_child_reaps_it_and_is_idempotent() {
     let started = Instant::now();
     client.close();
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(client.child.lock().unwrap().is_none());
+    assert!(client.engine.child.lock().unwrap().is_none());
     assert!(client.reader.lock().unwrap().is_none());
     assert!(client.writer.lock().unwrap().is_none());
     assert!(client.is_closed());
@@ -1466,4 +1519,200 @@ fn closing_the_session_and_negotiation_failures_are_logged_only_when_they_are_fa
             ),
         ]
     );
+}
+
+#[test]
+fn closing_lets_a_slow_owner_unwind_its_operation_and_report_the_outcome() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("slow-unwind");
+    let call = client
+        .begin("operation.execute", "operation-1", json!({}))
+        .unwrap();
+    assert_eq!(receive(&notifications).event, "operation.started");
+    client.close();
+    assert_eq!(fixture.unwound(), "cancel eof finished");
+    assert_eq!(
+        client.wait(call, Duration::from_secs(2)).unwrap_err().code,
+        "cancelled"
+    );
+    #[cfg(unix)]
+    fixture.assert_child_reaped();
+}
+
+#[test]
+#[cfg(unix)]
+fn an_owner_that_outlives_the_bound_is_terminated_and_its_outcome_stays_unknown() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("ignores-cancel");
+    let call = client
+        .begin("operation.execute", "operation-1", json!({}))
+        .unwrap();
+    assert_eq!(receive(&notifications).event, "operation.started");
+    client.engine.close_within(Grace {
+        operation: Duration::from_millis(300),
+        ..GRACE
+    });
+    assert_eq!(fixture.unwound(), "cancel eof terminated");
+    assert_eq!(
+        client.wait(call, Duration::from_secs(2)).unwrap_err().code,
+        "disconnected"
+    );
+    fixture.assert_child_reaped();
+}
+
+#[test]
+fn closing_cancels_an_operation_whose_earlier_cancellation_was_lost() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("slow-unwind");
+    let _call = client
+        .begin("operation.execute", "operation-1", json!({}))
+        .unwrap();
+    assert_eq!(receive(&notifications).event, "operation.started");
+    // What a timed-out waiter leaves behind when the queue refuses its cancellation.
+    client.engine.shared.pending.lock().unwrap().clear();
+    client.close();
+    assert_eq!(fixture.unwound(), "cancel eof finished");
+}
+
+#[test]
+fn an_operation_whose_waiter_gave_up_still_gets_time_to_unwind() {
+    let fixture = OwnerFixture::new();
+    let (client, notifications) = fixture.open("slow-unwind");
+    let call = client
+        .begin("operation.execute", "operation-1", json!({}))
+        .unwrap();
+    assert_eq!(receive(&notifications).event, "operation.started");
+    assert_eq!(
+        client
+            .wait(call, Duration::from_millis(20))
+            .unwrap_err()
+            .code,
+        "rpc_timeout"
+    );
+    client.close();
+    assert_eq!(fixture.unwound(), "cancel eof finished");
+}
+
+/// Writes an executable from a child process. A write handle opened here could leak
+/// into a process that a parallel test forks, and starting the script would then fail
+/// with "text file busy".
+#[cfg(unix)]
+pub(crate) fn write_script(path: &std::path::Path, text: &str) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "umask 077 && cat >\"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// A stand-in named like the real tool, so the session reads its failure the same way.
+#[cfg(unix)]
+fn failing_tool(fixture: &OwnerFixture, name: &str, stderr: &str, code: i32) -> NativeError {
+    let tool = fixture.root.join(name);
+    write_script(
+        &tool,
+        &format!("#!/bin/sh\ncat >&2 <<'END'\n{stderr}\nEND\nexit {code}\n"),
+    );
+    RpcClient::open_observed(
+        Command::new(tool),
+        PRODUCT_VERSION,
+        Arc::new(|_| {}),
+        None,
+        None,
+        Some(crate::diagnostics::DiagnosticLog::new(fixture.store_root())),
+    )
+    .err()
+    .unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn failures_to_open_a_session_name_their_cause_without_captured_text() {
+    let fixture = OwnerFixture::new();
+    let cases = [
+        (
+            "@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nThe fingerprint is SHA256:private-marker.\nHost key verification failed.\r",
+            255,
+            "ssh_host_key_changed",
+            "Repair host key",
+        ),
+        (
+            "Unable to negotiate with 192.0.2.1 port 22: no matching host key type found. Their offer: private-marker",
+            255,
+            "ssh_host_key_changed",
+            "Repair host key",
+        ),
+        (
+            "private-marker@example.test: Permission denied (publickey).",
+            255,
+            "ssh_authentication_failed",
+            "ssh-add",
+        ),
+        (
+            "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures",
+            255,
+            "ssh_authentication_failed",
+            "ssh-add",
+        ),
+        (
+            "ssh: connect to host private-marker port 22: Connection refused",
+            255,
+            "ssh_unreachable",
+            "address",
+        ),
+        (
+            "ssh: Could not resolve hostname private-marker: Name or service not known",
+            255,
+            "ssh_unreachable",
+            "address",
+        ),
+        // A banner cannot decide the cause that OpenSSH reports last.
+        (
+            "Host key verification failed. private-marker banner\nuser@host: Permission denied (publickey).",
+            255,
+            "ssh_authentication_failed",
+            "ssh-add",
+        ),
+        (
+            "bash: line 1: yard: command not found private-marker",
+            127,
+            "yard_not_installed",
+            "Install Subyard",
+        ),
+        ("private-marker", 255, "disconnected", "Reconnect"),
+        (
+            "Host key verification failed. private-marker",
+            1,
+            "disconnected",
+            "Reconnect",
+        ),
+    ];
+    for (stderr, code, expected, action) in cases {
+        let error = failing_tool(&fixture, "ssh", stderr, code);
+        assert_eq!(error.code, expected, "{stderr}");
+        assert!(error.message.contains(action), "{}", error.message);
+        assert!(!error.summary().contains("private-marker"));
+    }
+    // The phrases belong to OpenSSH only.
+    assert_eq!(
+        failing_tool(&fixture, "yard", "Host key verification failed.", 255).code,
+        "disconnected"
+    );
+    let log = fs::read_to_string(fixture.store_root().join(crate::diagnostics::FILE)).unwrap();
+    assert!(log.contains("ssh_host_key_changed") && !log.contains("private-marker"));
+    for (tool, expected) in [("yard", "yard_not_found"), ("ssh", "ssh_tool_unavailable")] {
+        let missing = Command::new(fixture.root.join("absent").join(tool));
+        let error = RpcClient::open(missing, PRODUCT_VERSION, Arc::new(|_| {}))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, expected);
+    }
 }

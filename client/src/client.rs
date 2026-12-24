@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex, Weak,
+    mpsc, Arc, Condvar, Mutex, Weak,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +28,11 @@ use std::time::{Duration, Instant};
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSIONS: usize = 8;
 const MAX_PLANS: usize = 16;
+/// The first wait after a failed reconnect. It doubles up to the maximum.
+const RECONNECT_BASE: Duration = Duration::from_secs(2);
+const RECONNECT_MAX: Duration = Duration::from_secs(300);
+/// Longer than every bounded step of opening one session.
+const OPENING_WAIT: Duration = Duration::from_secs(60);
 
 pub fn product_version() -> &'static str {
     option_env!("VERANDA_PRODUCT_VERSION").unwrap_or(if cfg!(debug_assertions) {
@@ -48,6 +53,9 @@ pub struct VerandaEvent {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Why an automatic reconnect failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<LocalFleetSnapshot>,
     #[serde(skip)]
@@ -76,7 +84,6 @@ struct Session {
     retired: Arc<AtomicBool>,
     last_used: Mutex<Instant>,
     refreshing: AtomicBool,
-    retry: Mutex<Option<Instant>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -98,14 +105,61 @@ struct Running {
     session: Arc<Session>,
 }
 
+/// Automatic reconnects of one connection after consecutive failures.
+struct Backoff {
+    failures: u32,
+    /// When the monitor may try again; never, if absent.
+    next: Option<Instant>,
+}
+
+/// One session being opened. Other callers wait for its result.
+#[derive(Default)]
+struct Opening {
+    result: Mutex<Option<Result<(), NativeError>>>,
+    done: Condvar,
+}
+impl Opening {
+    fn wait(&self) -> Result<(), NativeError> {
+        let result = self.result.lock().map_err(|_| unavailable())?;
+        self.done
+            .wait_timeout_while(result, OPENING_WAIT, |result| result.is_none())
+            .map_err(|_| unavailable())?
+            .0
+            .clone()
+            .unwrap_or_else(|| Err(capacity()))
+    }
+}
+/// Publishes the result of an opening on every path, including a panic.
+struct OpeningSlot<'a> {
+    client: &'a Client,
+    key: SessionKey,
+    opening: Arc<Opening>,
+    result: Result<(), NativeError>,
+}
+impl Drop for OpeningSlot<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut openings) = self.client.opening.lock() {
+            openings.remove(&self.key);
+        }
+        if let Ok(mut result) = self.opening.result.lock() {
+            *result = Some(std::mem::replace(&mut self.result, Ok(())));
+        }
+        self.opening.done.notify_all();
+    }
+}
+
 pub struct Client {
     store: Mutex<ConnectionStore>,
     sessions: Mutex<HashMap<SessionKey, Arc<Session>>>,
     read_scope: Mutex<Option<SessionKey>>,
-    opening: Mutex<HashSet<SessionKey>>,
+    opening: Mutex<HashMap<SessionKey, Arc<Opening>>>,
+    backoff: Mutex<HashMap<Option<String>, Backoff>>,
     trust_epoch: AtomicU64,
     plans: Mutex<HashMap<String, HeldPlan>>,
     running: Mutex<HashMap<String, Running>>,
+    /// Execution waiters that have not reported their outcome yet.
+    waiters: Mutex<usize>,
+    reported: Condvar,
     emit: Emit,
     wake: mpsc::SyncSender<()>,
     stopped: AtomicBool,
@@ -184,10 +238,13 @@ impl Client {
             store: Mutex::new(ConnectionStore::new(root)),
             sessions: Mutex::new(HashMap::new()),
             read_scope: Mutex::new(None),
-            opening: Mutex::new(HashSet::new()),
+            opening: Mutex::new(HashMap::new()),
+            backoff: Mutex::new(HashMap::new()),
             trust_epoch: AtomicU64::new(0),
             plans: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            waiters: Mutex::new(0),
+            reported: Condvar::new(),
             emit,
             wake,
             stopped: AtomicBool::new(false),
@@ -350,6 +407,7 @@ impl Client {
         // the cache between a trust change and its generation increment.
         let mut plans = self.plans.lock().map_err(|_| unavailable())?;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+        let mut retired = Vec::new();
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
         }
@@ -372,12 +430,22 @@ impl Client {
         plans.retain(|_, held| !affected(held.session.key.connection.as_deref()));
         sessions.retain(|key, session| {
             if affected(key.connection.as_deref()) {
-                session.rpc.close();
+                session.rpc.retire();
+                retired.push(session.clone());
                 false
             } else {
                 true
             }
         });
+        if let Ok(mut backoff) = self.backoff.lock() {
+            backoff.retain(|connection, _| !affected(connection.as_deref()));
+        }
+        drop(store);
+        drop(sessions);
+        drop(plans);
+        for session in retired {
+            close_session(session);
+        }
         change.map(|(result, _)| result)
     }
 
@@ -510,6 +578,7 @@ impl Client {
                             } else {
                                 event.event
                             }),
+                            error: None,
                             snapshot: None,
                             observation: callback_observation
                                 .as_ref()
@@ -562,14 +631,13 @@ impl Client {
             retired,
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
-            retry: Mutex::new(None),
         });
         session.rpc.subscribe(&format!("events-{}", random_id()?))?;
         Ok(session)
     }
 
     fn session(&self, key: SessionKey) -> Result<Arc<Session>, NativeError> {
-        self.session_with_open(key, |key| self.open_session(key))
+        self.session_with_open(key, false, |key| self.open_session(key))
     }
 
     // Keep sessions -> store ordering. A different app process can change saved
@@ -594,7 +662,7 @@ impl Client {
         };
         if retire {
             session.epoch.fetch_add(1, Ordering::AcqRel);
-            session.rpc.close();
+            close_session(session.clone());
             sessions.retain(|_, cached| !Arc::ptr_eq(cached, session));
         }
         result
@@ -607,7 +675,7 @@ impl Client {
 
     fn invalidate_session(&self, session: &Arc<Session>) {
         session.epoch.fetch_add(1, Ordering::AcqRel);
-        session.rpc.close();
+        close_session(session.clone());
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.retain(|_, cached| !Arc::ptr_eq(cached, session));
         }
@@ -651,40 +719,141 @@ impl Client {
     fn session_with_open(
         &self,
         key: SessionKey,
+        mut explicit: bool,
         open: impl FnOnce(&SessionKey) -> Result<Arc<Session>, NativeError>,
     ) -> Result<Arc<Session>, NativeError> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
         }
         validate_key(&key)?;
-        let trust_epoch = {
-            let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
-            // Fleet and current-yard details share one immutable owner context.
-            if let Some(yard) = &key.yard {
-                let owner_key = SessionKey {
+        let mut slot = loop {
+            if let Some(session) = self.cached_session(&key)? {
+                return Ok(session);
+            }
+            let opening = {
+                let mut openings = self.opening.lock().map_err(|_| unavailable())?;
+                match openings.get(&key) {
+                    Some(opening) => opening.clone(),
+                    None if openings.len() >= MAX_SESSIONS => return Err(capacity()),
+                    None => {
+                        let opening = Arc::new(Opening::default());
+                        openings.insert(key.clone(), opening.clone());
+                        break OpeningSlot {
+                            client: self,
+                            key: key.clone(),
+                            opening,
+                            result: Err(unavailable()),
+                        };
+                    }
+                }
+            };
+            match opening.wait() {
+                // That attempt began before the user asked, so it does not answer for
+                // the state they asked about.
+                Err(_) if explicit => {
+                    explicit = false;
+                    self.reset_reconnect(&key.connection);
+                }
+                result => result?,
+            }
+        };
+        let result = self.open_cached(&key, open);
+        slot.result = result.as_ref().map(|_| ()).map_err(Clone::clone);
+        if !self.stopped.load(Ordering::Acquire) {
+            self.opened(&key.connection, result.as_ref().err());
+        }
+        drop(slot);
+        let session = result?;
+        // Reopening an evicted scope restores its health even without a later
+        // Incus event. Preserve the initial read for the requesting caller.
+        if let Some(snapshot) = self.initial_snapshot(&session) {
+            (self.emit)(state_event(&session, "connected", Some(snapshot)));
+        }
+        Ok(session)
+    }
+
+    /// Records an attempt to open a session of this connection. Failures that need
+    /// the user stop automatic reconnects; others double the wait.
+    fn opened(&self, connection: &Option<String>, error: Option<&NativeError>) {
+        let Ok(mut backoff) = self.backoff.lock() else {
+            return;
+        };
+        let Some(error) = error else {
+            backoff.remove(connection);
+            return;
+        };
+        let entry = backoff.entry(connection.clone()).or_insert(Backoff {
+            failures: 0,
+            next: Some(Instant::now()),
+        });
+        let now = Instant::now();
+        entry.next = match error.code.as_str() {
+            "ssh_authentication_failed" | "ssh_host_key_changed" => None,
+            code if incompatible(code) => Some(now + Duration::from_secs(3600)),
+            // Several scopes of one connection fail together; count them once.
+            _ if entry.next.is_some_and(|next| next > now) => entry.next,
+            _ => {
+                let wait = RECONNECT_BASE
+                    .saturating_mul(1 << entry.failures.min(16))
+                    .min(RECONNECT_MAX);
+                entry.failures += 1;
+                Some(now + wait)
+            }
+        };
+        drop(backoff);
+        let _ = self.wake.try_send(());
+    }
+
+    /// When the monitor may reopen a lost session, or never if the user has to act.
+    fn reconnect_at(&self, connection: &Option<String>) -> Option<Instant> {
+        match self.backoff.lock().ok()?.get(connection) {
+            Some(backoff) => backoff.next,
+            None => Some(Instant::now()),
+        }
+    }
+
+    fn reset_reconnect(&self, connection: &Option<String>) {
+        if let Ok(mut backoff) = self.backoff.lock() {
+            backoff.remove(connection);
+        }
+    }
+
+    /// A live cached session for the scope.
+    fn cached_session(&self, key: &SessionKey) -> Result<Option<Arc<Session>>, NativeError> {
+        let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+        // Fleet and current-yard details share one immutable owner context.
+        let owner = key.yard.as_ref().and_then(|yard| {
+            sessions
+                .get(&SessionKey {
                     connection: key.connection.clone(),
                     yard: None,
-                };
-                if let Some(session) = sessions
-                    .get(&owner_key)
-                    .filter(|session| !session.rpc.is_closed() && session.current_yard == *yard)
-                    .cloned()
-                {
-                    self.validate_cached_session(&mut sessions, &session)?;
-                    *session.last_used.lock().map_err(|_| unavailable())? = Instant::now();
-                    return Ok(session.clone());
-                }
-            }
-            if let Some(session) = sessions
-                .get(&key)
-                .filter(|session| !session.rpc.is_closed())
-                .cloned()
-            {
-                self.validate_cached_session(&mut sessions, &session)?;
-                *session.last_used.lock().map_err(|_| unavailable())? = Instant::now();
-                return Ok(session.clone());
-            }
-            if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(&key) {
+                })
+                .filter(|session| session.current_yard == *yard)
+        });
+        let Some(session) = owner
+            .filter(|session| !session.rpc.is_closed())
+            .or_else(|| sessions.get(key).filter(|session| !session.rpc.is_closed()))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        self.validate_cached_session(&mut sessions, &session)?;
+        *session.last_used.lock().map_err(|_| unavailable())? = Instant::now();
+        Ok(Some(session))
+    }
+
+    fn open_cached(
+        &self,
+        key: &SessionKey,
+        open: impl FnOnce(&SessionKey) -> Result<Arc<Session>, NativeError>,
+    ) -> Result<Arc<Session>, NativeError> {
+        // Another caller may have finished opening since the cache was read.
+        if let Some(session) = self.cached_session(key)? {
+            return Ok(session);
+        }
+        let trust_epoch = {
+            let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+            if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
                 let oldest = sessions
                     .iter()
                     .filter(|(_, session)| Arc::strong_count(session) == 1)
@@ -701,19 +870,7 @@ impl Client {
             }
             self.trust_epoch.load(Ordering::Acquire)
         };
-        {
-            let mut opening = self.opening.lock().map_err(|_| unavailable())?;
-            if opening.len() >= MAX_SESSIONS || !opening.insert(key.clone()) {
-                return Err(capacity());
-            }
-        }
-        let result = open(&key);
-        self.opening.lock().map_err(|_| unavailable())?.remove(&key);
-        let session = result?;
-        if self.stopped.load(Ordering::Acquire) {
-            session.rpc.close();
-            return Err(unavailable());
-        }
+        let session = open(key)?;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         if self.stopped.load(Ordering::Acquire)
             || trust_epoch != self.trust_epoch.load(Ordering::Acquire)
@@ -721,18 +878,12 @@ impl Client {
             session.rpc.close();
             return Err(unavailable());
         }
-        if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(&key) {
+        if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
             session.rpc.close();
             return Err(capacity());
         }
         self.validate_cached_session(&mut sessions, &session)?;
-        sessions.insert(key, session.clone());
-        drop(sessions);
-        // Reopening an evicted scope restores its health even without a later
-        // Incus event. Preserve the initial read for the requesting caller.
-        if let Some(snapshot) = self.initial_snapshot(&session) {
-            (self.emit)(state_event(&session, "connected", Some(snapshot)));
-        }
+        sessions.insert(key.clone(), session.clone());
         Ok(session)
     }
 
@@ -792,7 +943,13 @@ impl Client {
             connection,
             yard: None,
         })?;
-        let read = self.snapshot_observed(&session)?;
+        self.owner_read(&session)
+    }
+    fn owner_read(
+        &self,
+        session: &Arc<Session>,
+    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
+        let read = self.snapshot_observed(session)?;
         self.retire_replaced_yards(&session.key.connection, &read.value)?;
         Ok(read)
     }
@@ -822,9 +979,25 @@ impl Client {
         for session in &retired {
             session.epoch.fetch_add(1, Ordering::AcqRel);
         }
-        // Dropping the last handle reaps the child outside the cache lock.
+        // Dropping the last handle ends the child outside the cache lock. A running
+        // operation holds one until it reports its outcome: it may itself be what
+        // changed the yard, so a read does not cancel it.
         drop(retired);
         Ok(())
+    }
+    /// A read the user asked for: it starts the automatic reconnects afresh and does
+    /// not settle for the failure of an attempt that was already under way.
+    pub fn refresh_observed(
+        &self,
+        connection: Option<String>,
+    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
+        self.reset_reconnect(&connection);
+        let key = SessionKey {
+            connection,
+            yard: None,
+        };
+        let session = self.session_with_open(key, true, |key| self.open_session(key))?;
+        self.owner_read(&session)
     }
     pub fn yard(
         &self,
@@ -1142,6 +1315,9 @@ impl Client {
             call
         };
         let client = self.clone();
+        if let Ok(mut waiters) = self.waiters.lock() {
+            *waiters += 1;
+        }
         thread::spawn(move || {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
             let (state, message) = match result {
@@ -1169,6 +1345,7 @@ impl Client {
                 operation_id: Some(held.plan.operation_id),
                 state: state.into(),
                 message: Some(message),
+                error: None,
                 snapshot: None,
                 observation: held
                     .session
@@ -1176,6 +1353,10 @@ impl Client {
                     .as_ref()
                     .map(|source| source.update(None)),
             });
+            if let Ok(mut waiters) = client.waiters.lock() {
+                *waiters -= 1;
+            }
+            client.reported.notify_all();
             held.session.dirty.store(true, Ordering::Release);
             drop(held.session);
             let _ = client.wake.try_send(());
@@ -1305,17 +1486,35 @@ impl Client {
         descriptor.validate(kind, &session.current_yard, host_scope, project.as_deref())?;
         Ok((session, descriptor))
     }
+    /// Whether an owner still runs an operation of this client. Never waits for one.
+    pub fn executing(&self) -> bool {
+        self.processes.executing()
+    }
+    /// Ends every session. A running operation is cancelled and given time to report
+    /// its outcome, which is emitted before this returns.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
         self.processes.stop_accepting();
-        if let Ok(mut sessions) = self.sessions.lock() {
-            for session in sessions.values() {
-                session.rpc.close();
-            }
-            sessions.clear();
+        let sessions: Vec<_> = self.sessions.lock().map_or_else(
+            |_| Vec::new(),
+            |mut sessions| sessions.drain().map(|(_, session)| session).collect(),
+        );
+        // Retire first, so that cached engines and those already unwinding end side by
+        // side within one bound.
+        for session in &sessions {
+            session.rpc.retire();
         }
         self.processes.shutdown();
+        for session in &sessions {
+            session.rpc.close();
+        }
+        // Every transport has ended, so each waiter reports without further waiting.
+        if let Ok(waiters) = self.waiters.lock() {
+            let _ = self
+                .reported
+                .wait_timeout_while(waiters, QUERY_TIMEOUT, |waiters| *waiters > 0);
+        }
         if let Ok(mut plans) = self.plans.lock() {
             plans.clear();
         }
@@ -1352,13 +1551,12 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
             }
             let closed = session.rpc.is_closed();
             if closed {
-                if let Ok(retry) = session.retry.lock() {
-                    if let Some(next) = *retry {
-                        deadline = Some(deadline.map_or(next, |value| value.min(next)));
-                        if Instant::now() < next {
-                            continue;
-                        }
-                    }
+                let Some(next) = client.reconnect_at(&session.key.connection) else {
+                    continue;
+                };
+                if Instant::now() < next {
+                    deadline = Some(deadline.map_or(next, |value| value.min(next)));
+                    continue;
                 }
             }
             if session.refreshing.load(Ordering::Acquire)
@@ -1381,28 +1579,17 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
                     {
                         Ok((next, read)) => (client.emit)(read_event(&next, read)),
                         Err(error) => {
-                            let incompatible = matches!(
-                                error.code.as_str(),
-                                "incompatible_engine"
-                                    | "host_identity_changed"
-                                    | "capability_missing"
-                            );
-                            if let Ok(mut retry) = session.retry.lock() {
-                                *retry = Some(
-                                    Instant::now()
-                                        + Duration::from_secs(if incompatible { 3600 } else { 2 }),
-                                );
-                            }
                             let mut event = state_event(
                                 &session,
-                                if incompatible {
+                                if incompatible(&error.code) {
                                     "incompatible"
                                 } else {
                                     "disconnected"
                                 },
                                 None,
                             );
-                            event.message = Some(error.message);
+                            event.message = Some(error.message.clone());
+                            event.error = Some(error);
                             (client.emit)(event);
                         }
                     }
@@ -1444,6 +1631,7 @@ fn state_event(
         operation_id: None,
         state: state.into(),
         message: None,
+        error: None,
         snapshot,
         observation: session
             .observation
@@ -1585,6 +1773,22 @@ fn required(value: &str, limit: usize) -> bool {
 fn retires_session(error: &NativeError) -> bool {
     error.code == "connection_changed"
 }
+fn incompatible(code: &str) -> bool {
+    matches!(
+        code,
+        "incompatible_engine" | "host_identity_changed" | "capability_missing"
+    )
+}
+/// Ends a session that left the cache. An operation it still runs is unwound in the
+/// background; `Processes` keeps its child, so shutdown waits for it.
+fn close_session(session: Arc<Session>) {
+    session.rpc.retire();
+    if session.rpc.executing() {
+        thread::spawn(move || session.rpc.close());
+    } else {
+        session.rpc.close();
+    }
+}
 fn unavailable() -> NativeError {
     NativeError::new(
         "native_unavailable",
@@ -1662,6 +1866,17 @@ impl From<RemoveAssessment> for Removal {
             confirmation: value.confirmation_policy,
             consequences: value.consequences,
         }
+    }
+}
+impl Removal {
+    pub fn id(&self) -> &str {
+        &self.assessment_id
+    }
+    pub fn connection(&self) -> &ConnectionSummary {
+        &self.connection
+    }
+    pub fn consequences(&self) -> &[String] {
+        &self.consequences
     }
 }
 #[derive(Deserialize)]

@@ -215,12 +215,32 @@ def default_scope(items, atspi):
                and node.get_state_set().contains(atspi.StateType.SELECTED) for node in items), 'local_scope_changed'
 
 
-def default_input(items, atspi, expected_focus, deadline, send):
+def focused_controls(items, atspi):
+    return {(node.get_role(), node.get_name()) for node in items
+            if node.get_state_set().contains(atspi.StateType.FOCUSED)}
+
+
+def showing_names(items, atspi):
+    return {node.get_name() for node in items if node.get_state_set().contains(atspi.StateType.SHOWING)}
+
+
+def observed_time(items):
+    for node in items:
+        match = re.search(r"Observed: ([^\n]+)", node.get_name())
+        if match: return match[1]
+
+
+def default_observation(items, atspi):
+    # Plain values only: a node may vanish as soon as its observation ends.
     default_scope(items, atspi)
+    return {'focused': focused_controls(items, atspi), 'names': showing_names(items, atspi)}
+
+
+def default_input(read, expected_focus, deadline, send):
+    # Only the read may be repeated, inside its coherent observation. The key is sent once.
+    observation = read(deadline)
     if expected_focus is not None:
-        focused = {(node.get_role(), node.get_name()) for node in items
-                   if node.get_state_set().contains(atspi.StateType.FOCUSED)}
-        assert focused == {expected_focus}, 'focus_target_unavailable'
+        assert observation['focused'] == {expected_focus}, 'focus_target_unavailable'
     if time.monotonic() >= deadline:
         raise TimeoutError('accessible_tree_unavailable')
     send()
@@ -571,8 +591,9 @@ def editor_continuity(items, pid, atspi, original, text, caret, selections):
 
 
 def focus_control(read, send, name, trace=None):
-    baseline = None
-    left_navigation = False
+    # F6 returns to the control last used in the workspace, which may lie past the
+    # target. Tab then wraps into the navigator once; from there, search backwards.
+    baseline, key, step, exits = None, None, 'Tab', 0
     for count in range(65):
         snapshot = read()
         context = (tuple(snapshot['order']), tuple(snapshot['owners']), snapshot['scope'])
@@ -582,12 +603,15 @@ def focus_control(read, send, name, trace=None):
         if trace is not None:
             trace.append({**{key: snapshot[key] for key in ('focused', 'scope', 'heading', 'matched')},
                           'target': name, 'step': count})
-        if left_navigation:
-            assert snapshot['focused'] is None, 'focus_target_unavailable'
+        if snapshot['focused'] is not None:
+            assert key != 'F6' and exits < 2, 'focus_target_unavailable'
         if snapshot['matched']: return
         assert count < 64, 'focus_target_unavailable'
-        key = 'F6' if snapshot['focused'] is not None else 'Tab'
-        left_navigation |= key == 'F6'
+        if snapshot['focused'] is not None:
+            key, exits = 'F6', exits + 1
+            if exits == 2: step = 'shift+Tab'
+        else:
+            key = step
         if trace is not None: trace[-1]['physical_key'] = key
         send(key)
 
@@ -932,14 +956,7 @@ def main():
             app.clear_cache()
             return owned_tree(app, pid, Atspi.StateType.DEFUNCT, deadline)
 
-        def nodes(observe=None, site='navigation', deadline=None):
-            progress('read-start', site)
-            if observe is not None:
-                value = coherent_observation(read_tree, observe, deadline if deadline is not None else read_deadline or time.monotonic() + 20,
-                    result.setdefault('navigation_read', {}), GLib.Error, site)
-                progress('read-end', site)
-                return value
-            items = complete_tree(read_tree, read_deadline or time.monotonic() + 20, snapshot_state)
+        def cache_tree(items):
             if time.monotonic() >= snapshot_state['next']:
                 # Cache diagnostics during normal reads, at most once per second.
                 # The failure path never makes another AT-SPI RPC.
@@ -961,6 +978,16 @@ def main():
                 snapshot_state['truncated'] = len(snapshot) != len(items)
                 if not snapshot_state['truncated']:
                     last_tree[:] = snapshot
+
+        def nodes(observe=None, site='navigation', deadline=None):
+            progress('read-start', site)
+            if observe is not None:
+                value = coherent_observation(read_tree, observe, deadline if deadline is not None else read_deadline or time.monotonic() + 20,
+                    result.setdefault('navigation_read', {}), GLib.Error, site)
+                progress('read-end', site)
+                return value
+            items = complete_tree(read_tree, read_deadline or time.monotonic() + 20, snapshot_state)
+            cache_tree(items)
             progress('read-end', site)
             return items
 
@@ -1002,28 +1029,33 @@ def main():
                        'alt+F4': ('-M', 'alt', '-k', 'F4', '-m', 'alt')}[key])
             result['physical_keys'].append(key)
 
-        def default_nodes(deadline):
-            items = wait(nodes, deadline=deadline)
-            default_scope(items, Atspi)
-            return items
+        def observe_nodes(observe, site, deadline=None):
+            def observe_and_cache(items):
+                value = observe(items)
+                cache_tree(items)
+                return value
+            return nodes(observe_and_cache, site, deadline)
+
+        def default_view(deadline):
+            return observe_nodes(lambda items: default_observation(items, Atspi), 'default-scope', deadline)
+
+        def current_focus():
+            return observe_nodes(lambda items: focused_controls(items, Atspi), 'default-focus')
 
         def default_key(key, deadline, expected_focus=None):
-            items = default_nodes(deadline)
             # Mnemonic/window shortcuts do not depend on the current control.
             assert expected_focus is not None or key in ('alt+r', 'alt+F4')
-            default_input(items, Atspi, expected_focus, deadline, lambda: local_key(key))
+            default_input(default_view, expected_focus, deadline, lambda: local_key(key))
 
         def observed():
-            for node in nodes():
-                match = re.search(r"Observed: ([^\n]+)", node.get_name())
-                if match: return match[1]
+            return observe_nodes(observed_time, 'observed')
 
         scenario = os.environ.get('VERANDA_GTK_SCENARIO', 'local')
         if scenario in ('owner-focus-connect', 'owner-focus-restore'):
             result['diagnostic_only'] = True
         destination = os.environ.get('VERANDA_GTK_DESTINATION', '')
         def names():
-            return {node.get_name() for node in nodes() if node.get_state_set().contains(Atspi.StateType.SHOWING)}
+            return observe_nodes(lambda items: showing_names(items, Atspi), 'names')
         def connected_owner():
             visible = names()
             return destination in visible and 'Connected' in visible and any('20 yards' in name for name in visible)
@@ -1073,7 +1105,8 @@ def main():
                     return snapshot
                 return nodes(observe, 'named-focus:' + name)
             focus_target(lambda: nodes(lambda items: focus_matches(items, pid, name, Atspi), 'named-focus:' + name),
-                         read_control, lambda key: keys('-k', key), name, workspace,
+                         read_control, lambda key: keys(*(('-M', 'shift', '-k', 'ISO_Left_Tab', '-m', 'shift')
+                             if key == 'shift+Tab' else ('-k', key))), name, workspace,
                          result.setdefault('scope_focus_trace', []))
         def activate(name, workspace=False):
             focus(name, workspace=workspace)
@@ -1355,9 +1388,9 @@ def main():
             result['local_owner_row_focused'] = True
         else:
             stage = "local-connected"
-            wait(lambda: any(node.get_name() == "Connected" for node in nodes()))
+            wait(lambda: "Connected" in names())
             stage = "local-yard-summary"
-            wait(lambda: any("Yard state: NOT_CREATED" in node.get_name() and "10 projects" in node.get_name() for node in nodes()))
+            wait(lambda: any("Yard state: NOT_CREATED" in name and "10 projects" in name for name in names()))
             stage = "local-observed"
             before = wait(observed)
             result["local_default_selected"] = True
@@ -1366,7 +1399,7 @@ def main():
             time.sleep(1.1)
             default_key('alt+r', deadline)
             # Shared mnemonics focus the button instead of activating it.
-            wait(lambda: any(node.get_name() == 'Refresh' and node.get_state_set().contains(Atspi.StateType.FOCUSED) for node in nodes()), deadline=deadline)
+            wait(lambda: any(name == 'Refresh' for _, name in current_focus()), deadline=deadline)
             default_key('space', deadline, (Atspi.Role.PUSH_BUTTON, 'Refresh'))
             after = wait(lambda: (value if (value := observed()) and value != before else None), deadline=deadline)
             result["refresh_observation_changed"] = after != before
@@ -1377,18 +1410,17 @@ def main():
             allowed.update((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Projects', 'Profiles', 'Diagnostics', 'Settings'))
             allowed.add((Atspi.Role.LABEL, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after))
             for count in range(65):
-                items = default_nodes(deadline)
-                focused = {(node.get_role(), node.get_name()) for node in items if node.get_state_set().contains(Atspi.StateType.FOCUSED)}
-                assert len(focused) == 1 and focused <= allowed, 'focus_target_unavailable'
-                if focused == {(Atspi.Role.PAGE_TAB, 'Projects')}: break
+                current = default_view(deadline)['focused']
+                assert len(current) == 1 and current <= allowed, 'focus_target_unavailable'
+                if current == {(Atspi.Role.PAGE_TAB, 'Projects')}: break
                 assert count < 64, 'focus_target_unavailable'
-                previous_focus = next(iter(focused))
-                default_input(items, Atspi, previous_focus, deadline, lambda: local_key('shift+Tab'))
-                wait(lambda: any(node.get_state_set().contains(Atspi.StateType.FOCUSED) and (node.get_role(), node.get_name()) != previous_focus for node in nodes()), deadline=deadline)
+                previous_focus = next(iter(current))
+                default_key('shift+Tab', deadline, previous_focus)
+                wait(lambda: current_focus() - {previous_focus}, deadline=deadline)
             default_key('space', deadline, (Atspi.Role.PAGE_TAB, 'Projects'))
             expected = {f"project-00-{index:02}" for index in range(10)}
-            wait(lambda: expected <= {node.get_name() for node in default_nodes(deadline) if node.get_state_set().contains(Atspi.StateType.SHOWING)}, deadline=deadline)
-            default_nodes(deadline)
+            wait(lambda: expected <= default_view(deadline)['names'], deadline=deadline)
+            default_view(deadline)
             result["visible_real_project_names"] = 10
 
         if os.environ.get('VERANDA_GTK_UI') == '1' or scenario == 'profile-diagnostic':
@@ -1546,7 +1578,8 @@ def main():
                     diagnostic['screenshot_error'] = type(diagnostic_error).__name__
             return diagnostic
         retain_failure_diagnostics(result, collect)
-    result['incomplete_tree_retries'] = snapshot_state.get('incomplete_tree_retries', 0)
+    result['incomplete_tree_retries'] = sum(reads.get('incomplete_tree_retries', 0)
+                                            for reads in (snapshot_state, result.get('navigation_read', {})))
     result["duration_seconds"] = time.monotonic() - started
     print("VERANDA_GTK_INPUT " + json.dumps(result), flush=True)
     return result["original_exit_code"]

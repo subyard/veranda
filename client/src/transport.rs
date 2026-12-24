@@ -4,11 +4,11 @@ use crate::diagnostics::{Class, DiagnosticLog};
 use crate::local_fleet::{read_frame_captured, write_frame, NativeError};
 use crate::observation::{ReadProof, Source, Ticket, ValidatedEvent};
 use crate::protocol::MAX_ARRAY_ITEMS;
-use crate::vocabulary::{ErrorCode, PROTOCOL_VERSION};
+use crate::vocabulary::{ErrorCode, Method, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::Write;
+use std::collections::{BTreeSet, HashMap};
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -18,6 +18,24 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const MAX_PENDING: usize = 64;
+const MAX_STDERR: usize = 8 * 1024;
+const POLL: Duration = Duration::from_millis(10);
+
+/// How long closing waits for the engine. An engine finishes the calls it accepted
+/// after its input ends, so an executing operation is cancelled first and then gets
+/// time to undo or finish its work. The longest step that the engine shields from
+/// cancellation is a clean yard stop, which it bounds at 195 seconds.
+#[derive(Clone, Copy)]
+struct Grace {
+    idle: Duration,
+    operation: Duration,
+    terminate: Duration,
+}
+const GRACE: Grace = Grace {
+    idle: Duration::from_millis(500),
+    operation: Duration::from_secs(210),
+    terminate: Duration::from_secs(5),
+};
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 type SentRequest = (
     String,
@@ -73,6 +91,13 @@ struct Fault {
 
 struct Shared {
     pending: Mutex<HashMap<String, Pending>>,
+    /// Admitted operation.execute requests the owner has not answered, including
+    /// those whose waiter timed out, with their operations.
+    executing: Mutex<HashMap<String, String>>,
+    /// The owner's output ended, so it no longer runs anything.
+    ended: AtomicBool,
+    /// Cancellations the writer sends after every queued request, before end of input.
+    farewell: Mutex<Vec<Value>>,
     closed: AtomicBool,
     /// Set only when this client closes the session, so the failures that
     /// closing causes are not logged.
@@ -83,6 +108,16 @@ struct Shared {
 }
 
 impl Shared {
+    fn executing(&self) -> bool {
+        self.executing
+            .lock()
+            .map_or(true, |requests| !requests.is_empty())
+    }
+    fn answered(&self, request: &str) {
+        if let Ok(mut executing) = self.executing.lock() {
+            executing.remove(request);
+        }
+    }
     fn record(&self, class: Class, method: &str, code: &str, request: &str) {
         if let Some(log) = &self.diagnostics {
             if !self.closing.load(Ordering::Acquire) {
@@ -114,11 +149,162 @@ pub struct Call {
     receiver: mpsc::Receiver<Result<Value, NativeError>>,
 }
 
-pub struct RpcClient {
-    child: Arc<Mutex<Option<OwnedChild>>>,
+/// The owned child and the state needed to end it safely from any owner.
+struct Engine {
+    child: Mutex<Option<OwnedChild>>,
     outgoing: Mutex<Option<mpsc::SyncSender<Value>>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
+}
+
+impl Engine {
+    fn request_id(&self) -> String {
+        format!("veranda-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Refuses new requests, then queues cancellation and end of input. Never waits.
+    fn retire(&self) {
+        self.shared.closing.store(true, Ordering::Release);
+        self.shared.closed.store(true, Ordering::Release);
+        if let (Ok(pending), Ok(mut outgoing)) = (self.shared.pending.lock(), self.outgoing.lock())
+        {
+            // Taking the sender under the lock keeps an execute from being queued
+            // behind its own cancellation.
+            if let Some(outgoing) = outgoing.take() {
+                if let (Ok(executing), Ok(mut farewell)) =
+                    (self.shared.executing.lock(), self.shared.farewell.lock())
+                {
+                    // An operation whose waiter gave up is no longer pending, and the
+                    // cancellation sent then may not have fitted into the queue.
+                    let operations: BTreeSet<_> = pending
+                        .values()
+                        .map(|request| &request.operation_id)
+                        .chain(executing.values())
+                        .filter(|operation| !operation.is_empty())
+                        .collect();
+                    farewell.extend(
+                        operations
+                            .into_iter()
+                            .map(|operation| cancellation(&self.request_id(), operation)),
+                    );
+                }
+                drop(outgoing);
+            }
+        }
+    }
+
+    /// Waits for the child to exit and ends it when its time is over. An engine
+    /// without an executing operation gets only the short idle grace.
+    fn close(&self) {
+        self.close_within(GRACE);
+    }
+    fn close_within(&self, grace: Grace) {
+        self.retire();
+        let Ok(mut owned) = self.child.lock() else {
+            return;
+        };
+        let Some(mut child) = owned.take() else {
+            return;
+        };
+        let deadline = Instant::now() + grace.operation;
+        let mut idle = None;
+        let exited = loop {
+            if child.exited() {
+                break true;
+            }
+            let now = Instant::now();
+            let end = if self.shared.executing() {
+                deadline
+            } else {
+                *idle.get_or_insert(now + grace.idle)
+            };
+            if now >= end {
+                break false;
+            }
+            thread::sleep(POLL);
+        };
+        if !exited && self.shared.executing() {
+            terminate(&mut child, grace.terminate);
+        }
+        stop_child(&mut child);
+        self.shared.ended.store(true, Ordering::Release);
+    }
+
+    /// Ends a child that never served a session at once, any other as `close` does.
+    fn stop(&self) {
+        if self.shared.executing() || self.shared.closing.load(Ordering::Acquire) {
+            self.close();
+        } else if let Ok(mut child) = self.child.lock() {
+            if let Some(mut child) = child.take() {
+                stop_child(&mut child);
+            }
+        }
+    }
+
+    /// The exit code of a child that ends by itself within `limit`.
+    fn exit_code(&self, limit: Duration) -> Option<i32> {
+        let deadline = Instant::now() + limit;
+        loop {
+            {
+                let mut child = self.child.lock().ok()?;
+                let child = child.as_mut()?;
+                if child.exited() {
+                    return child.exit_code();
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
+fn cancellation(id: &str, operation_id: &str) -> Value {
+    json!({"version":PROTOCOL_VERSION,"type":"cancel","id":id,"operationId":operation_id})
+}
+
+/// The end of the child's standard error, kept only until the session is open. It
+/// is matched against fixed phrases and never shown, logged or returned.
+#[derive(Default)]
+struct Stderr {
+    tail: Mutex<Option<Vec<u8>>>,
+}
+
+impl Stderr {
+    fn capture(mut source: impl Read + Send + 'static) -> (Arc<Self>, mpsc::Receiver<()>) {
+        let captured = Arc::new(Self {
+            tail: Mutex::new(Some(Vec::new())),
+        });
+        let (done, finished) = mpsc::sync_channel(1);
+        let target = captured.clone();
+        // Not joined: a descendant that left the process group may hold the pipe.
+        thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok(count @ 1..) = source.read(&mut buffer) {
+                if let Ok(mut tail) = target.tail.lock() {
+                    if let Some(tail) = tail.as_mut() {
+                        tail.extend_from_slice(&buffer[..count]);
+                        let excess = tail.len().saturating_sub(MAX_STDERR);
+                        tail.drain(..excess);
+                    }
+                }
+            }
+            let _ = done.send(());
+        });
+        (captured, finished)
+    }
+    fn take(&self) -> Vec<u8> {
+        self.tail
+            .lock()
+            .ok()
+            .and_then(|mut tail| tail.take())
+            .unwrap_or_default()
+    }
+}
+
+pub struct RpcClient {
+    engine: Arc<Engine>,
     reader: Mutex<Option<JoinHandle<()>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
     pub engine_version: String,
@@ -129,7 +315,7 @@ pub struct RpcClient {
 /// Includes children that are still negotiating and therefore not in a session cache yet.
 #[derive(Default)]
 pub struct Processes {
-    children: Mutex<Vec<Weak<Mutex<Option<OwnedChild>>>>>,
+    children: Mutex<Vec<Weak<Engine>>>,
     stopped: AtomicBool,
 }
 impl Processes {
@@ -140,37 +326,48 @@ impl Processes {
             .unwrap()
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|child| child.lock().unwrap().is_some())
+            .filter(|engine| engine.child.lock().unwrap().is_some())
             .count()
     }
     pub fn stop_accepting(&self) {
         self.stopped.store(true, Ordering::Release);
     }
-    fn track(&self, child: &Arc<Mutex<Option<OwnedChild>>>) -> Result<(), NativeError> {
+    fn track(&self, engine: &Arc<Engine>) -> Result<(), NativeError> {
         let mut children = self.children.lock().map_err(|_| disconnected())?;
         children.retain(|child| child.strong_count() != 0);
         if self.stopped.load(Ordering::Acquire) || children.len() >= 32 {
-            if let Ok(mut child) = child.lock() {
-                if let Some(mut child) = child.take() {
-                    stop_child(&mut child);
-                }
-            }
+            drop(children);
+            engine.stop();
             return Err(disconnected());
         }
-        children.push(Arc::downgrade(child));
+        children.push(Arc::downgrade(engine));
         Ok(())
+    }
+    /// Whether any owner still runs an operation, including one whose waiter gave up
+    /// or whose session was closed. Never waits for a child.
+    pub(crate) fn executing(&self) -> bool {
+        self.children.lock().is_ok_and(|children| {
+            children.iter().filter_map(Weak::upgrade).any(|engine| {
+                engine.shared.executing() && !engine.shared.ended.load(Ordering::Acquire)
+            })
+        })
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
-        if let Ok(mut children) = self.children.lock() {
-            for child in children.drain(..).filter_map(|child| child.upgrade()) {
-                if let Ok(mut child) = child.lock() {
-                    if let Some(mut child) = child.take() {
-                        stop_child(&mut child);
-                    }
-                }
+        let engines: Vec<_> = self.children.lock().map_or_else(
+            |_| Vec::new(),
+            |mut children| {
+                children
+                    .drain(..)
+                    .filter_map(|child| child.upgrade())
+                    .collect()
+            },
+        );
+        thread::scope(|scope| {
+            for engine in &engines {
+                scope.spawn(|| engine.stop());
             }
-        }
+        });
     }
 }
 
@@ -284,17 +481,33 @@ impl RpcClient {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = OwnedChild::spawn(&mut command, usage.as_ref(), child_kind).map_err(|_| {
-            if let Some(log) = &diagnostics {
-                log.record(Class::TransportUnavailable, "rpc.negotiate", "transport_unavailable", "");
-            }
-            NativeError::new("transport_unavailable", "Veranda could not start Yard or SSH. Check the installed tools and authentication reference.")
-        })?;
+            .stderr(Stdio::piped());
+        let tool = std::path::Path::new(command.get_program())
+            .file_stem()
+            .unwrap_or_default()
+            .to_os_string();
+        let mut child =
+            OwnedChild::spawn(&mut command, usage.as_ref(), child_kind).map_err(|error| {
+                let error = not_started(&tool, &error);
+                if let Some(log) = &diagnostics {
+                    log.record(
+                        Class::TransportUnavailable,
+                        "rpc.negotiate",
+                        &error.code,
+                        "",
+                    );
+                }
+                error
+            })?;
         let mut input = child.take_stdin().ok_or_else(disconnected)?;
         let mut output = child.take_stdout().ok_or_else(disconnected)?;
+        let (stderr, stderr_finished) =
+            Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
+            executing: Mutex::new(HashMap::new()),
+            ended: AtomicBool::new(false),
+            farewell: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             stale: AtomicBool::new(false),
@@ -320,6 +533,7 @@ impl RpcClient {
                         if !identity(&frame.id) || frame.result.is_some() == frame.error.is_some() {
                             break;
                         }
+                        reader_shared.answered(&frame.id);
                         let Ok(target) = reader_shared
                             .pending
                             .lock()
@@ -400,6 +614,10 @@ impl RpcClient {
                 stale: true,
                 receipt: None,
             });
+            // An owner that broke the protocol may still unwind an operation. Reading on
+            // keeps its writes from failing and shows when it is done.
+            let _ = std::io::copy(&mut output, &mut std::io::sink());
+            reader_shared.ended.store(true, Ordering::Release);
         });
         let (outgoing, writes) = mpsc::sync_channel::<Value>(16);
         let writer_shared = shared.clone();
@@ -412,15 +630,27 @@ impl RpcClient {
                             let _ = waiter.sender.try_send(Err(disconnected()));
                         }
                     }
-                    break;
+                    return;
+                }
+            }
+            let farewell = writer_shared
+                .farewell
+                .lock()
+                .map(|mut requests| std::mem::take(&mut *requests))
+                .unwrap_or_default();
+            for request in farewell {
+                if write_frame(&mut input, &request).is_err() || input.flush().is_err() {
+                    return;
                 }
             }
         });
         let mut client = Self {
-            child: Arc::new(Mutex::new(Some(child))),
-            outgoing: Mutex::new(Some(outgoing)),
-            shared,
-            next_id: AtomicU64::new(1),
+            engine: Arc::new(Engine {
+                child: Mutex::new(Some(child)),
+                outgoing: Mutex::new(Some(outgoing)),
+                shared,
+                next_id: AtomicU64::new(1),
+            }),
             reader: Mutex::new(Some(reader)),
             writer: Mutex::new(Some(writer)),
             engine_version: String::new(),
@@ -428,20 +658,44 @@ impl RpcClient {
             observation,
         };
         if let Some(processes) = processes {
-            processes.track(&client.child)?;
+            processes.track(&client.engine)?;
         }
         if let Some(attempt) = attempt {
-            attempt.track(&client.child)?;
+            attempt.track(&client.engine)?;
         }
-        let call = client.begin("rpc.negotiate", "", json!({}))?;
-        let request = call.id.clone();
+        let mut request = String::new();
+        // The child may have ended before the request is queued; its cause counts too.
         let raw = client
-            .wait_unrecorded(call, Duration::from_secs(8))
-            .inspect_err(|error| {
+            .begin("rpc.negotiate", "", json!({}))
+            .and_then(|call| {
+                request.clone_from(&call.id);
+                client.wait_unrecorded(call, Duration::from_secs(8))
+            })
+            .map_err(|error| {
+                if error.code == "disconnected" {
+                    if let Some(code) = client.engine.exit_code(Duration::from_secs(2)) {
+                        let _ = stderr_finished.recv_timeout(Duration::from_millis(200));
+                        if let Some(cause) = (tool == "ssh")
+                            .then(|| ssh_exit(code, &stderr.take()))
+                            .flatten()
+                        {
+                            client.engine.shared.record(
+                                Class::Disconnected,
+                                "rpc.negotiate",
+                                &cause.code,
+                                &request,
+                            );
+                            return cause;
+                        }
+                    }
+                }
                 client
+                    .engine
                     .shared
-                    .record_failure("rpc.negotiate", &request, error)
+                    .record_failure("rpc.negotiate", &request, &error);
+                error
             })?;
+        drop(stderr.take());
         let negotiation: Negotiation = client.decode("rpc.negotiate", raw)?;
         let protocol = crate::compatibility::Protocol {
             version: negotiation.version,
@@ -456,7 +710,7 @@ impl RpcClient {
                 .iter()
                 .any(|capability| !identity(capability))
         {
-            client.shared.record(
+            client.engine.shared.record(
                 Class::InvalidResponse,
                 "rpc.negotiate",
                 "invalid_response",
@@ -472,7 +726,7 @@ impl RpcClient {
             negotiation.contract_revision,
         )
         .inspect_err(|error| {
-            client.shared.record(
+            client.engine.shared.record(
                 Class::IncompatibleEngine,
                 "rpc.negotiate",
                 &error.code,
@@ -541,7 +795,7 @@ impl RpcClient {
     pub fn wait(&self, call: Call, timeout: Duration) -> Result<Value, NativeError> {
         let (method, request) = (call.method.clone(), call.id.clone());
         self.wait_unrecorded(call, timeout)
-            .inspect_err(|error| self.shared.record_failure(&method, &request, error))
+            .inspect_err(|error| self.engine.shared.record_failure(&method, &request, error))
     }
     /// Decodes a result, logging a failure without the offending value.
     pub(crate) fn decode<T: for<'de> Deserialize<'de>>(
@@ -550,8 +804,8 @@ impl RpcClient {
         value: Value,
     ) -> Result<T, NativeError> {
         serde_json::from_value(value).map_err(|error| {
-            if let Some(log) = &self.shared.diagnostics {
-                if !self.shared.closing.load(Ordering::Acquire) {
+            if let Some(log) = &self.engine.shared.diagnostics {
+                if !self.engine.shared.closing.load(Ordering::Acquire) {
                     log.decode_failed::<T>(method, &error);
                 }
             }
@@ -566,7 +820,7 @@ impl RpcClient {
         match received {
             Ok(result) => result,
             Err(_) => {
-                if let Ok(mut pending) = self.shared.pending.lock() {
+                if let Ok(mut pending) = self.engine.shared.pending.lock() {
                     pending.remove(&call.id);
                 }
                 let operation_id = if call.operation_id.is_empty() {
@@ -610,9 +864,9 @@ impl RpcClient {
         if !identity(operation_id) {
             return Err(invalid());
         }
-        let id = format!("veranda-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.outgoing.lock().map_err(|_| disconnected())?.as_ref().ok_or_else(disconnected)?
-            .try_send(json!({"version":PROTOCOL_VERSION,"type":"cancel","id":id,"operationId":operation_id}))
+        let id = self.engine.request_id();
+        self.engine.outgoing.lock().map_err(|_| disconnected())?.as_ref().ok_or_else(disconnected)?
+            .try_send(cancellation(&id, operation_id))
             .map_err(|_| NativeError::new("request_capacity", "The Yard cancellation queue is busy. Retry cancellation or disconnect the owner."))
     }
 
@@ -624,7 +878,7 @@ impl RpcClient {
         params: Value,
         observed: bool,
     ) -> Result<SentRequest, NativeError> {
-        if self.shared.closed.load(Ordering::Acquire) {
+        if self.engine.shared.closed.load(Ordering::Acquire) {
             return Err(disconnected());
         }
         if (!method.is_empty() && !identity(method))
@@ -632,7 +886,7 @@ impl RpcClient {
         {
             return Err(invalid());
         }
-        let id = format!("veranda-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let id = self.engine.request_id();
         let operation_id = if operation_id.is_empty() {
             id.as_str()
         } else {
@@ -640,7 +894,12 @@ impl RpcClient {
         };
         let (sender, receiver) = mpsc::sync_channel(1);
         {
-            let mut pending = self.shared.pending.lock().map_err(|_| disconnected())?;
+            let mut pending = self
+                .engine
+                .shared
+                .pending
+                .lock()
+                .map_err(|_| disconnected())?;
             if pending.len() >= MAX_PENDING {
                 return Err(NativeError::new(
                     "request_capacity",
@@ -660,9 +919,18 @@ impl RpcClient {
                 },
             );
         }
+        let executes = Method::parse(method) == Some(Method::OperationExecute);
+        if executes {
+            self.engine
+                .shared
+                .executing
+                .lock()
+                .map_err(|_| disconnected())?
+                .insert(id.clone(), operation_id.into());
+        }
         let request = json!({"version":PROTOCOL_VERSION,"type":kind,"id":id,"method":method,"operationId":operation_id,"params":params});
         let result = (|| {
-            let outgoing = self.outgoing.lock().map_err(|_| disconnected())?;
+            let outgoing = self.engine.outgoing.lock().map_err(|_| disconnected())?;
             let outgoing = outgoing.as_ref().ok_or_else(disconnected)?;
             // Conservative frontier immediately before this authoritative request is enqueued.
             let proof = if observed {
@@ -677,24 +945,26 @@ impl RpcClient {
         match result {
             Ok(proof) => Ok((id, receiver, proof)),
             Err(error) => {
-                if let Ok(mut pending) = self.shared.pending.lock() {
+                if let Ok(mut pending) = self.engine.shared.pending.lock() {
                     pending.remove(&id);
                 }
+                self.engine.shared.answered(&id);
                 Err(error)
             }
         }
     }
 
     pub fn is_closed(&self) -> bool {
-        self.shared.closed.load(Ordering::Acquire)
+        self.engine.shared.closed.load(Ordering::Acquire)
     }
     pub fn take_stale(&self) -> bool {
-        self.shared.stale.swap(false, Ordering::AcqRel)
+        self.engine.shared.stale.swap(false, Ordering::AcqRel)
     }
 
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn kill_owned_child_for_test(&self) -> Result<(), NativeError> {
-        self.child
+        self.engine
+            .child
             .lock()
             .map_err(|_| disconnected())?
             .as_mut()
@@ -703,35 +973,20 @@ impl RpcClient {
             .map_err(|_| disconnected())
     }
 
+    /// Refuses new requests and asks the owner to cancel and finish, without waiting.
+    pub(crate) fn retire(&self) {
+        self.engine.retire();
+    }
+    /// The owner has not answered an admitted operation.execute request.
+    pub(crate) fn executing(&self) -> bool {
+        self.engine.shared.executing()
+    }
+
+    /// Cancels pending requests, ends the input and waits for the child to exit
+    /// before ending it. An unanswered operation gets the long bounded wait; its
+    /// waiter then receives the owner's outcome or `disconnected`.
     pub fn close(&self) {
-        self.shared.closing.store(true, Ordering::Release);
-        if let (Ok(pending), Ok(outgoing)) = (self.shared.pending.lock(), self.outgoing.lock()) {
-            if let Some(outgoing) = outgoing.as_ref() {
-                for request in pending
-                    .values()
-                    .filter(|request| !request.operation_id.is_empty())
-                {
-                    let id = format!("veranda-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-                    let _ = outgoing.try_send(json!({"version":PROTOCOL_VERSION,"type":"cancel","id":id,"operationId":request.operation_id}));
-                }
-            }
-        }
-        self.shared.closed.store(true, Ordering::Release);
-        if let Ok(mut outgoing) = self.outgoing.lock() {
-            outgoing.take();
-        }
-        if let Ok(mut owned) = self.child.lock() {
-            if let Some(mut child) = owned.take() {
-                let deadline = Instant::now() + Duration::from_millis(500);
-                while Instant::now() < deadline {
-                    if child_exited(&mut child) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                stop_child(&mut child);
-            }
-        }
+        self.engine.close();
         if let Ok(mut reader) = self.reader.lock() {
             if let Some(reader) = reader.take() {
                 let _ = reader.join();
@@ -793,6 +1048,22 @@ fn receive_with_deadline<T>(
     }
 }
 
+/// Asks only the leader to end: the engine unwinds its own helpers.
+fn terminate(child: &mut OwnedChild, limit: Duration) {
+    #[cfg(unix)]
+    {
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + limit;
+        while !child.exited() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (child, limit);
+}
+
 fn stop_child(child: &mut OwnedChild) {
     // Kill the dedicated group before reaping its leader: descendants may keep
     // the pipes open after the leader exits. Ownership is consumed exactly once.
@@ -803,13 +1074,18 @@ fn stop_child(child: &mut OwnedChild) {
     let _ = child.kill();
     let _ = child.wait();
 }
-fn child_exited(child: &mut OwnedChild) -> bool {
-    child.exited()
-}
 
 impl Drop for RpcClient {
     fn drop(&mut self) {
-        self.close();
+        if self.executing() {
+            // Only an operation whose waiter gave up gets here. Its owner still gets
+            // the long wait, but not on the thread that evicts the session.
+            self.retire();
+            let engine = self.engine.clone();
+            thread::spawn(move || engine.close());
+        } else {
+            self.close();
+        }
     }
 }
 
@@ -838,6 +1114,77 @@ fn disconnected() -> NativeError {
         "disconnected",
         "The Yard connection closed. Reconnect and refresh; an interrupted operation has no confirmed final result.",
     )
+}
+
+fn not_started(tool: &std::ffi::OsStr, error: &std::io::Error) -> NativeError {
+    let missing = error.kind() == std::io::ErrorKind::NotFound;
+    let (code, message) = if missing && tool == "yard" {
+        (
+            "yard_not_found",
+            "Veranda could not find the yard command on this computer. Install Subyard, or add yard to PATH and reopen Veranda.",
+        )
+    } else if missing && tool == "ssh" {
+        (
+            "ssh_tool_unavailable",
+            "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
+        )
+    } else {
+        (
+            "transport_unavailable",
+            "Veranda could not start Yard or SSH. Check the installed tools and authentication reference.",
+        )
+    };
+    NativeError::new(code, message)
+}
+
+/// Why ssh ended before a session opened, when its exit code and one of its fixed
+/// phrases say so. The captured text never leaves this function.
+fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
+    // OpenSSH exits with 255 for its own failures and otherwise with the remote
+    // status, which is 127 when the remote shell does not find the command.
+    let (code, message) = match code {
+        127 => (
+            "yard_not_installed",
+            "SSH connected, but the owner has no yard command. Install Subyard there, or add yard to the PATH of its non-interactive shell, then try again.",
+        ),
+        255 => {
+            let stderr = String::from_utf8_lossy(stderr);
+            // The last matching line decides: a server banner comes earlier.
+            stderr.lines().rev().find_map(|line| ssh_failure(line.trim()))?
+        }
+        _ => return None,
+    };
+    Some(NativeError::new(code, message))
+}
+
+fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {
+    let host_key = line.starts_with("Host key verification failed.")
+        || line.starts_with("Unable to negotiate with ")
+            && line.contains(": no matching host key type found.");
+    let refused = line.contains(": Permission denied (")
+        || line.contains(": Too many authentication failures");
+    let unreachable = line.starts_with("ssh: connect to host ")
+        || line.starts_with("ssh: Could not resolve hostname ")
+        || line.starts_with("kex_exchange_identification: ")
+        || line.starts_with("Connection timed out during banner exchange");
+    if host_key {
+        Some((
+            "ssh_host_key_changed",
+            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Repair host key.",
+        ))
+    } else if refused {
+        Some((
+            "ssh_authentication_failed",
+            "SSH reached the owner, but it accepted no key from the system SSH agent. Check the user name and load an authorized key with ssh-add, then try again.",
+        ))
+    } else if unreachable {
+        Some((
+            "ssh_unreachable",
+            "SSH could not reach the owner. Check the address, port and network, then try again.",
+        ))
+    } else {
+        None
+    }
 }
 
 /// The fixed text for the code, plus the owner's typed refusals when its

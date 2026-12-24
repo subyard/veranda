@@ -21,7 +21,8 @@ registration and trust, profile selection/convergence, typed host/yard settings 
 synchronization, exact operation review/cancellation, yard creation and shell/editor launch
 contracts. Native UI parity and physical behavior remain qualification work. Persistent RPC sessions handle bounded
 requests and ordered events; a lost or inconsistent stream triggers an authoritative refresh.
-An interrupted mutation stays unknown until the owner provides a confirmed result.
+An interrupted mutation stays unknown until the owner provides a confirmed result; the user can dismiss it, which never
+retries it.
 
 The native boundary checks the
 [engine admission](../development.md#engine-admission) (RPC v1, contract revision 6 or newer) and

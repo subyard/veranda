@@ -89,6 +89,12 @@ const LOCAL_CODES: &[&str] = &[
     "invalid_response",
     "incompatible_engine",
     "transport_unavailable",
+    "yard_not_found",
+    "yard_not_installed",
+    "ssh_tool_unavailable",
+    "ssh_host_key_changed",
+    "ssh_authentication_failed",
+    "ssh_unreachable",
 ];
 
 #[derive(Default)]

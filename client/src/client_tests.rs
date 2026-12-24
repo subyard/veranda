@@ -814,8 +814,7 @@ invalid_context = selected_yard in ('wrong-scope', 'unsafe-scope') or os.path.ex
         quote(command.get_program().to_str().unwrap()),
         quote(script.to_str().unwrap())
     );
-    actor_write(&root.join("yard"), wrapper.as_bytes()).unwrap();
-    std::fs::set_permissions(root.join("yard"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::transport::transport_tests::write_script(&root.join("yard"), &wrapper);
     let path = std::env::join_paths(
         std::iter::once(root.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -942,7 +941,7 @@ impl ManagerFixture {
         } else {
             original
         };
-        let rpc = RpcClient::open(
+        let rpc = RpcClient::open_tracked(
             command,
             product_version(),
             Arc::new(move |event| {
@@ -951,6 +950,7 @@ impl ManagerFixture {
                     callback_epoch.fetch_add(1, Ordering::AcqRel);
                 }
             }),
+            Some(&client.processes),
         )
         .unwrap();
         let pin = registered.then(|| {
@@ -983,7 +983,6 @@ impl ManagerFixture {
             retired: Arc::new(AtomicBool::new(false)),
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
-            retry: Mutex::new(None),
         });
         client.sessions.lock().unwrap().insert(key, session.clone());
         Self {
@@ -1058,6 +1057,7 @@ fn external_trust_change_rejects_cached_owner_and_current_yard() {
                     connection: fixture.session.key.connection.clone(),
                     yard,
                 },
+                false,
                 |_| panic!("stale cached trust must be rejected before reopening"),
             );
             assert!(result.is_err(), "accepted external {change}");
@@ -1360,7 +1360,7 @@ fn unrelated_external_registration_and_selection_preserve_cached_trust() {
     external_trust_change(&fixture, "unrelated");
     let session = fixture
         .client
-        .session_with_open(fixture.session.key.clone(), |_| {
+        .session_with_open(fixture.session.key.clone(), false, |_| {
             panic!("unrelated registration reopened session")
         })
         .unwrap();
@@ -1451,7 +1451,7 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
     let opening_client = client.clone();
     let command = owner.command("manager");
     let opening = thread::spawn(move || {
-        opening_client.session_with_open(key, |key| {
+        opening_client.session_with_open(key, false, |key| {
             // This is an actual negotiated subprocess session holding the old
             // registration's pin; only its cache publication is deliberately paused.
             let pin = opening_client
@@ -1476,7 +1476,6 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 retired: Arc::new(AtomicBool::new(false)),
                 last_used: Mutex::new(Instant::now()),
                 refreshing: AtomicBool::new(false),
-                retry: Mutex::new(None),
             });
             ready.send(session.clone()).unwrap();
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2113,6 +2112,200 @@ fn shutdown_closes_cached_children_and_rejects_new_native_work() {
     assert!(!fixture.owner.store_root().exists());
 }
 
+fn execute_until_held(fixture: &ManagerFixture) -> String {
+    let plan = fixture.plan();
+    let started = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    // A later answer proves the owner already accepted the execute request.
+    fixture.stats();
+    started.operation_id
+}
+fn outcome(fixture: &ManagerFixture, id: &str) -> Option<String> {
+    fixture
+        .events
+        .try_iter()
+        .find(|event| event.operation_id.as_deref() == Some(id))
+        .map(|event| event.state)
+}
+
+#[test]
+fn shutdown_waits_for_a_running_operation_and_reports_its_outcome_first() {
+    let fixture = ManagerFixture::new("manager-slow-unwind");
+    let id = execute_until_held(&fixture);
+    fixture.client.shutdown();
+    assert_eq!(fixture.owner.unwound(), "cancel eof finished");
+    assert_eq!(outcome(&fixture, &id).as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn removing_a_connection_returns_at_once_while_its_operation_unwinds() {
+    let fixture = ManagerFixture::with_registration("manager-gated-slow-unwind", true);
+    let plan = fixture
+        .client
+        .plan(
+            fixture.session.key.connection.clone(),
+            None,
+            "config".into(),
+            vec![],
+        )
+        .unwrap();
+    let id = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap()
+        .operation_id;
+    fixture.stats();
+    let removal = fixture
+        .client
+        .assess_removal(fixture.session.key.connection.as_deref().unwrap())
+        .unwrap();
+    fixture.client.remove(removal.id(), true).unwrap();
+    // The owner unwinds until it is released, and the client knows.
+    assert!(!fixture.owner.unwound().contains("finished"));
+    assert!(fixture.client.executing());
+    assert!(fixture.session.rpc.is_closed());
+    assert!(fixture.client.connections().unwrap().is_empty());
+    // Shutdown still waits for the operation that the removal left unwinding.
+    fixture.owner.release();
+    fixture.client.shutdown();
+    assert!(!fixture.client.executing());
+    assert_eq!(fixture.owner.unwound(), "cancel eof finished");
+    assert_eq!(outcome(&fixture, &id).as_deref(), Some("cancelled"));
+}
+
+/// Waits until a second caller holds the opening besides the map and its opener.
+fn wait_for_joined_opening(client: &Client, key: &SessionKey) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while Arc::strong_count(&client.opening.lock().unwrap()[key]) < 3 {
+        assert!(Instant::now() < end, "a second read did not wait");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_refresh_that_joined_a_failing_attempt_tries_once_itself() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    let key = SessionKey {
+        connection: None,
+        yard: None,
+    };
+    let (opened, opening) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (monitor, user) = (client.clone(), client.clone());
+    let (monitor_key, user_key) = (key.clone(), key.clone());
+    let command = owner.command("manager");
+    let monitor = thread::spawn(move || {
+        monitor.session_with_open(monitor_key, false, |_| {
+            opened.send(()).unwrap();
+            released.recv().unwrap();
+            Err(NativeError::new("ssh_authentication_failed", "Synthetic."))
+        })
+    });
+    opening.recv().unwrap();
+    let user = thread::spawn(move || {
+        user.session_with_open(user_key, true, |key| {
+            // The shared failure no longer stops the automatic reconnects.
+            assert!(user.reconnect_at(&key.connection).is_some());
+            user.launch_session(key, None, command)
+        })
+    });
+    wait_for_joined_opening(&client, &key);
+    release.send(()).unwrap();
+    assert!(monitor.join().unwrap().is_err());
+    assert!(user.join().unwrap().is_ok());
+    assert!(client.backoff.lock().unwrap().is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn a_read_during_another_opening_waits_and_shares_its_result() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    let key = SessionKey {
+        connection: None,
+        yard: None,
+    };
+    let failure = NativeError::new("ssh_unreachable", "Synthetic.");
+    for error in [Some(failure), None] {
+        let (opened, opening) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (first, other) = (client.clone(), client.clone());
+        let (first_key, other_key) = (key.clone(), key.clone());
+        let expected = error.clone();
+        let command = owner.command("manager");
+        let first = thread::spawn(move || {
+            first.session_with_open(first_key, false, |key| {
+                opened.send(()).unwrap();
+                released.recv().unwrap();
+                match error {
+                    Some(error) => Err(error),
+                    None => first.launch_session(key, None, command),
+                }
+            })
+        });
+        opening.recv().unwrap();
+        let other = thread::spawn(move || {
+            other.session_with_open(other_key, false, |_| panic!("the same scope opened twice"))
+        });
+        wait_for_joined_opening(&client, &key);
+        release.send(()).unwrap();
+        let (first, other) = (first.join().unwrap(), other.join().unwrap());
+        match expected {
+            Some(error) => {
+                assert_eq!(first.err().unwrap(), error);
+                assert_eq!(other.err().unwrap(), error);
+            }
+            None => assert!(Arc::ptr_eq(&first.unwrap(), &other.unwrap())),
+        }
+    }
+    assert!(client.opening.lock().unwrap().is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn reconnects_back_off_to_minutes_stop_for_the_user_and_restart_on_refresh() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    let connection = Some("remote".to_string());
+    let fail = |code: &str| client.opened(&connection, Some(&NativeError::new(code, "")));
+    let wait = || {
+        client
+            .reconnect_at(&connection)
+            .map(|next| (next - Instant::now()).as_secs_f64().ceil() as u64)
+    };
+    let expire = || {
+        client
+            .backoff
+            .lock()
+            .unwrap()
+            .get_mut(&connection)
+            .unwrap()
+            .next = Some(Instant::now())
+    };
+    for expected in [2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+        fail("ssh_unreachable");
+        assert_eq!(wait(), Some(expected));
+        // Another scope failing in the same window is not another failure.
+        fail("disconnected");
+        assert_eq!(wait(), Some(expected));
+        expire();
+    }
+    for code in ["ssh_authentication_failed", "ssh_host_key_changed"] {
+        client.reset_reconnect(&connection);
+        fail(code);
+        assert_eq!(wait(), None, "{code}");
+    }
+    client.reset_reconnect(&connection);
+    fail("ssh_unreachable");
+    assert_eq!(wait(), Some(2));
+    client.opened(&connection, None);
+    assert!(client.backoff.lock().unwrap().is_empty());
+    client.shutdown();
+}
+
 struct SmokeShutdown(Arc<Client>);
 impl Drop for SmokeShutdown {
     fn drop(&mut self) {
@@ -2168,12 +2361,19 @@ fn only_a_remote_editor_launch_has_a_profile_and_it_belongs_to_the_session_yard(
 
 #[test]
 fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
+    for shutdown in [false, true] {
+        rename_during_an_operation(shutdown);
+    }
+}
+
+fn rename_during_an_operation(shutdown: bool) {
     const ID: &str = "aaaaaaaa-0000-4000-8000-000000000000";
     let manager = ManagerFixture::new("manager-yard-id");
-    let rpc = RpcClient::open(
+    let rpc = RpcClient::open_tracked(
         manager.owner.command("manager-cancel"),
         product_version(),
         Arc::new(|_| {}),
+        Some(&manager.client.processes),
     )
     .unwrap();
     let yard = manager.owner.store_root().with_file_name("yard-id");
@@ -2196,7 +2396,6 @@ fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
         retired: Arc::new(AtomicBool::new(false)),
         last_used: Mutex::new(Instant::now()),
         refreshing: AtomicBool::new(false),
-        retry: Mutex::new(None),
     });
     let cached = &manager.client.sessions;
     cached.lock().unwrap().insert(key.clone(), session.clone());
@@ -2213,11 +2412,11 @@ fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
         .client
         .execute(&plan.plan_id, &plan.digest, true)
         .unwrap();
-    manager.client.fleet(None).unwrap();
+    manager.client.refresh_observed(None).unwrap();
     assert!(cached.lock().unwrap().contains_key(&key));
 
     std::fs::write(&yard, format!("{ID} lab")).unwrap();
-    let snapshot = manager.client.fleet(None).unwrap();
+    let snapshot = manager.client.refresh_observed(None).unwrap().value;
     assert_eq!(snapshot.owner.yards[1].name, "lab");
     assert!(!cached.lock().unwrap().contains_key(&key));
     let session = {
@@ -2227,7 +2426,13 @@ fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
     };
     assert!(!session.upgrade().unwrap().rpc.is_closed());
 
-    manager.client.cancel(&started.operation_id).unwrap();
+    assert!(manager.client.executing());
+
+    if shutdown {
+        manager.client.shutdown();
+    } else {
+        manager.client.cancel(&started.operation_id).unwrap();
+    }
     let deadline = Instant::now() + Duration::from_secs(2);
     let event = loop {
         let event = manager
@@ -2240,6 +2445,7 @@ fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
     };
     assert_eq!(event.state, "cancelled");
     assert_eq!(event.yard.as_deref(), Some("work"));
+    assert!(!manager.client.executing());
 }
 
 #[test]
@@ -2460,6 +2666,7 @@ fn observation_manager_with(
                 connection: None,
                 yard: None,
             },
+            false,
             |key| client.launch_session(key, None, owner.command("manager-observation")),
         )
         .unwrap();

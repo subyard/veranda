@@ -2,32 +2,31 @@
 
 **Goal:** a yard has one place, Apps, that says for each app whether it works, what is wrong first,
 and offers one button for it.
-**Status:** not started
+**Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
-- `yard.status` already returns the state of Herdr and Orca in `facts.shared`; Veranda ignores it
-  (`StatusFacts` in `client/src/client.rs`). `profile.list` says whether they are selected.
-- By the engine's code `up`, `down`, `restart` and `update` of Herdr and `up`, `down`, `restart` and
-  `remove` of Orca can be planned over RPC. `herdr connect`, `herdr pair`, `orca pair` and `sync`
-  cannot; connecting is [p3-apps-connect.md](p3-apps-connect.md).
+- `resource.list` (`resource-list-v1`) returns for each app of the profiles whether it is selected,
+  its state (`up`, `down`, `absent`, `unknown`), why it cannot run in this yard, which actions can be
+  planned and how an app on another computer connects. It covers Herdr and Orca; VS Code is not in it.
+- `yard.readiness` (`yard-readiness-detail-v1`) returns findings with a typed `repair`.
+- The free text about apps in `yard.status` is not needed; nothing is built on it.
 - A new named yard has no apps turned on, so it never appears in Herdr until they are.
 - Herdr works with container yards only. Turning it off ends the sessions inside it.
-- Causes arrive as free text joined with a command; typed causes and repairs need Subyard.
-- Turning an app on can need administrator rights:
-  [p2-administrator-password.md](p2-administrator-password.md).
+- Connecting an app on this computer is [p2-apps-connect.md](p2-apps-connect.md).
 
 ## Steps
-1. [ ] Confirm the plans above against the oldest and newest locked Subyard release.
-2. [ ] Read `facts.shared` in the client with strict limits; unknown states stay unknown.
-3. [ ] Apps section: one row per app with switch, one status sentence, one button and a list of
-   checks in fixed order: this computer, yard, route, app.
-4. [ ] Detect Herdr Desktop, Orca Desktop, VS Code and its Remote - SSH extension on this computer.
-5. [ ] Coding tool switches in the same section; Herdr and Orca leave the profile list.
-6. [ ] Offer the apps found on this computer when a yard is created.
-7. [ ] The rows come from data, so another app needs no new screen.
+1. [ ] Read both answers with strict limits; unknown states and kinds stay unknown.
+2. [ ] Apps section: one row per app with switch, one status sentence, one button and a list of
+   checks in fixed order: this computer, yard, route, app. Rows and actions come from the data, so
+   another app needs no new screen.
+3. [ ] Detect Herdr Desktop, Orca Desktop, VS Code and its Remote - SSH extension on this computer.
+4. [ ] Coding tool switches in the same section; Herdr and Orca leave the profile list.
+5. [ ] Offer the apps found on this computer when a yard is created.
 
 ## Acceptance
 - For every state a test shows the sentence and the button; a check that cannot be made is never
   shown as passed.
 - The confirmation for turning an app off names the sessions that end.
-- Depends on [p2-window-layout.md](p2-window-layout.md).
+- Depends on [p2-window-layout.md](p2-window-layout.md),
+  [p2-contract-revision-7.md](p2-contract-revision-7.md) and, for the repair buttons,
+  [p2-no-terminal-actions.md](p2-no-terminal-actions.md).

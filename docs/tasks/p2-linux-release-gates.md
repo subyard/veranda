@@ -8,6 +8,8 @@ Windows and macOS platform acceptance are deferred.
 ## Facts
 - Earlier native and package evidence was made on older source and must be redone on the current
   build.
+- The gates are run after [p2-window-layout.md](p2-window-layout.md); the new window changes what
+  they check.
 - Budgets and the UX contract: [docs/veranda/README.md](../veranda/README.md).
 - Resource budgets are measured on disposable VMs, not hosted runners (too noisy).
 
@@ -34,7 +36,8 @@ Windows and macOS platform acceptance are deferred.
    release GUI `--growth` and `--wayland-growth` run on their required disposable VM platform
    (Debian 13, Weston 14, four CPUs), after updating their stale button names (e.g. `Reconcile yard`).
 9. [ ] Gate 7 — DEB package: fresh install, upgrade and rollback; desktop file, AppStream data,
-   notices, crash diagnostics; compressed 20/40 MiB and installed 40/80 MiB.
+   notices, crash diagnostics; owner and permissions of the password helper; compressed 20/40 MiB and
+   installed 40/80 MiB.
 
 ## Acceptance
 - Every gate passes on the same release candidate on X11 and Wayland.

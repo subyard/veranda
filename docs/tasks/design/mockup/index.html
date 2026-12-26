@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veranda mockup</title>
+<link rel="icon" href="assets/subyard-icon.svg">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-s-running" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-s-stopped" viewBox="0 0 16 16"><rect x="3.75" y="3.75" width="8.5" height="8.5" rx="1.5"/></symbol>
+  <symbol id="i-s-busy" viewBox="0 0 16 16"><path d="M8 2.75a5.25 5.25 0 1 0 5.25 5.25"/></symbol>
+  <symbol id="i-s-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.25" stroke-dasharray="2.1 2.6"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-s-unknown" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" stroke-dasharray="2.4 2.1"/><path d="M6.5 6.6a1.6 1.6 0 1 1 2.4 1.4c-.6.3-.9.7-.9 1.2"/><circle cx="8" cy="11" r=".7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-s-attn" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2z"/><path d="M8 6.6v3"/><circle cx="8" cy="11.3" r=".7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-s-error" viewBox="0 0 16 16"><path d="M5.6 2.5h4.8l3.1 3.1v4.8l-3.1 3.1H5.6l-3.1-3.1V5.6z"/><path d="m6.1 6.1 3.8 3.8m0-3.8-3.8 3.8"/></symbol>
+  <symbol id="i-s-offline" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="m4.2 4.2 7.6 7.6"/></symbol>
+  <symbol id="i-s-key" viewBox="0 0 16 16"><path d="M8 2 13 4v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/><path d="M8 5.4v3.1"/><circle cx="8" cy="10.6" r=".7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-s-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="m5.5 8.2 1.8 1.8 3.3-3.7"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.4v3.4"/><circle cx="8" cy="5.3" r=".7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m4.8 6.4 2 1.7-2 1.7M8.5 10h2.7"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2"/><rect x="9" y="9" width="4.5" height="4.5" rx="1.2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-code" viewBox="0 0 16 16"><path d="M5.5 4.5 2 8l3.5 3.5m5-7L14 8l-3.5 3.5M9.2 3.5l-2.4 9"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="12.5" r="1.1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.5 3.5 5 8l4.5 4.5"/></symbol>
+  <symbol id="i-next" viewBox="0 0 16 16"><path d="M6.5 3.5 11 8l-4.5 4.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h10m-3.5-3.5L13 8l-3.5 3.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.8v2.7h-2.7"/></symbol>
+  <symbol id="i-power" viewBox="0 0 16 16"><path d="M8 2.5v5M4.8 4.6a5 5 0 1 0 6.4 0"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.3a.9.9 0 0 0-.9-.9H3.4a.9.9 0 0 0-.9.9v6.2a.9.9 0 0 0 .9.9h.3"/></symbol>
+  <symbol id="i-host" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></symbol>
+  <symbol id="i-computer" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/></symbol>
+  <symbol id="i-yard" viewBox="0 0 16 16"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5z"/><path d="M2.5 5 8 8l5.5-3M8 8v6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.5" cy="10.5" r="2.5"/><path d="m7.3 8.7 5.2-5.2M10.6 5.4l1.6 1.6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.5 5h6m3 0h2M2.5 11h2m3 0h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/></symbol>
+  <symbol id="i-git" viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5.5v5M11.5 7.5c0 2-3 2.2-5.6 2.8"/></symbol>
+  <symbol id="i-trust" viewBox="0 0 16 16"><circle cx="6" cy="8" r="3.4"/><circle cx="10" cy="8" r="3.4"/></symbol>
+  <symbol id="i-network" viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="1.5"/><circle cx="3.5" cy="12" r="1.5"/><circle cx="12.5" cy="12" r="1.5"/><path d="M7.3 4.8 4.2 10.6M8.7 4.8l3.1 5.8M5 12h6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 16 16"><path d="M8 2.5 14 6 8 9.5 2 6z"/><path d="m2.5 9.6 5.5 3.2 5.5-3.2"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1.5 8.5h3l1.5-4 3 8 1.5-4h4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol>
+  <symbol id="i-pull" viewBox="0 0 16 16"><path d="M8 2.5v8m-3-3 3 3 3-3M3 13.5h10"/></symbol>
+  <symbol id="i-push" viewBox="0 0 16 16"><path d="M8 13.5v-8m-3 3 3-3 3 3M3 2.5h10"/></symbol>
+  <symbol id="i-link" viewBox="0 0 16 16"><path d="m6.5 9.5 3-3M7 4.6l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.4l-1 1A2.5 2.5 0 0 1 4.5 8.9l1-1"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="top-in">
+    <span class="brand"><img src="assets/subyard-icon.svg" alt="">Veranda</span>
+    <nav aria-label="Sections"><a href="#proto">Mockup</a><a href="#system">Design system</a></nav>
+    <button type="button" class="pbtn" id="page-theme" aria-label="Switch the theme of the page">Theme</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="lede">
+    <h1>Veranda: set up Subyard in one window, without a terminal</h1>
+    <p class="sub">Clickable mockup for the tasks in <code>docs/tasks/</code>. The rules behind it are in the <a href="../README.md">design notes</a>. Where a task file and the mockup differ, the task file wins.</p>
+  </div>
+
+  <section class="block" id="proto">
+    <div class="rail"><span>Mockup</span></div>
+    <div class="body">
+      <h2>Mockup</h2>
+      <p class="prose">Rows, tabs, buttons, dialogs and the search react to clicks and keys. The buttons below put the window into a scene; the notes under it explain the scene. Steps that pass by themselves in the product (installing, checking, creating a yard) stand still here: “continue” appears under the window.</p>
+      <div class="scenes" id="scenes" aria-label="Scenes"></div>
+      <div class="proto-ctl">
+        <span><span class="ctl-label">theme</span><span class="seg"><button type="button" class="pbtn" data-view="theme:light">Light</button><button type="button" class="pbtn" data-view="theme:dark">Dark</button></span></span>
+        <span><span class="ctl-label">window</span><span class="seg"><button type="button" class="pbtn" data-view="width:wide">Wide</button><button type="button" class="pbtn" data-view="width:narrow">Narrow</button></span></span>
+        <span><span class="ctl-label">accent</span><span class="seg"><button type="button" class="pbtn" data-view="accent:system">System</button><button type="button" class="pbtn" data-view="accent:teal">Subyard</button></span></span>
+        <button type="button" class="pbtn" data-view="marks:toggle">Data marks</button>
+        <button type="button" class="pbtn" data-view="adv:toggle">Show advanced details</button>
+      </div>
+      <div class="stage"><div id="win" class="gtk win" data-theme="light"></div></div>
+      <div class="legend"><span><span class="needs-l soon">0.43.0</span> dotted: arrives with Subyard 0.43.0 (contract revision 7)</span><span><span class="needs-l">RPC</span> dashed: missing in Subyard or not confirmed in its contract</span><span><code>Ctrl+K</code> opens the search while the window has the focus</span></div>
+      <div class="notes" id="notes" aria-live="polite"></div>
+      <noscript><p class="callout warn">The mockup is built by a script from the files in this folder. Turn JavaScript on; the page makes no external requests.</p></noscript>
+    </div>
+  </section>
+
+  <section class="block" id="system">
+    <div class="rail"><span>Design system</span></div>
+    <div class="body">
+      <h2>Design system</h2>
+      <div class="cols">
+        <div class="panel spec"><h4>Type</h4>
+          <div class="gtk" data-follow style="background:var(--win);padding:14px 16px;border-radius:10px;display:grid;gap:6px">
+            <span style="font-size:25px;font-weight:800;letter-spacing:-.02em">web</span>
+            <span style="font-size:15px;font-weight:700">Checks</span>
+            <span>Running · container · 5 projects</span>
+            <span class="cap">Checked 12 min ago</span>
+            <span class="mono">SSH_PORT 2231 · SHA256:Hq3n Vb7Y</span>
+          </div>
+          <p class="small">The system font of the desktop. Five styles: <code>title-1</code> for the page, <code>heading</code> for a group, body, <code>caption</code>, <code>monospace</code>. Monospace is for what people copy: setting names, fingerprints, commits. Numbers in columns use tabular figures.</p></div>
+        <div class="panel spec"><h4>Grid and sizes</h4>
+          <p class="small">Step 6 px: gaps of 6, 12, 18, 24. A list row is 52 px, a dense one 42 px. The content column is at most 760 px wide, the navigator 264 px. Radii: 9 for a button, 12 for a card, 15 for a dialog. Buttons in rows are 30 px high, main buttons 34 px; no target is smaller than 30 px.</p>
+          <h4>Motion</h4>
+          <p class="small">Only the standard transitions of a page and a dialog. The spinner turns while an operation runs. Nothing is animated when idle; this belongs to the CPU budget. With system animations off, transitions are immediate.</p></div>
+        <div class="panel spec"><h4>Icons</h4>
+          <p class="small">Actions use the symbolic Adwaita set: <code>system-search</code>, <code>view-refresh</code>, <code>list-add</code>, <code>open-menu</code>, <code>view-more</code>, <code>go-previous</code>, <code>edit-copy</code>, <code>system-shutdown</code>, <code>folder</code>, <code>computer</code>, <code>network-server</code>. The ten state icons are our own, 16 px, one colour, shipped as a GResource; their shapes are the <code>i-s-*</code> symbols of this page. CSS sets the colour.</p></div>
+      </div>
+
+      <h3>States: shape, label, then colour</h3>
+      <div class="tablewrap"><table class="gtk" data-follow style="color:var(--ink)">
+        <thead><tr><th>Icon and label</th><th>When</th><th>Source</th></tr></thead>
+        <tbody id="state-table"></tbody>
+      </table></div>
+      <p class="prose small">Every icon has its own shape, so states differ without colour and in high contrast. In dense places the label stays as the accessible name. An unknown value is shown as unknown with its original text beside it.</p>
+
+      <h3>Colour roles</h3>
+      <div class="swatches">
+        <div class="sw"><i><b style="background:#fafafb"></b><b style="background:#222226"></b></i><span>Window<em>window_bg</em></span></div>
+        <div class="sw"><i><b style="background:#ebebed"></b><b style="background:#2e2e32"></b></i><span>Sidebar<em>sidebar_bg</em></span></div>
+        <div class="sw"><i><b style="background:#ffffff"></b><b style="background:#343438"></b></i><span>Card, list<em>card_bg</em></span></div>
+        <div class="sw"><i><b style="background:#26262b"></b><b style="background:#f3f3f5"></b></i><span>Text<em>window_fg</em></span></div>
+        <div class="sw"><i><b style="background:#5d5d66"></b><b style="background:#b6b6bf"></b></i><span>Secondary text<em>dim</em></span></div>
+        <div class="sw"><i><b style="background:#1c71d8"></b><b style="background:#86b9f3"></b></i><span>Accent: action, selection<em>accent</em></span></div>
+        <div class="sw"><i><b style="background:#19774a"></b><b style="background:#7fe3ab"></b></i><span>Running, applied<em>success</em></span></div>
+        <div class="sw"><i><b style="background:#855200"></b><b style="background:#ffc457"></b></i><span>Attention, unknown<em>warning</em></span></div>
+        <div class="sw"><i><b style="background:#b3161f"></b><b style="background:#ff9b95"></b></i><span>Failure, changed key<em>error</em></span></div>
+        <div class="sw"><i><b style="background:#c01c28"></b><b style="background:#c01c28"></b></i><span>Destructive action<em>destructive</em></span></div>
+      </div>
+      <p class="prose small">Light on the left, dark on the right. These are the named Adwaita colours. The accent is the one of the system; state colours never equal it. Text has a contrast of at least 4.5:1 on its background.</p>
+    </div>
+  </section>
+
+  <footer>All hosts, projects, tools and fingerprints are invented. Addresses are from reserved names and ranges.</footer>
+</div>
+
+<script src="assets/data.js"></script>
+<script src="assets/proto.js"></script>
+<script>
+(function () {
+  var b = document.getElementById('page-theme'), r = document.documentElement;
+  var mq = matchMedia('(prefers-color-scheme: dark)');
+  function isDark() { return r.dataset.theme ? r.dataset.theme === 'dark' : mq.matches; }
+  function follow() { document.querySelectorAll('[data-follow]').forEach(function (e) { e.dataset.theme = isDark() ? 'dark' : 'light'; }); }
+  b.addEventListener('click', function () { r.dataset.theme = isDark() ? 'light' : 'dark'; follow(); });
+  if (mq.addEventListener) mq.addEventListener('change', follow);
+  follow();
+  var rows = [
+    ['s-running', 'running', 'Running', 'the yard runs', 'state'],
+    ['s-stopped', 'stopped', 'Stopped', 'the yard is stopped; also “off” and “not connected”', 'state'],
+    ['s-busy', 'busy', 'Starting', 'an operation runs', 'phase of the operation in Veranda'],
+    ['s-wait', 'wait', 'Waiting for address', 'the yard runs and waits for its address; also “not received”', 'startState'],
+    ['s-unknown', 'unknown', 'Unknown', 'unknown outcome, old data, a new enumeration value', 'Veranda'],
+    ['s-attn', 'attn', 'Warning', 'problems of a yard, a failed app check, a conflict, waiting shared settings', 'yard.readiness, credential.status, host.sync.status'],
+    ['s-error', 'error', 'Failed', 'an operation was refused, shared settings have diverged', 'result of the operation, git.relation'],
+    ['s-offline', 'offline', 'Unreachable', 'the host does not answer', 'transport of Veranda'],
+    ['s-key', 'key', 'Key changed', 'the key of the host is not the pinned one', 'trust store of Veranda'],
+    ['s-ok', 'ok', 'Connected', 'connected, applied, check passed', 'transport, convergence']
+  ];
+  document.getElementById('state-table').innerHTML = rows.map(function (x) {
+    return '<tr><td><span class="st ' + x[1] + '"><svg class="ic" aria-hidden="true"><use href="#i-' + x[0] + '"/></svg><span>' + x[2] + '</span></span></td><td>' + x[3] + '</td><td class="small">' + x[4] + '</td></tr>';
+  }).join('');
+})();
+</script>
+</body>
+</html>

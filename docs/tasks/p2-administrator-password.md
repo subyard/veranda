@@ -5,6 +5,7 @@
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/first-run.md](design/first-run.md#dialogs).
 - On this computer Subyard uses the helper program that the client names in `SUDO_ASKPASS` when it
   starts `yard rpc --stdio`. The password goes from the helper to `sudo`; Subyard does not read it.
   The helper must be an executable file owned by the user or root that nobody else can write.

@@ -5,6 +5,7 @@ and offers one button for it.
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/apps.md](design/apps.md), scenes in [design/README.md](design/README.md#mockup).
 - `resource.list` (`resource-list-v1`) returns for each app of the profiles whether it is selected,
   its state (`up`, `down`, `absent`, `unknown`), why it cannot run in this yard, which actions can be
   planned and how an app on another computer connects. It covers Herdr and Orca; VS Code is not in it.

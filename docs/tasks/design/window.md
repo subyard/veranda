@@ -1,0 +1,105 @@
+# Window
+
+## Sections
+
+- Navigator: "Hosts and yards", "Shared settings" (from two hosts with Subyard on), then each host with
+  its yards. State stands at the object it belongs to. A filter appears with more than twelve yards.
+- Host: Overview, Settings, Repository, Keys and secrets, Network. The last three stay hidden while there
+  is nothing in them.
+- Yard: Overview, Apps, Settings, Environments. Overview holds the projects.
+- The only actions in a list row are Start and Stop. A project row has VS Code first, the terminal second.
+- Rows survive a refresh: selection, focus and scroll position stay.
+- An unreachable host shows its yards as last seen in this session, without actions. There is no
+  inventory cache on disk.
+- Saved hosts load in the background with a limit on simultaneous connections.
+
+## Checks of an Overview
+
+One row per check: state, sentence, detail, and the section it opens.
+
+- Yard: Apps, Projects, Problems, Settings, Environments, Network.
+- Host: Connection, Subyard, Apps, Shared settings, Secrets, Network.
+- When everything is in order the row says so. The number of passed checks is not shown.
+- A problem from `yard.readiness` gets a text of Veranda for each known `id` and a general text for the
+  others; its `reason` is unverified text for advanced details. A button appears only with a `repair`. A
+  security finding has a fixed text without details.
+- `freshness` other than `current` means "checked earlier": ask again later, offer no conclusion.
+
+## Plan, operation, outcome
+
+- Three facts on top of every plan: can it be undone, what does it change, is the administrator password
+  needed ("may be asked" when the plan does not say).
+- Consequences come from the host. Steps, classes and digest are under Details.
+- The button names the action. Destructive style and focus on the safe button for what cannot be undone.
+- A running operation lives in a bar at the bottom and survives navigation.
+- Failure: what happened, what Veranda did or did not do, what to press. One button from `repair`, or none.
+- Unknown outcome: the only main action is "Refresh state". Nothing is repeated.
+
+## Wording
+
+- Words: computer, server, yard, project, app, environment. "Host" is only the group label.
+- Not in the ordinary interface: ADE, integration, profile, owner, readiness, reconcile, checkout,
+  upstream, diverged, HostID, setting names, plan classes, method names.
+- "Show advanced details" (off by default) adds setting names, identifiers, sources, digests and commands.
+- Say instead:
+
+  | Engine | Veranda |
+  | --- | --- |
+  | reconcile, `init` on a ready yard | Apply settings |
+  | findings | problems |
+  | pull, push | receive, save to the shared settings |
+  | checkout diverged | this host differs from the shared copy |
+  | trust | shares secrets with |
+  | profile | environment, or the name of the app |
+
+- Buttons name the action ("Stop yard"), never "OK" or "Yes". Sentence case.
+- The local host is "This computer"; others have their address or the name that the user gave.
+- **Cannot do this yet:** one sentence, "Needs a newer Subyard" when that is the reason, "Save report".
+  With advanced details on, a third line can show the command.
+- No button pretends to solve what Veranda cannot solve (Tailscale rules, a one-time code).
+- An error code stands under "Details for support".
+
+## Look
+
+Sizes, type, icons, states and colours are in the section "Design system" of the
+[mockup](mockup/index.html). State is told by shape, then label, then colour. The window folds its
+navigator below 640 px.
+
+## Widgets
+
+If the libadwaita trial passes (1.5 is the lower bound: Ubuntu 24.04). Otherwise the same parts are built
+from GTK4 with own widgets, roughly 1,500 to 2,000 lines more.
+
+| Part | Widget |
+| --- | --- |
+| Window, navigator, content | `AdwApplicationWindow`, `AdwNavigationSplitView`, `AdwBreakpoint` |
+| Header, operation bar | `AdwToolbarView` with `AdwHeaderBar`; the bar is its bottom bar |
+| Sections | `AdwViewStack` with `AdwViewSwitcher`; `AdwViewSwitcherBar` when narrow; mark by `needs-attention` |
+| Hosts and yards | `GtkListView` with `GtkTreeListModel` and `GtkTreeExpander` |
+| Checks, groups of rows | `GtkListBox.boxed-list` with `AdwActionRow`; content in `AdwClamp` |
+| Row of an app | `AdwExpanderRow` with a switch |
+| Plan, forms | `AdwDialog`, `AdwEntryRow`, `AdwComboRow`, `AdwSwitchRow`, `AdwSpinRow` |
+| Password, secret | `AdwPasswordEntryRow`, `GtkFileDialog` |
+| First run | `AdwNavigationView` over the whole window, `AdwStatusPage` |
+| Failure, state of an object | `AdwStatusPage` when it blocks, `AdwBanner` otherwise |
+| Short confirmation | `AdwToast`; outcomes stay in the operation bar |
+| Search | `AdwDialog`, `GtkSearchEntry`, `GtkListView`, `GtkCustomFilter` |
+
+- Missing in 1.5: `AdwSpinner`, `AdwButtonRow`, `AdwBottomSheet`, `AdwToggleGroup`, `AdwWrapBox`. Use
+  `GtkSpinner`, an activatable `AdwActionRow` and linked `GtkToggleButton`.
+- Crate: `libadwaita` 0.8 with `v1_5`, made for the `gtk4` 0.10 that `desktop/Cargo.toml` uses.
+- Without a desktop portal the dark theme is not reported: the main menu needs Follow the system, Light, Dark.
+- The trial also has to confirm the macOS build.
+
+## Source files
+
+| File | Change |
+| --- | --- |
+| `desktop/src/main.rs` | New window frame; connecting a server becomes a page; "Repair host key" moves to the failure page and the host menu |
+| `desktop/src/navigation.rs` | Less to restore once rows survive a refresh |
+| `desktop/src/pages.rs` | Text columns become rows; new sections. Drafts and the building of plans stay |
+| `desktop/src/model.rs`, `presentation.rs` | Host status becomes an enumeration; a model of checks: state, text, source, section |
+| `desktop/src/operation.rs` | Same phases; fields for dialog and bar instead of one text |
+| `desktop/src/view_observation.rs`, `paint.rs` | Measurement follows the new widget tree |
+| `client/src/` | Decoders of the answers above, each with its fixture; background loading with a limit |
+| `dev/e2e/`, widget tests | New names of buttons and sections |

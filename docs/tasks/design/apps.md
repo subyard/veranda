@@ -1,0 +1,95 @@
+# Apps of a yard
+
+One page answers "why does my yard not appear in the app". The page explains itself once: "Apps that open
+this yard: agent workspaces and editors on your computer."
+
+## Row
+
+Name and switch; one sentence with at most one main button; a line that opens the checks. The switch is the
+service in the yard. VS Code has none, because nothing runs in the yard for it. The sentence is the first
+thing that is wrong, or the success.
+
+| State | Sentence | Button |
+| --- | --- | --- |
+| Not possible in this yard (`unsupported`) | Herdr works with container yards only. | none |
+| Yard stopped | Start the yard to see its apps. | Start yard |
+| Off (not `selected`) | Not set up in this yard. | the switch |
+| Being set up | Setting up Herdr in this yard… | Details |
+| Turned on, `down` | Herdr is turned on but not running. | Start Herdr |
+| A finding | the text of the first finding | Repair, when it has a `repair` |
+| `up`, app not on this computer | Ready in this yard. Herdr is not installed on this computer. | Get Herdr |
+| `up`, not connected | Ready in this yard. Not connected to Herdr on this computer yet. | Connect |
+| Connected | Connected as "NAME" · 3 projects. | Open Herdr |
+| `unknown`, or a kind Veranda does not know | Veranda cannot tell the state of this app. | none |
+
+Row menu: connect a phone or another computer, disconnect this computer, remove from this yard. Page: "Check
+again" re-reads everything; "Save report".
+
+## Checks
+
+Fixed order for every app. A passed check of the yard is not listed; a check that could not be made says so.
+
+| Group | Check | Fix | Source |
+| --- | --- | --- | --- |
+| This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda: `hc` in `~/.local/bin` or on `PATH`, Orca Desktop, `code` |
+| Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
+| Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
+| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list` |
+| Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
+| In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; Orca: what Veranda did itself |
+| In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
+
+## Turning on and off
+
+- On: a plan for the `bringUp` verb. It normally needs no administrator password in a ready container yard.
+- Off: a plan for `shutdown`. It ends the sessions inside Herdr or the agents of Orca; the plan says so and
+  the safe button has the focus.
+- Offer only verbs in `plannable`.
+- Herdr and Orca do not appear under Environments: one thing has one switch.
+- Coding tools are the second group of the page: a switch for each, state from `integration.status`.
+  Signing in to a tool happens in the app, not in Veranda.
+
+## Connect
+
+By `client.kind`; an app of a known kind needs no new screen, only how to find and open it here. An app of an
+unknown kind is listed with its switch and "Connect this app from the app itself".
+
+**`ssh-machine` (Herdr)**
+
+1. If the yard does not accept the key of this computer: plan `access add`, with the fingerprint.
+2. `session.prepare` with kind `ssh`: user, relay port on the server, pinned key of the yard. The host that
+   the user already trusts reports the key, so there is no question about it.
+3. A private SSH alias through the pinned connection to the server.
+4. `hc machine add ALIAS --name NAME --json`, only while the app is `up`. `NAME` is `client.name`; when it is
+   absent, ask for one: at most 32 characters of `a-z`, `0-9`, `.`, `_`, `-`.
+
+Read `hc machine ls --json` first; `hc` starts a stopped Herdr on this computer. Cases:
+
+- The yard is already listed under another name: connected, change nothing.
+- The name belongs to another machine: ask for another name.
+- An entry of an earlier yard with the same address: show it and replace it only after confirmation
+  (`hc machine rm`). Subyard recognises it by the ID of the Herdr service, which RPC does not return; the
+  trial has to show how Veranda can tell.
+
+**`pairing-link` (Orca)**
+
+- Only with `route` `tailscale`. Otherwise: "Orca connects only through Tailscale", no button.
+- `client.verb` issues the link over a protected stream. It is never shown. If Orca does not accept it from
+  another program, "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
+- Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.
+
+**VS Code** needs no Connect: a project opens it. It needs the accepted key of this computer.
+
+## Failures that nobody reports today
+
+Each needs a visible cause on this page.
+
+- The yard was created and no app was turned on, or was turned on and never connected.
+- A second yard never appears, because a new yard has no apps.
+- The yard was created anew and the app keeps the old entry.
+- The service stops when nobody is logged in to the yard.
+- The yard did not start with its host.
+- The yard is listed without its projects.
+- Orca is paired and Tailscale rules block the port.
+- VS Code cannot sign in because the yard does not know the key.
+- A yard cannot be stopped because an app is connected: refusal `yard-ssh-active`.

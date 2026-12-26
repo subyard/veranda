@@ -5,6 +5,7 @@ own sections, state and settings, so it is always clear what a change applies to
 **Status:** not started
 
 ## Facts
+- Design: [design/window.md](design/window.md), scenes in [design/README.md](design/README.md#mockup).
 - Chosen layout: a host has Overview, Settings, Repository, Keys and secrets, and Network;
   a yard has Overview, Apps, Settings and Environments. State is shown at the object it belongs to,
   with a cause.

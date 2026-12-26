@@ -17,8 +17,9 @@ Current decisions only. Change an entry in place when a decision changes.
   refusal texts and logs.
 - A contract revision is not a runtime branch. Only the mirrored contract is kept and tested.
 - An older Veranda admits newer engines, with no upper bound. The lower bound is contract
-  revision 6, first shipped in Subyard 0.39.0. Subyard removes a capability no earlier than two
-  minor lines after it is deprecated.
+  revision 6, first shipped in Subyard 0.39.0. When Subyard 0.43.0 is released, the lower bound becomes
+  revision 7, and older engines are no longer supported. Subyard removes a capability no earlier than
+  two minor lines after it is deprecated.
 
 ## Use without a terminal
 

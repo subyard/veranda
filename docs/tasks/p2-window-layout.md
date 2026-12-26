@@ -15,13 +15,16 @@ own sections, state and settings, so it is always clear what a change applies to
   shell and VS Code buttons on a yard's projects stay.
 - libadwaita (1.5 on Ubuntu 24.04, 1.7 on Debian 13) offers the adaptive sidebar, setting rows,
   dialogs and banners. It adds a package dependency and the GNOME look in other desktops.
-- Contract revision 7 is merged in Subyard and waits for release 0.43.0. It adds one-line setting
-  summaries, a check of the configuration of all local yards (`settings.validate`, capability
-  `settings-review-v1`) and the hosts known to a host (`host.list`, capability `host-list-v1`).
-  Revision 6 stays admitted; these parts stay hidden there. `next` in `settings.validate` can hold a
-  command, which must not be shown to the user as the answer.
-- Not in Yard RPC yet: network state, repository history, texts of readiness findings. Such places
-  are left out or say what is missing.
+- Contract revision 7 waits for Subyard 0.43.0, which then becomes the minimum
+  ([p2-contract-revision-7.md](p2-contract-revision-7.md)). It brings the data for several sections:
+  findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings history
+  (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
+  (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
+- Work can start on revision 6. A section without data stays hidden until its capability is offered;
+  no second version of a screen is written for revision 6.
+- `next` in `settings.validate` can hold a command, which must not be shown as the answer.
+- Not in Yard RPC: excerpts of logs and the contents of file settings. Such places are left out or say
+  what is missing.
 
 ## Steps
 1. [ ] Trial: libadwaita under the current window; measure memory, start time and package size
@@ -30,7 +33,7 @@ own sections, state and settings, so it is always clear what a change applies to
 2. [ ] Navigator, sections, state icons, overviews of host and yard with their checks.
 3. [ ] Plan dialog, running operation and outcomes, including cancel and unknown outcome.
 4. [ ] Settings and Environments: source of a value, search, filters, reset; drafts survive.
-5. [ ] Repository, and Keys and secrets of a host.
+5. [ ] Repository, Keys and secrets, and Network of a host.
 6. [ ] Connection, failures, search and background loading of saved hosts with a limit.
 7. [ ] Update the UX contract and wireframes in `docs/veranda/`, and the names in `dev/e2e/`.
 

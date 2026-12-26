@@ -4,6 +4,8 @@
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/window.md](design/window.md#plan-operation-outcome) and "Add project" in
+  [design/first-run.md](design/first-run.md#dialogs).
 - Contract revision 7 has request fixtures for the plans of `clone`, `remove`,
   `integration enable|disable`, `update`, `migrate`, `cleanup` and `teardown`.
 - Up to 0.42.1 `migrate` over RPC breaks the session, because its output enters the frame stream.

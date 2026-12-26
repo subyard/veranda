@@ -5,6 +5,7 @@ instead of engine developers.
 **Status:** not started
 
 ## Facts
+- Design: [design/window.md](design/window.md#wording).
 - The installer puts `yard` into `~/.local/bin` and extends `PATH` in shell start files. Veranda
   starts plain `yard` locally (`client/src/local_fleet.rs`) and `yard rpc --stdio` over SSH
   (`rpc_command` in `client/src/ssh.rs`), so it can miss a fresh installation. Subyard itself starts

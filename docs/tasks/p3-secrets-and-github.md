@@ -4,6 +4,7 @@
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/first-run.md](design/first-run.md#dialogs).
 - `keys add`, `keys rotate` and the first setup of the GitHub profile take the secret through a
   protected stream. The plan names every host that can read it.
 - `profile.list` describes the fields of the GitHub setup in `setup`. Setup does not select the

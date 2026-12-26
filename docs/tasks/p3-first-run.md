@@ -5,6 +5,7 @@ terminal.
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/first-run.md](design/first-run.md), scenes in [design/README.md](design/README.md#mockup).
 - The installer of 0.43.0 has a fixed form for clients: `--check --json` reports the planned changes,
   missing tools and refusals and changes nothing; `--yes` installs from files that the client
   delivers. The installation itself needs no administrator rights. It compares checksums only, so

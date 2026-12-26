@@ -5,6 +5,7 @@ hosts and sees that it is in force there.
 **Status:** blocked: waits for Subyard 0.43.0
 
 ## Facts
+- Design: [design/shared-settings.md](design/shared-settings.md), scenes in [design/README.md](design/README.md#mockup).
 - Settings can live in one Git repository that several hosts are connected to. A value is for all
   connected hosts (`shared`) or for one host (`hosts/<HostID>`); there is nothing between. A value
   saved only on a host hides both.

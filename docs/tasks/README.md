@@ -3,6 +3,9 @@
 One Markdown file per task in this directory. Task files are public: English, no private data,
 no names of people, agents or models, no history.
 
+[design/](design/README.md) holds the mockup and the design notes that the open tasks use, with the
+scenes of each task.
+
 ## Names
 
 The file name is the task slug with a priority prefix, as in dev-flow:

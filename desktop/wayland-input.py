@@ -113,13 +113,13 @@ def profile_plan_discard(tab, wait, names, focus, keys, activate, scope, result)
     """The shared exact physical profile flow; diagnostic callers claim no acceptance."""
     tab('Profiles', scope)
     wait(lambda: any('Effective profile selection:' in name for name in names()))
-    # An unchanged selection has nothing to review; the switch only changes a local draft.
+    # An unchanged selection has nothing to review; the switch only changes a local draft,
+    # which stays. The discarded plan's button takes the focus with it.
     focus(PROFILE_SWITCH); keys('-k', 'space')
     focus('Review profile selection'); keys('-k', 'space')
     wait(lambda: any('Confirmation:' in name and 'Expires:' in name for name in names()))
     activate('Discard plan')
     wait(lambda: any('Plan discarded.' in name for name in names()))
-    focus(PROFILE_SWITCH); keys('-k', 'space')
     result['typed_profile_exact_plan_discard'] = True
 
 

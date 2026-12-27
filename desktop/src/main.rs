@@ -107,7 +107,7 @@ impl View {
             .borrow()
             .save_state(revision, self.state.borrow().clone());
     }
-    /// Drops profile drafts that the yard already has, so that it follows later changes.
+    /// Brings the profile drafts in line with fresh details, so that settled ones end.
     fn settle_profiles(&self, details: &Details) {
         let (Details::Yard(details), Some(key), true) = (
             details,
@@ -124,9 +124,9 @@ impl View {
             &state,
             &key,
         );
-        let settled = state.settle(&key, |field, value| form.settled(field, value));
+        let changed = form.settle(details.selection(), &mut state, &key);
         drop(state);
-        if settled {
+        if changed {
             self.save_state();
         }
     }

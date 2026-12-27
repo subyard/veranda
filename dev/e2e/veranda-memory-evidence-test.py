@@ -2271,8 +2271,7 @@ class EvidenceChecks(unittest.TestCase):
             lambda name: events.append(('focus', name)), keys, activate, 'Local owner / default', result)
         self.assertEqual(events, [('tab', 'Profiles', 'Local owner / default'),
             ('focus', 'user-skills'), ('keys', ('-k', 'space')),
-            ('focus', 'Review profile selection'), ('keys', ('-k', 'space')), ('activate', 'Discard plan'),
-            ('focus', 'user-skills'), ('keys', ('-k', 'space'))])
+            ('focus', 'Review profile selection'), ('keys', ('-k', 'space')), ('activate', 'Discard plan')])
         self.assertTrue(result['typed_profile_exact_plan_discard'])
         for flag in ('--remote', '--ui', '--owner-focus', '--ime'):
             run = subprocess.run([sys.executable, str(ROOT / 'desktop/wayland-short.py'),

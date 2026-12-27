@@ -138,12 +138,16 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
 The engine version is only shown in the UI, refusal texts and logs.
 
 After `owner_context_changed` (Subyard was updated or the yard replaced outside Veranda) and
-after the follow-up `reconnect-required` of a finished operation, the client ends the sessions of
-that connection and opens them again. A session with a running operation is ended after it.
-Drafts stay; a held plan is dropped and no plan or execution is repeated. A refused read replaces
-only a session older than a minute, so an owner that keeps refusing causes no loop.
+after the follow-up `reconnect-required` of a finished operation, each session of that connection
+gets a renewal time. The client's monitor ends a session at that time and opens it again with the
+usual backoff. A session whose operation the owner has not answered is ended after the answer.
+A refused plan, execution or session preparation is renewed at once. A refused read is renewed when
+the session is a minute old, so an owner that keeps refusing reads is reconnected once a minute.
+A held plan is dropped, and no plan or execution is repeated.
 
-A refusal with source `host` never shows a command: Veranda says that the step is not offered yet.
+A refusal with source `host` shows the owner's next step only for the codes in `HOST_CODES`
+(`client/src/refusals.rs`), whose published text has no command. For every other code Veranda says
+that the step is not offered yet. The owner's description of the refusal is always shown.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.

@@ -203,6 +203,9 @@ while True:
         held_requests[operation] = request
         event(1, 'operation.started', operation)
         continue
+    if mode == 'manager-refuses-' + method:
+        reply(request, error='owner_context_changed')
+        continue
     if mode.startswith('manager'):
         if method == 'operation.plan':
             exact = fixture('operation-exact')['result']

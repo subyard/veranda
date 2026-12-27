@@ -6,7 +6,7 @@
 //! own level; at one level, remove wins. Veranda writes those two in the yard's own settings.
 use crate::presentation::{profile_selection, toggle_profile};
 use crate::state::{AppState, StateKey, PROFILE_DRAFT, PROFILE_SELECTION};
-use veranda_lib::client::{Profile, Provenance, Selection, Setting};
+use veranda_lib::client::{Profile, Selection, Setting};
 use veranda_lib::protocol::SelectionAction;
 
 pub const LIST: &str = "ENVIRONMENT_PROFILES";
@@ -136,12 +136,36 @@ impl ProfileForm {
         arguments.extend(["--scope", "yard", "--local"].map(String::from));
         Some(arguments)
     }
-    /// Whether the yard already has what this draft field asks for.
-    pub fn settled(&self, field: &str, value: &str) -> bool {
-        match (&self.mode, field.strip_prefix(PROFILE_DRAFT)) {
-            (Mode::Levels(levels), Some(name)) => levels.on(name).to_string() == value,
-            _ => false,
+    /// Brings the drafts in line with a fresh answer of the owner: a full list drafted for an
+    /// engine without the levels becomes one draft per switched profile, and a draft that the
+    /// yard already has ends. Returns whether a draft changed.
+    pub fn settle(&self, selection: &Selection, state: &mut AppState, key: &StateKey) -> bool {
+        let Mode::Levels(levels) = &self.mode else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(list) = state.value(key, PROFILE_SELECTION).map(words) {
+            let reported = selection.effective();
+            let switches: Vec<_> = list
+                .iter()
+                .filter(|name| !reported.contains(name))
+                .map(|name| (name.clone(), true))
+                .chain(
+                    reported
+                        .iter()
+                        .filter(|name| !list.contains(name))
+                        .map(|name| (name.clone(), false)),
+                )
+                .collect();
+            changed = state.split_profile_selection(key, switches).is_ok();
         }
+        // A profile that the owner does not list says nothing about its draft.
+        let settled = state.settle(key, |field, value| {
+            field.strip_prefix(PROFILE_DRAFT).is_some_and(|name| {
+                self.names.iter().any(|known| known == name) && levels.on(name).to_string() == value
+            })
+        });
+        changed || settled
     }
     /// How a change is saved, for the page.
     pub fn note(&self) -> &'static str {
@@ -162,37 +186,29 @@ impl Levels {
         let has = |names: &[String]| names.iter().any(|value| value == name);
         !has(&self.remove) && (has(&self.add) || has(&self.base))
     }
-    /// Both settings after the switches in `wanted`. Names that need no change keep their
-    /// place, also those that the owner does not list as profiles.
+    /// Both settings after the switches in `wanted`. Every name that needs no change stays as
+    /// it is, also one in both settings or one that the owner does not list as a profile.
     fn with(&self, names: &[String], wanted: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
         let (mut add, mut remove) = (self.add.clone(), self.remove.clone());
-        let mut changed = false;
         for name in names {
             let wanted = wanted(name);
             if wanted == self.on(name) {
                 continue;
             }
-            changed = true;
             let below = self.base.contains(name);
             toggle_profile(&mut add, name, wanted && !below);
             toggle_profile(&mut remove, name, !wanted && below);
-        }
-        if changed {
-            // Removal wins anyway; no profile stays in both.
-            add.retain(|name| !remove.contains(name));
         }
         (add, remove)
     }
 }
 
 fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mode {
-    let find = |name| {
-        settings
-            .iter()
-            .find(|setting| setting.name() == name && setting.editable())
-    };
-    let (Some(add), Some(remove)) = (find(ADD), find(REMOVE)) else {
-        return Mode::List;
+    let find = |name| settings.iter().find(|setting| setting.name() == name);
+    let (add, remove) = match (find(ADD), find(REMOVE)) {
+        (None, None) => return Mode::List,
+        (Some(add), Some(remove)) if add.editable() && remove.editable() => (add, remove),
+        _ => return Mode::Blocked("The owner does not allow changing which profiles this yard adds or removes. Profiles cannot be changed here."),
     };
     if selection
         .provenance()
@@ -212,10 +228,30 @@ fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mo
         else {
             return unreadable;
         };
-        // An empty setting is reported without a value.
-        *names = words(level);
+        *names = match (level.value(), level.status()) {
+            (Some(value), _) => words(value),
+            // The owner reports an empty setting as overridden, without a value.
+            (None, "unset" | "overridden") => vec![],
+            // A value above the contract's size limit is in effect but left out.
+            _ => return unreadable,
+        };
     }
     let [add, remove] = lists;
+    // A profile that no level names has no levels, but a selected one has, and so have the
+    // default profiles.
+    if profiles
+        .iter()
+        .all(|profile| profile.provenance().is_empty())
+        || profiles.iter().any(|profile| {
+            profile.provenance().is_empty()
+                && selection
+                    .effective()
+                    .iter()
+                    .any(|name| name == profile.name())
+        })
+    {
+        return unreadable;
+    }
     let mut base = vec![];
     for profile in profiles {
         let mut below = false;
@@ -247,12 +283,8 @@ fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mo
     Mode::Levels(Levels { add, remove, base })
 }
 
-fn words(level: &Provenance) -> Vec<String> {
-    let mut names = vec![];
-    for name in level.value().unwrap_or("").split_whitespace() {
-        toggle_profile(&mut names, name, true);
-    }
-    names
+fn words(value: &str) -> Vec<String> {
+    value.split_whitespace().map(str::to_owned).collect()
 }
 
 fn reach(scope: &str) -> &str {

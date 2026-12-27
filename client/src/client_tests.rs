@@ -956,7 +956,7 @@ impl ManagerFixture {
             epoch,
             retired: Arc::new(AtomicBool::new(false)),
             last_used: Mutex::new(Instant::now()),
-            outdated: AtomicBool::new(false),
+            renew_at: Mutex::new(None),
             opened: Instant::now(),
             refreshing: AtomicBool::new(false),
         });
@@ -1450,7 +1450,7 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 epoch: Arc::new(AtomicU64::new(0)),
                 retired: Arc::new(AtomicBool::new(false)),
                 last_used: Mutex::new(Instant::now()),
-                outdated: AtomicBool::new(false),
+                renew_at: Mutex::new(None),
                 opened: Instant::now(),
                 refreshing: AtomicBool::new(false),
             });
@@ -2065,35 +2065,101 @@ fn immediate_cancellation_cannot_overtake_the_execute_request() {
         assert_eq!(fixture.stats()["executes"], 1);
     }
 }
-#[test]
-fn an_outdated_session_ends_after_its_operation_and_a_young_one_not_for_a_read() {
-    let fixture = ManagerFixture::new("manager-cancel");
-    // Keeps the monitor from opening the local owner of this machine instead.
+fn closes(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.rpc.is_closed() {
+        assert!(Instant::now() < deadline, "the session was kept");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+/// Keeps the monitor from opening the local owner of this machine instead.
+fn without_reopening(fixture: &ManagerFixture) {
     fixture.session.refreshing.store(true, Ordering::Release);
-    let refused = NativeError {
-        code: "owner_context_changed".into(),
-        ..unavailable()
-    };
-    fixture.client.read_refused(&fixture.session, &refused);
-    assert!(!fixture.session.outdated.load(Ordering::Acquire));
+}
 
+#[test]
+fn a_refused_read_renews_a_young_session_at_its_age_limit() {
+    for refused in ["profile.list", "yard.status"] {
+        let fixture = ManagerFixture::new(&format!("manager-refuses-{refused}"));
+        without_reopening(&fixture);
+        let read = fixture.client.yard(None, "default".into());
+        match refused {
+            "yard.status" => assert_eq!(read.unwrap().diagnostics[0].label, "Status"),
+            _ => assert_eq!(read.err().unwrap().code, "owner_context_changed"),
+        }
+        closes(&fixture.session);
+        assert!(fixture.session.opened.elapsed() >= RENEW_AGE, "{refused}");
+    }
+}
+
+#[test]
+fn an_outdated_session_ends_after_its_operation() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    without_reopening(&fixture);
     let plan = fixture.plan();
     let started = fixture
         .client
         .execute(&plan.plan_id, &plan.digest, true)
         .unwrap();
-    fixture.client.renew_sessions(&None);
+    fixture.client.renew(&fixture.session, Duration::ZERO);
+    thread::sleep(RENEW_RETRY * 3);
     assert!(!fixture.session.rpc.is_closed());
     fixture.client.cancel(&started.operation_id).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fixture.session.rpc.is_closed() {
-        assert!(Instant::now() < deadline, "the session was kept");
-        thread::sleep(Duration::from_millis(5));
+    closes(&fixture.session);
+    assert_eq!(
+        outcome(&fixture, &started.operation_id).as_deref(),
+        Some("cancelled")
+    );
+}
+
+#[test]
+fn an_outdated_session_ends_after_an_answer_that_nobody_waits_for() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    without_reopening(&fixture);
+    let rpc = &fixture.session.rpc;
+    let call = rpc
+        .begin("operation.execute", "operation-late", json!({}))
+        .unwrap();
+    fixture.client.renew(&fixture.session, Duration::ZERO);
+    thread::sleep(RENEW_RETRY * 3);
+    assert!(rpc.executing() && !rpc.is_closed());
+    // The waiter gives up; only then does the owner answer.
+    let error = rpc.wait(call, Duration::ZERO).unwrap_err();
+    assert_eq!(error.code, "rpc_timeout");
+    closes(&fixture.session);
+}
+
+#[test]
+fn a_closed_yard_session_that_the_owner_session_replaces_is_forgotten() {
+    let fixture = ManagerFixture::new("manager");
+    let key = SessionKey {
+        connection: None,
+        yard: Some("default".into()),
+    };
+    let yard = fixture
+        .client
+        .launch_session(&key, None, fixture.owner.command("manager"))
+        .unwrap();
+    yard.retired.store(true, Ordering::Release);
+    yard.rpc.close();
+    fixture
+        .client
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(key.clone(), yard);
+    let _ = fixture.client.wake.try_send(());
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let mut reconnects = 0;
+    while let Ok(event) = fixture
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        reconnects += usize::from(event.state == "reconnecting");
     }
-    let outcome = fixture.events.try_iter().find_map(|event| {
-        (event.operation_id.as_deref() == Some(&started.operation_id)).then_some(event.state)
-    });
-    assert_eq!(outcome.as_deref(), Some("cancelled"));
+    assert_eq!(reconnects, 1);
+    let sessions = fixture.client.sessions.lock().unwrap();
+    assert!(!sessions.contains_key(&key) && sessions.len() == 1);
 }
 #[test]
 fn shutdown_closes_cached_children_and_rejects_new_native_work() {
@@ -2401,7 +2467,7 @@ fn rename_during_an_operation(shutdown: bool) {
         epoch: Arc::new(AtomicU64::new(0)),
         retired: Arc::new(AtomicBool::new(false)),
         last_used: Mutex::new(Instant::now()),
-        outdated: AtomicBool::new(false),
+        renew_at: Mutex::new(None),
         opened: Instant::now(),
         refreshing: AtomicBool::new(false),
     });

@@ -29,9 +29,19 @@ const MAX_PLANS: usize = 16;
 /// The first wait after a failed reconnect. It doubles up to the maximum.
 const RECONNECT_BASE: Duration = Duration::from_secs(2);
 const RECONNECT_MAX: Duration = Duration::from_secs(300);
-/// A session younger than this is not replaced because of a refused read: reads follow a
-/// reconnect by themselves, so an owner that refuses them at once would cause a loop.
-const RENEW_AGE: Duration = Duration::from_secs(60);
+/// A refused read replaces a session only from this age on: reads follow a reconnect by
+/// themselves, so an owner that keeps refusing them is reconnected at most this often.
+const RENEW_AGE: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(60)
+};
+/// How often a due renewal looks whether the operation of its session has ended.
+const RENEW_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(1)
+};
 /// Longer than every bounded step of opening one session.
 const OPENING_WAIT: Duration = Duration::from_secs(60);
 
@@ -80,8 +90,8 @@ struct Session {
     dirty: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
-    /// The owner refuses further plans here; only a new session can continue.
-    outdated: AtomicBool,
+    /// When the monitor replaces this session, which the owner refuses.
+    renew_at: Mutex<Option<Instant>>,
     opened: Instant,
     last_used: Mutex<Instant>,
     refreshing: AtomicBool,
@@ -568,7 +578,7 @@ impl Client {
             dirty,
             epoch,
             retired,
-            outdated: AtomicBool::new(false),
+            renew_at: Mutex::new(None),
             opened: Instant::now(),
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
@@ -622,64 +632,70 @@ impl Client {
         }
     }
 
-    /// The owner refuses this connection's sessions with `owner_context_changed`, usually
-    /// because another Subyard release is active. Each is ended once it runs no operation; the
-    /// monitor then opens it again like a lost one, with the same backoff. No plan is repeated,
-    /// so a new session that is refused too waits for the next request of the user.
-    fn renew_sessions(&self, connection: &Option<String>) {
-        let sessions: Vec<_> = self.sessions.lock().map_or_else(
-            |_| Vec::new(),
-            |sessions| {
-                sessions
-                    .values()
-                    .filter(|session| session.key.connection == *connection)
-                    .cloned()
-                    .collect()
-            },
-        );
-        for session in sessions {
-            session.outdated.store(true, Ordering::Release);
-            self.end_outdated(&session);
+    /// The owner refuses this session with `owner_context_changed`, usually because another
+    /// Subyard release is active, so every session of its connection is to be opened again
+    /// once it is older than `age`. The monitor does it. No plan is repeated.
+    fn renew(&self, refused: &Session, age: Duration) {
+        // The sessions that replaced a closed one were not refused.
+        if refused.rpc.is_closed() {
+            return;
         }
+        let Ok(sessions) = self.sessions.lock() else {
+            return;
+        };
+        for session in sessions.values() {
+            if session.key.connection != refused.key.connection {
+                continue;
+            }
+            if let Ok(mut renewal) = session.renew_at.lock() {
+                let at = session.opened + age;
+                *renewal = Some(renewal.map_or(at, |earlier| earlier.min(at)));
+            }
+        }
+        drop(sessions);
+        let _ = self.wake.try_send(());
     }
 
     fn read<T: for<'de> Deserialize<'de>>(
         &self,
-        session: &Arc<Session>,
+        session: &Session,
         method: &str,
     ) -> Result<T, NativeError> {
         query(session, method).inspect_err(|error| self.read_refused(session, error))
     }
 
     fn read_refused(&self, session: &Session, error: &NativeError) {
-        if context_changed(error) && session.opened.elapsed() >= RENEW_AGE {
-            self.renew_sessions(&session.key.connection);
+        if context_changed(error) {
+            self.renew(session, RENEW_AGE);
         }
     }
 
-    fn end_outdated(&self, session: &Arc<Session>) {
-        if !session.outdated.load(Ordering::Acquire) {
-            return;
+    /// Ends a session whose renewal is due and that runs no operation. Returns when to look
+    /// again, if a renewal stays pending.
+    fn end_outdated(&self, session: &Arc<Session>) -> Option<Instant> {
+        let at = (*session.renew_at.lock().ok()?)?;
+        let now = Instant::now();
+        if now < at {
+            return Some(at);
         }
         {
             // An execute is queued under this lock, so none can start in between.
-            let Ok(running) = self.running.lock() else {
-                return;
-            };
+            let running = self.running.lock().ok()?;
             if session.rpc.executing()
                 || running
                     .values()
                     .any(|operation| Arc::ptr_eq(&operation.session, session))
             {
-                return;
+                return Some(now + RENEW_RETRY);
             }
             // A deliberate end is not a lost connection.
             session.retired.store(true, Ordering::Release);
             session.epoch.fetch_add(1, Ordering::AcqRel);
             session.rpc.retire();
         }
-        close_session(session.clone());
-        let _ = self.wake.try_send(());
+        let session = session.clone();
+        thread::spawn(move || close_session(session));
+        None
     }
 
     fn snapshot(&self, session: &Arc<Session>) -> Result<LocalFleetSnapshot, NativeError> {
@@ -815,6 +831,8 @@ impl Client {
 
     /// A live cached session for the scope.
     fn cached_session(&self, key: &SessionKey) -> Result<Option<Arc<Session>>, NativeError> {
+        // Dropped after the lock.
+        let _replaced;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         // Fleet and current-yard details share one immutable owner context.
         let owner = key.yard.as_ref().and_then(|yard| {
@@ -833,6 +851,11 @@ impl Client {
             return Ok(None);
         };
         self.validate_cached_session(&mut sessions, &session)?;
+        // The owner's session serves this yard, so its closed one is not reopened.
+        _replaced = sessions
+            .get(key)
+            .is_some_and(|cached| cached.rpc.is_closed())
+            .then(|| sessions.remove(key));
         *session.last_used.lock().map_err(|_| unavailable())? = Instant::now();
         Ok(Some(session))
     }
@@ -997,7 +1020,7 @@ impl Client {
         let settings: SettingsList = self.read(&session, "settings.list")?;
         profiles.validate(&session.current_yard)?;
         settings.validate(&session.current_yard)?;
-        let diagnostics = match query::<YardStatus>(&session, "yard.status") {
+        let diagnostics = match self.read::<YardStatus>(&session, "yard.status") {
             Ok(status) => status.facts()?,
             Err(error) => vec![Fact {
                 label: "Status".into(),
@@ -1109,21 +1132,19 @@ impl Client {
         if let Some(yard) = target_yard {
             parameters["targetYard"] = json!(yard);
         }
-        let raw = match session.rpc.call(
-            "operation.plan",
-            &operation_id,
-            parameters,
-            Duration::from_secs(30),
-        ) {
-            Ok(raw) => raw,
-            Err(error) => {
-                drop(plans);
-                if context_changed(&error) {
-                    self.renew_sessions(&session.key.connection);
+        let raw = session
+            .rpc
+            .call(
+                "operation.plan",
+                &operation_id,
+                parameters,
+                Duration::from_secs(30),
+            )
+            .inspect_err(|error| {
+                if context_changed(error) {
+                    self.renew(&session, Duration::ZERO);
                 }
-                return Err(error);
-            }
-        };
+            })?;
         let exact: ExactPlan =
             match session
                 .rpc
@@ -1325,10 +1346,8 @@ impl Client {
             client.reported.notify_all();
             held.session.dirty.store(true, Ordering::Release);
             if outdated {
-                client.renew_sessions(&held.session.key.connection);
+                client.renew(&held.session, Duration::ZERO);
             }
-            // Another operation may have marked the session while this one ran.
-            client.end_outdated(&held.session);
             drop(held.session);
             let _ = client.wake.try_send(());
         });
@@ -1445,7 +1464,7 @@ impl Client {
         session.rpc.require("session-prepare-v1")?;
         let prepared = session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT).inspect_err(|error| {
             if context_changed(error) {
-                self.renew_sessions(&session.key.connection);
+                self.renew(&session, Duration::ZERO);
             }
         })?;
         let descriptor: Descriptor = session.rpc.decode("session.prepare", prepared)?;
@@ -1512,6 +1531,11 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
         };
         let mut started = false;
         for session in sessions {
+            if !session.rpc.is_closed() {
+                if let Some(next) = client.end_outdated(&session) {
+                    deadline = Some(deadline.map_or(next, |value| value.min(next)));
+                }
+            }
             if session.refreshing.load(Ordering::Acquire) {
                 continue;
             }

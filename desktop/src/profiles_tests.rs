@@ -42,11 +42,11 @@ impl Yard {
 /// settings of the yard, where None stands for a value that is not reported.
 fn yard(profiles: &[(&str, &[Level])], add: Option<&str>, remove: Option<&str>) -> Yard {
     let list = fixture("profile-list");
-    let template = list["profiles"][0].clone();
-    let profiles: Vec<_> = profiles
+    let profiles_template = list["profiles"][0].clone();
+    let mut profiles: Vec<_> = profiles
         .iter()
         .map(|(name, levels)| {
-            let mut profile = template.clone();
+            let mut profile = profiles_template.clone();
             profile["name"] = json!(name);
             profile["provenance"] = levels
                 .iter()
@@ -73,7 +73,13 @@ fn yard(profiles: &[(&str, &[Level])], add: Option<&str>, remove: Option<&str>) 
         ]);
         settings.as_array_mut().unwrap().push(setting);
     }
+    // The owner always names the level of a default profile.
+    let mut other = profiles_template.clone();
+    other["name"] = json!("default-profile");
+    other["provenance"] = json!([{"action": "default"}]);
+    profiles.push(other);
     let mut selection = list["selection"].clone();
+    selection["effective"] = json!(["default-profile"]);
     selection["provenance"] = json!([]);
     serde_json::from_value(json!({
         "profiles": profiles, "selection": selection, "settings": settings
@@ -176,6 +182,14 @@ fn a_switch_changes_only_its_profile_in_the_yards_own_settings() {
             &[ADD, "x"],
         ),
         (
+            "beside one in both",
+            &[YARD_ADD],
+            "a x b",
+            "b unlisted a",
+            false,
+            &[ADD, "a b"],
+        ),
+        (
             "in both",
             &[YARD_ADD, YARD_REMOVE],
             "x",
@@ -242,6 +256,87 @@ fn choices_that_cannot_be_saved_or_read_disable_the_switches() {
 }
 
 #[test]
+fn missing_information_disables_the_switches() {
+    let blocked = |change: &dyn Fn(&mut Value, &mut Value)| {
+        let mut list = fixture("profile-list");
+        let mut settings = fixture("settings-list")["settings"].clone();
+        for name in [ADD, REMOVE] {
+            let mut setting = settings[0].clone();
+            setting["name"] = json!(name);
+            setting["provenance"] = json!([
+                {"scope": "yard", "role": LOCAL_ROLE, "status": "overridden"}
+            ]);
+            settings.as_array_mut().unwrap().push(setting);
+        }
+        list["selection"]["effective"] = json!(["sample"]);
+        list["selection"]["provenance"] = json!([]);
+        change(&mut list, &mut settings);
+        list["settings"] = settings;
+        let details: Yard = serde_json::from_value(list).unwrap();
+        let form = details.form(&AppState::default());
+        // The switches still show what the owner reports.
+        let shown = form.selected("sample");
+        assert!(form.blocked().is_none() || shown && form.change().is_none());
+        form.blocked().is_some()
+    };
+    let add = |settings: &Value| settings.as_array().unwrap().len() - 2;
+    assert!(!blocked(&|_, _| ()));
+    assert!(blocked(&|list, _| {
+        for profile in list["profiles"].as_array_mut().unwrap() {
+            profile.as_object_mut().unwrap().remove("provenance");
+        }
+    }));
+    // The engine leaves out a value of more than 8,192 bytes, which is in effect.
+    assert!(blocked(&|_, settings| {
+        let add = add(settings);
+        settings[add]["provenance"][0]["status"] = json!("effective");
+    }));
+    assert!(blocked(&|_, settings| {
+        let add = add(settings);
+        settings[add]["editable"] = json!(false);
+    }));
+    assert!(blocked(&|_, settings| {
+        settings.as_array_mut().unwrap().pop();
+    }));
+    assert!(blocked(&|list, _| {
+        list["selection"]["provenance"] = json!([
+            {"scope": "command", "role": "command override", "status": "effective"}
+        ]);
+    }));
+}
+
+#[test]
+fn a_full_list_draft_becomes_switches_once() {
+    let mut state = AppState::default();
+    let list = "default-profile on gone";
+    state
+        .remember(key(), PROFILE_SELECTION.into(), list.into())
+        .unwrap();
+    let mut details = yard(
+        &[("on", &[]), ("off", &[SHARED_ADD]), ("same", &[])],
+        Some(""),
+        Some(""),
+    );
+    details.selection = serde_json::from_value(json!({
+        "value": "", "requested": [], "present": false,
+        "effective": ["default-profile", "off"], "provenance": []
+    }))
+    .unwrap();
+    let form = details.form(&state);
+    assert!(form.settle(&details.selection, &mut state, &key()));
+    assert_eq!(state.value(&key(), PROFILE_SELECTION), None);
+    let form = details.form(&state);
+    assert!(!form.settle(&details.selection, &mut state, &key()));
+    assert_eq!(form.change().unwrap()[1..5], [ADD, "on", REMOVE, "off"]);
+    // The owner does not list this profile, so its draft stays.
+    assert_eq!(state.value(&key(), "profile:gone"), Some("true"));
+    state
+        .remember(key(), "profile:gone".into(), "false".into())
+        .unwrap();
+    assert!(!form.settle(&details.selection, &mut state, &key()));
+}
+
+#[test]
 fn a_draft_survives_until_the_yard_has_it_and_then_follows_the_owner() {
     let mut state = AppState::default();
     state
@@ -250,13 +345,13 @@ fn a_draft_survives_until_the_yard_has_it_and_then_follows_the_owner() {
     let off = yard(&[("x", &[]), ("y", &[SHARED_ADD])], Some(""), Some(""));
     let form = off.form(&state);
     assert!(form.selected("x") && form.selected("y"));
-    assert!(!state.settle(&key(), |field, value| form.settled(field, value)));
+    assert!(!form.settle(&off.selection, &mut state, &key()));
     assert_eq!(form.change().unwrap()[1..3], [ADD, "x"]);
 
     let on = yard(&[("x", &[YARD_ADD]), ("y", &[])], Some("x"), Some(""));
     let form = on.form(&state);
     assert_eq!(form.change(), None, "a shared change is not undone");
-    assert!(state.settle(&key(), |field, value| form.settled(field, value)));
+    assert!(form.settle(&on.selection, &mut state, &key()));
     assert!(state.drafts.is_empty());
 }
 

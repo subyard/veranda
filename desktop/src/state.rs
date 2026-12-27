@@ -289,6 +289,34 @@ impl AppState {
     pub fn not_submitted(&mut self, id: &str, _proof: &crate::worker::NotSubmitted) {
         self.operations.retain(|note| note.operation_id != id);
     }
+    /// Replaces the full-list draft of a yard by one draft per switched profile, or changes
+    /// nothing.
+    pub fn split_profile_selection(
+        &mut self,
+        scope: &StateKey,
+        switches: Vec<(String, bool)>,
+    ) -> Result<(), NativeError> {
+        let mut next = self.clone();
+        next.drafts.retain(|draft| {
+            &draft.scope != scope
+                || draft.field != PROFILE_SELECTION && !draft.field.starts_with(PROFILE_DRAFT)
+        });
+        let mut switched: Vec<String> = vec![];
+        for (name, active) in switches {
+            if switched.contains(&name) {
+                continue;
+            }
+            next.drafts.push(Draft {
+                scope: scope.clone(),
+                field: format!("{PROFILE_DRAFT}{name}"),
+                value: active.to_string(),
+            });
+            switched.push(name);
+        }
+        next.encode()?;
+        *self = next;
+        Ok(())
+    }
     /// Drops the drafts of a yard that its owner already carries out. Returns whether any was.
     pub fn settle(&mut self, scope: &StateKey, done: impl Fn(&str, &str) -> bool) -> bool {
         let before = self.drafts.len();

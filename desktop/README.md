@@ -74,11 +74,14 @@ required, `unknown` is Unknown and `not-applicable` is N/A. Checkboxes edit a
 nonsecret draft; Review selection prepares one config plan for this yard, which takes
 effect after Reconcile. Provision is a separate reviewed operation.
 If `settings.list` offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan
-changes only the switched profiles in these two settings of the yard and saves no full list; a
-draft ends when the yard has it. The page names the choices for this host or all hosts that a
-saved full list hides. Without the two settings the plan saves the full list: ordered whole-list
-drafts preserve hidden names, duplicates and explicit empty selections across refresh and
-restart. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
+changes only the switched profiles in these two settings of the yard and saves no full list. The
+switches are disabled with the reason if one of the settings is missing or read-only, if the owner
+leaves out its value or the levels of the profiles, or if a profile list of the owner session
+overrides them. A draft ends when the owner lists the profile in the drafted state. The page names
+the choices for this host or all hosts that a saved full list hides. Without the two settings the
+plan saves the full list: ordered whole-list drafts preserve hidden names, duplicates and explicit
+empty selections across refresh and restart. After an update to an engine with the two settings
+such a draft becomes one draft per switched profile. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
 provided by the owner. Settings display typed
 availability, effective/default values, allowed scopes and provenance. Public
 editable scalar values have scoped Set/Unset review; protected path/file/executable

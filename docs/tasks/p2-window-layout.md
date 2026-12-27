@@ -21,6 +21,9 @@ own sections, state and settings, so it is always clear what a change applies to
   (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
 - A section whose capability is missing shows the placeholder of
   [p2-version-mismatch.md](p2-version-mismatch.md); no second version of a screen is written.
+- When a focused button disappears ("Discard plan"), no control has the focus. Tab then walks through the
+  navigator and selects every yard on its way. The new window keeps the focus on the page, and focus alone
+  selects nothing.
 - `next` in `settings.validate` can hold a command, which must not be shown as the answer.
 - Not in Yard RPC: excerpts of logs and the contents of file settings. Such places are left out or say
   what is missing.

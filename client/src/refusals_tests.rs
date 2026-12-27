@@ -64,10 +64,10 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
         }
     }
     let shown = |name: &str| steps[name].as_deref().unwrap_or("");
-    // Two of the owner's next steps are commands; the others are shown as they are.
-    let command = format!("  Next: {HOST_STEP}");
-    assert_eq!(shown("error-root-refusal"), command);
-    assert_eq!(shown("error-config-checkout-diverged"), command);
+    let fixed = format!("  Next: {HOST_STEP}");
+    assert_eq!(shown("error-root-refusal"), fixed);
+    assert_eq!(shown("error-config-checkout-diverged"), fixed);
+    assert_eq!(shown("error-incus-access-new-login"), fixed);
     assert_eq!(
         shown("error-yard-ssh-active"),
         "  Next: close remote clients and shells, then retry"
@@ -76,12 +76,18 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
 }
 
 #[test]
-fn a_typed_command_of_a_host_refusal_is_not_shown() {
+fn commands_of_a_host_refusal_are_not_shown() {
     let mut data = valid();
     data["refusals"][0]["source"] = json!("host");
+    data["refusals"][0]["next"] = json!("Run git pull on the owner host");
+    let fixed = ["• t".to_owned(), format!("  Next: {HOST_STEP}")];
+    assert_eq!(parse(&data).unwrap().lines(), fixed);
+
     data["refusals"][0]["action"] = json!({"verb": "init", "command": "yard init"});
+    data["refusals"][0]["code"] = json!("yard-ssh-active");
+    data["refusals"][0]["next"] = json!("close remote clients");
     let lines = parse(&data).unwrap().lines();
-    assert_eq!(lines, ["• t".to_owned(), format!("  Next: {HOST_STEP}")]);
+    assert_eq!(lines, ["• t", "  Next: close remote clients"]);
 }
 
 fn valid() -> Value {

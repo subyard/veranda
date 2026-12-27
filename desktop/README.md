@@ -81,7 +81,8 @@ overrides them. A draft ends when the owner lists the profile in the drafted sta
 the choices for this host or all hosts that a saved full list hides. Without the two settings the
 plan saves the full list: ordered whole-list drafts preserve hidden names, duplicates and explicit
 empty selections across refresh and restart. After an update to an engine with the two settings
-such a draft becomes one draft per switched profile. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
+such a draft becomes one draft per switched profile; newer drafts win, and if the drafts have no room
+for it, it is dropped with a message. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
 provided by the owner. Settings display typed
 availability, effective/default values, allowed scopes and provenance. Public
 editable scalar values have scoped Set/Unset review; protected path/file/executable
@@ -165,6 +166,7 @@ for check in \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
   a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
+  a_review_ends_with_its_renewed_or_lost_session \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \
   unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do

@@ -108,13 +108,14 @@ impl View {
             .save_state(revision, self.state.borrow().clone());
     }
     /// Brings the profile drafts in line with fresh details, so that settled ones end.
-    fn settle_profiles(&self, details: &Details) {
+    /// Returns what to tell the user about it.
+    fn settle_profiles(&self, details: &Details) -> Option<&'static str> {
         let (Details::Yard(details), Some(key), true) = (
             details,
             self.model.borrow().state_key(),
             self.state_writable.get(),
         ) else {
-            return;
+            return None;
         };
         let mut state = self.state.borrow_mut();
         let form = ProfileForm::new(
@@ -124,11 +125,13 @@ impl View {
             &state,
             &key,
         );
-        let changed = form.settle(details.selection(), &mut state, &key);
+        let converted = form.convert(details.selection(), &mut state, &key);
+        let settled = form.settle(&mut state, &key);
         drop(state);
-        if changed {
+        if converted.is_some() || settled {
             self.save_state();
         }
+        (converted == Some(false)).then_some("There are too many unsaved drafts to keep the earlier profile selection. Select the profiles again.")
     }
     fn callback(&self) -> pages::Callback {
         let weak = self.weak.borrow().clone();
@@ -335,7 +338,17 @@ impl View {
             }
         }
     }
+    /// Drops a review whose session was lost or renewed.
+    fn withdraw_review(&self) -> bool {
+        self.operation
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|operation| {
+                operation.withdraw_review(veranda_lib::client::OperationPlan::session_ended)
+            })
+    }
     fn render_operation(&self) {
+        self.withdraw_review();
         let operations = self.operation.borrow();
         let operation = operations.as_ref();
         let shown = |phases: &[OperationPhase]| {
@@ -1004,6 +1017,9 @@ impl View {
             }
         }
         self.withdraw_close_question();
+        if self.withdraw_review() {
+            self.render_operation();
+        }
         let mut changed = false;
         let mut read = false;
         for (connection, available) in self.worker.borrow().take_events() {
@@ -1587,10 +1603,13 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                                     .borrow()
                                     .read_is_current(&scope.connection, invalidation) =>
                             {
-                                view.settle_profiles(&details);
+                                let notice = view.settle_profiles(&details);
                                 *view.details.borrow_mut() =
                                     Some((generation, scope, invalidation, details));
                                 view.render();
+                                if let Some(notice) = notice {
+                                    view.status.set_text(notice);
+                                }
                             }
                             Ok(_) => {
                                 view.request_details();

@@ -75,6 +75,15 @@ struct Fault {
     data: Option<Value>,
 }
 
+/// Tells whether a transport has ended, without keeping its process.
+#[derive(Clone)]
+pub(crate) struct Ended(Arc<Shared>);
+impl Ended {
+    pub(crate) fn get(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+}
+
 struct Shared {
     pending: Mutex<HashMap<String, Pending>>,
     /// Admitted operation.execute requests the owner has not answered, including
@@ -813,6 +822,9 @@ impl RpcClient {
 
     pub fn is_closed(&self) -> bool {
         self.engine.shared.closed.load(Ordering::Acquire)
+    }
+    pub(crate) fn ended(&self) -> Ended {
+        Ended(self.engine.shared.clone())
     }
     pub fn take_stale(&self) -> bool {
         self.engine.shared.stale.swap(false, Ordering::AcqRel)

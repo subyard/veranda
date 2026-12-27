@@ -2101,7 +2101,9 @@ fn an_outdated_session_ends_after_its_operation() {
         .client
         .execute(&plan.plan_id, &plan.digest, true)
         .unwrap();
-    fixture.client.renew(&fixture.session, Duration::ZERO);
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
     thread::sleep(RENEW_RETRY * 3);
     assert!(!fixture.session.rpc.is_closed());
     fixture.client.cancel(&started.operation_id).unwrap();
@@ -2120,13 +2122,101 @@ fn an_outdated_session_ends_after_an_answer_that_nobody_waits_for() {
     let call = rpc
         .begin("operation.execute", "operation-late", json!({}))
         .unwrap();
-    fixture.client.renew(&fixture.session, Duration::ZERO);
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
     thread::sleep(RENEW_RETRY * 3);
     assert!(rpc.executing() && !rpc.is_closed());
     // The waiter gives up; only then does the owner answer.
     let error = rpc.wait(call, Duration::ZERO).unwrap_err();
     assert_eq!(error.code, "rpc_timeout");
     closes(&fixture.session);
+}
+
+#[test]
+fn a_session_that_closes_while_it_is_looked_up_stays_for_the_monitor() {
+    let fixture = ManagerFixture::with_registration("manager", true);
+    without_reopening(&fixture);
+    let (client, key) = (&fixture.client, &fixture.session.key);
+    // The lookup holds the sessions and waits for the store to validate its session.
+    let store = client.store.lock().unwrap();
+    thread::scope(|scope| {
+        let lookup = scope.spawn(|| client.cached_session(key).map(|found| found.is_some()));
+        let mut waiting = 0;
+        while waiting < 20 {
+            waiting = if client.sessions.try_lock().is_err() {
+                waiting + 1
+            } else {
+                0
+            };
+            thread::sleep(Duration::from_millis(2));
+        }
+        fixture.session.rpc.retire();
+        drop(store);
+        assert!(lookup.join().unwrap().unwrap());
+    });
+    let sessions = client.sessions.lock().unwrap();
+    assert!(Arc::ptr_eq(&sessions[key], &fixture.session));
+    assert!(fixture.session.rpc.is_closed());
+}
+
+#[test]
+fn a_closed_reporter_renews_only_the_sessions_older_than_its_answer() {
+    let fixture = ManagerFixture::new("manager");
+    let open = |yard: &str| {
+        let session = fixture
+            .client
+            .launch_session(
+                &SessionKey {
+                    connection: None,
+                    yard: None,
+                },
+                None,
+                fixture.owner.command("manager"),
+            )
+            .unwrap();
+        // Keeps the monitor from opening the local owner of this machine instead.
+        session.refreshing.store(true, Ordering::Release);
+        let key = SessionKey {
+            connection: None,
+            yard: Some(yard.into()),
+        };
+        let mut sessions = fixture.client.sessions.lock().unwrap();
+        sessions.insert(key, session.clone());
+        session
+    };
+    without_reopening(&fixture);
+    let older = open("older");
+    let answered = Instant::now();
+    fixture.session.retired.store(true, Ordering::Release);
+    fixture.session.rpc.close();
+    let newer = open("newer");
+    fixture
+        .client
+        .renew(&fixture.session, answered, Duration::ZERO);
+    closes(&older);
+    thread::sleep(RENEW_RETRY * 3);
+    assert!(!newer.rpc.is_closed() && newer.renew_at.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_held_plan_ends_with_its_renewed_session_and_says_so() {
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let plan = fixture.plan();
+    assert!(!plan.session_ended());
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
+    let event = loop {
+        let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if event.operation_id.as_deref() == Some(&plan.operation_id) {
+            break event;
+        }
+    };
+    assert_eq!(event.state, "plan_dropped");
+    assert!(plan.session_ended());
+    assert!(fixture.client.plans.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -476,6 +476,8 @@ impl Client {
         pin: Option<ConsentedConnection>,
         command: Command,
     ) -> Result<Arc<Session>, NativeError> {
+        // Its process may serve the context of this moment.
+        let opened = Instant::now();
         let dirty = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
         let retired = Arc::new(AtomicBool::new(false));
@@ -579,7 +581,7 @@ impl Client {
             epoch,
             retired,
             renew_at: Mutex::new(None),
-            opened: Instant::now(),
+            opened,
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
         });
@@ -634,17 +636,14 @@ impl Client {
 
     /// The owner refuses this session with `owner_context_changed`, usually because another
     /// Subyard release is active, so every session of its connection is to be opened again
-    /// once it is older than `age`. The monitor does it. No plan is repeated.
-    fn renew(&self, refused: &Session, age: Duration) {
-        // The sessions that replaced a closed one were not refused.
-        if refused.rpc.is_closed() {
-            return;
-        }
+    /// once it is older than `age`. The monitor does it. No plan is repeated. Sessions that
+    /// were opened after the owner `answered` already have the new context.
+    fn renew(&self, refused: &Session, answered: Instant, age: Duration) {
         let Ok(sessions) = self.sessions.lock() else {
             return;
         };
         for session in sessions.values() {
-            if session.key.connection != refused.key.connection {
+            if session.key.connection != refused.key.connection || session.opened > answered {
                 continue;
             }
             if let Ok(mut renewal) = session.renew_at.lock() {
@@ -666,7 +665,7 @@ impl Client {
 
     fn read_refused(&self, session: &Session, error: &NativeError) {
         if context_changed(error) {
-            self.renew(session, RENEW_AGE);
+            self.renew(session, Instant::now(), RENEW_AGE);
         }
     }
 
@@ -693,6 +692,8 @@ impl Client {
             session.epoch.fetch_add(1, Ordering::AcqRel);
             session.rpc.retire();
         }
+        // The next round drops its plans and opens it again.
+        let _ = self.wake.try_send(());
         let session = session.clone();
         thread::spawn(move || close_session(session));
         None
@@ -851,10 +852,13 @@ impl Client {
             return Ok(None);
         };
         self.validate_cached_session(&mut sessions, &session)?;
-        // The owner's session serves this yard, so its closed one is not reopened.
+        // The owner's session serves this yard, so its closed one is not reopened. A session
+        // that closed just now keeps its entry: the monitor reopens it.
         _replaced = sessions
             .get(key)
-            .is_some_and(|cached| cached.rpc.is_closed())
+            .is_some_and(|cached| {
+                !Arc::ptr_eq(cached, &session) && cached.rpc.is_closed() && !session.rpc.is_closed()
+            })
             .then(|| sessions.remove(key));
         *session.last_used.lock().map_err(|_| unavailable())? = Instant::now();
         Ok(Some(session))
@@ -902,6 +906,8 @@ impl Client {
         }
         self.validate_cached_session(&mut sessions, &session)?;
         sessions.insert(key.clone(), session.clone());
+        // The monitor could not see it if it was lost before this.
+        let _ = self.wake.try_send(());
         Ok(session)
     }
 
@@ -1142,7 +1148,7 @@ impl Client {
             )
             .inspect_err(|error| {
                 if context_changed(error) {
-                    self.renew(&session, Duration::ZERO);
+                    self.renew(&session, Instant::now(), Duration::ZERO);
                 }
             })?;
         let exact: ExactPlan =
@@ -1187,6 +1193,7 @@ impl Client {
             expires_at: exact.expires_at,
             steps: exact.plan.steps,
             target: exact.plan.target,
+            session: session.rpc.ended(),
         };
         plans.insert(
             plan.plan_id.clone(),
@@ -1206,6 +1213,13 @@ impl Client {
                 true
             } else {
                 let _ = held.session.rpc.discard(&held.plan.operation_id);
+                if held.plan.session_ended() {
+                    // Only a notice: the review asks its plan.
+                    (self.emit)(VerandaEvent {
+                        operation_id: Some(held.plan.operation_id.clone()),
+                        ..state_event(&held.session, "plan_dropped", None)
+                    });
+                }
                 false
             }
         });
@@ -1308,6 +1322,7 @@ impl Client {
         }
         thread::spawn(move || {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
+            let answered = Instant::now();
             let outdated = match &result {
                 Ok(value) => reconnect_required(value),
                 Err(error) => context_changed(error),
@@ -1346,7 +1361,7 @@ impl Client {
             client.reported.notify_all();
             held.session.dirty.store(true, Ordering::Release);
             if outdated {
-                client.renew(&held.session, Duration::ZERO);
+                client.renew(&held.session, answered, Duration::ZERO);
             }
             drop(held.session);
             let _ = client.wake.try_send(());
@@ -1464,7 +1479,7 @@ impl Client {
         session.rpc.require("session-prepare-v1")?;
         let prepared = session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT).inspect_err(|error| {
             if context_changed(error) {
-                self.renew(&session, Duration::ZERO);
+                self.renew(&session, Instant::now(), Duration::ZERO);
             }
         })?;
         let descriptor: Descriptor = session.rpc.decode("session.prepare", prepared)?;
@@ -2442,6 +2457,8 @@ pub struct OperationPlan {
     expires_at: String,
     steps: Vec<Step>,
     target: PlanTarget,
+    #[serde(skip)]
+    session: transport::Ended,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -2955,6 +2972,10 @@ impl Step {
     }
 }
 impl OperationPlan {
+    /// The session that made this plan ended, so it can no longer be executed.
+    pub fn session_ended(&self) -> bool {
+        self.session.get()
+    }
     pub fn target(&self) -> &str {
         self.target.label()
     }

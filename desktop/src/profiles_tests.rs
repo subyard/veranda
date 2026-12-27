@@ -323,17 +323,66 @@ fn a_full_list_draft_becomes_switches_once() {
     }))
     .unwrap();
     let form = details.form(&state);
-    assert!(form.settle(&details.selection, &mut state, &key()));
+    assert_eq!(
+        form.convert(&details.selection, &mut state, &key()),
+        Some(true)
+    );
+    assert!(!form.settle(&mut state, &key()));
     assert_eq!(state.value(&key(), PROFILE_SELECTION), None);
     let form = details.form(&state);
-    assert!(!form.settle(&details.selection, &mut state, &key()));
+    assert_eq!(form.convert(&details.selection, &mut state, &key()), None);
     assert_eq!(form.change().unwrap()[1..5], [ADD, "on", REMOVE, "off"]);
     // The owner does not list this profile, so its draft stays.
     assert_eq!(state.value(&key(), "profile:gone"), Some("true"));
     state
         .remember(key(), "profile:gone".into(), "false".into())
         .unwrap();
-    assert!(!form.settle(&details.selection, &mut state, &key()));
+    assert!(!form.settle(&mut state, &key()));
+}
+
+#[test]
+fn an_old_full_list_yields_to_newer_drafts_and_to_the_draft_limit() {
+    let details = yard(&[("x", &[]), ("y", &[])], Some(""), Some(""));
+    let converted = |others: usize| {
+        let mut state = AppState::default();
+        let mut remember = |field: &str, value: &str| {
+            state.remember(key(), field.into(), value.into()).unwrap();
+        };
+        remember(PROFILE_SELECTION, "default-profile x y");
+        remember("profile:x", "false");
+        for index in 0..others {
+            remember(&format!("setting:S{index}"), "1");
+        }
+        let form = details.form(&state);
+        let fits = form.convert(&details.selection, &mut state, &key());
+        assert_eq!(state.value(&key(), PROFILE_SELECTION), None);
+        assert_eq!(state.value(&key(), "profile:x"), Some("false"));
+        let y = state.value(&key(), "profile:y").map(str::to_owned);
+        (fits, y, state.drafts.len())
+    };
+    assert_eq!(converted(1), (Some(true), Some("true".into()), 3));
+    assert_eq!(converted(126), (Some(true), Some("true".into()), 128));
+    // One more list with two switches to add has no room.
+    let mut state = AppState::default();
+    for index in 0..127 {
+        state
+            .remember(key(), format!("setting:S{index}"), "1".into())
+            .unwrap();
+    }
+    state
+        .remember(
+            key(),
+            PROFILE_SELECTION.into(),
+            "default-profile x y".into(),
+        )
+        .unwrap();
+    let form = details.form(&state);
+    assert_eq!(
+        form.convert(&details.selection, &mut state, &key()),
+        Some(false)
+    );
+    assert_eq!(state.drafts.len(), 127);
+    assert_eq!(state.value(&key(), PROFILE_SELECTION), None);
 }
 
 #[test]
@@ -345,13 +394,13 @@ fn a_draft_survives_until_the_yard_has_it_and_then_follows_the_owner() {
     let off = yard(&[("x", &[]), ("y", &[SHARED_ADD])], Some(""), Some(""));
     let form = off.form(&state);
     assert!(form.selected("x") && form.selected("y"));
-    assert!(!form.settle(&off.selection, &mut state, &key()));
+    assert!(!form.settle(&mut state, &key()));
     assert_eq!(form.change().unwrap()[1..3], [ADD, "x"]);
 
     let on = yard(&[("x", &[YARD_ADD]), ("y", &[])], Some("x"), Some(""));
     let form = on.form(&state);
     assert_eq!(form.change(), None, "a shared change is not undone");
-    assert!(form.settle(&on.selection, &mut state, &key()));
+    assert!(form.settle(&mut state, &key()));
     assert!(state.drafts.is_empty());
 }
 

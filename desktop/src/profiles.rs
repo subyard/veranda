@@ -136,36 +136,37 @@ impl ProfileForm {
         arguments.extend(["--scope", "yard", "--local"].map(String::from));
         Some(arguments)
     }
-    /// Brings the drafts in line with a fresh answer of the owner: a full list drafted for an
-    /// engine without the levels becomes one draft per switched profile, and a draft that the
-    /// yard already has ends. Returns whether a draft changed.
-    pub fn settle(&self, selection: &Selection, state: &mut AppState, key: &StateKey) -> bool {
+    /// Turns a full list drafted for an engine without the levels into one draft per switched
+    /// profile. None if there is no such list; false if the drafts had no room for it.
+    pub fn convert(
+        &self,
+        selection: &Selection,
+        state: &mut AppState,
+        key: &StateKey,
+    ) -> Option<bool> {
+        let Mode::Levels(_) = &self.mode else {
+            return None;
+        };
+        let list = words(state.value(key, PROFILE_SELECTION)?);
+        let reported = selection.effective();
+        let on = list.iter().filter(|name| !reported.contains(name));
+        let off = reported.iter().filter(|name| !list.contains(name));
+        let switches = on
+            .map(|name| (name, true))
+            .chain(off.map(|name| (name, false)));
+        Some(state.split_profile_selection(key, switches))
+    }
+    /// Ends the drafts that the yard already has. Returns whether there were any.
+    pub fn settle(&self, state: &mut AppState, key: &StateKey) -> bool {
         let Mode::Levels(levels) = &self.mode else {
             return false;
         };
-        let mut changed = false;
-        if let Some(list) = state.value(key, PROFILE_SELECTION).map(words) {
-            let reported = selection.effective();
-            let switches: Vec<_> = list
-                .iter()
-                .filter(|name| !reported.contains(name))
-                .map(|name| (name.clone(), true))
-                .chain(
-                    reported
-                        .iter()
-                        .filter(|name| !list.contains(name))
-                        .map(|name| (name.clone(), false)),
-                )
-                .collect();
-            changed = state.split_profile_selection(key, switches).is_ok();
-        }
         // A profile that the owner does not list says nothing about its draft.
-        let settled = state.settle(key, |field, value| {
+        state.settle(key, |field, value| {
             field.strip_prefix(PROFILE_DRAFT).is_some_and(|name| {
                 self.names.iter().any(|known| known == name) && levels.on(name).to_string() == value
             })
-        });
-        changed || settled
+        })
     }
     /// How a change is saved, for the page.
     pub fn note(&self) -> &'static str {

@@ -42,6 +42,9 @@ def changes():
     sequence = 0
     while True:
         time.sleep(0.01)
+        try: os.unlink(path('exit'))
+        except FileNotFoundError: pass
+        else: os._exit(1)
         if remote:
             if os.path.exists(path('ssh-failure')): os._exit(255)
             continue
@@ -82,7 +85,7 @@ while True:
         continue
     method = request['method']
     with lock, open(path('requests'), 'a') as log: log.write(method + '\n')
-    if method in ('operation.plan', 'operation.execute') and active_release() != release:
+    if method in ('operation.plan', 'operation.execute', 'session.prepare') and active_release() != release:
         reply(request, code='owner_context_changed')
         continue
     if method in ('operation.plan', 'operation.execute'):
@@ -583,6 +586,36 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
         (count("operation.plan"), count("operation.execute")),
         (0, 0)
     );
+    fixture.plan("Stop");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_review_ends_with_its_renewed_or_lost_session() {
+    let fixture = Fixture::open(&["default"]);
+    for lost in [false, true] {
+        fixture.plan("Stop");
+        fixture.set("requests", "");
+        if lost {
+            fixture.set("exit", "");
+        } else {
+            // Another request learns that Subyard was updated.
+            fixture.set("release", "2");
+            fixture.click("Shell");
+        }
+        fixture.wait("the dropped review", || {
+            fixture.shows("Plan discarded.") && fixture.shows("lost or renewed")
+        });
+        assert!(fixture.button("Execute reviewed plan").is_none());
+        fixture.wait("the new session", || {
+            fixture
+                .button("Stop")
+                .is_some_and(|stop| stop.is_sensitive())
+                && fixture.shows("Connected")
+        });
+        let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+        assert!(requests.contains("rpc.negotiate") && !requests.contains("operation."));
+    }
     fixture.plan("Stop");
 }
 

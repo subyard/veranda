@@ -136,5 +136,5 @@ Unrecognized values display as unknown, and unknown object members are ignored. 
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
 The oldest and newest locked releases serve the previous and current GUI lanes: 0.39.0 and
-0.41.0. `refusedEngine` is 0.38.0, whose contract revision is 5.
+0.42.1. `refusedEngine` is 0.38.0, whose contract revision is 5.
 

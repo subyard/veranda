@@ -1,5 +1,5 @@
 use crate::model::Link;
-use crate::probe::Probe;
+use crate::probe::{Probe, Request};
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ pub enum Update {
     Fleet {
         generation: u64,
         connection: Option<String>,
+        /// The explicit request that this read answers.
+        request: Option<Request>,
         invalidation: u64,
         result: Result<LocalFleetSnapshot, NativeError>,
     },
@@ -269,6 +271,8 @@ impl Invalidations {
 #[derive(Default)]
 struct Pending {
     read: Option<(u64, Option<String>, Option<String>, bool)>,
+    /// Belongs to `read` if that is explicit.
+    request: Request,
     details: Option<(u64, Scope)>,
     state: Option<(u64, AppState)>,
     owner: Option<OwnerCommand>,
@@ -399,6 +403,7 @@ pub struct Worker {
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
+    probe: Probe,
 }
 
 impl Worker {
@@ -409,8 +414,9 @@ impl Worker {
         let notifications = updates.clone();
         let operation_events = Arc::new(Mutex::new(HashMap::<String, VerandaEvent>::new()));
         let operations = operation_events.clone();
+        let events_probe = probe.clone();
         let emit = Arc::new(move |event| {
-            receive_event(&event_map, &operations, &probe, event);
+            receive_event(&event_map, &operations, &events_probe, event);
             let _ = notifications.try_send(Update::Events);
         });
         let client = Client::new(root, emit);
@@ -497,7 +503,7 @@ impl Worker {
                         break;
                     }
                     (
-                        pending.read.take(),
+                        pending.read.take().map(|read| (read, pending.request)),
                         pending.save.take(),
                         pending.trust.take(),
                         pending.cancellation.take(),
@@ -687,13 +693,13 @@ impl Worker {
                         break;
                     }
                 }
-                let read = read.filter(|(_, connection, _, explicit)| {
+                let read = read.filter(|((_, connection, _, explicit), _)| {
                     invalidations
                         .lock()
                         .unwrap()
                         .permits_read(connection, *explicit)
                 });
-                if let Some((generation, connection, yard, explicit)) = read {
+                if let Some(((generation, connection, yard, explicit), request)) = read {
                     let invalidation = invalidations.lock().unwrap().version(&connection);
                     let result =
                         native
@@ -713,6 +719,7 @@ impl Worker {
                         .send_blocking(Update::Fleet {
                             generation,
                             connection,
+                            request: explicit.then_some(request),
                             invalidation,
                             result,
                         })
@@ -773,6 +780,7 @@ impl Worker {
                 thread: Some(thread),
                 cancellation: None,
                 operation_events,
+                probe,
             },
             receiver,
         )
@@ -847,21 +855,25 @@ impl Worker {
         yard: Option<String>,
         explicit: bool,
     ) -> bool {
+        let request = explicit.then(|| self.probe.read_started(&connection));
         if !self
             .events
             .lock()
             .unwrap()
             .permits_read(&connection, explicit)
         {
+            self.probe.read_discarded(&connection, request);
             return false;
         }
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if !pending.stopped {
             pending.read(generation, connection, yard, explicit);
+            pending.request = request.unwrap_or(pending.request);
             wake.notify_one();
             return true;
         }
+        self.probe.read_discarded(&connection, request);
         false
     }
 

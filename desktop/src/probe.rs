@@ -4,9 +4,19 @@
 //! its functions. No call has an effect on the application.
 use crate::state::Scope;
 use veranda_lib::client::VerandaEvent;
+use veranda_lib::local_fleet::YardKey;
 
 #[cfg(feature = "measurement")]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "measurement")]
 use veranda_measurement::{Kind, Run};
+
+/// One read that the user caused. The reply to it carries the same value.
+#[derive(Clone, Copy, Default)]
+pub struct Request {
+    #[cfg(feature = "measurement")]
+    number: u64,
+}
 
 #[derive(Clone, Default)]
 pub struct Probe {
@@ -28,11 +38,17 @@ impl Probe {
     #[inline]
     pub fn selection_finished(&self, _: &Scope, _: bool) {}
     #[inline]
-    pub fn read_started(&self, _: &Option<String>, _: u64) {}
+    pub fn view_shown(&self, _: u64, _: &(Option<String>, Option<YardKey>)) {}
     #[inline]
-    pub fn read_finished(&self, _: &Option<String>, _: u64, _: impl Fn() -> bool) {}
+    pub fn view_hidden(&self) {}
     #[inline]
-    pub fn read_discarded(&self, _: &Option<String>, _: u64) {}
+    pub fn read_started(&self, _: &Option<String>) -> Request {
+        Request {}
+    }
+    #[inline]
+    pub fn read_finished(&self, _: &Option<String>, _: Option<Request>, _: impl Fn() -> bool) {}
+    #[inline]
+    pub fn read_discarded(&self, _: &Option<String>, _: Option<Request>) {}
     #[inline]
     pub fn event_received(&self, _: &VerandaEvent) {}
     #[inline]
@@ -72,32 +88,59 @@ impl Probe {
         }
     }
 
-    /// A read that the user caused. Only those of the local owner are measured.
-    pub fn read_started(&self, connection: &Option<String>, generation: u64) {
-        if let Some(run) = self.run.as_ref().filter(|_| connection.is_none()) {
-            run.recorder.started(Kind::LocalRequest, generation);
+    /// The widgets show this selection. The generation tells two selections of it apart.
+    pub fn view_shown(
+        &self,
+        generation: u64,
+        (connection, yard): &(Option<String>, Option<YardKey>),
+    ) {
+        if let Some(run) = &self.run {
+            let yard = yard.as_ref().map(|yard| match yard {
+                YardKey::Id(id) => (true, id),
+                YardKey::Name(name) => (false, name),
+            });
+            run.recorder.shows((generation, connection, yard));
         }
     }
+    /// Something else takes the place of the selection.
+    pub fn view_hidden(&self) {
+        if let Some(run) = &self.run {
+            run.recorder.hides();
+        }
+    }
+
+    /// A read that the user caused. Only those of the local owner are measured.
+    pub fn read_started(&self, connection: &Option<String>) -> Request {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Some(run) = self.run.as_ref().filter(|_| connection.is_none()) {
+            run.recorder.started(Kind::LocalRequest, number);
+        }
+        Request { number }
+    }
     /// The window shows this read, which also answers what the owner reported before it.
-    /// `current` is asked afterwards: an event that arrived meanwhile is not answered.
+    /// An automatic read has no request and ends none. `current` is asked afterwards: an
+    /// event that arrived meanwhile is not answered.
     pub fn read_finished(
         &self,
         connection: &Option<String>,
-        generation: u64,
+        request: Option<Request>,
         current: impl Fn() -> bool,
     ) {
         if let Some(run) = &self.run {
-            run.recorder.finished(Kind::LocalRequest, generation);
+            if let Some(Request { number }) = request {
+                run.recorder.finished(Kind::LocalRequest, number);
+            }
             run.recorder.finished(Kind::OwnerEvent, connection);
             run.recorder.finished(Kind::Reconnect, connection);
             if !current() {
-                self.read_discarded(connection, generation);
+                self.read_discarded(connection, request);
             }
         }
     }
-    pub fn read_discarded(&self, connection: &Option<String>, generation: u64) {
-        if let Some(run) = &self.run {
-            run.recorder.discarded(Kind::LocalRequest, generation);
+    pub fn read_discarded(&self, connection: &Option<String>, request: Option<Request>) {
+        if let (Some(run), Some(Request { number })) = (&self.run, request) {
+            run.recorder.discarded(Kind::LocalRequest, number);
         }
         self.event_discarded(connection);
     }
@@ -169,7 +212,7 @@ mod tests {
         probe.event_received(&event("disconnected", None, Some("Connection lost")));
         assert_eq!(unknown(), (1, 1));
         // An event during the read: the frame does not answer it.
-        probe.read_finished(&Some("remote".into()), 1, || false);
+        probe.read_finished(&Some("remote".into()), None, || false);
         assert_eq!(unknown(), (1, 1));
     }
 }

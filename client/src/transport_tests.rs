@@ -295,8 +295,11 @@ while True:
     if mode == 'invalid-frame-version':
         send({'version':2, 'type':'response', 'id':request['id'], 'result':{}})
         continue
+    if mode == 'zero-sequence':
+        event(0)
+        continue
     if mode in ['ordered', 'gap', 'reordered', 'duplicate']:
-        for sequence in {'ordered':[1,2], 'gap':[1,3], 'reordered':[1,2,1], 'duplicate':[1,1]}[mode]:
+        for sequence in {'ordered':[1,2], 'gap':[1,3], 'reordered':[1,2,1], 'duplicate':[1,1,2]}[mode]:
             event(sequence)
     if mode == 'burst':
         for _ in range(1000):
@@ -629,6 +632,7 @@ fn malformed_envelopes_and_wrong_operation_binding_close_the_transport() {
         ("oversized", "disconnected"),
         ("invalid-frame-type", "disconnected"),
         ("invalid-frame-version", "disconnected"),
+        ("zero-sequence", "disconnected"),
     ] {
         let fixture = OwnerFixture::new();
         let (client, notifications) = fixture.open(mode);
@@ -647,6 +651,8 @@ fn malformed_envelopes_and_wrong_operation_binding_close_the_transport() {
         assert!(client.is_closed());
         client.close();
         assert!(client.engine.child.lock().unwrap().is_none());
+        #[cfg(unix)]
+        fixture.assert_child_reaped();
     }
 }
 
@@ -656,7 +662,7 @@ fn ordered_events_are_fresh_but_gaps_and_reordering_require_resync() {
         ("ordered", vec![(1, false), (2, false)]),
         ("gap", vec![(1, false), (3, true)]),
         ("reordered", vec![(1, false), (2, false), (1, true)]),
-        ("duplicate", vec![(1, false), (1, true)]),
+        ("duplicate", vec![(1, false), (1, true), (2, false)]),
     ] {
         let fixture = OwnerFixture::new();
         let (client, notifications) = fixture.open(mode);

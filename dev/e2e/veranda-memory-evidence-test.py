@@ -2381,11 +2381,13 @@ class EvidenceChecks(unittest.TestCase):
         short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
         self.assertEqual(short.short_scenarios(False, False, True), ['ime', 'ime-restore'])
         self.assertEqual(short.keyboard_lifetime_ms(['ime', 'ime-restore'], short.workload_budget(False, False)), 240000)
-        for flag in ('--remote', '--ui', '--owner-focus'):
-            with self.subTest(flag=flag), patch.object(sys, 'argv', ['short', '/unused/gui', '/unused/engine', '--ime', flag]), \
+        for flags in (('--ime', '--remote'), ('--ime', '--ui'), ('--ime', '--owner-focus'),
+                      ('--latencies', '--ime'), ('--latencies', '--profile-diagnostic')):
+            with self.subTest(flags=flags), patch.object(sys, 'argv', ['short', '/unused/gui', '/unused/engine', *flags]), \
                  patch.object(short.subprocess, 'run') as native, patch.object(short.subprocess, 'check_output') as query, \
-                 contextlib.redirect_stderr(io.StringIO()):
+                 contextlib.redirect_stderr(io.StringIO()) as message:
                 with self.assertRaises(SystemExit) as error: short.main()
+                self.assertIn(f'error: {flags[0]} ', message.getvalue())
                 self.assertEqual(error.exception.code, 2)
                 native.assert_not_called(); query.assert_not_called()
 

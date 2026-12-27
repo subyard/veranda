@@ -133,6 +133,74 @@ fn the_report_is_a_new_private_file_without_scopes() {
 }
 
 #[test]
+fn another_view_retires_all_but_the_selection_that_causes_it() {
+    let recorder = Recorder::default();
+    recorder.shows("first");
+    let start = || {
+        recorder.started(Kind::LocalRequest, 1);
+        recorder.finished(Kind::LocalRequest, 1);
+        recorder.started(Kind::OwnerEvent, 1);
+    };
+    start();
+    recorder.shows("first");
+    assert_eq!(recorder.state().waiting.len(), 2, "the same view stays");
+    recorder.shows("second");
+    recorder.state().painted(Instant::now());
+    assert!(latencies(&recorder).is_empty());
+    let unknown = recorder.report(true).unknown;
+    assert_eq!((unknown.local_request, unknown.owner_event), (1, 1));
+
+    recorder.started(Kind::Selection, 1);
+    recorder.shows("third");
+    recorder.finished(Kind::Selection, 1);
+    recorder.state().painted(Instant::now());
+    assert_eq!(latencies(&recorder), [Kind::Selection]);
+    // A finished selection that another view replaces before its frame.
+    recorder.started(Kind::Selection, 1);
+    recorder.finished(Kind::Selection, 1);
+    recorder.shows("fourth");
+    start();
+    recorder.hides();
+    recorder.state().painted(Instant::now());
+    assert_eq!(latencies(&recorder), [Kind::Selection]);
+    let unknown = recorder.report(true).unknown;
+    assert_eq!(
+        (
+            unknown.selection,
+            unknown.local_request,
+            unknown.owner_event
+        ),
+        (1, 2, 2)
+    );
+}
+
+#[test]
+#[ignore = "runs in its own process with a full stderr"]
+fn a_failing_write_actor() {
+    Run::new("relative".into()).write(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_report_is_only_announced_even_if_stderr_is_full() {
+    let run = |stderr: std::process::Stdio| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["tests::a_failing_write_actor", "--exact", "--ignored"])
+            .args(["--nocapture", "--test-threads=1"])
+            .stderr(stderr)
+            .output()
+            .unwrap()
+    };
+    let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let output = run(full.into());
+    assert!(output.status.success(), "{output:?}");
+    let output = run(std::process::Stdio::piped());
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("Veranda trace: UNKNOWN"), "{text}");
+}
+
+#[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_latency_ends_at_the_painted_frame_of_the_real_window() {
     gtk::init().unwrap();

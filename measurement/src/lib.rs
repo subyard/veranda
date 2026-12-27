@@ -85,6 +85,7 @@ struct State {
     display: &'static str,
     /// The window was unmapped and paints nothing.
     hidden: bool,
+    view: Option<u64>,
     clock: Option<glib::SendWeakRef<gdk::FrameClock>>,
 }
 
@@ -166,6 +167,7 @@ impl Default for Recorder {
             renderer: "unknown",
             display: "unknown",
             hidden: false,
+            view: None,
             clock: None,
         })))
     }
@@ -206,6 +208,22 @@ impl Recorder {
         let scope = opaque(scope);
         self.state()
             .retire(|start| start.kind == kind && start.scope == scope);
+    }
+
+    /// Call it whenever the widgets are filled. If that is another view than before, everything
+    /// that waited for the previous one is lost, except the selection that causes it.
+    pub fn shows(&self, view: impl Hash) {
+        let view = Some(opaque(view));
+        let mut state = self.state();
+        if state.view != view {
+            state.view = view;
+            state.retire(|start| start.finished || start.kind != Kind::Selection);
+        }
+    }
+
+    /// The view was covered before its next frame.
+    pub fn hides(&self) {
+        self.state().retire(|_| true);
     }
 
     /// Watches the frames of a window that is not shown yet.
@@ -293,7 +311,8 @@ impl Run {
     /// Writes the report after the application has ended. A failure is only announced.
     pub fn write(&self, exit_success: bool) {
         if self.try_write(exit_success).is_err() {
-            eprintln!("Veranda trace: UNKNOWN");
+            // `eprintln!` would panic without a writable stderr and change the exit status.
+            let _ = writeln!(io::stderr(), "Veranda trace: UNKNOWN");
         }
     }
 

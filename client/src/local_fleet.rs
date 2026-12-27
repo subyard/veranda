@@ -763,13 +763,14 @@ mod tests {
             "invalid_frame"
         );
 
-        let oversized = (MAX_FRAME_SIZE as u32 + 1).to_be_bytes();
-        assert_eq!(
-            read_frame::<RpcResponse>(&mut Cursor::new(oversized))
-                .unwrap_err()
-                .code,
-            "invalid_frame"
-        );
+        for size in [0, MAX_FRAME_SIZE as u32 + 1] {
+            assert_eq!(
+                read_frame::<RpcResponse>(&mut Cursor::new(size.to_be_bytes()))
+                    .unwrap_err()
+                    .code,
+                "invalid_frame"
+            );
+        }
     }
 
     #[test]

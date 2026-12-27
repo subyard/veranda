@@ -113,6 +113,15 @@ jobs:
               XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
               "$checks" "window_tests::$check" --ignored --exact --test-threads=1
           done
+          checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --features measurement --bin veranda --no-run --message-format=json |
+            python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+          for check in \
+            a_refresh_is_measured_to_its_own_answer \
+            nothing_is_measured_for_a_view_that_was_hidden_or_replaced; do
+            GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
+              XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+              "$checks" "window_tests::$check" --ignored --exact --test-threads=1
+          done
       - name: Build GTK desktop
         run: cargo build --manifest-path desktop/Cargo.toml --locked
       # The release GUI helpers use AT-SPI through PyGObject, which only the system Python has.

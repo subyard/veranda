@@ -531,6 +531,7 @@ impl View {
             model.selection.connection_id.clone(),
             model.yard().map(LocalYard::key),
         );
+        self.probe.view_shown(model.generation, &selection);
         self.render_navigation(&model, &selection);
         set_text(&self.status, &model.host().status);
         self.render_remote_actions(&model);
@@ -862,6 +863,7 @@ impl View {
         self.cancel.set_sensitive(true);
         self.remote_panel.set_visible(true);
         self.workspace_content.set_visible(false);
+        self.probe.view_hidden();
         self.navigation.set_sensitive(false);
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
@@ -931,10 +933,6 @@ impl View {
 
     fn read(&self, explicit: bool) {
         let model = self.model.borrow();
-        if explicit {
-            self.probe
-                .read_started(&model.selection.connection_id, model.generation);
-        }
         let admitted = self.worker.borrow().read(
             model.generation,
             model.selection.connection_id.clone(),
@@ -946,9 +944,6 @@ impl View {
             drop(model);
             let status = self.model.borrow_mut().reading();
             self.status.set_text(status);
-        } else {
-            self.probe
-                .read_discarded(&model.selection.connection_id, model.generation);
         }
     }
 
@@ -1387,6 +1382,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                 Update::Fleet {
                     generation,
                     connection,
+                    request,
                     invalidation,
                     result,
                 } => {
@@ -1404,7 +1400,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                     match action {
                         ReadAction::Applied => {
                             view.render();
-                            view.probe.read_finished(&connection, generation, || {
+                            view.probe.read_finished(&connection, request, || {
                                 success
                                     && view.flow.borrow().is_none()
                                     && view
@@ -1703,9 +1699,14 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     window.present();
 }
 
+/// With any other argument the application starts as usual.
+fn asks_for_version(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    arguments.next().is_some_and(|first| first == "--version") && arguments.next().is_none()
+}
+
 fn main() -> glib::ExitCode {
     // Package verification must not initialize GTK, owner I/O or app-local state.
-    if std::env::args_os().skip(1).eq(["--version"]) {
+    if asks_for_version(std::env::args_os().skip(1)) {
         println!("Subyard Veranda {}", product_version());
         return glib::ExitCode::SUCCESS;
     }
@@ -1729,3 +1730,17 @@ fn main() -> glib::ExitCode {
 
 #[cfg(all(test, target_os = "linux"))]
 mod window_tests;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_version_alone_replaces_the_normal_start() {
+        let version = |arguments: &[&str]| {
+            super::asks_for_version(arguments.iter().map(std::ffi::OsString::from))
+        };
+        assert!(version(&["--version"]));
+        for arguments in [&[][..], &["--version", "other"], &["other", "--version"]] {
+            assert!(!version(arguments), "{arguments:?}");
+        }
+    }
+}

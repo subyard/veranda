@@ -314,6 +314,8 @@ def main():
         parser.error("--owner-focus is diagnostic only, without --ui")
     if args.ui and not args.remote:
         parser.error("--ui currently requires the three --remote lifetimes")
+    if args.latencies and (args.ime or args.profile_diagnostic):
+        parser.error("--latencies has nothing to measure with --ime or --profile-diagnostic")
     if args.prepared_assets is not None:
         parser.error("--prepared-assets is not ported: it binds helpers built from Subyard source; lanes install the staged release assets")
     if not disposable_machine(os.environ) or os.getuid() == 0:

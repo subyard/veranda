@@ -166,7 +166,9 @@ done
 ```
 
 The window checks open the real window with a synthetic owner and tools in their own
-directory. Each runs in its own process.
+directory. Each runs in its own process. Built with `--features measurement`, the same program has
+two more: `a_refresh_is_measured_to_its_own_answer` and
+`nothing_is_measured_for_a_view_that_was_hidden_or_replaced`.
 
 This private display and Cairo renderer belong only to the widget check; resource
 measurements use their own renderer and lifecycle policy. CI runs both the default
@@ -199,8 +201,9 @@ the compositor may present that frame later.
 | `reconnect` | the client starts to connect again, not when the network returns | the first current inventory after it |
 
 Only the selected owner is on screen, so events and reconnects of other owners are unknown. So is
-every start that fails, is replaced by another selection, repeats one that still waits, or has no
-frame when the application ends.
+every start that fails, repeats one that still waits, has no frame when the application ends, or
+whose view is replaced or covered by the connection form before the frame. A refresh ends only with
+its own answer, not with an automatic read, and is unknown if a later refresh replaces it.
 
 The selection/error model and worker can also compile without GTK development files:
 
@@ -250,7 +253,7 @@ Add `--latencies` for a GUI from the [measurement build](#measurement-build). Ea
 gets its own new output file; drivers, services and SSH fixtures do not see the variable. After
 the natural close the helper checks the file and reports count, p95 and maximum per kind. A
 missing, unsafe, malformed or empty file fails the run. These are functional runs, not latency
-acceptance.
+acceptance. `--ime` and `--profile-diagnostic` have nothing to measure and refuse the option.
 
 Connect requires the actual owned panel title and unique focused editable destination
 before physical text and Return. Editor continuity compares the same visible typed

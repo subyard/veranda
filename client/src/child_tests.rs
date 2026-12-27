@@ -65,6 +65,18 @@ fn an_exited_child_keeps_its_pid_until_the_wait_that_returns_its_status() {
 }
 
 #[test]
+fn a_status_that_was_taken_elsewhere_is_an_error_and_the_child_counts_as_exited() {
+    let mut child = owned("raise SystemExit(7)");
+    let pid = child.0.id() as i32;
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(child.0.exited(), "cleanup would wait for it in vain");
+    assert_eq!(child.0.exit_code(), None);
+    let error = child.0.wait().unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+}
+
+#[test]
 fn concurrent_close_and_two_registries_reap_once_and_spare_other_children() {
     let fixture = transport_tests::OwnerFixture::new();
     let registry = Arc::new(Processes::default());

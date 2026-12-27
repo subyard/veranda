@@ -443,6 +443,24 @@ fn agent_readiness(command: &mut Command) -> Result<(), NativeError> {
     })
 }
 
+/// Output counts only if the tool ended by itself and is known to have succeeded.
+fn accepted(
+    exited: bool,
+    status: std::io::Result<std::process::ExitStatus>,
+    captured: Option<Vec<u8>>,
+) -> Result<Vec<u8>, NativeError> {
+    if exited && status.is_ok_and(|status| status.success()) {
+        captured.ok_or_else(|| {
+            NativeError::new("ssh_io_failed", "Could not read the SSH tool response.")
+        })
+    } else {
+        Err(NativeError::new(
+            "ssh_probe_failed",
+            "SSH could not obtain or validate the host key. Check the address, SSH port and network.",
+        ))
+    }
+}
+
 fn capture_with_timeout(
     command: &mut Command,
     input: Option<&[u8]>,
@@ -561,15 +579,8 @@ fn capture_with_timeout(
     }
     let result = if let Some(error) = error {
         Err(error)
-    } else if exited && status.is_ok_and(|status| status.success()) {
-        captured.ok_or_else(|| {
-            NativeError::new("ssh_io_failed", "Could not read the SSH tool response.")
-        })
     } else {
-        Err(NativeError::new(
-            "ssh_probe_failed",
-            "SSH could not obtain or validate the host key. Check the address, SSH port and network.",
-        ))
+        accepted(exited, status, captured)
     };
     if let Some(writer) = writer {
         let _ = writer.join();

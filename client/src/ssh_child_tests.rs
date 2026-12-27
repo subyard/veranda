@@ -125,27 +125,19 @@ fn failing_tools_are_reaped_and_report_one_error() {
     );
 }
 
-/// Ignoring SIGCHLD lets the kernel discard every exit status. It applies to the whole
-/// process, so the check runs in one of its own.
 #[test]
-fn output_of_a_tool_whose_exit_status_is_lost_is_refused() {
-    const TEST: &str = "ssh::child_tests::output_of_a_tool_whose_exit_status_is_lost_is_refused";
-    if std::env::var_os("VERANDA_TEST_LOST_STATUS").is_some() {
-        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-        let error = bounded_output(Command::new("echo").arg("complete"), None).unwrap_err();
-        assert_eq!(error.code, "ssh_probe_failed");
-        return;
+fn output_is_refused_without_a_successful_exit_status() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = || Some(b"complete".to_vec());
+    let status = |raw| Ok(std::process::ExitStatus::from_raw(raw));
+    assert_eq!(accepted(true, status(0), output()).unwrap(), b"complete");
+    let lost = Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+    for (exited, status) in [(true, lost), (true, status(7 << 8)), (false, status(0))] {
+        assert_eq!(
+            accepted(exited, status, output()).unwrap_err().code,
+            "ssh_probe_failed"
+        );
     }
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([TEST, "--exact"])
-        .env("VERANDA_TEST_LOST_STATUS", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && text.contains("1 passed"),
-        "{text}"
-    );
 }
 
 #[test]

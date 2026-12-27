@@ -60,6 +60,7 @@ class ShippedDesktopTest(unittest.TestCase):
                                   env=dict(os.environ, PATH=f"{temporary}:{os.environ['PATH']}"),
                                   capture_output=True).returncode
 
+    @unittest.skipUnless(sys.platform == "linux", "the check runs on Linux only")
     def test_a_linked_crate_and_every_failed_query_fail_the_check(self):
         linked, clean = "subyard-veranda-measurement v0.1.0", "subyard-veranda v0.1.0"
         self.assertEqual(self.check((linked, 0), (clean, 0)), 0)

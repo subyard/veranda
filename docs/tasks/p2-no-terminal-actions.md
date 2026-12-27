@@ -1,7 +1,7 @@
 # Replace commands with buttons
 
 **Goal:** what the engine can plan has a button in Veranda; no function ends with a command to run.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/window.md](design/window.md#plan-operation-outcome) and "Add project" in

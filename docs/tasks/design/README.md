@@ -61,8 +61,8 @@ locked release.
 | Administrator rights that a plan needs | `privilege` of the plan (7) |
 | Apps on this computer, reachable ports, name of a server in Veranda | Veranda itself |
 
-Each query is offered by a capability. A part whose capability is absent stays hidden or says what is
-missing; it never shows a passed check.
+Each query is offered by a capability. A part whose capability is absent says which side needs an update
+([p2-version-mismatch](../p2-version-mismatch.md)); it never shows a passed check.
 
 ## Not in Subyard yet
 

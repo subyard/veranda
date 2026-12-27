@@ -2,7 +2,7 @@
 
 **Goal:** a yard has one place, Apps, that says for each app whether it works, what is wrong first,
 and offers one button for it.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/apps.md](design/apps.md), scenes in [design/README.md](design/README.md#mockup).

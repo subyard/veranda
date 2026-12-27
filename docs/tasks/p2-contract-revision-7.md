@@ -2,7 +2,7 @@
 
 **Goal:** Veranda needs Subyard 0.43.0 or newer and handles what this release changes for functions
 that Veranda already has.
-**Status:** blocked: waits for Subyard 0.43.0, the first release with contract revision 7
+**Status:** not started
 
 ## Facts
 - Revision 7 adds 18 capabilities and removes nothing. By reading, today's decoders accept it:

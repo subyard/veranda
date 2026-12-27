@@ -2,7 +2,7 @@
 
 **Goal:** a user sees which settings differ between hosts, makes a chosen setting the same on chosen
 hosts and sees that it is in force there.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/shared-settings.md](design/shared-settings.md), scenes in [design/README.md](design/README.md#mockup).

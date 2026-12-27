@@ -2,7 +2,7 @@
 
 **Goal:** the Connect button makes the yard appear in Herdr or Orca on the user's computer, and the
 checks explain why it does not.
-**Status:** blocked: waits for Subyard 0.43.0; step 1 does not need it
+**Status:** not started
 
 ## Facts
 - Design: [design/apps.md](design/apps.md#connect), scenes in [design/README.md](design/README.md#mockup).

@@ -2,7 +2,7 @@
 
 **Goal:** an operation with administrator steps works from Veranda on a computer or server where
 `sudo` asks for a password.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md#dialogs).

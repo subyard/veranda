@@ -1,7 +1,7 @@
 # Enter secrets and connect GitHub in Veranda
 
 **Goal:** a user can connect GitHub and add or replace a credential without a terminal.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md#dialogs).

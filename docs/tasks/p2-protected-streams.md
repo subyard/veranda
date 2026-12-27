@@ -2,7 +2,7 @@
 
 **Goal:** passwords, credentials and pairing links pass between Veranda and an engine through one
 tested component and never through ordinary RPC frames.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - `yard rpc --protected-input` takes a credential or the GitHub setup (`operation-input-v1`,

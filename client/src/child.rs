@@ -10,6 +10,7 @@ impl OwnedChild {
     pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         command.spawn().map(Self)
     }
+    #[cfg(unix)]
     pub(crate) fn id(&self) -> u32 {
         self.0.id()
     }

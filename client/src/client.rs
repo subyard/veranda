@@ -1126,8 +1126,8 @@ impl Client {
         if session.rpc.take_stale() {
             let _ = self.snapshot(&session)?;
         }
+        self.expire_plans();
         let mut plans = self.plans.lock().map_err(|_| unavailable())?;
-        self.expire_plans(&mut plans);
         if plans.len() >= MAX_PLANS {
             return Err(capacity());
         }
@@ -1207,22 +1207,31 @@ impl Client {
         let _ = self.wake.try_send(());
         Ok(plan)
     }
-    fn expire_plans(&self, plans: &mut HashMap<String, HeldPlan>) {
-        plans.retain(|_, held| {
-            if Instant::now() < held.expires && !held.session.rpc.is_closed() {
-                true
-            } else {
+    /// Drops the plans that can no longer be executed. Returns when the next one expires.
+    fn expire_plans(&self) -> Option<Instant> {
+        let mut dropped = vec![];
+        let next = {
+            let mut plans = self.plans.lock().ok()?;
+            plans.retain(|_, held| {
+                if Instant::now() < held.expires && !held.session.rpc.is_closed() {
+                    return true;
+                }
                 let _ = held.session.rpc.discard(&held.plan.operation_id);
                 if held.plan.session_ended() {
-                    // Only a notice: the review asks its plan.
-                    (self.emit)(VerandaEvent {
+                    dropped.push(VerandaEvent {
                         operation_id: Some(held.plan.operation_id.clone()),
                         ..state_event(&held.session, "plan_dropped", None)
                     });
                 }
                 false
-            }
-        });
+            });
+            plans.values().map(|held| held.expires).min()
+        };
+        // Only notices: the review asks its plan. The receiver may call this client.
+        for event in dropped {
+            (self.emit)(event);
+        }
+        next
     }
     pub fn execute(
         self: &Arc<Self>,
@@ -1271,9 +1280,7 @@ impl Client {
             .ok_or_else(expired)?;
         if let Err(error) = self.validate_session(&session) {
             if session.rpc.is_closed() {
-                if let Ok(mut plans) = self.plans.lock() {
-                    self.expire_plans(&mut plans);
-                }
+                self.expire_plans();
             }
             return Err(error);
         }
@@ -1532,11 +1539,7 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
         if client.stopped.load(Ordering::Acquire) {
             break;
         }
-        let mut deadline: Option<Instant> = None;
-        if let Ok(mut plans) = client.plans.lock() {
-            client.expire_plans(&mut plans);
-            deadline = plans.values().map(|held| held.expires).min();
-        }
+        let mut deadline = client.expire_plans();
         if client.trim_read_sessions().is_err() {
             break;
         }

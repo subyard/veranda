@@ -866,12 +866,21 @@ impl ManagerFixture {
     fn with_registration(mode: &str, registered: bool) -> Self {
         let owner = OwnerFixture::new();
         let (sender, events) = mpsc::channel();
+        let handle = Arc::new(std::sync::OnceLock::<Weak<Client>>::new());
+        let receiver = handle.clone();
         let client = Client::new(
             owner.store_root(),
-            Arc::new(move |event| {
+            Arc::new(move |event: VerandaEvent| {
+                // A receiver may call the client, so no lock is held while it runs.
+                if event.state == "plan_dropped" {
+                    if let Some(client) = receiver.get().and_then(Weak::upgrade) {
+                        assert!(client.discard("already-dropped").is_err());
+                    }
+                }
                 let _ = sender.send(event);
             }),
         );
+        let _ = handle.set(Arc::downgrade(&client));
         let dirty = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
         let callback_dirty = dirty.clone();
@@ -2143,7 +2152,9 @@ fn a_session_that_closes_while_it_is_looked_up_stays_for_the_monitor() {
     thread::scope(|scope| {
         let lookup = scope.spawn(|| client.cached_session(key).map(|found| found.is_some()));
         let mut waiting = 0;
+        let started = Instant::now();
         while waiting < 20 {
+            assert!(started.elapsed() < Duration::from_secs(10));
             waiting = if client.sessions.try_lock().is_err() {
                 waiting + 1
             } else {

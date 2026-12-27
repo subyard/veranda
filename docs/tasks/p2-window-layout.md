@@ -2,7 +2,7 @@
 
 **Goal:** the window has one navigator with hosts and their yards; the selected object shows its
 own sections, state and settings, so it is always clear what a change applies to.
-**Status:** not started
+**Status:** in progress
 
 ## Facts
 - Design: [design/window.md](design/window.md), scenes in [design/README.md](design/README.md#mockup).
@@ -14,10 +14,13 @@ own sections, state and settings, so it is always clear what a change applies to
 - Drafts, reviewed plans, single-use execution and admission stay as they are.
 - Veranda manages Subyard and its setup. It shows no agent status and is no project launcher. The
   shell and VS Code buttons on a yard's projects stay.
-- libadwaita (1.5 on Ubuntu 24.04, 1.7 on Debian 13) offers the adaptive sidebar, setting rows,
-  dialogs and banners. It adds a package dependency and the GNOME look in other desktops.
-- Contract revision 7 (Subyard 0.43.0) has the data for several sections: findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings
-  history (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
+- The window is built on libadwaita ([decision](../decisions.md#window-toolkit)). With the engine child the
+  idle memory was about 161 MiB with the Cairo renderer and up to 220 MiB with GL in software: under the
+  limit of 256 MiB, over the target of 128 MiB, which the old window misses as well.
+- The build needs `libadwaita-1-dev` in `native.yml` and `e2e.yml`, the lanes need `libadwaita-1-0`.
+- Contract revision 7 (Subyard 0.43.0) has the data for several sections: findings (`yard.readiness`),
+  host checks (`host.check`), network (`network.status`), settings history (`host.sync.history`), hosts
+  known to a host (`host.list`), computers with access to a yard
   (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
 - A section whose capability is missing shows the placeholder of
   [work with an older or newer Subyard](../development.md#functions-and-versions); no second version of a screen is written.
@@ -29,15 +32,12 @@ own sections, state and settings, so it is always clear what a change applies to
   what is missing.
 
 ## Steps
-1. [ ] Trial: libadwaita under the current window; measure memory, start time and package size
-   against the budgets in [docs/veranda/README.md](../veranda/README.md); record the choice in
-   `docs/decisions.md`.
-2. [ ] Navigator, sections, state icons, overviews of host and yard with their checks.
-3. [ ] Plan dialog, running operation and outcomes, including cancel and unknown outcome.
-4. [ ] Settings and Environments: source of a value, search, filters, reset; drafts survive.
-5. [ ] Repository, Keys and secrets, and Network of a host.
-6. [ ] Connection, failures, search and background loading of saved hosts with a limit.
-7. [ ] Update the UX contract and wireframes in `docs/veranda/`, and the names in `dev/e2e/`.
+1. [ ] Navigator, sections, state icons, overviews of host and yard with their checks.
+2. [ ] Plan dialog, running operation and outcomes, including cancel and unknown outcome.
+3. [ ] Settings and Environments: source of a value, search, filters, reset; drafts survive.
+4. [ ] Repository, Keys and secrets, and Network of a host.
+5. [ ] Connection, failures, search and background loading of saved hosts with a limit.
+6. [ ] Update the UX contract and wireframes in `docs/veranda/`, and the names in `dev/e2e/`.
 
 ## Acceptance
 - Widget tests and the default X11 and Wayland lanes pass; the budgets hold.

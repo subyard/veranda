@@ -67,8 +67,7 @@ navigator below 640 px.
 
 ## Widgets
 
-If the libadwaita trial passes (1.5 is the lower bound: Ubuntu 24.04). Otherwise the same parts are built
-from GTK4 with own widgets, roughly 1,500 to 2,000 lines more.
+libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.md#window-toolkit).
 
 | Part | Widget |
 | --- | --- |
@@ -89,7 +88,15 @@ from GTK4 with own widgets, roughly 1,500 to 2,000 lines more.
   `GtkSpinner`, an activatable `AdwActionRow` and linked `GtkToggleButton`.
 - Crate: `libadwaita` 0.8 with `v1_5`, made for the `gtk4` 0.10 that `desktop/Cargo.toml` uses.
 - Without a desktop portal the dark theme is not reported: the main menu needs Follow the system, Light, Dark.
-- The trial also has to confirm the macOS build.
+- `AdwSpinRow` is absent from the accessibility tree unless it gets the role `Group`.
+- `AdwEntryRow`, `AdwPasswordEntryRow`, `AdwSwitchRow` and `AdwExpanderRow` appear as a row with a field or
+  switch of the same name inside: tests take the inner one. An `AdwDialog` is inside the same window.
+- A `GtkListView` has accessible rows only near the visible part, the focus is on a button inside the row, and
+  Tab stops at every row unless its `tab-behavior` is `item`.
+- When the split view folds, it shows the navigator and moves the focus to a neighbouring row. `show-content`
+  must follow the selection, and activating a row must select it. After unfolding the focus needs a test.
+- Enter in a dialog needs `activates-default` on its entry rows.
+- Four sections do not fit beside the window buttons at 1000 px: the switcher moves to the bottom below 900 px.
 
 ## Source files
 

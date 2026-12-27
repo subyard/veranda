@@ -125,6 +125,29 @@ fn failing_tools_are_reaped_and_report_one_error() {
     );
 }
 
+/// Ignoring SIGCHLD lets the kernel discard every exit status. It applies to the whole
+/// process, so the check runs in one of its own.
+#[test]
+fn output_of_a_tool_whose_exit_status_is_lost_is_refused() {
+    const TEST: &str = "ssh::child_tests::output_of_a_tool_whose_exit_status_is_lost_is_refused";
+    if std::env::var_os("VERANDA_TEST_LOST_STATUS").is_some() {
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        let error = bounded_output(Command::new("echo").arg("complete"), None).unwrap_err();
+        assert_eq!(error.code, "ssh_probe_failed");
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([TEST, "--exact"])
+        .env("VERANDA_TEST_LOST_STATUS", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+}
+
 #[test]
 fn timeout_output_limit_and_inherited_pipes_reap_the_tool_and_spare_other_children() {
     let directory = Directory::new();

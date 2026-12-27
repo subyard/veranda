@@ -3,7 +3,9 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +45,31 @@ class RustTemporaryPathTest(unittest.TestCase):
         self.assertEqual(dict(os.environ), ambient)
         self.assertFalse(paths[0].is_symlink())
         self.assertFalse(paths[0].parent.exists())
+
+
+class ShippedDesktopTest(unittest.TestCase):
+    def check(self, measured, shipped):
+        """Run the check with a cargo that answers each query with (output, exit status)."""
+        with tempfile.TemporaryDirectory(prefix="veranda-shipped-") as temporary:
+            cargo = Path(temporary, "cargo")
+            cargo.write_text("#!/bin/sh\ncase \"$*\" in\n"
+                             f"*--features*) echo '{measured[0]}'; exit {measured[1]};;\n"
+                             f"*) echo '{shipped[0]}'; exit {shipped[1]};;\nesac\n")
+            cargo.chmod(0o700)
+            return subprocess.run(["bash", str(Path(__file__).with_name("check-shipped-desktop.sh"))],
+                                  env=dict(os.environ, PATH=f"{temporary}:{os.environ['PATH']}"),
+                                  capture_output=True).returncode
+
+    @unittest.skipUnless(sys.platform == "linux", "the check runs on Linux only")
+    def test_a_linked_crate_and_every_failed_query_fail_the_check(self):
+        linked, clean = "subyard-veranda-measurement v0.1.0", "subyard-veranda v0.1.0"
+        self.assertEqual(self.check((linked, 0), (clean, 0)), 0)
+        for measured, shipped in (
+            ((linked, 0), (linked, 0)), ((clean, 0), (clean, 0)),
+            ((linked, 0), (clean, 101)), ((linked, 101), (clean, 0)),
+        ):
+            with self.subTest(measured=measured, shipped=shipped):
+                self.assertNotEqual(self.check(measured, shipped), 0)
 
 
 class RustLintTest(unittest.TestCase):

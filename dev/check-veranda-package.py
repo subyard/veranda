@@ -61,6 +61,7 @@ def main():
     assert all(name=='usr/bin/subyard-veranda' or name.startswith(('usr/share/doc/subyard-veranda/','usr/share/icons/hicolor/scalable/apps/','usr/share/applications/','usr/share/metainfo/')) for name in files)
     assert {name for name in files if name.startswith('usr/bin/')}=={'usr/bin/subyard-veranda'}
     assert digest(files['usr/bin/subyard-veranda'])==manifest['elfSha256']
+    assert b'SUBYARD_VERANDA_TRACE' not in files['usr/bin/subyard-veranda'], 'the package contains measurement'
     prefix='usr/share/doc/subyard-veranda/'
     build=json.loads(files[prefix+'build-info.json']); assert build==provenance['build']
     assert digest(files[prefix+'copyright'])==build['rootLicenseSha256']==next(row['sha256'] for row in inputs if row['path']=='LICENSE')

@@ -2,11 +2,9 @@
 use super::*;
 use crate::transport::transport_tests::OwnerFixture;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(unix)]
 #[test]
-fn child_usage_provisional_cancel_keeps_publication_guard_and_two_registry_ownership() {
-    let observation = Observation::with_child_usage(1);
-    let context = observation.child_usage_context();
+fn provisional_cancel_keeps_publication_guard_and_two_registry_ownership() {
     let fixture = OwnerFixture::new();
     let command = fixture.command("negotiation-blocked");
     let registry = Arc::new(Processes::default());
@@ -14,18 +12,18 @@ fn child_usage_provisional_cancel_keeps_publication_guard_and_two_registry_owner
     let registry_child = registry.clone();
     let attempt_child = attempt.clone();
     let opening = thread::spawn(move || {
-        RpcClient::open_tracked_attempt_usage(
+        RpcClient::open_tracked_attempt(
             command,
             product_version(),
-            Arc::new(|event| assert!(event.receipt.is_none())),
+            Arc::new(|_| {}),
             Some(&registry_child),
             Some(&attempt_child.processes),
-            context,
             None,
         )
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while registry.tracked_count_for_test() == 0 {
+    let started = fixture.store_root().with_file_name("child.pid");
+    while registry.tracked_count_for_test() == 0 || !started.exists() {
         assert!(Instant::now() < deadline);
         thread::yield_now();
     }
@@ -46,30 +44,7 @@ fn child_usage_provisional_cancel_keeps_publication_guard_and_two_registry_owner
     assert!(!published.load(Ordering::SeqCst));
     assert_eq!(attempt.processes.tracked_count_for_test(), 0);
     assert_eq!(registry.tracked_count_for_test(), 0);
-    assert_eq!(observation.counts().session_sources, 0);
-    assert_eq!(observation.counts().received, 0);
-    let snapshot = serde_json::to_value(observation.seal()).unwrap();
-    let row = &snapshot["child_usage"]["records"][0];
-    assert_eq!(row["kind"], "ProvisionalRpc");
-    assert_eq!(row["state"], "Captured");
-    assert!(row["source"].is_null());
-    assert_eq!(row["captures"], 1);
-    assert_eq!(row["reaps"], 1);
-    let mut status = 0;
-    assert_eq!(
-        unsafe {
-            libc::waitpid(
-                row["owned_pid"].as_u64().unwrap() as i32,
-                &mut status,
-                libc::WNOHANG,
-            )
-        },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::ECHILD)
-    );
+    fixture.assert_child_reaped();
 }
 
 #[cfg(target_os = "linux")]
@@ -971,7 +946,6 @@ impl ManagerFixture {
         };
         let session = Arc::new(Session {
             rpc,
-            observation: None,
             _pin: pin,
             key: key.clone(),
             host_id: "example-owner".into(),
@@ -1464,7 +1438,6 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
             let snapshot = inventory.into_snapshot(product_version().into(), "default".into())?;
             let session = Arc::new(Session {
                 rpc,
-                observation: None,
                 _pin: Some(pin),
                 key: key.clone(),
                 host_id: snapshot.owner.id.clone(),
@@ -2384,7 +2357,6 @@ fn rename_during_an_operation(shutdown: bool) {
     };
     let session = Arc::new(Session {
         rpc,
-        observation: None,
         _pin: None,
         key: key.clone(),
         host_id: "example-owner".into(),
@@ -2412,11 +2384,11 @@ fn rename_during_an_operation(shutdown: bool) {
         .client
         .execute(&plan.plan_id, &plan.digest, true)
         .unwrap();
-    manager.client.refresh_observed(None).unwrap();
+    manager.client.refresh(None).unwrap();
     assert!(cached.lock().unwrap().contains_key(&key));
 
     std::fs::write(&yard, format!("{ID} lab")).unwrap();
-    let snapshot = manager.client.refresh_observed(None).unwrap().value;
+    let snapshot = manager.client.refresh(None).unwrap();
     assert_eq!(snapshot.owner.yards[1].name, "lab");
     assert!(!cached.lock().unwrap().contains_key(&key));
     let session = {
@@ -2517,6 +2489,7 @@ fn provisional_cancellation_reaps_negotiation_without_stopping_saved_sessions() 
             Arc::new(|_| {}),
             None,
             Some(&opening_attempt.processes),
+            None,
         )
     });
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -2631,34 +2604,20 @@ fn profile_intent_duplicate_lists_obey_contract_item_and_owner_byte_bounds() {
     }
 }
 
-// Uses the production callback, throttle, monitor, cache and authoritative query path.
-fn observation_manager() -> (
+/// Uses the production callback, throttle, monitor, cache and authoritative query path.
+fn event_manager() -> (
     OwnerFixture,
     Arc<Client>,
     Arc<Session>,
     mpsc::Receiver<VerandaEvent>,
-    Observation,
-) {
-    observation_manager_with(Observation::new())
-}
-
-fn observation_manager_with(
-    observation: Observation,
-) -> (
-    OwnerFixture,
-    Arc<Client>,
-    Arc<Session>,
-    mpsc::Receiver<VerandaEvent>,
-    Observation,
 ) {
     let owner = OwnerFixture::new();
     let (sender, receiver) = mpsc::channel();
-    let client = Client::observed(
+    let client = Client::new(
         owner.store_root(),
         Arc::new(move |event| {
             let _ = sender.send(event);
         }),
-        observation.clone(),
     );
     let session = client
         .session_with_open(
@@ -2667,386 +2626,83 @@ fn observation_manager_with(
                 yard: None,
             },
             false,
-            |key| client.launch_session(key, None, owner.command("manager-observation")),
+            |key| client.launch_session(key, None, owner.command("manager-events")),
         )
         .unwrap();
-    (owner, client, session, receiver, observation)
+    // The first read is answered from the snapshot the session opened with.
+    client.fleet(None).unwrap();
+    while receiver.try_recv().is_ok() {}
+    (owner, client, session, receiver)
 }
-
-#[test]
-fn observation_real_receipts_survive_callback_throttle_and_monitor_coalescing() {
-    let (_owner, client, session, events, observation) = observation_manager();
-    let _shutdown = SmokeShutdown(client.clone());
-    let initial = client.fleet_observed(None).unwrap();
-    assert_eq!(
-        initial.proof.unwrap().kind(),
-        crate::observation::ReadKind::InitialCache
-    );
-    let before = Instant::now();
-    session
-        .rpc
-        .call("synthetic.observation-burst", "", json!({}), QUERY_TIMEOUT)
-        .unwrap();
+/// The states emitted up to the monitor's authoritative read.
+fn states_until_snapshot(events: &mpsc::Receiver<VerandaEvent>) -> Vec<String> {
     let end = Instant::now() + Duration::from_secs(3);
-    let mut callbacks = 0;
-    let retained = loop {
+    let mut states = vec![];
+    loop {
         let event = events
             .recv_timeout(end.saturating_duration_since(Instant::now()))
             .unwrap();
-        if event.state == "running" {
-            callbacks += 1;
+        states.push(event.state);
+        if event.snapshot.is_some() {
+            return states;
         }
-        if let Some(metadata) = event.observation {
-            if event.snapshot.is_some() && metadata.batch.tickets().len() == 3 {
-                break metadata;
-            }
-        }
-    };
-    assert_eq!(
-        callbacks, 1,
-        "three validated receipts inside one100ms throttle interval"
-    );
-    let tickets = retained.batch.tickets();
-    assert!(tickets[0].started() >= before);
-    assert!(tickets[2].started().duration_since(tickets[0].started()) < Duration::from_millis(100));
-    assert!(tickets
-        .windows(2)
-        .all(|pair| pair[0].ordinal() < pair[1].ordinal()));
-    assert_eq!(observation.counts().received, 3);
-    assert_eq!(
-        observation.counts().pending,
-        3,
-        "monitor does not complete paint tickets"
-    );
-    let read = client.fleet_observed(None).unwrap();
-    let proof = read.proof.unwrap();
-    assert_eq!(proof.kind(), crate::observation::ReadKind::Rpc);
-    for (original, captured) in tickets.iter().zip(proof.batch().tickets()) {
-        assert_eq!(original.ordinal(), captured.ordinal());
-        assert_eq!(original.started(), captured.started());
     }
-    assert_eq!(proof.batch().tickets().len(), 3);
-    let wire = serde_json::to_value(state_event(&session, "connected", None)).unwrap();
-    assert!(wire.get("observation").is_none());
+}
+fn synthetic(session: &Session, method: &str) {
+    session
+        .rpc
+        .call(method, "", json!({}), QUERY_TIMEOUT)
+        .unwrap();
 }
 
 #[test]
-fn observation_real_late_event_and_gap_retry_keep_original_frontiers() {
+fn a_burst_of_owner_events_gives_one_notice_and_one_monitor_read() {
+    let (_owner, client, session, events) = event_manager();
+    let _shutdown = SmokeShutdown(client.clone());
+    synthetic(&session, "synthetic.burst");
+    assert_eq!(
+        states_until_snapshot(&events),
+        ["running", "connected"],
+        "three events inside one 100 ms throttle interval"
+    );
+}
+
+#[test]
+fn an_event_during_a_read_leads_to_another_read_and_a_gap_also_refuses_the_first() {
     for gap in [false, true] {
-        let (_owner, client, session, events, observation) = observation_manager();
+        let (_owner, client, session, events) = event_manager();
         let _shutdown = SmokeShutdown(client.clone());
-        let initial = client.fleet_observed(None).unwrap().proof.unwrap();
-        assert_eq!(initial.kind(), crate::observation::ReadKind::InitialCache);
-        assert!(initial.batch().tickets().is_empty() && initial.request().is_none());
-        session
-            .rpc
-            .call(
-                if gap {
-                    "synthetic.arm-gap"
-                } else {
-                    "synthetic.arm-late"
-                },
-                "",
-                json!({}),
-                QUERY_TIMEOUT,
-            )
-            .unwrap();
-        let before = Instant::now();
-        let result = client.fleet_observed(None);
+        synthetic(
+            &session,
+            if gap {
+                "synthetic.arm-gap"
+            } else {
+                "synthetic.arm-late"
+            },
+        );
+        let result = client.fleet(None);
         if gap {
             assert_eq!(result.err().unwrap().code, "plan_stale");
         } else {
-            let proof = result.unwrap().proof.unwrap();
-            assert_eq!(proof.kind(), crate::observation::ReadKind::Rpc);
-            assert!(
-                proof.batch().tickets().is_empty(),
-                "event during RPC cannot join its earlier admission frontier"
-            );
+            result.unwrap();
         }
-        let end = Instant::now() + Duration::from_secs(3);
-        let metadata = loop {
-            let event = events
-                .recv_timeout(end.saturating_duration_since(Instant::now()))
-                .unwrap();
-            if let Some(metadata) = event.observation {
-                if event.snapshot.is_some()
-                    && metadata
-                        .read
-                        .as_ref()
-                        .is_some_and(|proof| !proof.batch().tickets().is_empty())
-                {
-                    break metadata;
-                }
-            }
-        };
-        let expected = if gap { 2 } else { 1 };
-        assert_eq!(observation.counts().received, expected);
-        let later = client.fleet_observed(None).unwrap().proof.unwrap();
-        assert_eq!(later.batch().tickets().len(), expected as usize);
-        for ticket in metadata.batch.tickets() {
-            assert!(ticket.started() >= before);
-            let original = later
-                .batch()
-                .tickets()
-                .iter()
-                .find(|candidate| candidate.ordinal() == ticket.ordinal())
-                .unwrap();
-            assert_eq!(original.started(), ticket.started());
-        }
-        assert_eq!(observation.counts().pending, expected as usize);
+        states_until_snapshot(&events);
+        client.fleet(None).unwrap();
     }
 }
 
 #[test]
-fn observation_disabled_manager_keeps_local_metadata_and_wire_absent() {
-    let manager = ManagerFixture::new("manager");
-    assert!(manager.client.observation.is_none() && manager.session.observation.is_none());
-    let read = manager.client.fleet_observed(None).unwrap();
-    assert!(read.proof.is_none());
-    let event = state_event(&manager.session, "connected", Some(read.value));
-    assert!(event.observation.is_none());
-    assert!(serde_json::to_value(event)
-        .unwrap()
-        .get("observation")
-        .is_none());
-    let frame = transport::Event {
-        operation_id: String::new(),
-        event: "incus.lifecycle".into(),
-        sequence: 1,
-        revision: 1,
-        stale: false,
-        receipt: None,
-    };
-    assert!(serde_json::to_value(frame)
-        .unwrap()
-        .get("receipt")
-        .is_none());
-}
-
-#[test]
-fn observation_real_cache_and_mixed_effects_do_not_claim_inventory_coverage() {
-    let (_owner, client, session, _events, observation) = observation_manager();
+fn a_gapped_operation_event_retires_held_plans_and_leads_to_a_monitor_read() {
+    let (_owner, client, session, events) = event_manager();
     let _shutdown = SmokeShutdown(client.clone());
-    // Hold only the existing monitor gate so the genuine one-use cache is consumed
-    // after receipts; the caller still uses the production snapshot implementation.
-    session.refreshing.store(true, Ordering::Release);
-    session
-        .rpc
-        .call("synthetic.observation-mixed", "", json!({}), QUERY_TIMEOUT)
-        .unwrap();
-    let cache = client.fleet_observed(None).unwrap().proof.unwrap();
-    assert_eq!(cache.kind(), crate::observation::ReadKind::InitialCache);
-    assert!(cache.batch().tickets().is_empty() && cache.request().is_none());
-    assert_eq!(observation.counts().received, 3);
-    assert_eq!(observation.counts().eligible, 2);
-    assert_eq!(observation.counts().inventory_eligible, 1);
-    assert_eq!(observation.counts().operation_eligible, 1);
-    assert_eq!(observation.counts().ignored, 1);
-    assert_eq!(observation.counts().session_sources, 1);
-    assert_eq!(observation.counts().pending, 2);
-    let rpc = client.fleet_observed(None).unwrap().proof.unwrap();
-    assert_eq!(rpc.kind(), crate::observation::ReadKind::Rpc);
-    assert_eq!(rpc.batch().tickets().len(), 1);
-    assert_eq!(rpc.batch().tickets()[0].effect(), Some(Effect::Inventory));
-    for proof in [
-        client.host_observed(None).unwrap().proof.unwrap(),
-        client
-            .yard_observed(None, "default".into())
-            .unwrap()
-            .proof
-            .unwrap(),
-    ] {
-        assert_eq!(proof.kind(), crate::observation::ReadKind::Rpc);
-        assert_eq!(proof.source(), rpc.source());
-        assert_eq!(proof.batch().tickets().len(), 1);
-        assert_eq!(
-            proof.batch().tickets()[0].ordinal(),
-            rpc.batch().tickets()[0].ordinal()
-        );
-    }
-
-    let pending = session.observation.as_ref().unwrap().batch();
-    assert!(pending
-        .tickets()
-        .iter()
-        .any(|ticket| ticket.effect() == Some(Effect::Operation)));
-    let mut frame = transport::Event {
-        operation_id: String::new(),
-        event: "incus.lifecycle".into(),
-        sequence: 1,
-        revision: 1,
-        stale: false,
-        receipt: Some(pending.tickets()[0].clone()),
-    };
-    let observed_wire = serde_json::to_value(&frame).unwrap();
-    frame.receipt = None;
-    assert_eq!(observed_wire, serde_json::to_value(frame).unwrap());
-    assert_eq!(
-        observation.counts().pending,
-        2,
-        "neither cache nor RPC proof completes tickets"
-    );
-    session.refreshing.store(false, Ordering::Release);
-}
-
-#[test]
-fn observation_gapped_operation_retains_product_resync_without_inventory_coverage() {
-    let (_owner, client, session, events, observation) = observation_manager();
-    let _shutdown = SmokeShutdown(client.clone());
-    let _ = client.fleet_observed(None).unwrap();
-    while events.try_recv().is_ok() {}
-    // Hold the existing monitor gate to observe the original dirty/epoch effects
-    // before releasing the same production monitor for its authoritative reread.
+    // Hold the monitor to see the dirty and epoch effects before it reads.
     session.refreshing.store(true, Ordering::Release);
     let epoch = session.epoch.load(Ordering::Acquire);
-    session
-        .rpc
-        .call(
-            "synthetic.observation-gapped-mixed",
-            "",
-            json!({}),
-            QUERY_TIMEOUT,
-        )
-        .unwrap();
+    synthetic(&session, "synthetic.gapped-mixed");
     assert_eq!(session.epoch.load(Ordering::Acquire), epoch + 1);
     assert!(session.dirty.load(Ordering::Acquire));
-    let pending = session.observation.as_ref().unwrap().batch();
-    let proof = client.fleet_observed(None).unwrap().proof.unwrap();
-    assert_eq!(proof.kind(), crate::observation::ReadKind::Rpc);
-    assert_eq!(
-        proof.batch().tickets().len(),
-        1,
-        "gapped operation progress must not enter inventory proof"
-    );
-    assert_eq!(observation.counts().received, 3);
-    assert_eq!(observation.counts().inventory_eligible, 1);
-    assert_eq!(observation.counts().operation_eligible, 1);
-    assert_eq!(observation.counts().ignored, 1);
-    assert_eq!(pending.tickets().len(), 2);
-    assert_eq!(pending.tickets()[0].effect(), Some(Effect::Inventory));
-    assert_eq!(pending.tickets()[1].effect(), Some(Effect::Operation));
-    assert_eq!(
-        proof.batch().tickets()[0].ordinal(),
-        pending.tickets()[0].ordinal()
-    );
-    assert_eq!(
-        proof.batch().tickets()[0].started(),
-        pending.tickets()[0].started()
-    );
+    client.fleet(None).unwrap();
     session.refreshing.store(false, Ordering::Release);
     let _ = client.wake.try_send(());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let event = events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        if event.snapshot.is_some() {
-            if let Some(metadata) = event.observation {
-                if let Some(read) = metadata.read {
-                    assert_eq!(read.kind(), crate::observation::ReadKind::Rpc);
-                    assert_eq!(read.batch().tickets().len(), 1);
-                    assert_eq!(
-                        read.batch().tickets()[0].started(),
-                        pending.tickets()[0].started()
-                    );
-                    break;
-                }
-            }
-        }
-    }
-    assert_eq!(
-        observation.counts().pending,
-        2,
-        "resync is not a paint completion"
-    );
-}
-
-#[test]
-fn correlation_actual_callback_throttle_monitor_and_read_keep_all_original_joins() {
-    use crate::observation::{EventTag, ValidatedEvent};
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let observation = Observation::with_event_tagger(Arc::new({
-        let captured = captured.clone();
-        move |event: ValidatedEvent<'_>| {
-            let entered = Instant::now();
-            assert!(event.received <= entered);
-            let frame: Value = serde_json::from_slice(event.frame).map_err(|_| ())?;
-            captured
-                .lock()
-                .unwrap()
-                .push((event.sequence, event.received, entered));
-            Ok(
-                match frame
-                    .get("data")
-                    .and_then(|data| data.get("offer"))
-                    .and_then(Value::as_u64)
-                {
-                    Some(1 | 2) => EventTag::Matched(frame["data"]["offer"].as_u64().unwrap()),
-                    Some(3) => EventTag::Other,
-                    _ => EventTag::Unclassifiable,
-                },
-            )
-        }
-    }));
-    let (_owner, client, session, events, observation) = observation_manager_with(observation);
-    let _shutdown = SmokeShutdown(client.clone());
-    let _initial = client.fleet_observed(None).unwrap();
-    session
-        .rpc
-        .call("synthetic.correlation-burst", "", json!({}), QUERY_TIMEOUT)
-        .unwrap();
-    let end = Instant::now() + Duration::from_secs(3);
-    let mut running = 0;
-    let metadata = loop {
-        let event = events
-            .recv_timeout(end.saturating_duration_since(Instant::now()))
-            .unwrap();
-        if event.state == "running" {
-            running += 1;
-        }
-        if let Some(metadata) = event.observation {
-            if event.snapshot.is_some() && metadata.batch.tickets().len() == 4 {
-                break metadata;
-            }
-        }
-    };
-    assert_eq!(
-        running, 1,
-        "tagging cannot lose receipts suppressed by original100ms throttle"
-    );
-    let correlation = observation.correlation().unwrap();
-    assert_eq!(
-        (
-            correlation.counts.valid_raw,
-            correlation.counts.tagged,
-            correlation.counts.other,
-            correlation.counts.unclassifiable,
-            correlation.counts.admitted
-        ),
-        (4, 2, 1, 1, 4)
-    );
-    let captured = captured.lock().unwrap();
-    let read = client.fleet_observed(None).unwrap().proof.unwrap();
-    assert_eq!(read.batch().tickets().len(), 4);
-    for (((row, ticket), proof), captured) in correlation
-        .index
-        .iter()
-        .zip(metadata.batch.tickets())
-        .zip(read.batch().tickets())
-        .zip(captured.iter())
-    {
-        assert_eq!(
-            (row.source, row.ticket, row.sequence),
-            (ticket.source(), Some(ticket.ordinal()), captured.0)
-        );
-        assert_eq!(ticket.started(), captured.1);
-        assert_eq!(proof.started(), captured.1);
-        assert_eq!(proof.ordinal(), ticket.ordinal());
-    }
-    assert!(correlation
-        .index
-        .windows(2)
-        .all(|rows| rows[0].ticket < rows[1].ticket));
-    let scalar = serde_json::to_string(&correlation).unwrap();
-    assert!(!scalar.contains("private") && !scalar.contains("data") && !scalar.contains("incus"));
+    states_until_snapshot(&events);
 }

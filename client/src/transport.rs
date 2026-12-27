@@ -1,8 +1,7 @@
 //! Bounded Yard RPC sessions. Only the native shell owns process handles and frames.
-use crate::child_usage::{ChildKind, OwnedChild, UsageContext};
+use crate::child::OwnedChild;
 use crate::diagnostics::{Class, DiagnosticLog};
-use crate::local_fleet::{read_frame_captured, write_frame, NativeError};
-use crate::observation::{ReadProof, Source, Ticket, ValidatedEvent};
+use crate::local_fleet::{read_frame, write_frame, NativeError};
 use crate::protocol::MAX_ARRAY_ITEMS;
 use crate::vocabulary::{ErrorCode, Method, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
@@ -37,18 +36,7 @@ const GRACE: Grace = Grace {
     terminate: Duration::from_secs(5),
 };
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
-type SentRequest = (
-    String,
-    mpsc::Receiver<Result<Value, NativeError>>,
-    Option<ReadProof>,
-);
-
-struct ChildObservation {
-    source: Option<Source>,
-    usage: Option<UsageContext>,
-    kind: ChildKind,
-    diagnostics: Option<Arc<DiagnosticLog>>,
-}
+type SentRequest = (String, mpsc::Receiver<Result<Value, NativeError>>);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,8 +46,6 @@ pub struct Event {
     pub sequence: u64,
     pub revision: u64,
     pub stale: bool,
-    #[serde(skip)]
-    pub receipt: Option<Ticket>,
 }
 
 #[derive(Deserialize)]
@@ -309,7 +295,6 @@ pub struct RpcClient {
     writer: Mutex<Option<JoinHandle<()>>>,
     pub engine_version: String,
     pub capabilities: Vec<String>,
-    observation: Option<Source>,
 }
 
 /// Includes children that are still negotiating and therefore not in a session cache yet.
@@ -393,86 +378,17 @@ impl RpcClient {
         notify: Notify,
         processes: Option<&Processes>,
     ) -> Result<Self, NativeError> {
-        Self::open_tracked_attempt(command, own_version, notify, processes, None)
+        Self::open_tracked_attempt(command, own_version, notify, processes, None, None)
     }
 
     pub(crate) fn open_tracked_attempt(
-        command: Command,
-        own_version: &str,
-        notify: Notify,
-        processes: Option<&Processes>,
-        attempt: Option<&Processes>,
-    ) -> Result<Self, NativeError> {
-        Self::open_tracked_attempt_usage(
-            command,
-            own_version,
-            notify,
-            processes,
-            attempt,
-            None,
-            None,
-        )
-    }
-    pub(crate) fn open_tracked_attempt_usage(
-        command: Command,
-        own_version: &str,
-        notify: Notify,
-        processes: Option<&Processes>,
-        attempt: Option<&Processes>,
-        usage: Option<UsageContext>,
-        diagnostics: Option<Arc<DiagnosticLog>>,
-    ) -> Result<Self, NativeError> {
-        Self::open_with_observation(
-            command,
-            own_version,
-            notify,
-            processes,
-            attempt,
-            ChildObservation {
-                source: None,
-                usage,
-                kind: ChildKind::ProvisionalRpc,
-                diagnostics,
-            },
-        )
-    }
-    pub(crate) fn open_observed(
-        command: Command,
-        own_version: &str,
-        notify: Notify,
-        processes: Option<&Processes>,
-        observation: Option<Source>,
-        diagnostics: Option<Arc<DiagnosticLog>>,
-    ) -> Result<Self, NativeError> {
-        let usage = observation.as_ref().and_then(Source::child_usage_context);
-        Self::open_with_observation(
-            command,
-            own_version,
-            notify,
-            processes,
-            None,
-            ChildObservation {
-                source: observation,
-                usage,
-                kind: ChildKind::RpcSession,
-                diagnostics,
-            },
-        )
-    }
-    fn open_with_observation(
         mut command: Command,
         own_version: &str,
         notify: Notify,
         processes: Option<&Processes>,
         attempt: Option<&Processes>,
-        child_observation: ChildObservation,
+        diagnostics: Option<Arc<DiagnosticLog>>,
     ) -> Result<Self, NativeError> {
-        let ChildObservation {
-            source: observation,
-            usage,
-            kind: child_kind,
-            diagnostics,
-        } = child_observation;
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -486,19 +402,18 @@ impl RpcClient {
             .file_stem()
             .unwrap_or_default()
             .to_os_string();
-        let mut child =
-            OwnedChild::spawn(&mut command, usage.as_ref(), child_kind).map_err(|error| {
-                let error = not_started(&tool, &error);
-                if let Some(log) = &diagnostics {
-                    log.record(
-                        Class::TransportUnavailable,
-                        "rpc.negotiate",
-                        &error.code,
-                        "",
-                    );
-                }
-                error
-            })?;
+        let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
+            let error = not_started(&tool, &error);
+            if let Some(log) = &diagnostics {
+                log.record(
+                    Class::TransportUnavailable,
+                    "rpc.negotiate",
+                    &error.code,
+                    "",
+                );
+            }
+            error
+        })?;
         let mut input = child.take_stdin().ok_or_else(disconnected)?;
         let mut output = child.take_stdout().ok_or_else(disconnected)?;
         let (stderr, stderr_finished) =
@@ -514,17 +429,9 @@ impl RpcClient {
             sequence: AtomicU64::new(0),
             diagnostics,
         });
-        let reader_observation = observation.clone();
         let reader_shared = shared.clone();
         let reader = thread::spawn(move || {
-            loop {
-                let capture = reader_observation
-                    .as_ref()
-                    .is_some_and(|source| source.event_tagger().is_some());
-                let (frame, payload): (Frame, _) = match read_frame_captured(&mut output, capture) {
-                    Ok(frame) => frame,
-                    Err(_) => break,
-                };
+            while let Ok(frame) = read_frame::<Frame>(&mut output) {
                 if frame.version != PROTOCOL_VERSION {
                     break;
                 }
@@ -566,21 +473,6 @@ impl RpcClient {
                         {
                             break;
                         }
-                        let started = Instant::now();
-                        let receipt = reader_observation.as_ref().and_then(|source| {
-                            let reserved = source.reserve_event(frame.sequence, started);
-                            let tag = payload.as_deref().and_then(|raw| {
-                                source.classify_event(ValidatedEvent {
-                                    event: &frame.event,
-                                    operation_id: &frame.operation_id,
-                                    sequence: frame.sequence,
-                                    revision: frame.revision,
-                                    received: started,
-                                    frame: raw,
-                                })
-                            });
-                            source.finish_event(reserved, tag)
-                        });
                         let previous = reader_shared
                             .sequence
                             .swap(frame.sequence, Ordering::AcqRel);
@@ -594,7 +486,6 @@ impl RpcClient {
                             sequence: frame.sequence,
                             revision: frame.revision,
                             stale: gap,
-                            receipt,
                         });
                     }
                     _ => break,
@@ -612,7 +503,6 @@ impl RpcClient {
                 sequence: 0,
                 revision: 0,
                 stale: true,
-                receipt: None,
             });
             // An owner that broke the protocol may still unwind an operation. Reading on
             // keeps its writes from failing and shows when it is done.
@@ -655,7 +545,6 @@ impl RpcClient {
             writer: Mutex::new(Some(writer)),
             engine_version: String::new(),
             capabilities: Vec::new(),
-            observation,
         };
         if let Some(processes) = processes {
             processes.track(&client.engine)?;
@@ -767,30 +656,13 @@ impl RpcClient {
         operation_id: &str,
         params: Value,
     ) -> Result<Call, NativeError> {
-        let (id, receiver, _) = self.send("request", method, operation_id, params, false)?;
+        let (id, receiver) = self.send("request", method, operation_id, params)?;
         Ok(Call {
             id,
             operation_id: operation_id.into(),
             method: method.into(),
             receiver,
         })
-    }
-    pub(crate) fn call_observed(
-        &self,
-        method: &str,
-        timeout: Duration,
-    ) -> Result<(Value, Option<ReadProof>), NativeError> {
-        let (id, receiver, proof) = self.send("request", method, "", json!({}), true)?;
-        let value = self.wait(
-            Call {
-                id,
-                receiver,
-                operation_id: String::new(),
-                method: method.into(),
-            },
-            timeout,
-        )?;
-        Ok((value, proof))
     }
     pub fn wait(&self, call: Call, timeout: Duration) -> Result<Value, NativeError> {
         let (method, request) = (call.method.clone(), call.id.clone());
@@ -844,19 +716,12 @@ impl RpcClient {
             "incus.events",
             operation_id,
             json!({"types":["lifecycle","operation"]}),
-            false,
         )?;
         Ok(())
     }
 
     pub fn discard(&self, operation_id: &str) -> Result<(), NativeError> {
-        let _ = self.send(
-            "request",
-            "operation.discard",
-            operation_id,
-            json!({}),
-            false,
-        )?;
+        let _ = self.send("request", "operation.discard", operation_id, json!({}))?;
         Ok(())
     }
 
@@ -876,7 +741,6 @@ impl RpcClient {
         method: &str,
         operation_id: &str,
         params: Value,
-        observed: bool,
     ) -> Result<SentRequest, NativeError> {
         if self.engine.shared.closed.load(Ordering::Acquire) {
             return Err(disconnected());
@@ -932,18 +796,11 @@ impl RpcClient {
         let result = (|| {
             let outgoing = self.engine.outgoing.lock().map_err(|_| disconnected())?;
             let outgoing = outgoing.as_ref().ok_or_else(disconnected)?;
-            // Conservative frontier immediately before this authoritative request is enqueued.
-            let proof = if observed {
-                self.observation.as_ref().map(Source::admit)
-            } else {
-                None
-            };
             outgoing.try_send(request).map_err(|_| NativeError::new(
-                "request_capacity", "The bounded Yard request queue is busy. Finish an existing request and try again."))?;
-            Ok(proof)
+                "request_capacity", "The bounded Yard request queue is busy. Finish an existing request and try again."))
         })();
         match result {
-            Ok(proof) => Ok((id, receiver, proof)),
+            Ok(()) => Ok((id, receiver)),
             Err(error) => {
                 if let Ok(mut pending) = self.engine.shared.pending.lock() {
                     pending.remove(&id);
@@ -1317,6 +1174,6 @@ mod tests {
 #[path = "transport_tests.rs"]
 pub(crate) mod transport_tests;
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-#[path = "child_usage_tests.rs"]
-mod child_usage_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "child_tests.rs"]
+mod child_tests;

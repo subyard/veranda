@@ -15,6 +15,7 @@ updates:
     directories:
       - /client
       - /desktop
+      - /measurement
     schedule:
       interval: weekly
     cooldown:

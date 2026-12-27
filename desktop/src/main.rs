@@ -11,23 +11,16 @@ use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
 use subyard_veranda::presentation::{readiness_detail, readiness_summary};
+use subyard_veranda::probe::Probe;
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
-use subyard_veranda::trace_sink::{
-    TraceRun, TraceView, CORRELATION_ENV, ENV_NAME, OBSERVATION_ENV,
-};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
-use subyard_veranda::{
-    paint,
-    view_observation::{Parts, ViewObservation},
-};
 use veranda_lib::client::product_version;
 use veranda_lib::local_fleet::LocalYard;
 
 struct View {
-    observation: Option<RefCell<ViewObservation>>,
-    paint: Option<paint::PaintHandle>,
+    probe: Probe,
     pages: pages::Pages,
     weak: RefCell<Weak<View>>,
     details: RefCell<Option<(u64, Scope, u64, Details)>>,
@@ -126,25 +119,11 @@ impl View {
             }
         })
     }
-    fn observation_rendered(&self, details_rendered: bool) {
-        let Some(observation) = &self.observation else {
-            return;
-        };
-        if let Some(application) = observation
-            .borrow_mut()
-            .rendered(&self.model.borrow(), details_rendered)
-        {
-            if let Some(paint) = &self.paint {
-                paint.applied(application.revision, &application.batch);
-            }
-        }
-    }
-    fn render_details(&self) -> bool {
+    fn render_details(&self) {
         let focus = self.focus();
         let rendered = self.render_pages();
         self.render_project_actions(rendered);
         self.keep_focus(focus);
-        rendered
     }
     fn focus(&self) -> Option<gtk::Widget> {
         RootExt::focus(&self.window)
@@ -552,6 +531,7 @@ impl View {
             model.selection.connection_id.clone(),
             model.yard().map(LocalYard::key),
         );
+        self.probe.view_shown(model.generation, &selection);
         self.render_navigation(&model, &selection);
         set_text(&self.status, &model.host().status);
         self.render_remote_actions(&model);
@@ -633,11 +613,10 @@ impl View {
         }
         self.stack.set_visible_child_name(&model.selection.tab);
         drop(model);
-        let details_rendered = self.render_details();
+        self.render_details();
         self.render_operation();
         self.keep_focus(focus);
         self.rendering.set(false);
-        self.observation_rendered(details_rendered);
     }
 
     fn render_navigation(&self, model: &Model, selection: &NavigationKey) {
@@ -688,7 +667,8 @@ impl View {
         if changed || follow {
             self.navigation_visibility.reveal(&row);
         } else {
-            self.navigation_visibility.leave();
+            // Keeps the scroll position that the user chose.
+            self.navigation_visibility.cancel();
         }
     }
 
@@ -827,9 +807,6 @@ impl View {
         if self.closing.replace(true) {
             return;
         }
-        if let Some(observation) = &self.observation {
-            observation.borrow_mut().close();
-        }
         self.navigation_visibility.cancel();
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
@@ -884,11 +861,9 @@ impl View {
         self.assess.set_sensitive(true);
         self.accept.set_visible(false);
         self.cancel.set_sensitive(true);
-        if let Some(observation) = &self.observation {
-            observation.borrow_mut().close();
-        }
         self.remote_panel.set_visible(true);
         self.workspace_content.set_visible(false);
+        self.probe.view_hidden();
         self.navigation.set_sensitive(false);
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
@@ -957,25 +932,13 @@ impl View {
     }
 
     fn read(&self, explicit: bool) {
-        self.read_observed(explicit, false);
-    }
-    fn read_observed(&self, explicit: bool, retry: bool) {
         let model = self.model.borrow();
-        let start = self
-            .observation
-            .as_ref()
-            .map(|observation| observation.borrow_mut().request(&model, retry));
         let admitted = self.worker.borrow().read(
             model.generation,
             model.selection.connection_id.clone(),
             model.selection.yard_name.clone(),
             explicit,
         );
-        if !admitted {
-            if let (Some(observation), Some(start)) = (&self.observation, start) {
-                observation.borrow_mut().refused(&start);
-            }
-        }
         if admitted {
             // The details are requested once this read is applied.
             drop(model);
@@ -1022,6 +985,9 @@ impl View {
         for (connection, available) in self.worker.borrow().take_events() {
             changed = true;
             read |= self.model.borrow_mut().invalidate(&connection, available);
+            if self.model.borrow().selection.connection_id != connection {
+                self.probe.event_discarded(&connection);
+            }
         }
         for (connection, link) in self.worker.borrow().take_links() {
             changed = true;
@@ -1048,37 +1014,20 @@ fn store_root() -> Result<PathBuf, &'static str> {
     Ok(root.join("subyard/veranda"))
 }
 
-fn activate(app: &Application, root: PathBuf, trace: Option<TraceView>) {
-    build_ui(app, root, trace);
-}
-fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
-    let observation = trace.as_ref().map(|trace| trace.observation.clone());
-    if let Some(observation) = &observation {
-        observation.activation();
-    }
+fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     if let Some(window) = app.active_window() {
         window.present();
         return;
     }
-    let worker_trace = observation.as_ref().and_then(|observation| {
-        observation
-            .worker_started()
-            .map(|token| (observation.clone(), token))
-    });
-    let (worker, updates) = match &observation {
-        Some(observation) => Worker::observed(root, observation.clone()),
-        None => Worker::start(root),
-    };
+    let (worker, updates) = Worker::start(root, probe.clone());
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Subyard Veranda")
         .default_width(1000)
         .default_height(680)
         .build();
-    if let Some(trace) = &trace {
-        trace.observe_native(&window);
-    }
-    let (shell, paint) = paint::shell(Orientation::Vertical, 0, observation.clone());
+    probe.attach(&window);
+    let shell = gtk::Box::new(Orientation::Vertical, 0);
     let bar = gtk::Box::new(Orientation::Horizontal, 12);
     bar.set_margin_start(12);
     bar.set_margin_end(12);
@@ -1194,8 +1143,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
     shell.append(&body);
     window.set_child(Some(&shell));
     let view = Rc::new(View {
-        observation: trace.map(|trace| RefCell::new(trace.coordinator())),
-        paint,
+        probe,
         pages,
         weak: RefCell::new(Weak::new()),
         details: RefCell::new(None),
@@ -1243,19 +1191,6 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         closed: Cell::new(false),
     });
     *view.weak.borrow_mut() = Rc::downgrade(&view);
-    if let Some(paint) = &view.paint {
-        let weak = Rc::downgrade(&view);
-        paint.snapshot_ready(Rc::new(move || {
-            weak.upgrade().is_some_and(|view| {
-                !view.closing.get()
-                    && view.navigation_visibility.snapshot_ready()
-                    && view
-                        .observation
-                        .as_ref()
-                        .is_some_and(|observation| observation.borrow().snapshot_ready())
-            })
-        }));
-    }
     let weak = Rc::downgrade(&view);
     view.pages.execute.connect_clicked(move |_| {
         if let Some(view) = weak.upgrade() {
@@ -1337,25 +1272,18 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                 None => return,
             },
         };
-        let selection_start = view.observation.as_ref().map(|observation| {
-            observation.borrow_mut().selection_start(
-                &view.model.borrow(),
-                Scope {
-                    connection: connection.clone(),
-                    yard: yard.clone(),
-                },
-            )
-        });
+        let scope = Scope {
+            connection: connection.clone(),
+            yard: yard.clone(),
+        };
+        view.probe.selection_started(&scope);
         let needs_read = view.model.borrow_mut().select(connection, yard);
-        if let (Some(observation), Some(start)) = (&view.observation, selection_start) {
-            observation
-                .borrow_mut()
-                .selected(&view.model.borrow(), start);
-        }
         view.worker
             .borrow()
             .save(view.model.borrow().selection.clone());
         view.render();
+        let shown = view.scope() == scope && view.model.borrow().host().snapshot.is_some();
+        view.probe.selection_finished(&scope, shown);
         if needs_read {
             view.read(true);
         } else {
@@ -1377,9 +1305,6 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
         };
         if let Some(tab) = stack.visible_child_name() {
             if view.model.borrow_mut().select_tab(tab.to_string()) {
-                if let Some(observation) = &view.observation {
-                    observation.borrow_mut().changed(&view.model.borrow());
-                }
                 view.worker
                     .borrow()
                     .save(view.model.borrow().selection.clone());
@@ -1404,22 +1329,11 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
     glib::spawn_future_local(async move {
         while let Ok(update) = updates.recv().await {
             if matches!(update, Update::Closed) {
-                if let Some((observation, token)) = &worker_trace {
-                    observation.worker_closed(*token);
-                }
                 view.closed.set(true);
                 view.window.close();
                 break;
             }
             if view.closing.get() {
-                if let Some(coordinator) = &view.observation {
-                    match update {
-                        Update::Fleet { observation, .. } | Update::Details { observation, .. } => {
-                            coordinator.borrow().discard(observation)
-                        }
-                        _ => {}
-                    }
-                }
                 continue;
             }
             // A full notification channel can contain command replies. Drain
@@ -1449,7 +1363,7 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     }
                     let mut model = Model::new(connections);
                     model.update(&None, local);
-                    if let Some((connection, result)) = remote {
+                    if let Some((connection, result)) = remote.map(|remote| *remote) {
                         model.update(&connection, result);
                     }
                     model.initialize(selection.map(|selection| *selection));
@@ -1468,16 +1382,11 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                 Update::Fleet {
                     generation,
                     connection,
+                    request,
                     invalidation,
                     result,
-                    observation,
                 } => {
                     let success = result.is_ok();
-                    let returned_owner = view
-                        .observation
-                        .as_ref()
-                        .filter(|coordinator| coordinator.borrow().collects_sources())
-                        .and_then(|_| result.as_ref().ok().map(|fleet| fleet.owner.id.clone()));
                     let current = view
                         .worker
                         .borrow()
@@ -1488,27 +1397,20 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                         current,
                         result,
                     );
-                    if let Some(coordinator) = &view.observation {
-                        coordinator.borrow_mut().fleet_identified(
-                            &view.model.borrow(),
-                            subyard_veranda::view_observation::FleetAcceptance {
-                                generation,
-                                connection: &connection,
-                                current,
-                                action: &action,
-                            },
-                            invalidation,
-                            success,
-                            returned_owner.as_deref(),
-                            observation,
-                        );
-                    }
                     match action {
                         ReadAction::Applied => {
                             view.render();
+                            view.probe.read_finished(&connection, request, || {
+                                success
+                                    && view.flow.borrow().is_none()
+                                    && view
+                                        .worker
+                                        .borrow()
+                                        .read_is_current(&connection, invalidation)
+                            });
                             view.request_details();
                         }
-                        ReadAction::Retry => view.read_observed(false, true),
+                        ReadAction::Retry => view.read(false),
                         ReadAction::Ignored => {}
                     }
                 }
@@ -1652,7 +1554,6 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                     scope,
                     invalidation,
                     result,
-                    observation,
                 } => {
                     if view.current(generation, &scope) {
                         match result {
@@ -1662,40 +1563,19 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
                                     .borrow()
                                     .read_is_current(&scope.connection, invalidation) =>
                             {
-                                if let Some(coordinator) = &view.observation {
-                                    coordinator.borrow_mut().details(
-                                        &view.model.borrow(),
-                                        generation,
-                                        &scope,
-                                        invalidation,
-                                        Parts::details(&details),
-                                        observation,
-                                    );
-                                }
                                 *view.details.borrow_mut() =
                                     Some((generation, scope, invalidation, details));
                                 view.render();
                             }
                             Ok(_) => {
-                                if let Some(coordinator) = &view.observation {
-                                    coordinator.borrow_mut().deferred(observation);
-                                }
                                 view.request_details();
                             }
                             Err(error) => {
-                                if let Some(coordinator) = &view.observation {
-                                    coordinator
-                                        .borrow_mut()
-                                        .details_failed(&view.model.borrow(), observation);
-                                }
                                 *view.details.borrow_mut() = None;
-                                let details_rendered = view.render_details();
+                                view.render_details();
                                 view.status.set_text(&error.summary());
-                                view.observation_rendered(details_rendered);
                             }
                         }
-                    } else if let Some(coordinator) = &view.observation {
-                        coordinator.borrow().discard(observation);
                     }
                 }
                 Update::StateSaved {
@@ -1819,70 +1699,18 @@ fn build_ui(app: &Application, root: PathBuf, trace: Option<TraceView>) {
     window.present();
 }
 
-enum Startup {
-    Version,
-    Run(Option<TraceRun>),
-    Unknown,
+/// With any other argument the application starts as usual.
+fn asks_for_version(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    arguments.next().is_some_and(|first| first == "--version") && arguments.next().is_none()
 }
-#[cfg(test)]
-fn startup(
-    args: impl Iterator<Item = std::ffi::OsString>,
-    output: impl FnOnce() -> Option<std::ffi::OsString>,
-) -> Startup {
-    startup_with_config(args, output, || None)
-}
-#[cfg(test)]
-fn startup_with_config(
-    args: impl Iterator<Item = std::ffi::OsString>,
-    output: impl FnOnce() -> Option<std::ffi::OsString>,
-    config: impl FnOnce() -> Option<std::ffi::OsString>,
-) -> Startup {
-    startup_with_options(args, output, config, || None)
-}
-fn startup_with_options(
-    args: impl Iterator<Item = std::ffi::OsString>,
-    output: impl FnOnce() -> Option<std::ffi::OsString>,
-    config: impl FnOnce() -> Option<std::ffi::OsString>,
-    resources: impl FnOnce() -> Option<std::ffi::OsString>,
-) -> Startup {
-    if args.eq([std::ffi::OsString::from("--version")]) {
-        Startup::Version
-    } else {
-        match output() {
-            None => Startup::Run(None),
-            Some(output) => match (config(), resources()) {
-                (None, None) => Startup::Run(TraceRun::configured(Some(output))),
-                (Some(_), Some(_)) => Startup::Unknown,
-                (None, Some(config)) => match TraceRun::configured_observation(output, config) {
-                    Ok(run) => Startup::Run(Some(run)),
-                    Err(_) => Startup::Unknown,
-                },
-                (Some(config), None) => match TraceRun::configured_runtime(output, config) {
-                    Ok(run) => Startup::Run(Some(run)),
-                    Err(_) => Startup::Unknown,
-                },
-            },
-        }
-    }
-}
+
 fn main() -> glib::ExitCode {
     // Package verification must not initialize GTK, owner I/O or app-local state.
-    let trace = match startup_with_options(
-        std::env::args_os().skip(1),
-        || std::env::var_os(ENV_NAME),
-        || std::env::var_os(CORRELATION_ENV),
-        || std::env::var_os(OBSERVATION_ENV),
-    ) {
-        Startup::Version => {
-            println!("Subyard Veranda {}", product_version());
-            return glib::ExitCode::SUCCESS;
-        }
-        Startup::Run(trace) => trace,
-        Startup::Unknown => {
-            eprintln!("Veranda trace: UNKNOWN");
-            None
-        }
-    };
+    if asks_for_version(std::env::args_os().skip(1)) {
+        println!("Subyard Veranda {}", product_version());
+        return glib::ExitCode::SUCCESS;
+    }
+    let probe = Probe::from_environment();
     let root = match store_root() {
         Ok(root) => root,
         Err(message) => {
@@ -1893,14 +1721,10 @@ fn main() -> glib::ExitCode {
     let app = Application::builder()
         .application_id("org.subyard.Veranda")
         .build();
-    let observation = trace.as_ref().map(TraceRun::view);
-    app.connect_activate(move |app| activate(app, root.clone(), observation.clone()));
+    let run = probe.clone();
+    app.connect_activate(move |app| build_ui(app, root.clone(), run.clone()));
     let code = app.run();
-    if let Some(trace) = trace {
-        if trace.finish(code == glib::ExitCode::SUCCESS).is_err() {
-            eprintln!("Veranda trace: UNKNOWN");
-        }
-    }
+    probe.write(code == glib::ExitCode::SUCCESS);
     code
 }
 
@@ -1908,93 +1732,15 @@ fn main() -> glib::ExitCode {
 mod window_tests;
 
 #[cfg(test)]
-mod startup_tests {
-    use super::*;
+mod tests {
     #[test]
-    fn version_returns_before_opt_in_lookup_or_any_ui_store_or_owner_work() {
-        assert!(matches!(
-            startup(
-                [std::ffi::OsString::from("--version")].into_iter(),
-                || panic!("version must not read trace environment")
-            ),
-            Startup::Version
-        ));
-    }
-    #[test]
-    fn unset_opt_in_keeps_the_existing_unobserved_startup() {
-        let reads = Cell::new(0);
-        assert!(matches!(
-            startup(std::iter::empty(), || {
-                reads.set(reads.get() + 1);
-                None
-            }),
-            Startup::Run(None)
-        ));
-        assert_eq!(reads.get(), 1);
-        assert!(matches!(
-            startup(["--version".into(), "other".into()].into_iter(), || None),
-            Startup::Run(None)
-        ));
-    }
-    #[test]
-    fn runtime_config_lookup_is_lazy_and_version_precedes_both_lookups() {
-        assert!(matches!(
-            startup_with_config(
-                ["--version".into()].into_iter(),
-                || panic!("trace lookup"),
-                || panic!("config lookup")
-            ),
-            Startup::Version
-        ));
-        assert!(matches!(
-            startup_with_config(
-                std::iter::empty(),
-                || None,
-                || panic!("no config lookup without trace")
-            ),
-            Startup::Run(None)
-        ));
-        assert!(matches!(
-            startup_with_config(
-                std::iter::empty(),
-                || Some("/missing/trace".into()),
-                || Some("/missing/config".into())
-            ),
-            Startup::Unknown
-        ));
-    }
-    #[test]
-    fn usage_options_preserve_version_default_and_refuse_ambiguous_requests() {
-        assert!(matches!(
-            startup_with_options(
-                ["--version".into()].into_iter(),
-                || panic!(),
-                || panic!(),
-                || panic!()
-            ),
-            Startup::Version
-        ));
-        assert!(matches!(
-            startup_with_options(std::iter::empty(), || None, || panic!(), || panic!()),
-            Startup::Run(None)
-        ));
-        assert!(matches!(
-            startup_with_options(
-                std::iter::empty(),
-                || Some("/unused".into()),
-                || Some("/legacy".into()),
-                || Some("/usage".into())
-            ),
-            Startup::Unknown
-        ));
-        assert!(matches!(
-            startup_with_options(
-                std::iter::empty(),
-                || Some("/unused".into()),
-                || None,
-                || Some("/absent".into())
-            ),
-            Startup::Unknown
-        ));
+    fn only_version_alone_replaces_the_normal_start() {
+        let version = |arguments: &[&str]| {
+            super::asks_for_version(arguments.iter().map(std::ffi::OsString::from))
+        };
+        assert!(version(&["--version"]));
+        for arguments in [&[][..], &["--version", "other"], &["other", "--version"]] {
+            assert!(!version(arguments), "{arguments:?}");
+        }
     }
 }

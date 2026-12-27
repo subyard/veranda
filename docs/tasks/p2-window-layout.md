@@ -41,4 +41,3 @@ own sections, state and settings, so it is always clear what a change applies to
 ## Acceptance
 - Widget tests and the default X11 and Wayland lanes pass; the budgets hold.
 - Every function of the current window is still reachable.
-- Best done after [p2-isolate-measurement.md](p2-isolate-measurement.md).

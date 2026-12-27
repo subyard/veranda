@@ -88,7 +88,11 @@ while True:
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status'}
     result = fixture(names[method]) if method in names else {'pong': True}
     if method == 'owner.inventory':
-        while os.path.exists(path('hold-reads')): time.sleep(0.01)
+        while os.path.exists(path('hold-reads')):
+            time.sleep(0.01)
+            try: os.unlink(path('release-read'))
+            except FileNotFoundError: continue
+            break
         template = result['yards'][0]
         template.pop('readiness', None)
         with open(path('remote-yards' if remote else 'yards')) as source: yards = json.load(source)
@@ -107,6 +111,8 @@ for thread in threads: thread.join()
 struct Fixture {
     root: PathBuf,
     app: Application,
+    #[cfg(feature = "measurement")]
+    probe: Probe,
 }
 
 impl Fixture {
@@ -149,10 +155,17 @@ impl Fixture {
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(gtk::gio::Cancellable::NONE).unwrap();
-        let fixture = Self { root, app };
+        std::env::set_var("SUBYARD_VERANDA_TRACE", root.join("trace"));
+        let probe = Probe::from_environment();
+        let fixture = Self {
+            root,
+            app,
+            #[cfg(feature = "measurement")]
+            probe: probe.clone(),
+        };
         fixture.yards("yards", yards);
         fixture.yards("remote-yards", &["default"]);
-        build_ui(&fixture.app, fixture.root.join("state"), None);
+        build_ui(&fixture.app, fixture.root.join("state"), probe);
         fixture.wait("the local owner", || fixture.shows("Connected"));
         fixture.wait("the details", || {
             fixture
@@ -657,4 +670,97 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     // The crashed owner runs nothing any more, so closing does not ask.
     fixture.window().close();
     fixture.wait("the closed window", || fixture.app.windows().is_empty());
+}
+
+#[cfg(feature = "measurement")]
+impl Fixture {
+    /// Milliseconds of every measured latency of a kind, and how many are unknown.
+    fn measured(&self, kind: &str) -> (Vec<u64>, u64) {
+        self.probe.write(true);
+        let trace: serde_json::Value =
+            serde_json::from_slice(&fs::read(self.root.join("trace")).unwrap()).unwrap();
+        self.unset("trace");
+        let latencies = trace["latencies"].as_array().unwrap().iter();
+        (
+            latencies
+                .filter(|latency| latency["kind"] == kind)
+                .map(|latency| latency["micros"].as_u64().unwrap() / 1000)
+                .collect(),
+            trace["unknown"][kind].as_u64().unwrap(),
+        )
+    }
+    fn inventories(&self) -> usize {
+        let requests = fs::read_to_string(self.root.join("requests")).unwrap();
+        requests
+            .lines()
+            .filter(|line| *line == "owner.inventory")
+            .count()
+    }
+}
+
+#[cfg(feature = "measurement")]
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_refresh_is_measured_to_its_own_answer() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.refresh();
+    let (first, unknown) = fixture.measured("local_request");
+    assert_eq!((first.len(), unknown), (1, 0));
+
+    // An event leads to a read of the client, to one of the window that this overtakes, and
+    // to a second one. The user refreshes while that one waits for the owner.
+    fixture.set("requests", "");
+    fixture.set("hold-reads", "");
+    fixture.set("change", "");
+    for read in 1..3 {
+        fixture.wait("the read", || fixture.inventories() == read);
+        fixture.pump(Duration::from_millis(100));
+        fixture.set("release-read", "");
+    }
+    fixture.wait("the automatic read", || fixture.inventories() == 3);
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the pending read", || !fixture.shows("Connected"));
+    fixture.set("release-read", "");
+    fixture.wait("the automatic answer", || fixture.shows("Connected"));
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!(fixture.inventories(), 4, "the owner has the refresh");
+    assert_eq!(
+        fixture.measured("local_request"),
+        (first.clone(), 1),
+        "it still waits"
+    );
+    fixture.unset("hold-reads");
+    fixture.wait("its latency", || {
+        fixture.measured("local_request").0.len() == 2
+    });
+    let (both, unknown) = fixture.measured("local_request");
+    assert!(both[1] >= 300 && unknown == 0, "{both:?} {unknown}");
+}
+
+#[cfg(feature = "measurement")]
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn nothing_is_measured_for_a_view_that_was_hidden_or_replaced() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.select(2);
+    fixture.wait("a frame", || fixture.measured("selection").0.len() == 1);
+    // Hidden in the same turn, before a frame showed the selection.
+    fixture.select(1);
+    fixture.click("Connect remote host");
+    fixture.click("Cancel");
+    fixture.wait("the workspace", || fixture.shows("Local owner / default"));
+    fixture.pump(Duration::from_millis(300));
+    let (selections, unknown) = fixture.measured("selection");
+    assert_eq!((selections.len(), unknown), (1, 1));
+
+    // The answer to the refresh puts another yard in the place of the selected one.
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    fixture.yards("yards", &["default"]);
+    fixture.refresh();
+    assert!(fixture.shows("Local owner / default"));
+    assert_eq!(fixture.measured("local_request"), (vec![], 1));
+    fixture.refresh();
+    let (requests, unknown) = fixture.measured("local_request");
+    assert_eq!((requests.len(), unknown), (1, 1));
 }

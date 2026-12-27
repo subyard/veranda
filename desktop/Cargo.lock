@@ -668,6 +668,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subyard-veranda-client",
+ "subyard-veranda-measurement",
 ]
 
 [[package]]
@@ -680,6 +681,15 @@ dependencies = [
  "serde_json",
  "time",
  "windows-sys",
+]
+
+[[package]]
+name = "subyard-veranda-measurement"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

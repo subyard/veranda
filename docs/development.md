@@ -32,6 +32,10 @@ check. The GTK desktop has its own checks in [desktop/README.md](../desktop/READ
 both in `.github/workflows/native.yml`, and the GTK job also runs the release GUI self-tests with
 the system Python, which has PyGObject and AT-SPI.
 
+The [measurement build](../desktop/README.md#measurement-build) is the only one that contains
+measurement code. That job also lints and tests it, and `dev/check-shipped-desktop.sh` fails if the
+default desktop links the crate. `dev/check-veranda-package.py` fails if a package contains it.
+
 ## Contract and engines
 
 [`dev/engines.json`](../dev/engines.json) pins what Veranda is tested against:

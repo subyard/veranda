@@ -64,11 +64,21 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
       - name: Check GTK desktop formatting
-        run: cargo fmt --manifest-path desktop/Cargo.toml --check
+        run: |
+          cargo fmt --manifest-path desktop/Cargo.toml --check
+          cargo fmt --manifest-path measurement/Cargo.toml --check
+      - name: Check that the default desktop has no measurement
+        run: bash dev/check-shipped-desktop.sh
       - name: Lint GTK desktop
         run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
       - name: Test GTK desktop models
         run: cargo test --manifest-path desktop/Cargo.toml --locked
+      - name: Lint and test the measurement build
+        run: |
+          cargo clippy --manifest-path measurement/Cargo.toml --locked --all-targets -- -D warnings
+          cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets --features measurement -- -D warnings
+          cargo test --manifest-path measurement/Cargo.toml --locked
+          cargo test --manifest-path desktop/Cargo.toml --locked --features measurement
       - name: Test GTK widgets on private displays
         run: |
           fixture_root="$(mktemp -d /tmp/veranda-gtk-widgets.XXXXXX)"
@@ -87,8 +97,8 @@ jobs:
             -- --ignored --exact --test-threads=1
           GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
             XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-            cargo test --manifest-path desktop/Cargo.toml --locked --lib \
-            paint::tests::adapter_tracks_real_child_frames_and_cancels_owned_lifetimes \
+            cargo test --manifest-path measurement/Cargo.toml --locked \
+            tests::a_latency_ends_at_the_painted_frame_of_the_real_window \
             -- --ignored --exact --test-threads=1
           checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
             python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
@@ -99,6 +109,15 @@ jobs:
             rows_and_plans_follow_the_yard_and_not_its_name \
             closing_during_an_operation_asks_and_records_the_real_outcome \
             unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+            GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
+              XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+              "$checks" "window_tests::$check" --ignored --exact --test-threads=1
+          done
+          checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --features measurement --bin veranda --no-run --message-format=json |
+            python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+          for check in \
+            a_refresh_is_measured_to_its_own_answer \
+            nothing_is_measured_for_a_view_that_was_hidden_or_replaced; do
             GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
               XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
               "$checks" "window_tests::$check" --ignored --exact --test-threads=1

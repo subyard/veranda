@@ -35,23 +35,9 @@ spec = importlib.util.spec_from_file_location("gtk_short_input", ROOT / "desktop
 input_driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(input_driver)
 
-_observation_spec = importlib.util.spec_from_file_location("veranda_observations", ROOT / "dev/veranda_observations.py")
-_observations = importlib.util.module_from_spec(_observation_spec)
-_observation_spec.loader.exec_module(_observations)
-TRACE_ENV = _observations.TRACE_ENV
-CORRELATION_ENV = _observations.CORRELATION_ENV
-OBSERVATION_ENV = _observations.OBSERVATION_ENV
-TRACE_LIMIT = _observations.TRACE_LIMIT
-TRACE_SCENARIOS = _observations.TRACE_SCENARIOS
-TRACE_COUNTS = _observations.TRACE_COUNTS
-validate_trace = _observations.validate_trace
-strict_json = _observations.strict_json
-scalar_number = _observations.scalar_number
-validate_ready = _observations.validate_ready
-validate_correlation_trace = _observations.validate_correlation_trace
-validate_correlation_template = _observations.validate_correlation_template
-validate_usage_trace = _observations.validate_usage_trace
-TraceObservations = _observations.TraceObservations
+spec = importlib.util.spec_from_file_location("veranda_latencies", ROOT / "dev/veranda_latencies.py")
+latency = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(latency)
 
 
 def run(command, env, log, timeout=30):
@@ -60,22 +46,6 @@ def run(command, env, log, timeout=30):
     if result.returncode:
         raise RuntimeError("owned_command_failed")
     return result.returncode
-
-
-def launch_gui(command, env, app_log, lifetime, usage_capacity=None):
-    ledger = None
-    if usage_capacity is not None:
-        name = 'veranda_child_usage'
-        if name not in sys.modules:
-            spec = importlib.util.spec_from_file_location(name, ROOT/'dev/veranda_child_usage.py')
-            module = importlib.util.module_from_spec(spec); sys.modules[name] = module; spec.loader.exec_module(module)
-        module = sys.modules[name]; ledger = module.UsageLedger(capacity=usage_capacity)
-    try:
-        options = dict(env=env, stdout=app_log, stderr=subprocess.STDOUT, start_new_session=True)
-        app = subprocess.Popen(command, **options) if ledger is None else module.popen(command, usage=ledger, **options)
-        return app, ledger
-    finally:
-        if ledger is not None: lifetime['gui_child_usage'] = ledger.snapshot()
 
 
 def wait_x11_ready(display, manager, env, deadline, log):
@@ -333,13 +303,9 @@ def main():
     parser.add_argument("--owner-focus", action="store_true", help="diagnose local owner-row focus; with --remote, real onboarding and one restored remote-owner focus lifetime")
     parser.add_argument("--profile-diagnostic", action="store_true", help="diagnostic only: one local configured-fleet Profiles/Review/Discard lifetime; no acceptance")
     parser.add_argument("--prepared-assets", type=Path, help="validated staged runtime and exact Debian container image assets")
-    parser.add_argument("--trace-observations", action="store_true", help="collect a sealed per-lifecycle scalar trace after natural GUI exit; not a resource benchmark")
-    parser.add_argument("--correlation-config", type=Path, help="private schema2 offers/cohorts template; requires trace observations; no producer or resource claim")
-    parser.add_argument("--child-usage", action="store_true", help="explicit schema3 raw owning-child records; requires trace observations; not family/resource acceptance")
+    parser.add_argument("--latencies", action="store_true", help="GUI built with the measurement feature: collect its latencies after each natural exit; not a resource benchmark")
     args = parser.parse_args()
     args.gui, args.engine = args.gui.absolute(), args.engine.absolute()
-    if args.correlation_config and not args.trace_observations: parser.error('--correlation-config requires --trace-observations')
-    if args.child_usage and not args.trace_observations: parser.error('--child-usage requires --trace-observations')
     if args.profile_diagnostic and (args.remote or args.ui or args.owner_focus or args.ime):
         parser.error('--profile-diagnostic requires one standalone local lifetime')
     if args.ime and (args.remote or args.ui or args.owner_focus):
@@ -348,6 +314,8 @@ def main():
         parser.error("--owner-focus is diagnostic only, without --ui")
     if args.ui and not args.remote:
         parser.error("--ui currently requires the three --remote lifetimes")
+    if args.latencies and (args.ime or args.profile_diagnostic):
+        parser.error("--latencies has nothing to measure with --ime or --profile-diagnostic")
     if args.prepared_assets is not None:
         parser.error("--prepared-assets is not ported: it binds helpers built from Subyard source; lanes install the staged release assets")
     if not disposable_machine(os.environ) or os.getuid() == 0:
@@ -511,8 +479,7 @@ def main():
                 result['ime'] = {}
                 prepare_ime(state, env, service, result['ime'])
             scenarios = short_scenarios(args.remote, args.owner_focus, args.ime, args.profile_diagnostic)
-            observations = TraceObservations(state, scenarios, args.correlation_config, 8192 if args.child_usage else None) if args.trace_observations else None
-            if observations is not None: result['traces'] = observations.payloads
+            latencies = latency.Latencies(state) if args.latencies else None
             workload_seconds = workload_budget(args.remote, args.ui)
             keeper_ms = keyboard_lifetime_ms(scenarios, workload_seconds)
             if args.x11:
@@ -530,12 +497,10 @@ def main():
                 if args.ime:
                     assert subprocess.check_output(['ibus', 'engine'], env=env, stderr=subprocess.DEVNULL, text=True, timeout=5).strip() == 'hangul', 'ime_engine_readback_mismatch'
                 app_log = stack.enter_context(fixture.private_log(state / ('app' + suffix + '.log')))
-                app_env = observations.app_env(env, scenario) if observations is not None else env
+                app_env = latencies.app_env(env, scenario) if latencies is not None else env
                 lifetime = {'scenario': scenario, 'input_workload_budget_seconds': workload_seconds}
                 result['lifetimes'].append(lifetime)
-                app, gui_usage = launch_gui([str(args.gui.resolve())], app_env, app_log, lifetime, 1 if args.child_usage else None)
-                if gui_usage is not None:
-                    stack.callback(lambda ledger=gui_usage, lifetime=lifetime: lifetime.update(gui_child_usage=ledger.snapshot()))
+                app = subprocess.Popen([str(args.gui.resolve())], env=app_env, stdout=app_log, stderr=subprocess.STDOUT, start_new_session=True)
                 tree = probe.Tree(app.pid, engine=args.engine.resolve())
                 stack.enter_context(fixture.cleanup_on_exit(lambda app=app, tree=tree: tree.stop(app), "app-" + scenario))
                 try:
@@ -557,9 +522,6 @@ def main():
                         deadline = time.monotonic() + workload_seconds
                         while action.poll() is None:
                             tree.sample()
-                            if observations is not None:
-                                ready = observations.poll_ready(scenario, app, deadline)
-                                if ready is not None: lifetime['live_readiness'] = ready
                             if time.monotonic() >= deadline:
                                 capture_input_watchdog(lifetime, app, gui_identity, result['backend'], env, state / 'failure.png', workload_seconds, checkpoint)
                                 raise AssertionError('physical_input_watchdog')
@@ -598,14 +560,12 @@ def main():
                         selected = json.loads((store / 'navigation.json').read_bytes())
                         verify_persisted_selection(selected, record['connections'][0]['id'], scenario)
                         lifetime['private_metadata_and_selection_verified'] = True
-                    if observations is not None:
-                        lifetime['trace'] = observations.collect(scenario, lifetime, app, state / ('app' + suffix + '.log'))
-                        assert lifetime['trace']['status'] == 'passed', 'trace_evidence_unknown'
+                    if latencies is not None:
+                        lifetime['latencies'] = latencies.collect(scenario, app, state / ('app' + suffix + '.log'))
+                        assert lifetime['latencies']['status'] == 'passed', 'latencies_unknown'
                 finally:
-                    if gui_usage is not None: lifetime['gui_child_usage'] = gui_usage.snapshot()
                     retain_lifetime_snapshot(lifetime, tree, app)
-            result['shutdown_scope'] = ('observed identities and opt-in raw owning-child records; producer quiescence/family coverage UNKNOWN' if args.child_usage else
-                                        'observed GUI/local engine/owned SSH PID+start identities; child wait status is not retained by client')
+            result['shutdown_scope'] = 'observed GUI/local engine/owned SSH PID+start identities; child wait status is not retained by client'
             result["stage"] = "cleanup"
         result.update(original_exit_code=0, fixture_cleanup="passed", stage="completed")
     except BaseException as error:

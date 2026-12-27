@@ -1,5 +1,5 @@
 //! Fixed SSH launch surface. No caller-controlled shell command or SSH options.
-use crate::child_usage::{ChildKind, OwnedChild, UsageContext};
+use crate::child::OwnedChild;
 use crate::local_fleet::NativeError;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -117,10 +117,7 @@ pub(crate) struct HostKey {
 }
 
 /// This only obtains public keys. It never authenticates or starts a trusted RPC session.
-pub(crate) fn assess_host_key(
-    endpoint: &Endpoint,
-    usage: Option<&UsageContext>,
-) -> Result<HostKey, NativeError> {
+pub(crate) fn assess_host_key(endpoint: &Endpoint) -> Result<HostKey, NativeError> {
     let mut scan = Command::new("ssh-keyscan");
     scan.args([
         "-T",
@@ -131,7 +128,7 @@ pub(crate) fn assess_host_key(
         "ed25519,ecdsa,rsa",
         &endpoint.host,
     ]);
-    let output = bounded_output_with_usage(&mut scan, None, usage, ChildKind::HostKeyScan)?;
+    let output = bounded_output(&mut scan, None)?;
     let output = std::str::from_utf8(&output).map_err(|_| invalid_key())?;
     // Prefer Ed25519, without depending on scan output ordering.
     for algorithm in [
@@ -158,7 +155,7 @@ pub(crate) fn assess_host_key(
         }
         if let Some(key) = found {
             return Ok(HostKey {
-                fingerprint: fingerprint_with_usage(&key, usage)?,
+                fingerprint: fingerprint(&key)?,
                 key,
             });
         }
@@ -192,20 +189,11 @@ pub(crate) fn validate_key(key: &str) -> Result<(), NativeError> {
     }
     Ok(())
 }
-#[cfg(test)]
 fn fingerprint(key: &str) -> Result<String, NativeError> {
-    fingerprint_with_usage(key, None)
-}
-fn fingerprint_with_usage(key: &str, usage: Option<&UsageContext>) -> Result<String, NativeError> {
     let mut command = Command::new("ssh-keygen");
     command.args(["-l", "-E", "sha256", "-f", "-"]);
     let public_key = format!("{key}\n");
-    let output = bounded_output_with_usage(
-        &mut command,
-        Some(public_key.as_bytes()),
-        usage,
-        ChildKind::HostKeyFingerprint,
-    )?;
+    let output = bounded_output(&mut command, Some(public_key.as_bytes()))?;
     let output = std::str::from_utf8(&output).map_err(|_| invalid_key())?;
     let value = output.split_whitespace().nth(1).ok_or_else(invalid_key)?;
     if !valid_fingerprint(value) {
@@ -418,18 +406,7 @@ pub(crate) fn bounded_output(
     command: &mut Command,
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>, NativeError> {
-    capture_owned(command, input, COMMAND_TIMEOUT, None, ChildKind::ShortTool)
-}
-pub(crate) fn bounded_output_with_usage(
-    command: &mut Command,
-    input: Option<&[u8]>,
-    usage: Option<&UsageContext>,
-    kind: ChildKind,
-) -> Result<Vec<u8>, NativeError> {
-    if usage.is_none() {
-        return bounded_output(command, input);
-    }
-    capture_owned(command, input, COMMAND_TIMEOUT, usage, kind)
+    capture_with_timeout(command, input, COMMAND_TIMEOUT)
 }
 
 #[cfg(all(test, unix))]
@@ -452,43 +429,24 @@ pub(crate) fn bounded_output_until(
 
 /// Credential material stays in the system agent. Only readiness crosses the
 /// native boundary; the public fingerprint listing is discarded immediately.
-pub(crate) fn require_agent(usage: Option<&UsageContext>) -> Result<(), NativeError> {
+pub(crate) fn require_agent() -> Result<(), NativeError> {
     let mut command = Command::new("ssh-add");
     command.arg("-l");
-    agent_readiness_with_usage(&mut command, usage)
+    agent_readiness(&mut command)
 }
-#[cfg(all(test, unix))]
 fn agent_readiness(command: &mut Command) -> Result<(), NativeError> {
-    agent_readiness_with_usage(command, None)
-}
-fn agent_readiness_with_usage(
-    command: &mut Command,
-    usage: Option<&UsageContext>,
-) -> Result<(), NativeError> {
-    bounded_output_with_usage(command, None, usage, ChildKind::AgentReadiness)
-        .map(|_| ())
-        .map_err(|_| {
-            NativeError::new(
-                "ssh_agent_unavailable",
-                "Start or unlock the system SSH agent and load an authorized key, then reconnect.",
-            )
-        })
+    bounded_output(command, None).map(|_| ()).map_err(|_| {
+        NativeError::new(
+            "ssh_agent_unavailable",
+            "Start or unlock the system SSH agent and load an authorized key, then reconnect.",
+        )
+    })
 }
 
-#[cfg(all(test, unix))]
 fn capture_with_timeout(
     command: &mut Command,
     input: Option<&[u8]>,
     timeout: Duration,
-) -> Result<Vec<u8>, NativeError> {
-    capture_owned(command, input, timeout, None, ChildKind::ShortTool)
-}
-fn capture_owned(
-    command: &mut Command,
-    input: Option<&[u8]>,
-    timeout: Duration,
-    usage: Option<&UsageContext>,
-    kind: ChildKind,
 ) -> Result<Vec<u8>, NativeError> {
     command
         .stdin(if input.is_some() {
@@ -503,7 +461,7 @@ fn capture_owned(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = OwnedChild::spawn(command, usage, kind).map_err(|_| {
+    let mut child = OwnedChild::spawn(command).map_err(|_| {
         NativeError::new(
             "ssh_tool_unavailable",
             "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
@@ -561,7 +519,7 @@ fn capture_owned(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if capture_child_exited(&mut child) {
+        if child.exited() {
             exited = true;
             // Revoke descendants before waiting for inherited output pipes. The
             // leader is not reaped until the owned group is killed below.
@@ -618,10 +576,6 @@ fn capture_owned(
     }
     let _ = reader.join();
     result
-}
-
-fn capture_child_exited(child: &mut OwnedChild) -> bool {
-    child.exited()
 }
 
 #[cfg(test)]
@@ -863,6 +817,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-#[path = "ssh_child_usage_tests.rs"]
-mod child_usage_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "ssh_child_tests.rs"]
+mod child_tests;

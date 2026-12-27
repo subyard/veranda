@@ -343,8 +343,6 @@ def main():
     parser.add_argument('--gtk', action='store_true', help='current GTK ordinary baseline; historical marker/WebKit path otherwise')
     parser.add_argument('--x11', action='store_true', help='GTK only: private Xvfb/Openbox at 1920x1080')
     parser.add_argument('--short', action='store_true', help='GTK only: one launch/one second idle prerequisite, not budget acceptance')
-    parser.add_argument('--child-usage', action='store_true', help='GTK only: retain requested per-launch raw child and app observations')
-    parser.add_argument('--correlation-config', type=Path, help='optional private template; requires --child-usage; no producer')
     parser.add_argument('--diagnostic-gdk-gl', action='store_true',
                         help='short paired normal/early GTK GL diagnostic; not budget acceptance')
     parser.add_argument('--configured-fleet', action='store_true',
@@ -352,8 +350,6 @@ def main():
     parser.add_argument('--prepared-assets', type=Path,
                         help='GTK only: validated staged runtime and exact Debian container image assets')
     args = parser.parse_args()
-    if args.child_usage and not args.gtk: parser.error('--child-usage requires --gtk')
-    if args.correlation_config and not args.child_usage: parser.error('--correlation-config requires --child-usage')
     if args.prepared_assets is not None and not args.gtk:
         parser.error('--prepared-assets requires --gtk')
     if (args.x11 or args.short) and not args.gtk:
@@ -501,17 +497,13 @@ def measure_gtk(state, args, env):
             rc = run_probe([sys.executable, str(ROOT / 'dev/measure-veranda.py'), '--gtk', '--configured-fleet',
                             '--binary', '/usr/bin/subyard-veranda', '--engine', str(args.engine), '--output', str(output),
                             '--gtk-stderr-log', str(state / 'gtk-stderr.log'), '--starts', '1' if args.short else '30', '--idle-seconds', '1' if args.short else '120',
-                            '--idle-settle-seconds', '0' if args.short else '30', *(['--child-usage'] if args.child_usage else []),
-                            *(['--correlation-config', str(args.correlation_config)] if args.correlation_config else []), *flags], env, log,
+                            '--idle-settle-seconds', '0' if args.short else '30', *flags], env, log,
                            timeout_seconds=180 if args.short else 1200)
         if not output.is_file(): raise RuntimeError('GTK resource probe failed without metrics')
         metrics = json.loads(output.read_text())
         # Emit measured over-limit results before surfacing the native failure.
         if rc: print('VERANDA_GTK_RESOURCE_FAILURE ' + json.dumps(metrics), flush=True)
         if rc: raise RuntimeError('GTK resource probe failed')
-        if args.child_usage and metrics.get('observation_status') != 'passed':
-            print('VERANDA_GTK_RESOURCE_FAILURE ' + json.dumps(metrics), flush=True)
-            raise RuntimeError('requested raw resource observations unavailable')
         return {'schema_version': 1, 'measurement_kind': 'GTK one-launch prerequisite; not budget acceptance' if args.short else 'GTK ordinary sampled baseline',
                 'setup': {'backend': 'x11' if args.x11 else 'wayland', 'compositor': compositor_name,
                           'screen': geometry, 'renderer': 'shipping GTK default/auto; GSK_RENDERER unset; successful GSK class evidence per launch (GSK_DEBUG=renderer); hardware acceleration unmeasured',

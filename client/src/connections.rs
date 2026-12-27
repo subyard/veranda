@@ -388,20 +388,12 @@ impl ConnectionStore {
         destination: &str,
         repair_id: Option<&str>,
     ) -> Result<TrustAssessment, NativeError> {
-        self.prepare_trust_with_usage(destination, repair_id, None)
-    }
-    pub(crate) fn prepare_trust_with_usage(
-        &mut self,
-        destination: &str,
-        repair_id: Option<&str>,
-        usage: Option<&crate::child_usage::UsageContext>,
-    ) -> Result<TrustAssessment, NativeError> {
         let endpoint = Endpoint::parse(destination)?;
         if repair_id.is_some_and(|id| !safe_id(id)) {
             return Err(not_found());
         }
         let (baseline, data) = self.read()?;
-        let key = ssh::assess_host_key(&endpoint, usage)?;
+        let key = ssh::assess_host_key(&endpoint)?;
         self.prepare_with_key(endpoint, key, repair_id, baseline, data)
     }
 

@@ -4,4 +4,4 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 scanner="$(bash dev/pinned-tool.sh osv-scanner)"
-"$scanner" scan source --lockfile client/Cargo.lock --lockfile desktop/Cargo.lock
+"$scanner" scan source --lockfile client/Cargo.lock --lockfile desktop/Cargo.lock --lockfile measurement/Cargo.lock

@@ -167,16 +167,6 @@ pub fn launch(
     count: Arc<AtomicUsize>,
     editor_id: &str,
 ) -> Result<Launch, NativeError> {
-    launch_with_usage(descriptor, pin, store, count, editor_id, None)
-}
-pub(crate) fn launch_with_usage(
-    descriptor: Descriptor,
-    pin: Option<ConsentedConnection>,
-    store: &mut ConnectionStore,
-    count: Arc<AtomicUsize>,
-    editor_id: &str,
-    usage: Option<&crate::child_usage::UsageContext>,
-) -> Result<Launch, NativeError> {
     if count.fetch_add(1, Ordering::AcqRel) >= 16 {
         count.fetch_sub(1, Ordering::AcqRel);
         return Err(NativeError::new(
@@ -187,7 +177,7 @@ pub(crate) fn launch_with_usage(
     let result = (|| {
         let mut command = if descriptor.kind.as_str() == "vscode" {
             if let Some(pin) = &pin {
-                require_remote_ssh(usage)?;
+                require_remote_ssh()?;
                 let target = descriptor.vscode.as_ref().ok_or_else(transport::invalid)?;
                 let owner_pin = pin.public_pin();
                 let guest_pin = format!("veranda-guest-{editor_id} {}\n", target.host_key);
@@ -275,16 +265,10 @@ fn code_program() -> &'static str {
         "code"
     }
 }
-fn require_remote_ssh(usage: Option<&crate::child_usage::UsageContext>) -> Result<(), NativeError> {
+pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
     let mut command = Command::new(code_program());
     command.arg("--list-extensions");
-    let extensions = ssh::bounded_output_with_usage(
-        &mut command,
-        None,
-        usage,
-        crate::child_usage::ChildKind::EditorExtensionProbe,
-    )
-    .map_err(|_| {
+    let extensions = ssh::bounded_output(&mut command, None).map_err(|_| {
         NativeError::new(
             "editor_unavailable",
             "Veranda could not check VS Code. Install its code command and try again.",
@@ -304,12 +288,6 @@ fn require_remote_ssh(usage: Option<&crate::child_usage::UsageContext>) -> Resul
             "Install the Remote - SSH extension in VS Code, then open the project again.",
         ))
     }
-}
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-pub(crate) fn extension_probe_for_test(
-    usage: Option<&crate::child_usage::UsageContext>,
-) -> Result<(), NativeError> {
-    require_remote_ssh(usage)
 }
 fn terminal(command: Command) -> Result<Command, NativeError> {
     #[cfg(target_os = "linux")]

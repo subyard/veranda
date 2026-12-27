@@ -7,9 +7,6 @@ use crate::diagnostics::DiagnosticLog;
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
-use crate::observation::{
-    Effect, Observation, Observed, Retirement, Source, SourceKind, UpdateObservation,
-};
 use crate::protocol::*;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::transport::{self, Processes, RpcClient};
@@ -58,8 +55,6 @@ pub struct VerandaEvent {
     pub error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<LocalFleetSnapshot>,
-    #[serde(skip)]
-    pub observation: Option<UpdateObservation>,
 }
 pub type Emit = Arc<dyn Fn(VerandaEvent) + Send + Sync>;
 
@@ -70,7 +65,6 @@ struct SessionKey {
 }
 struct Session {
     rpc: RpcClient,
-    observation: Option<Source>,
     _pin: Option<ConsentedConnection>,
     key: SessionKey,
     host_id: String,
@@ -90,9 +84,6 @@ impl Drop for Session {
         // Dropping a cached session closes its RPC child deliberately. The
         // transport's cleanup notification is not a loss of a live session.
         self.retired.store(true, Ordering::Release);
-        if let Some(source) = &self.observation {
-            source.retire_all(Retirement::SessionClosed);
-        }
     }
 }
 struct HeldPlan {
@@ -165,7 +156,6 @@ pub struct Client {
     stopped: AtomicBool,
     launch_count: Arc<AtomicUsize>,
     processes: Processes,
-    observation: Option<Observation>,
     diagnostics: Arc<DiagnosticLog>,
 }
 
@@ -226,12 +216,6 @@ fn connection_cancelled() -> NativeError {
 
 impl Client {
     pub fn new(root: PathBuf, emit: Emit) -> Arc<Self> {
-        Self::with_observation(root, emit, None)
-    }
-    pub fn observed(root: PathBuf, emit: Emit, observation: Observation) -> Arc<Self> {
-        Self::with_observation(root, emit, Some(observation))
-    }
-    fn with_observation(root: PathBuf, emit: Emit, observation: Option<Observation>) -> Arc<Self> {
         let (wake, receiver) = mpsc::sync_channel(1);
         let client = Arc::new(Self {
             diagnostics: DiagnosticLog::new(root.clone()),
@@ -250,7 +234,6 @@ impl Client {
             stopped: AtomicBool::new(false),
             launch_count: Arc::new(AtomicUsize::new(0)),
             processes: Processes::default(),
-            observation,
         });
         let weak = Arc::downgrade(&client);
         thread::spawn(move || monitor(weak, receiver));
@@ -295,14 +278,7 @@ impl Client {
         self.store
             .lock()
             .map_err(|_| unavailable())?
-            .prepare_trust_with_usage(
-                destination,
-                repair,
-                self.observation
-                    .as_ref()
-                    .and_then(Observation::child_usage_context)
-                    .as_ref(),
-            )
+            .prepare_trust(destination, repair)
             .map(Assessment::from)
     }
     pub fn repair(&self, id: &str) -> Result<Assessment, NativeError> {
@@ -342,18 +318,13 @@ impl Client {
             .lock()
             .map_err(|_| unavailable())?
             .consented_ssh_command(token, confirmed, fingerprint)?;
-        let usage = self
-            .observation
-            .as_ref()
-            .and_then(Observation::child_usage_context);
-        crate::ssh::require_agent(usage.as_ref())?;
-        let rpc = RpcClient::open_tracked_attempt_usage(
+        crate::ssh::require_agent()?;
+        let rpc = RpcClient::open_tracked_attempt(
             pin.command(None)?,
             product_version(),
             Arc::new(|_| {}),
             Some(&self.processes),
             Some(&attempt.processes),
-            usage,
             Some(self.diagnostics.clone()),
         )?;
         let inventory: OwnerInventory = rpc.decode(
@@ -477,12 +448,7 @@ impl Client {
             command
         };
         if pin.is_some() {
-            crate::ssh::require_agent(
-                self.observation
-                    .as_ref()
-                    .and_then(Observation::child_usage_context)
-                    .as_ref(),
-            )?;
+            crate::ssh::require_agent()?;
         }
         self.launch_session(key, pin, command)
     }
@@ -493,14 +459,6 @@ impl Client {
         pin: Option<ConsentedConnection>,
         command: Command,
     ) -> Result<Arc<Session>, NativeError> {
-        let observation = self.observation.as_ref().map(|observer| {
-            observer.source(if key.connection.is_some() {
-                SourceKind::Remote
-            } else {
-                SourceKind::Local
-            })
-        });
-        let callback_observation = observation.clone();
         let dirty = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
         let retired = Arc::new(AtomicBool::new(false));
@@ -511,14 +469,11 @@ impl Client {
         let event_key = key.clone();
         let wake = self.wake.clone();
         let last = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
-        let rpc = RpcClient::open_observed(
+        let rpc = RpcClient::open_tracked_attempt(
             command,
             product_version(),
             Arc::new(move |event| {
                 if callback_retired.load(Ordering::Acquire) {
-                    if let (Some(source), Some(ticket)) = (&callback_observation, event.receipt) {
-                        source.ignore(ticket);
-                    }
                     return;
                 }
                 let disconnected = event.event == "transport.disconnected";
@@ -533,26 +488,7 @@ impl Client {
                     || event.operation_id.starts_with("operation-")
                     || event.event.starts_with("incus.");
                 if !relevant {
-                    if let (Some(source), Some(ticket)) = (&callback_observation, event.receipt) {
-                        source.ignore(ticket);
-                    }
                     return;
-                }
-                if let (Some(source), Some(ticket)) = (&callback_observation, &event.receipt) {
-                    // A gap invalidates product state; it does not change the
-                    // measured effect of this particular receipt.
-                    let effect = if event.event.starts_with("incus.") {
-                        Some(Effect::Inventory)
-                    } else if event.operation_id.starts_with("operation-") {
-                        Some(Effect::Operation)
-                    } else {
-                        None
-                    };
-                    if let Some(effect) = effect {
-                        source.eligible(ticket, effect);
-                    } else {
-                        source.ignore(ticket.clone());
-                    }
                 }
                 callback_dirty.store(true, Ordering::Release);
                 let _ = wake.try_send(());
@@ -580,15 +516,12 @@ impl Client {
                             }),
                             error: None,
                             snapshot: None,
-                            observation: callback_observation
-                                .as_ref()
-                                .map(|source| source.update(None)),
                         });
                     }
                 }
             }),
             Some(&self.processes),
-            observation.clone(),
+            None,
             Some(self.diagnostics.clone()),
         )?;
         let context: CurrentContext = rpc.decode(
@@ -619,7 +552,6 @@ impl Client {
         }
         let session = Arc::new(Session {
             rpc,
-            observation,
             _pin: pin,
             key: key.clone(),
             host_id: snapshot.owner.id.clone(),
@@ -682,14 +614,8 @@ impl Client {
     }
 
     fn snapshot(&self, session: &Arc<Session>) -> Result<LocalFleetSnapshot, NativeError> {
-        Ok(self.snapshot_observed(session)?.value)
-    }
-    fn snapshot_observed(
-        &self,
-        session: &Arc<Session>,
-    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
         self.validate_session(session)?;
-        let result = snapshot_observed(session)?;
+        let result = snapshot(session)?;
         self.validate_session(session)?;
         Ok(result)
     }
@@ -933,24 +859,15 @@ impl Client {
     }
 
     pub fn fleet(&self, connection: Option<String>) -> Result<LocalFleetSnapshot, NativeError> {
-        Ok(self.fleet_observed(connection)?.value)
-    }
-    pub fn fleet_observed(
-        &self,
-        connection: Option<String>,
-    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
         let session = self.session(SessionKey {
             connection,
             yard: None,
         })?;
         self.owner_read(&session)
     }
-    fn owner_read(
-        &self,
-        session: &Arc<Session>,
-    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
-        let read = self.snapshot_observed(session)?;
-        self.retire_replaced_yards(&session.key.connection, &read.value)?;
+    fn owner_read(&self, session: &Arc<Session>) -> Result<LocalFleetSnapshot, NativeError> {
+        let read = self.snapshot(session)?;
+        self.retire_replaced_yards(&session.key.connection, &read)?;
         Ok(read)
     }
     /// A cached session whose yard name now belongs to another yard, or to
@@ -987,10 +904,7 @@ impl Client {
     }
     /// A read the user asked for: it starts the automatic reconnects afresh and does
     /// not settle for the failure of an attempt that was already under way.
-    pub fn refresh_observed(
-        &self,
-        connection: Option<String>,
-    ) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
+    pub fn refresh(&self, connection: Option<String>) -> Result<LocalFleetSnapshot, NativeError> {
         self.reset_reconnect(&connection);
         let key = SessionKey {
             connection,
@@ -1004,61 +918,39 @@ impl Client {
         connection: Option<String>,
         yard: String,
     ) -> Result<YardDetails, NativeError> {
-        Ok(self.yard_observed(connection, yard)?.value)
-    }
-    pub fn yard_observed(
-        &self,
-        connection: Option<String>,
-        yard: String,
-    ) -> Result<Observed<YardDetails>, NativeError> {
         let session = self.session(SessionKey {
             connection,
             yard: Some(yard),
         })?;
         session.rpc.require("profile-list-v1")?;
         session.rpc.require("settings-list-v1")?;
-        let first: Observed<ProfileList> = query_observed(&session, "profile.list")?;
-        let profiles = first.value;
+        let profiles: ProfileList = query(&session, "profile.list")?;
         let settings: SettingsList = query(&session, "settings.list")?;
         profiles.validate(&session.current_yard)?;
         settings.validate(&session.current_yard)?;
-        let (diagnostics, diagnostics_ready) = match query::<YardStatus>(&session, "yard.status") {
-            Ok(status) => (status.facts()?, true),
-            Err(error) => (
-                vec![Fact {
-                    label: "Status".into(),
-                    value: error.message,
-                }],
-                false,
-            ),
+        let diagnostics = match query::<YardStatus>(&session, "yard.status") {
+            Ok(status) => status.facts()?,
+            Err(error) => vec![Fact {
+                label: "Status".into(),
+                value: error.message,
+            }],
         };
-        Ok(Observed {
-            proof: first.proof,
-            value: YardDetails {
-                profiles: profiles.profiles,
-                selection: profiles.selection,
-                settings: settings.settings,
-                diagnostics,
-                capabilities: session.rpc.capabilities.clone(),
-                observed_diagnostics_ready: session.observation.as_ref().map(|_| diagnostics_ready),
-            },
+        Ok(YardDetails {
+            profiles: profiles.profiles,
+            selection: profiles.selection,
+            settings: settings.settings,
+            diagnostics,
+            capabilities: session.rpc.capabilities.clone(),
         })
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
-        Ok(self.host_observed(connection)?.value)
-    }
-    pub fn host_observed(
-        &self,
-        connection: Option<String>,
-    ) -> Result<Observed<HostDetails>, NativeError> {
         let session = self.session(SessionKey {
             connection,
             yard: None,
         })?;
         session.rpc.require("settings-list-v1")?;
         session.rpc.require("host-sync-status-v1")?;
-        let first: Observed<SettingsList> = query_observed(&session, "settings.list")?;
-        let settings = first.value;
+        let settings: SettingsList = query(&session, "settings.list")?;
         settings.validate(&session.current_yard)?;
         let sync: HostSyncStatus = query(&session, "host.sync.status")?;
         sync.validate(&session.host_id)?;
@@ -1084,19 +976,16 @@ impl Client {
                 value: session.rpc.engine_version.clone(),
             },
         ];
-        Ok(Observed {
-            proof: first.proof,
-            value: HostDetails {
-                profiles,
-                settings: settings
-                    .settings
-                    .into_iter()
-                    .filter(|setting| setting.scopes.iter().any(|scope| scope.as_str() == "host"))
-                    .collect(),
-                diagnostics,
-                sync,
-                capabilities: session.rpc.capabilities.clone(),
-            },
+        Ok(HostDetails {
+            profiles,
+            settings: settings
+                .settings
+                .into_iter()
+                .filter(|setting| setting.scopes.iter().any(|scope| scope.as_str() == "host"))
+                .collect(),
+            diagnostics,
+            sync,
+            capabilities: session.rpc.capabilities.clone(),
         })
     }
 
@@ -1347,11 +1236,6 @@ impl Client {
                 message: Some(message),
                 error: None,
                 snapshot: None,
-                observation: held
-                    .session
-                    .observation
-                    .as_ref()
-                    .map(|source| source.update(None)),
             });
             if let Ok(mut waiters) = client.waiters.lock() {
                 *waiters -= 1;
@@ -1414,22 +1298,12 @@ impl Client {
                 return Err(error);
             }
         };
-        let usage = session
-            .observation
-            .as_ref()
-            .and_then(Source::child_usage_context)
-            .or_else(|| {
-                self.observation
-                    .as_ref()
-                    .and_then(Observation::child_usage_context)
-            });
-        sessions::launch_with_usage(
+        sessions::launch(
             descriptor,
             pin,
             &mut store,
             self.launch_count.clone(),
             &editor_id,
-            usage.as_ref(),
         )
     }
     pub fn shell_command(
@@ -1575,9 +1449,11 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
                     (client.emit)(state_event(&session, "reconnecting", None));
                     match client
                         .session(session.key.clone())
-                        .and_then(|next| client.snapshot_observed(&next).map(|read| (next, read)))
+                        .and_then(|next| client.snapshot(&next).map(|read| (next, read)))
                     {
-                        Ok((next, read)) => (client.emit)(read_event(&next, read)),
+                        Ok((next, read)) => {
+                            (client.emit)(state_event(&next, "connected", Some(read)))
+                        }
                         Err(error) => {
                             let mut event = state_event(
                                 &session,
@@ -1595,8 +1471,8 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
                     }
                 } else {
                     // No owner polling when idle. Coalesce events into one authoritative read.
-                    match client.snapshot_observed(&session) {
-                        Ok(read) => (client.emit)(read_event(&session, read)),
+                    match client.snapshot(&session) {
+                        Ok(read) => (client.emit)(state_event(&session, "connected", Some(read))),
                         Err(_) => (client.emit)(state_event(&session, "stale", None)),
                     }
                 }
@@ -1633,25 +1509,9 @@ fn state_event(
         message: None,
         error: None,
         snapshot,
-        observation: session
-            .observation
-            .as_ref()
-            .map(|source| source.update(None)),
     }
 }
-fn read_event(session: &Session, read: Observed<LocalFleetSnapshot>) -> VerandaEvent {
-    let mut event = state_event(session, "connected", Some(read.value));
-    event.observation = session
-        .observation
-        .as_ref()
-        .map(|source| source.update(read.proof));
-    event
-}
-#[cfg(test)]
 fn snapshot(session: &Session) -> Result<LocalFleetSnapshot, NativeError> {
-    Ok(snapshot_observed(session)?.value)
-}
-fn snapshot_observed(session: &Session) -> Result<Observed<LocalFleetSnapshot>, NativeError> {
     // Inventory is a complete authoritative snapshot; event payloads never become owner state.
     let epoch = session.epoch.load(Ordering::Acquire);
     let initial = session
@@ -1659,17 +1519,14 @@ fn snapshot_observed(session: &Session) -> Result<Observed<LocalFleetSnapshot>, 
         .lock()
         .map_err(|_| unavailable())?
         .take();
-    let (snapshot, proof) = match initial.filter(|(captured, _)| *captured == epoch) {
-        Some((_, snapshot)) => (snapshot, session.observation.as_ref().map(Source::cached)),
+    let snapshot = match initial.filter(|(captured, _)| *captured == epoch) {
+        Some((_, snapshot)) => snapshot,
         None => {
-            let inventory: Observed<OwnerInventory> = query_observed(session, "owner.inventory")?;
-            (
-                inventory.value.into_snapshot(
-                    session.rpc.engine_version.clone(),
-                    session.current_yard.clone(),
-                )?,
-                inventory.proof,
-            )
+            let inventory: OwnerInventory = query(session, "owner.inventory")?;
+            inventory.into_snapshot(
+                session.rpc.engine_version.clone(),
+                session.current_yard.clone(),
+            )?
         }
     };
     if snapshot.owner.id != session.host_id {
@@ -1680,10 +1537,7 @@ fn snapshot_observed(session: &Session) -> Result<Observed<LocalFleetSnapshot>, 
         return Err(expired());
     }
     session.rpc.take_stale();
-    Ok(Observed {
-        value: decorate_snapshot(session, snapshot),
-        proof,
-    })
+    Ok(decorate_snapshot(session, snapshot))
 }
 /// Only a remote VS Code window uses an app-local profile.
 fn editor_profile(session: &Session, kind: &str) -> Result<Option<String>, NativeError> {
@@ -1712,16 +1566,6 @@ fn decorate_snapshot(session: &Session, mut snapshot: LocalFleetSnapshot) -> Loc
     snapshot.capabilities = session.rpc.capabilities.clone();
     snapshot.veranda_version = Some(product_version().into());
     snapshot
-}
-fn query_observed<T: for<'de> Deserialize<'de>>(
-    session: &Session,
-    method: &str,
-) -> Result<Observed<T>, NativeError> {
-    let (value, proof) = session.rpc.call_observed(method, QUERY_TIMEOUT)?;
-    Ok(Observed {
-        value: session.rpc.decode(method, value)?,
-        proof,
-    })
 }
 fn query<T: for<'de> Deserialize<'de>>(session: &Session, method: &str) -> Result<T, NativeError> {
     session.rpc.decode(
@@ -2239,8 +2083,6 @@ pub struct YardDetails {
     settings: Vec<Setting>,
     diagnostics: Vec<Fact>,
     capabilities: Vec<String>,
-    #[serde(skip)]
-    observed_diagnostics_ready: Option<bool>,
 }
 #[derive(Serialize)]
 pub struct HostDetails {
@@ -2755,9 +2597,6 @@ impl Fact {
     }
 }
 impl YardDetails {
-    pub fn observed_diagnostics_ready(&self) -> Option<bool> {
-        self.observed_diagnostics_ready
-    }
     pub fn profiles(&self) -> &[Profile] {
         &self.profiles
     }

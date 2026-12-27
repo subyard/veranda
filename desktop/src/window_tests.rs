@@ -152,7 +152,7 @@ impl Fixture {
         let fixture = Self { root, app };
         fixture.yards("yards", yards);
         fixture.yards("remote-yards", &["default"]);
-        build_ui(&fixture.app, fixture.root.join("state"), None);
+        build_ui(&fixture.app, fixture.root.join("state"), Probe::default());
         fixture.wait("the local owner", || fixture.shows("Connected"));
         fixture.wait("the details", || {
             fixture

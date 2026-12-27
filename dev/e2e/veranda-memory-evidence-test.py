@@ -27,628 +27,131 @@ fixture = memory.fixture
 
 
 class EvidenceChecks(unittest.TestCase):
-    def test_measure_main_collects_each_owned_launch_and_preserves_failures(self):
-        spec = importlib.util.spec_from_file_location('measure_ingestion', ROOT/'dev/measure-veranda.py')
-        measure = importlib.util.module_from_spec(spec); spec.loader.exec_module(measure)
-        original_temporary = tempfile.TemporaryDirectory
-        for fault in ('none', 'unknown', 'refused', 'timeout', 'wait-timeout', 'launch', 'body-cleanup', 'default'):
-            with self.subTest(fault=fault), original_temporary(prefix='veranda-measure-ingestion-', dir='/tmp') as temporary:
-                root = Path(temporary); root.chmod(0o700)
-                document = self.trace_document(); document['schema_version'] = 3; document['correlation_run'] = None
-                document['snapshot']['child_usage'] = {'attempts': 0, 'dropped': 0, 'overflow': None, 'records': []}
-                if fault == 'unknown': document['snapshot']['child_usage'].update(attempts=1, dropped=1, overflow='Overflow')
-                payload = root/'payload'; payload.write_text(json.dumps(document)); payload.chmod(0o600)
-                child = root/'child'; child.write_text('#!'+sys.executable+'\nimport os,signal,time,pathlib\n'
-                    'def finish(*args):\n p=pathlib.Path(os.environ["SUBYARD_VERANDA_TRACE"]); p.write_bytes(pathlib.Path(os.environ["FIXTURE_PAYLOAD"]).read_bytes()); p.chmod(0o600); raise SystemExit(0)\n'
-                    'signal.signal(signal.SIGUSR1,finish)\nsignal.signal(signal.SIGUSR2,signal.SIG_IGN)\nwhile True: time.sleep(.02)\n'); child.chmod(0o700)
-                output = root/'metrics.json'; events = []; children = []; destinations = []; ledgers = []; original_error = RuntimeError('fixture_body')
-                class Tree:
-                    peak_rss = peak_pss = max_count = 1
-                    peak_processes = []; names = set(); readiness_kind = 'synthetic-owning-child'
-                    gtk_startup_partial = False
-                    def __init__(self, process):
-                        self.gtk_observer = SimpleNamespace(owned=lambda: events.append(('identity', process.pid)))
-                    def sample(self, **kwargs): return {}
-                    def process_history(self): return []
-                    def stop(self, process, *, wait_deadline=None):
-                        events.append(('stop', process.pid, wait_deadline))
-                        if process.poll() is None: process.terminate()
-                        process.wait(timeout=3)
-                class Control:
-                    def require_empty(self):
-                        if fault == 'body-cleanup': raise RuntimeError('fixture_cleanup')
-                    def set(self, state): return state
-                def launch(binary, env, timeout, **kwargs):
-                    self.assertNotIn('GSK_RENDERER', env)
-                    self.assertEqual('SUBYARD_VERANDA_TRACE' in env,fault != 'default')
-                    if fault != 'default':destinations.append(env['SUBYARD_VERANDA_TRACE'])
-                    ledger = kwargs.get('child_usage'); events.append(('birth', len(ledger.snapshot()['records']) if ledger is not None else None))
-                    if ledger is not None: ledgers.append(ledger)
-                    from veranda_child_usage import popen
-                    process = popen([str(root/'missing' if fault == 'launch' else child)], usage=ledger, env=dict(env, FIXTURE_PAYLOAD=str(payload)), stdout=subprocess.DEVNULL, stderr=kwargs['stderr'])
-                    children.append(process); return process, Tree(process), .001
-                def close(control, observer, deadline):
-                    observer.owned(); events.append(('close', children[-1].pid, deadline))
-                    if fault == 'refused': raise RuntimeError('fixture_refusal')
-                    if fault == 'timeout': raise subprocess.TimeoutExpired('fixture-owned-close', 3)
-                    children[-1].send_signal(__import__('signal').SIGUSR2 if fault == 'wait-timeout' else __import__('signal').SIGUSR1)
-                def idle(*args, **kwargs):
-                    self.assertEqual(args[2:4], (120., 30.))
-                    if fault == 'body-cleanup': raise original_error
-                    return {'statistics_partial': False}
-                real_path = Path
-                osfile = root/'os'; osfile.write_text('PRETTY_NAME=fixture\n'); cpufile = root/'cpu'; cpufile.write_text('model name: fixture\n')
-                def paths(value): return osfile if str(value) == '/etc/os-release' else cpufile if str(value) == '/proc/cpuinfo' else real_path(value)
-                argv = ['measure', '--binary', str(child), '--engine', str(payload), '--output', str(output), '--gtk', '--configured-fleet', '--x11-display', ':fixture', '--starts', '2' if fault == 'none' else '1', *([] if fault == 'default' else ['--child-usage'])]
-                caught = None
-                with contextlib.ExitStack() as stack:
-                    stack.enter_context(patch.object(sys, 'path', [str(ROOT/'dev'), *sys.path]))
-                    for name, value in [('environment', lambda *a, **k: {'PATH': os.defpath}), ('configured_fleet', lambda *a: measure.FLEET_COUNTS), ('launch', launch), ('request_owned_close', close), ('X11Toplevel', lambda *a: Control()), ('measure_idle', idle), ('command_output', lambda *a: None), ('desktop_packages', lambda: {}), ('assess_gtk_baseline', lambda result: {'status': 'incomplete'}), ('Path', paths)]: stack.enter_context(patch.object(measure, name, value))
-                    stack.enter_context(patch.object(measure.tempfile, 'TemporaryDirectory', lambda **kw: original_temporary(prefix='veranda-measure-inner-', dir='/tmp')))
-                    stack.enter_context(patch.object(sys, 'argv', argv))
-                    stack.enter_context(contextlib.redirect_stdout(io.StringIO())); stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
-                    try: measure.main()
-                    except BaseException as error: caught = error
-                    finally:
-                        for process in children:
-                            if process.poll() is None: process.kill(); process.wait(timeout=3)
-                result = json.loads(output.read_text())
-                if fault == 'default':
-                    self.assertIsNone(caught);self.assertNotIn('observations',result);self.assertNotIn('observation_status',result)
-                    self.assertFalse(any(event[0]=='close' for event in events));self.assertTrue(all(event[2] is None for event in events if event[0]=='stop'))
-                    self.assertTrue(all(process.returncode is not None for process in children));continue
-                rows = result['observations']
-                if rows[0]['gui_child_usage'] is None: self.fail('prebirth_fixture_exception: '+repr(caught))
-                self.assertEqual(len(rows), 2 if fault == 'none' else 1)
-                self.assertTrue(all(process.returncode is not None for process in children))
-                self.assertTrue(all(row['gui_child_usage'] is not None for row in rows))
-                if fault == 'none':
-                    self.assertEqual(len(ledgers), 2); supported = ledgers[0].supported; self.assertEqual({ledger.supported for ledger in ledgers}, {supported})
-                    self.assertEqual(len({process.pid for process in children}), 2)
-                    self.assertEqual(len(set(destinations)), 2)
-                    self.assertTrue(all(set(row['traces']['local']) == {'sha256','bytes','base64'} for row in rows))
-                    for row in rows: self.assertEqual(row['trace']['status'], 'passed'); self.assertEqual(row['gui_original_exit_code'], 0)
-                    broken=json.loads(json.dumps(rows[0]['gui_child_usage']));broken['records'][0]['private']='PRIVATE'
-                    with self.assertRaises(AssertionError):measure.observation_module().python_usage_status(broken)
-                    if supported:
-                        self.assertIsNone(caught); self.assertEqual(result['observation_status'], 'passed')
-                        for row in rows: self.assertEqual(row['gui_child_usage_status'], 'recorded')
-                        for broken_kind in ('coverage','pid','interval','unfinished','drop'):
-                            broken=json.loads(json.dumps(rows[0]['gui_child_usage'])); child_row=broken['records'][0]
-                            if broken_kind=='coverage':broken['coverage']='UNKNOWN'
-                            if broken_kind=='pid':child_row['terminal_pid']+=1
-                            if broken_kind=='interval':child_row['interval_end_micros']=-1
-                            if broken_kind=='unfinished':child_row['state']='UNKNOWN'
-                            if broken_kind=='drop':broken['overflow']=1
-                            self.assertEqual(measure.observation_module().python_usage_status(broken),'UNKNOWN')
-                    else:
-                        # Capture is bound to one exact CPython/Linux x86_64 build; a requested run elsewhere fails closed.
-                        self.assertIsInstance(caught, RuntimeError); self.assertEqual(str(caught), 'requested_raw_observation_unknown'); self.assertEqual(result['observation_status'], 'UNKNOWN')
-                        for row in rows:
-                            self.assertEqual(row['gui_child_usage_status'], 'UNKNOWN')
-                            self.assertEqual([(record['state'], record['reason']) for record in row['gui_child_usage']['records']], [('UNKNOWN', 'unsupported_runtime_or_abi')])
-                else:
-                    self.assertIsNotNone(caught); self.assertEqual(result['observation_status'], 'UNKNOWN')
-                    if fault == 'body-cleanup': self.assertIs(caught, original_error)
-                    if fault == 'launch': self.assertIsInstance(caught, FileNotFoundError)
-                    if fault == 'unknown': self.assertEqual(rows[0]['trace']['status'], 'UNKNOWN'); self.assertIn('local', rows[0]['traces'])
-                    if fault in ('refused', 'timeout', 'wait-timeout'): self.assertEqual(rows[0]['natural_close'], 'UNKNOWN'); self.assertEqual(rows[0]['trace']['status'], 'UNKNOWN'); self.assertEqual(rows[0]['app_outcome'],'UNKNOWN'); self.assertLess(rows[0]['gui_original_exit_code'],0)
-                for index, event in enumerate(events):
-                    if event[0] == 'close':
-                        stop = next(item for item in events[index+1:] if item[0] == 'stop')
-                        self.assertEqual(event[1:], stop[1:])  # same originally owned PID and deadline
-
-    def test_measure_owned_close_refuses_foreign_or_ambiguous_windows_and_expiry(self):
-        spec = importlib.util.spec_from_file_location('measure_owned_close', ROOT/'dev/measure-veranda.py')
-        measure = importlib.util.module_from_spec(spec); spec.loader.exec_module(measure)
-        control = object.__new__(measure.X11Toplevel); control.pid = 123; control.window = '77'; control.env = {'DISPLAY': ':private'}
-        for fault in ('none', 'multiple', 'foreign', 'inactive', 'expired', 'identity'):
-            with self.subTest(fault=fault):
-                observer = SimpleNamespace(owned=lambda: (_ for _ in ()).throw(RuntimeError('identity')) if fault == 'identity' else None)
-                values = ['77\n88' if fault == 'multiple' else '77', '999' if fault == 'foreign' else '123', '88' if fault == 'inactive' else '77']
-                deadline = time.monotonic() + (-1 if fault == 'expired' else 1)
-                with patch.object(measure.subprocess, 'check_output', side_effect=values) as query, patch.object(measure.subprocess, 'run') as run:
-                    if fault == 'none': measure.request_owned_close(control, observer, deadline)
-                    else:
-                        with self.assertRaises((RuntimeError, TimeoutError)): measure.request_owned_close(control, observer, deadline)
-                    self.assertEqual(run.call_count, int(fault == 'none'))
-                    for call in query.call_args_list: self.assertGreater(call.kwargs['timeout'], 0); self.assertLessEqual(call.kwargs['timeout'], 1)
-                    if fault == 'none': self.assertEqual(run.call_args.args[0], ['xdotool', 'key', '--clearmodifiers', 'alt+F4'])
-        control = object.__new__(measure.WlrToplevel); control.app_id = 'org.subyard.Veranda'
-        for lines in ('org.subyard.Veranda: owned', 'org.subyard.Veranda: one\norg.subyard.Veranda: two', 'foreign: owned'):
-            with self.subTest(wayland=lines):
-                control.command = __import__('unittest.mock',fromlist=['Mock']).Mock(return_value=lines)
-                observer = SimpleNamespace(owned=__import__('unittest.mock',fromlist=['Mock']).Mock())
-                if lines == 'org.subyard.Veranda: owned':
-                    measure.request_owned_close(control,observer,time.monotonic()+1)
-                    self.assertEqual(control.command.call_args.args,('close','app_id:org.subyard.Veranda'));self.assertEqual(observer.owned.call_count,2)
-                else:
-                    with self.assertRaisesRegex(RuntimeError,'ambiguous'):measure.request_owned_close(control,observer,time.monotonic()+1)
-                    self.assertEqual(control.command.call_count,1)
-
     def test_resource_environment_never_inherits_forced_renderer_or_trace(self):
         spec=importlib.util.spec_from_file_location('measure_default_renderer',ROOT/'dev/measure-veranda.py')
         measure=importlib.util.module_from_spec(spec);spec.loader.exec_module(measure)
         with tempfile.TemporaryDirectory(prefix='veranda-default-renderer-',dir='/tmp') as temporary:
             root=Path(temporary);root.chmod(0o700)
-            with patch.dict(os.environ,{'GSK_RENDERER':'cairo','SUBYARD_VERANDA_TRACE':'PRIVATE','SUBYARD_VERANDA_OBSERVATIONS':'PRIVATE','DBUS_SESSION_BUS_ADDRESS':'fixture','STORAGE_PATH':str(root/'external')}):
+            with patch.dict(os.environ,{'GSK_RENDERER':'cairo','SUBYARD_VERANDA_TRACE':'PRIVATE','DBUS_SESSION_BUS_ADDRESS':'fixture','STORAGE_PATH':str(root/'external')}):
                 env=measure.environment(root,':private',root/'engine',gtk=True)
-            self.assertNotIn('GSK_RENDERER',env);self.assertNotIn('SUBYARD_VERANDA_TRACE',env);self.assertNotIn('SUBYARD_VERANDA_OBSERVATIONS',env)
+            self.assertNotIn('GSK_RENDERER',env);self.assertNotIn('SUBYARD_VERANDA_TRACE',env)
             self.assertEqual(env['GSK_DEBUG'],'renderer')
-            with patch.object(sys,'path',[str(ROOT/'dev'),*sys.path]):observed=measure.MeasureObservation(root,[],0)
-            with self.assertRaisesRegex(AssertionError,'resource_renderer'):observed.environment(dict(env,GSK_RENDERER='cairo'))
-            self.assertNotIn('GSK_RENDERER',observed.environment(env))
 
-    def test_resource_observation_forwarding_ingestion_and_live_warmup(self):
-        spec = importlib.util.spec_from_file_location('resource_ingestion', ROOT/'dev/e2e/veranda-wayland-resources.py')
-        resource = importlib.util.module_from_spec(spec); spec.loader.exec_module(resource)
-        tree = ast.parse((ROOT/'dev/e2e/veranda-wayland-resources.py').read_text())
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'measure_gtk')
-        launch = next(node for node in ast.walk(function) if isinstance(node, ast.With) and any(isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id == 'run_probe' for call in ast.walk(node)) and isinstance(node.body[0],ast.Assign) and isinstance(node.body[0].value,ast.Call) and isinstance(node.body[0].value.func,ast.Name) and node.body[0].value.func.id == 'run_probe')
-        block = next(node.body for node in ast.walk(function) if hasattr(node,'body') and isinstance(node.body,list) and launch in node.body)
-        statements = block[block.index(launch):]
-        return_index = next(i for i,node in enumerate(statements) if isinstance(node,ast.Return))
-        statements = statements[:return_index]
-        for requested in (False, True):
-            for status in ('passed', 'UNKNOWN'):
-                with self.subTest(requested=requested,status=status), tempfile.TemporaryDirectory(prefix='veranda-resource-route-',dir='/tmp') as temporary:
-                    state = Path(temporary); state.chmod(0o700); output=state/'metrics'; output.write_text(json.dumps({'observation_status':status})); calls=[]
-                    def run(argv, env, log, **kwargs): calls.append((argv,env,kwargs)); return 0
-                    namespace=dict(vars(resource),state=state,output=output,args=SimpleNamespace(short=False,child_usage=requested,correlation_config=None,engine=state/'engine'),flags=['--wayland'],env={},run_probe=run)
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        if requested and status == 'UNKNOWN':
-                            with self.assertRaisesRegex(RuntimeError,'requested raw'): exec(compile(ast.Module(body=statements,type_ignores=[]),'actual-resource-ingestion','exec'),namespace)
-                        else: exec(compile(ast.Module(body=statements,type_ignores=[]),'actual-resource-ingestion','exec'),namespace)
-                    argv=calls[0][0]; self.assertEqual('--child-usage' in argv,requested)
-                    for flag,value in [('--starts','30'),('--idle-seconds','120'),('--idle-settle-seconds','30')]: self.assertEqual(argv[argv.index(flag)+1],value)
-                    self.assertNotIn('GSK_RENDERER',calls[0][1]); self.assertEqual(calls[0][2]['timeout_seconds'],1200)
-        spec = importlib.util.spec_from_file_location('measure_warm',ROOT/'dev/measure-veranda.py')
-        measure=importlib.util.module_from_spec(spec); spec.loader.exec_module(measure)
-        with tempfile.TemporaryDirectory(prefix='veranda-measure-live-',dir='/tmp') as temporary, patch.object(sys,'path',[str(ROOT/'dev'),*sys.path]):
-            root=Path(temporary); root.chmod(0o700); config=root/'config'; config.write_text(json.dumps({'schema':2,'offers':[{'offer':1,'action':'instance-log-retrieved','source':'/1.0/instances/probe/backups/a'}],'cohorts':[{'ordinal':1,'owner':'PRIVATE','connection':None,'yard':None}]}));config.chmod(0o600)
-            observed=measure.MeasureObservation(root,[],0,config)
-            ready={'schema_version':1,'context':1,'freeze_micros':20,'source_frontier':1,'bindings':[{'cohort':1,'context':1,'source':1,'role':'Fleet'}]}
-            path=observed.collector.ready_destinations['local'];path.write_text(json.dumps(ready));path.chmod(0o600)
-            deadline=time.monotonic()+.2; observed.warm(SimpleNamespace(poll=lambda:None),deadline)
-            self.assertEqual(observed.record['live_readiness']['status'],'ready');self.assertLess(time.monotonic(),deadline)
-            observed.warm(SimpleNamespace(poll=lambda:None),deadline);self.assertEqual(observed.record['live_readiness']['status'],'UNKNOWN')
-
-    def test_v3_renderer_shape_is_closed_and_does_not_claim_acceleration(self):
-        spec=importlib.util.spec_from_file_location('renderer_schema',ROOT/'dev/veranda_observations.py')
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        value=self.trace_document();value.update(schema_version=3,correlation_run=None)
-        value['snapshot']['child_usage']={'attempts':0,'dropped':0,'overflow':None,'records':[]}
-        value['renderer_observation']={'records':[{'ordinal':1,'renderer':'GL','backend':'Wayland'}],'dropped':0}
-        summary=module.validate_usage_trace(value)
-        self.assertEqual(summary['renderer_observation_status'],'observed');self.assertEqual(summary['hardware_acceleration'],'unmeasured')
-        for fault in ('field','class','duplicate','backend'):
-            broken=json.loads(json.dumps(value));row=broken['renderer_observation']['records'][0]
-            if fault=='field':row['private']='PRIVATE'
-            if fault=='class':row['renderer']='PRIVATE'
-            if fault=='duplicate':broken['renderer_observation']['records'].append(dict(row))
-            if fault=='backend':row['backend']='PRIVATE'
-            with self.assertRaises((AssertionError,ValueError,TypeError,KeyError)):module.validate_usage_trace(broken)
-
-    def trace_document(self):
-        # Synthetic R74 schema fixture only; never native paint evidence.
-        counts = {name: 0 for name in ('session_sources received eligible inventory_eligible operation_eligible '
-                  'view_starts gui_start_attempts ignored retired unknown rpc_admission_attempts cache_reads overflow '
-                  'duplicate unknown_retirement rejected_batch_tickets dropped_records completed duplicate_completion '
-                  'dropped_terminals pending').split()}
-        counts.update(view_starts=2, gui_start_attempts=2, retired=1, unknown=1, completed=1)
-        terminal = {'context': 1, 'source': 0, 'source_kind': None, 'origin': 'Gui', 'gui_view': 1,
-                    'gui_remote': False, 'coverage': {'view': 1, 'scope': 1, 'generation': 1,
-                    'invalidation': 1, 'parts': 1, 'whole': True, 'cached': False, 'remote': False},
-                    'ticket': 1, 'kind': 'LocalRequest', 'effect': 'View', 'elapsed_micros': 40,
-                    'started_micros': 10, 'outcome': {'Paint': {'revision': 1, 'clock': 1, 'frame': 3}}}
-        unknown = dict(terminal, ticket=2, kind='LoadedSelection', coverage=None, elapsed_micros=None,
-                       started_micros=11, outcome={'Retired': 'Unknown'})
-        return {'schema_version': 1, 'app_run_returned': True, 'exit_success': True,
-                'run_lifecycle': 'ObservedClosed', 'snapshot': {'schema_version': 1, 'context': 1,
-                'trace_window': 'Sealed', 'lifecycle': {'activations': 1, 'workers_started': 1, 'workers_closed': 1,
-                'unmatched_closed': 0, 'untracked_workers': 0}, 'worker_cleanup': 'ObservedClosed',
-                'producer_quiescence': 'Unknown', 'counts': counts, 'records': [], 'terminals': [terminal, unknown]}}
-
-    def test_short_trace_env_is_per_gui_lifecycle_and_default_driver_services_stay_unobserved(self):
-        spec = importlib.util.spec_from_file_location('trace_short', ROOT / 'desktop/wayland-short.py')
+    def short(self):
+        spec = importlib.util.spec_from_file_location('latency_short', ROOT / 'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        source = ast.parse((ROOT / 'desktop/wayland-short.py').read_text())
+        return short, ast.parse((ROOT / 'desktop/wayland-short.py').read_text())
+
+    def test_short_latency_env_is_per_gui_lifecycle_and_never_reaches_drivers_and_services(self):
+        short, source = self.short()
+        variable = short.latency.OUTPUT_ENV
         assignments = [node for node in ast.walk(source) if isinstance(node, ast.Assign)]
         def assignment(name, predicate=lambda node: True):
             return next(node for node in assignments if any(isinstance(target, ast.Name) and target.id == name for target in node.targets) and predicate(node))
         whitelist = assignment('env', lambda node: isinstance(node.value, ast.Dict))
-        app_env = assignment('app_env')
-        launch = next(node for node in assignments if any(isinstance(target, ast.Tuple) and isinstance(target.elts[0], ast.Name) and target.elts[0].id == 'app' for target in node.targets))
-        driver = assignment('driver_env'); remote = assignment('remote_env')
-        action = assignment('action')
+        app_env, launch, driver = assignment('app_env'), assignment('app'), assignment('driver_env')
+        remote, action = assignment('remote_env'), assignment('action')
         service = next(node for node in ast.walk(source) if isinstance(node, ast.FunctionDef) and node.name == 'service')
         for enabled in (False, True):
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory(prefix='veranda-trace-env-', dir='/tmp') as temporary:
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory(prefix='veranda-latency-env-', dir='/tmp') as temporary:
                 state = Path(temporary); state.chmod(0o700)
-                observations = short.TraceObservations(state, ['local', 'ime-restore']) if enabled else None
-                namespace = dict(vars(short), state=state, args=SimpleNamespace(x11=False, ui=False, child_usage=False, engine=state/'runtime/bin/yard-engine', gui=state/'gui'), runtime=state/'runtime', lifetime={},
-                                 operator=state/'operator', observations=observations, scenario='local', app_log=io.StringIO(),
+                latencies = short.latency.Latencies(state) if enabled else None
+                namespace = dict(vars(short), state=state, args=SimpleNamespace(x11=False, ui=False, engine=state/'runtime/bin/yard-engine', gui=state/'gui'), runtime=state/'runtime',
+                                 operator=state/'operator', latencies=latencies, scenario='local', app_log=io.StringIO(),
                                  result={'backend': 'wayland'}, capture=state/'capture')
-                with patch.dict(os.environ, {short.TRACE_ENV: 'PRIVATE_OUTER_VALUE', short.CORRELATION_ENV: 'PRIVATE_OUTER_CONFIG', short.OBSERVATION_ENV: 'PRIVATE_OUTER_CONFIG'}), patch.object(short.subprocess, 'Popen', return_value=SimpleNamespace(pid=77)) as popen:
+                with patch.dict(os.environ, {variable: 'PRIVATE_OUTER_VALUE'}), patch.object(short.subprocess, 'Popen', return_value=SimpleNamespace(pid=77)) as popen:
                     for statement in (whitelist, app_env, launch, driver, remote):
-                        exec(compile(ast.Module(body=[statement], type_ignores=[]), 'actual-trace-env-path', 'exec'), namespace)
+                        exec(compile(ast.Module(body=[statement], type_ignores=[]), 'actual-latency-env-path', 'exec'), namespace)
                     gui_env = popen.call_args.kwargs['env']
                     namespace.update(driver=ROOT/'desktop/wayland-input.py', output=io.StringIO())
                     exec(compile(ast.Module(body=[action], type_ignores=[]), 'actual-driver-launch', 'exec'), namespace)
-                    self.assertNotIn(short.TRACE_ENV, popen.call_args.kwargs['env'])
+                    self.assertNotIn(variable, popen.call_args.kwargs['env'])
                     with contextlib.ExitStack() as stack, patch.object(short.probe, 'Tree', return_value=SimpleNamespace(stop=lambda process: None)):
                         namespace['stack'] = stack
                         exec(compile(ast.Module(body=[service], type_ignores=[]), 'actual-service-launch', 'exec'), namespace)
                         namespace['service']('owned-service', ['owned-service'])
-                        self.assertNotIn(short.TRACE_ENV, popen.call_args.kwargs['env'])
-                self.assertNotIn(short.TRACE_ENV, namespace['env'])
-                self.assertNotIn(short.TRACE_ENV, namespace['driver_env'])
-                self.assertNotIn(short.TRACE_ENV, namespace['remote_env'])
+                        self.assertNotIn(variable, popen.call_args.kwargs['env'])
                 for child_env in (namespace['env'], namespace['driver_env'], namespace['remote_env']):
-                    self.assertNotIn(short.CORRELATION_ENV, child_env)
-                    self.assertNotIn(short.OBSERVATION_ENV, child_env)
+                    self.assertNotIn(variable, child_env)
                 if enabled:
-                    path = Path(gui_env[short.TRACE_ENV]); self.assertFalse(path.exists())
+                    path = Path(gui_env[variable]); self.assertFalse(path.exists())
                     self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
-                    other = observations.app_env(namespace['env'], 'ime-restore')
-                    self.assertNotEqual(gui_env[short.TRACE_ENV], other[short.TRACE_ENV])
-                    with self.assertRaises(AssertionError): observations.app_env(namespace['env'], 'local')
-                    with self.assertRaises(AssertionError): observations.app_env(namespace['env'], 'undeclared')
+                    self.assertNotEqual(gui_env[variable], latencies.app_env(namespace['env'], 'ime-restore')[variable])
+                    path.write_text('')
+                    with self.assertRaises(AssertionError): latencies.app_env(namespace['env'], 'local')
                 else:
-                    self.assertIs(gui_env, namespace['env']); self.assertNotIn(short.TRACE_ENV, gui_env)
-                    self.assertFalse((state/'observations').exists())
+                    self.assertIs(gui_env, namespace['env'])
+                    self.assertFalse((state/'latencies').exists())
 
-    def test_correlation_handshake_and_final_envelope_are_private_exact_and_fail_closed(self):
-        spec = importlib.util.spec_from_file_location('correlation_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        template = {'schema': 2, 'offers': [{'offer': 17, 'action': 'instance-log-retrieved', 'source': '/1.0/instances/probe/backups/migration_probe.log'}],
-                    'cohorts': [{'ordinal': 1, 'owner': 'PRIVATE_OWNER', 'connection': None, 'yard': 'default'}]}
-        ready = {'schema_version': 1, 'context': 1, 'freeze_micros': 20, 'source_frontier': 1,
-                 'bindings': [{'cohort': 1, 'context': 1, 'source': 1, 'role': role} for role in ('Fleet', 'Details')]}
-        for fault in ('none', 'missing', 'mode', 'symlink', 'duplicate', 'extra', 'wrong-context', 'writer-failed', 'replacement', 'new-source', 'different-final', 'unknown-marker', 'dead-app'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-correlation-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); config = state/'template.json'
-                config.write_text(json.dumps(template)); config.chmod(0o600)
-                collector = short.TraceObservations(state, ['local'], config)
-                env = collector.app_env({}, 'local'); runtime = json.loads(Path(env[short.CORRELATION_ENV]).read_text())
-                self.assertEqual(set(runtime), {'schema', 'offers', 'cohorts', 'ready'})
-                self.assertEqual(Path(env[short.CORRELATION_ENV]).stat().st_mode & 0o777, 0o600)
-                path = Path(runtime['ready']); self.assertFalse(path.exists())
-                payload = json.loads(json.dumps(ready))
-                if fault == 'duplicate': payload['bindings'].append(dict(payload['bindings'][0]))
-                if fault == 'extra': payload['bindings'][0]['private'] = 'PRIVATE_PAYLOAD'
-                if fault == 'wrong-context': payload['bindings'][0]['context'] = 2
-                if fault != 'missing': path.write_text(json.dumps(payload)); path.chmod(0o600)
-                if fault == 'mode': path.chmod(0o644)
-                if fault == 'symlink': path.unlink(); path.symlink_to(config)
-                release = []
-                app = SimpleNamespace(poll=lambda: 0 if fault == 'dead-app' else None)
-                handshake = collector.wait_ready('local', app, time.monotonic() + 0.03)
-                if handshake['status'] == 'ready': release.append('future-producer')
-                self.assertEqual(bool(release), fault not in ('missing', 'mode', 'symlink', 'duplicate', 'extra', 'wrong-context', 'dead-app'))
-                value = self.trace_document(); value['schema_version'] = 2
-                value['snapshot']['counts']['session_sources'] = 1
-                if fault == 'new-source': value['snapshot']['counts']['session_sources'] = 2
-                value['snapshot']['correlation'] = {'counts': {key: 0 for key in ('valid_raw', 'tagged', 'other', 'unclassifiable', 'duplicate', 'admitted', 'admission_drops', 'index_drops', 'classification_pending', 'classification_unknown')}, 'index': []}
-                value['correlation_run'] = {'schema_version': 1, 'phase': 'Frozen', 'bindings': ready['bindings'], 'writer': 'Failed' if fault == 'writer-failed' else 'Written', 'ready': ready,
-                                            'cohorts_complete': True, 'replacement_unknown': fault == 'replacement'}
-                if fault == 'different-final': value['correlation_run']['ready'] = dict(ready, freeze_micros=21)
-                destination = Path(env[short.TRACE_ENV]); destination.write_text(json.dumps(value)); destination.chmod(0o600)
-                log = state/'app.log'; log.write_bytes(b'Veranda trace: UNKNOWN\n' if fault == 'unknown-marker' else b''); log.chmod(0o600)
-                result = collector.collect('local', {'gui_original_exit_code': 0, 'input_exit_code': 0}, SimpleNamespace(returncode=0), log)
-                self.assertEqual(result['status'], 'passed' if fault == 'none' else 'UNKNOWN')
-                self.assertNotIn('PRIVATE', json.dumps(result)); self.assertFalse(result.get('event_latency_claimed', False))
+    def latency_report(self):
+        return {'schema_version': 1, 'exit_success': True, 'renderer': 'cairo', 'display': 'x11',
+                'latencies': [{'kind': 'local_request', 'micros': 900}, {'kind': 'selection', 'micros': 30}, {'kind': 'selection', 'micros': 20}],
+                'unknown': {'selection': 0, 'local_request': 1, 'owner_event': 0, 'reconnect': 0}}
 
-    def test_short_watchdog_obtains_one_live_ack_on_original_remaining_deadline(self):
-        spec = importlib.util.spec_from_file_location('usage_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        source = ast.parse((ROOT/'desktop/wayland-short.py').read_text())
-        loop = next(node for node in ast.walk(source) if isinstance(node, ast.While) and ast.unparse(node.test) == 'action.poll() is None')
-        with tempfile.TemporaryDirectory(prefix='veranda-live-caller-', dir='/tmp') as temporary:
-            state = Path(temporary); state.chmod(0o700); config = state/'template'
-            config.write_text(json.dumps({'schema':2,'offers':[{'offer':1,'action':'synthetic','source':'/synthetic'}],
-                'cohorts':[{'ordinal':1,'owner':'owner','connection':None,'yard':None}]})); config.chmod(0o600)
-            observations = short.TraceObservations(state,['local'],config); observations.app_env({},'local')
-            ready = {'schema_version':1,'context':1,'freeze_micros':20,'source_frontier':1,
-                     'bindings':[{'cohort':1,'context':1,'source':1,'role':'Fleet'}]}
-            path=observations.ready_destinations['local'];path.write_text(json.dumps(ready));path.chmod(0o600)
-            polls=iter([None,None,0]);samples=[];app=SimpleNamespace(poll=lambda:None);deadline=time.monotonic()+1;lifetime={}
-            namespace=dict(vars(short),action=SimpleNamespace(poll=lambda:next(polls)),tree=SimpleNamespace(sample=lambda:samples.append(1)),
-                           app=app,deadline=deadline,observations=observations,scenario='local',lifetime=lifetime)
-            with patch.object(observations,'wait_ready',wraps=observations.wait_ready) as wait, patch.object(short.time,'sleep'):
-                exec(compile(ast.Module(body=[loop],type_ignores=[]),'actual-watchdog-live-ack','exec'),namespace)
-            self.assertEqual(lifetime['live_readiness']['status'],'ready');self.assertEqual(len(samples),2)
-            self.assertEqual(wait.call_count,1);self.assertEqual(wait.call_args.args,('local',app,deadline));self.assertEqual(namespace['deadline'],deadline)
-            self.assertEqual(observations.ready_payloads['local'],ready)
-
-    def test_raw_usage_binding_admits_only_the_exact_bound_runtime(self):
-        spec = importlib.util.spec_from_file_location('usage_binding', ROOT/'dev/veranda_child_usage.py')
-        usage = importlib.util.module_from_spec(spec); spec.loader.exec_module(usage)
-        bound = {'architecture': 'x86_64', 'implementation': 'CPython', 'long_size': 8, 'pointer_size': 8, 'siginfo_size': 128, 'rusage_size': 144,
-                 'subprocess_sha256': usage._SUBPROCESS_SHA256, 'methods': dict(usage._METHOD_HASHES)}
-        host = {'platform': 'linux', 'version_info': (3, 13, 5, 'final', 0), 'byteorder': 'little'}
-        changes = [('host', 'platform', 'darwin'), ('host', 'version_info', (3, 13, 18, 'final', 0)), ('host', 'byteorder', 'big'),
-                   ('binding', 'architecture', 'aarch64'), ('binding', 'implementation', 'PyPy'), ('binding', 'long_size', 4),
-                   ('binding', 'siginfo_size', 120), ('binding', 'rusage_size', 136), ('binding', 'subprocess_sha256', '0'*64),
-                   ('binding', 'methods', dict(bound['methods'], _wait='0'*64))]
-        for change in [None, *changes]:
-            with self.subTest(change=change[:2] if change else None):
-                binding, runtime = dict(bound), dict(host)
-                if change: (binding if change[0] == 'binding' else runtime)[change[1]] = change[2]
-                with contextlib.ExitStack() as stack:
-                    for name, value in runtime.items(): stack.enter_context(patch.object(usage.sys, name, value))
-                    self.assertIs(usage._supported(binding), change is None)
-
-    def test_short_actual_gui_popen_owns_optional_raw_usage_before_wait(self):
-        spec = importlib.util.spec_from_file_location('usage_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for enabled in (False,True):
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory(prefix='veranda-gui-usage-',dir='/tmp') as temporary:
-                log=Path(temporary)/'app.log';lifetime={}
-                with log.open('wb') as output:
-                    app,ledger=short.launch_gui([sys.executable,'-c','pass'],dict(os.environ),output,lifetime,1 if enabled else None)
-                    try:self.assertEqual(app.wait(timeout=3),0)
-                    finally:
-                        if app.poll() is None:app.kill();app.wait(timeout=3)
-                if enabled and not ledger.supported:
-                    # Capture is bound to one exact CPython/Linux x86_64 build; elsewhere it must stay UNKNOWN.
-                    value=ledger.snapshot();row=value['records'][0]
-                    self.assertEqual(value['attempts'],1);self.assertEqual(row['state'],'UNKNOWN');self.assertEqual(row['reason'],'unsupported_runtime_or_abi')
-                    self.assertEqual(row['owned_pid'],app.pid);self.assertEqual(row['capture_count'],0);self.assertEqual(row['reap_count'],0)
-                    self.assertIsNone(row['terminal_pid']);self.assertIsNone(row['ru_maxrss_kib']);self.assertEqual(lifetime['gui_child_usage']['records'][0]['state'],'UNKNOWN')
-                elif enabled:
-                    value=ledger.snapshot();row=value['records'][0]
-                    self.assertEqual(value['attempts'],1);self.assertEqual(row['state'],'CAPTURED');self.assertEqual(row['capture_count'],1);self.assertEqual(row['reap_count'],1)
-                    self.assertEqual(row['owned_pid'],row['terminal_pid']);self.assertGreater(row['ru_maxrss_kib'],0)
-                    self.assertLessEqual(value['origin_ns']+1000*row['interval_start_micros'],row['pre_spawn_ns'])
-                    self.assertGreaterEqual(value['origin_ns']+1000*row['interval_end_micros'],row['post_owning_wait_ns'])
-                else:self.assertIsNone(ledger);self.assertNotIn('gui_child_usage',lifetime)
-        with tempfile.TemporaryDirectory(prefix='veranda-gui-spawn-failure-',dir='/tmp') as temporary:
-            lifetime={};missing=Path(temporary)/'missing'
-            with (Path(temporary)/'app.log').open('wb') as output:
-                with self.assertRaises(FileNotFoundError) as caught:short.launch_gui([str(missing)],dict(os.environ),output,lifetime,1)
-            self.assertEqual(caught.exception.filename,str(missing));self.assertEqual(lifetime['gui_child_usage']['attempts'],1)
-            self.assertEqual(lifetime['gui_child_usage']['records'][0]['state'],'UNKNOWN')
-
-    def test_usage_trace_requested_shape_unknown_and_private_field_controls(self):
-        spec = importlib.util.spec_from_file_location('usage_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for fault in ('none','missing','private','bool','pid','interval','unknown','dropped','downgrade','source','context','kernel-private'):
-            with self.subTest(fault=fault),tempfile.TemporaryDirectory(prefix='veranda-usage-schema-',dir='/tmp') as temporary:
-                state=Path(temporary);state.chmod(0o700);collector=short.TraceObservations(state,['local'],usage_capacity=4)
-                env=collector.app_env({},'local');self.assertNotIn(short.CORRELATION_ENV,env)
-                runtime=json.loads(Path(env[short.OBSERVATION_ENV]).read_text());self.assertEqual(runtime,{'schema':3,'child_usage':{'capacity':4},'correlation':None})
-                value=self.trace_document();value.update(schema_version=3,correlation_run=None)
-                row=dict.fromkeys('source source_kind post_owning_wait_micros interval_start_micros interval_end_micros terminal_code terminal_status raw_wait_status returncode signal unknown error_number'.split())
-                row.update(context=1,provenance=1,kind='ShortTool',attempt=1,pre_spawn_micros=10,post_owning_wait_micros=20,interval_start_micros=10,interval_end_micros=21,
-                           owned_pid=7,terminal_pid=7,terminal_code=1,terminal_status=0,raw_wait_status=0,returncode=0,captures=1,reaps=1,state='Captured',
-                           usage={key:0 for key in 'utime_sec utime_usec stime_sec stime_usec maxrss_kib ixrss idrss isrss minflt majflt nswap inblock oublock msgsnd msgrcv nsignals nvcsw nivcsw'.split()})
-                usage={'attempts':1,'dropped':0,'overflow':None,'records':[row]};value['snapshot']['child_usage']=usage
-                if fault=='missing':del value['snapshot']['child_usage']
-                if fault=='private':row['path']='PRIVATE'
-                if fault=='bool':row['captures']=True
-                if fault=='pid':row['terminal_pid']=8
-                if fault=='interval':row['interval_end_micros']=None
-                if fault=='unknown':row.update(state='Unknown',unknown='WaitFailed')
-                if fault=='dropped':usage.update(attempts=2,dropped=1,overflow='Overflow')
-                if fault=='source':row['source']=1
-                if fault=='context':row['context']=2
-                if fault=='kernel-private':row['usage']['private']='PRIVATE'
-                if fault=='downgrade':value=self.trace_document()
-                path=Path(env[short.TRACE_ENV]);path.write_text(json.dumps(value));path.chmod(0o600)
-                log=state/'app.log';log.write_bytes(b'');log.chmod(0o600)
-                lifetime={'gui_original_exit_code':0,'input_exit_code':0}
-                result=collector.collect('local',lifetime,SimpleNamespace(returncode=0),log)
-                safe_shape = fault in ('none','pid','interval','unknown','dropped')
-                self.assertEqual(bool(collector.payloads),safe_shape)
-                self.assertEqual(result['status'],'passed' if fault=='none' else 'UNKNOWN');self.assertNotIn('PRIVATE',json.dumps(result))
-                self.assertEqual(lifetime,{'gui_original_exit_code':0,'input_exit_code':0})
-                if safe_shape:
-                    self.assertEqual(result['family_coverage'],'UNKNOWN')
-                    self.assertEqual(result['child_usage_status'],'recorded' if fault=='none' else 'UNKNOWN')
-                    if fault!='none':
-                        self.assertEqual(result['app_lifecycle_status'],'passed')
-                        self.assertIs(result['raw_retained'],True)
-
-    def test_usage_combined_correlation_requires_actual_live_ack_and_v3(self):
-        spec=importlib.util.spec_from_file_location('usage_short',ROOT/'desktop/wayland-short.py')
-        short=importlib.util.module_from_spec(spec);spec.loader.exec_module(short)
-        for fault in ('none','final-only','v2','changed-final'):
-            with self.subTest(fault=fault),tempfile.TemporaryDirectory(prefix='veranda-combined-usage-',dir='/tmp') as temporary:
-                state=Path(temporary);state.chmod(0o700);config=state/'template'
-                config.write_text(json.dumps({'schema':2,'offers':[{'offer':1,'action':'synthetic','source':'/synthetic'}],
-                    'cohorts':[{'ordinal':1,'owner':'owner','connection':None,'yard':None}]}));config.chmod(0o600)
-                collector=short.TraceObservations(state,['local'],config,usage_capacity=4);env=collector.app_env({},'local')
-                runtime=json.loads(Path(env[short.OBSERVATION_ENV]).read_text());self.assertEqual(runtime['schema'],3)
-                ready={'schema_version':1,'context':1,'freeze_micros':20,'source_frontier':1,'bindings':[{'cohort':1,'context':1,'source':1,'role':'Fleet'}]}
-                path=collector.ready_destinations['local'];path.write_text(json.dumps(ready));path.chmod(0o600)
-                if fault!='final-only':self.assertEqual(collector.wait_ready('local',SimpleNamespace(poll=lambda:None),time.monotonic()+1)['status'],'ready')
-                value=self.trace_document();value.update(schema_version=3,correlation_run={'schema_version':1,'phase':'Frozen','bindings':ready['bindings'],'writer':'Written','ready':ready,'cohorts_complete':True,'replacement_unknown':False})
-                value['snapshot']['counts']['session_sources']=1
-                value['snapshot']['correlation']={'counts':{key:0 for key in 'valid_raw tagged other unclassifiable duplicate admitted admission_drops index_drops classification_pending classification_unknown'.split()},'index':[]}
-                value['snapshot']['child_usage']={'attempts':0,'dropped':0,'overflow':None,'records':[]}
-                if fault=='v2':value['schema_version']=2;del value['snapshot']['child_usage']
-                if fault=='changed-final':value['correlation_run']['ready']=dict(ready,freeze_micros=21)
-                trace=Path(env[short.TRACE_ENV]);trace.write_text(json.dumps(value));trace.chmod(0o600)
-                log=state/'app.log';log.write_bytes(b'');log.chmod(0o600)
-                outcome=collector.collect('local',{'gui_original_exit_code':0,'input_exit_code':0},SimpleNamespace(returncode=0),log)
-                self.assertEqual(outcome['status'],'passed' if fault=='none' else 'UNKNOWN')
-
-    def test_correlation_collection_requires_requested_schema_and_live_acknowledgment(self):
-        spec = importlib.util.spec_from_file_location('correlation_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        template = {'schema': 2, 'offers': [{'offer': 1, 'action': 'synthetic', 'source': '/synthetic'}],
-                    'cohorts': [{'ordinal': 1, 'owner': 'owner', 'connection': None, 'yard': None}]}
-        ready = {'schema_version': 1, 'context': 1, 'freeze_micros': 20, 'source_frontier': 1,
-                 'bindings': [{'cohort': 1, 'context': 1, 'source': 1, 'role': 'Fleet'}]}
-        cases = ((True, 1, 'none'), (True, 1, 'failed'), (True, 1, 'live'),
-                 (True, 2, 'none'), (True, 2, 'failed'), (True, 2, 'live'),
-                 (False, 1, 'none'), (False, 2, 'none'))
-        for requested, returned, handshake in cases:
-            with self.subTest(requested=requested, returned=returned, handshake=handshake), tempfile.TemporaryDirectory(prefix='veranda-requested-schema-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); config = state/'template.json'
-                config.write_text(json.dumps(template)); config.chmod(0o600)
-                collector = short.TraceObservations(state, ['local'], config if requested else None)
-                env = collector.app_env({}, 'local')
-                if requested and (returned == 2 or handshake == 'live'):
-                    ready_path = collector.ready_destinations['local']
-                    ready_path.write_text(json.dumps(ready)); ready_path.chmod(0o600)
-                if handshake != 'none':
-                    app = SimpleNamespace(poll=lambda: 0 if handshake == 'failed' else None)
-                    observed = collector.wait_ready('local', app, time.monotonic() + 0.03)
-                    self.assertEqual(observed['status'], 'ready' if handshake == 'live' else 'UNKNOWN')
-                value = self.trace_document()
-                if returned == 2:
-                    value['schema_version'] = 2; value['snapshot']['counts']['session_sources'] = 1
-                    value['snapshot']['correlation'] = {'counts': {key: 0 for key in ('valid_raw', 'tagged', 'other', 'unclassifiable', 'duplicate', 'admitted', 'admission_drops', 'index_drops', 'classification_pending', 'classification_unknown')}, 'index': []}
-                    value['correlation_run'] = {'schema_version': 1, 'phase': 'Frozen', 'bindings': ready['bindings'],
-                                                'writer': 'Written', 'ready': ready, 'cohorts_complete': True, 'replacement_unknown': False}
-                destination = Path(env[short.TRACE_ENV]); destination.write_text(json.dumps(value)); destination.chmod(0o600)
-                log = state/'app.log'; log.write_bytes(b''); log.chmod(0o600)
-                result = collector.collect('local', {'gui_original_exit_code': 0, 'input_exit_code': 0}, SimpleNamespace(returncode=0), log)
-                passed = (requested and returned == 2 and handshake == 'live') or (not requested and returned == 1)
-                self.assertEqual(result['status'], 'passed' if passed else 'UNKNOWN')
-                self.assertEqual(bool(collector.payloads), passed)
-
-    def test_correlation_config_schema_and_stale_ready_refuse_without_replacement(self):
-        spec = importlib.util.spec_from_file_location('correlation_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        template = {'schema': 2, 'offers': [{'offer': 1, 'action': 'synthetic', 'source': '/synthetic'}], 'cohorts': [{'ordinal': 1, 'owner': 'owner', 'connection': None, 'yard': None}]}
-        for fault in ('extra', 'duplicate-offer', 'duplicate-target', 'bool', 'empty', 'private-mode', 'stale-ready'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-correlation-config-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); path = state/'template.json'; value = json.loads(json.dumps(template))
-                if fault == 'extra': value['private'] = 'PRIVATE'
-                if fault == 'duplicate-offer': value['offers'].append(dict(value['offers'][0]))
-                if fault == 'duplicate-target': value['cohorts'].append(dict(value['cohorts'][0]))
-                if fault == 'bool': value['cohorts'][0]['ordinal'] = True
-                if fault == 'empty': value['offers'] = []
-                path.write_text(json.dumps(value)); path.chmod(0o644 if fault == 'private-mode' else 0o600)
-                if fault == 'stale-ready':
-                    collector = short.TraceObservations(state, ['local'], path); ready = collector.parent/'ready-local.json'
-                    ready.write_bytes(b'previous'); ready.chmod(0o600)
-                    with self.assertRaises(AssertionError): collector.app_env({}, 'local')
-                    self.assertEqual(ready.read_bytes(), b'previous')
-                else:
-                    with self.assertRaises((AssertionError, ValueError, OSError)): short.TraceObservations(state, ['local'], path)
-
-    def test_correlation_scalar_index_preserves_exact_terminal_joins_and_closed_shapes(self):
-        spec = importlib.util.spec_from_file_location('correlation_short', ROOT/'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for fault in ('none', 'private', 'bool', 'source', 'context', 'ticket', 'kind', 'pending', 'extra-count', 'tag', 'overflow-ticket'):
-            with self.subTest(fault=fault):
-                value = self.trace_document(); value['schema_version'] = 2; core = value['snapshot']; core['counts']['session_sources'] = 1
-                terminal = dict(core['terminals'][1], ticket=3, origin='RpcSession', source=1, source_kind='Local', gui_view=None, gui_remote=None, kind='RpcEvent', effect='Inventory')
-                core['terminals'].append(terminal)
-                row = {'context': 1, 'source': 1, 'source_kind': 'Local', 'sequence': 1, 'started_micros': 30, 'ticket': 3, 'tag': {'Matched': 17}, 'admission': 'Admitted', 'classification': 'Complete'}
-                counts = {key: 0 for key in ('valid_raw', 'tagged', 'other', 'unclassifiable', 'duplicate', 'admitted', 'admission_drops', 'index_drops', 'classification_pending', 'classification_unknown')}; counts.update(valid_raw=1, tagged=1, admitted=1)
-                core['correlation'] = {'counts': counts, 'index': [row]}
-                value['correlation_run'] = {'schema_version': 1, 'phase': 'Frozen', 'bindings': [{'cohort': 1, 'context': 1, 'source': 1, 'role': 'Fleet'}], 'writer': 'Written', 'cohorts_complete': True, 'replacement_unknown': False,
-                    'ready': {'schema_version': 1, 'context': 1, 'freeze_micros': 20, 'source_frontier': 1, 'bindings': [{'cohort': 1, 'context': 1, 'source': 1, 'role': 'Fleet'}]}}
-                if fault == 'private': row['private_payload'] = 'PRIVATE'
-                if fault == 'bool': row['sequence'] = True
-                if fault == 'source': row['source'] = 2
-                if fault == 'context': row['context'] = 2
-                if fault == 'ticket': row['ticket'] = 1
-                if fault == 'kind': row['source_kind'] = 'Remote'
-                if fault == 'pending': row['classification'] = 'Pending'
-                if fault == 'extra-count': counts['private'] = 1
-                if fault == 'tag': row['tag'] = {'PRIVATE': 17}
-                if fault == 'overflow-ticket': row['admission'] = 'Overflow'
-                if fault == 'none':
-                    result = short.validate_trace(value); self.assertTrue(result['correlation_readiness']); self.assertFalse(result['event_latency_claimed'])
-                else:
-                    with self.assertRaises((AssertionError, ValueError, TypeError)): short.validate_trace(value)
-
-    def test_short_trace_collection_is_safe_bounded_unique_and_rejects_unknown_marker(self):
-        spec = importlib.util.spec_from_file_location('trace_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for fault in ('none', 'missing', 'symlink', 'hardlink', 'mode', 'parent', 'oversize', 'marker', 'duplicate', 'not-closed'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-trace-collect-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); collector = short.TraceObservations(state, ['local'])
-                destination = Path(collector.app_env({}, 'local')[short.TRACE_ENV]); log = state/'app.log'
+    def test_short_latencies_are_read_only_from_a_private_complete_report(self):
+        latency = self.short()[0].latency
+        faults = ('missing', 'symlink', 'hardlink', 'mode', 'parent', 'oversize', 'marker', 'not-closed', 'extra', 'bool', 'float',
+                  'kind', 'renderer', 'empty', 'failed', 'schema', 'nan', 'duplicate-key')
+        for fault in ('none', *faults):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-latencies-', dir='/tmp') as temporary:
+                state = Path(temporary); state.chmod(0o700); collector = latency.Latencies(state)
+                path = Path(collector.app_env({}, 'local')[latency.OUTPUT_ENV]); log = state/'app.log'
                 log.write_bytes(b'Veranda trace: UNKNOWN\n' if fault == 'marker' else b''); log.chmod(0o600)
-                if fault != 'missing': destination.write_text(json.dumps(self.trace_document())); destination.chmod(0o600)
-                if fault == 'symlink': destination.unlink(); destination.symlink_to(log)
-                if fault == 'hardlink': os.link(destination, state/'extra')
-                if fault == 'mode': destination.chmod(0o644)
-                if fault == 'parent': destination.parent.chmod(0o755)
-                if fault == 'oversize':
-                    with destination.open('ab') as output: output.truncate(short.TRACE_LIMIT + 1)
-                lifetime = {'input_exit_code': 0, 'gui_original_exit_code': 0}
-                observed = collector.collect('local', lifetime, SimpleNamespace(returncode=None if fault == 'not-closed' else 0), log)
-                if fault in ('none', 'duplicate'):
-                    self.assertEqual(observed['status'], 'passed'); self.assertEqual(observed['painted_gui_requests'], 1)
-                    self.assertEqual(observed['producer_quiescence'], 'Unknown'); self.assertEqual(observed['retired_unknown'], 1)
-                    self.assertFalse(observed['event_latency_claimed']); self.assertEqual(observed['event_paint_samples'], 0)
-                    import base64
-                    payload = collector.payloads['local']; raw = base64.b64decode(payload['base64'])
-                    self.assertEqual(hashlib.sha256(raw).hexdigest(), payload['sha256'])
-                    if fault == 'duplicate': self.assertEqual(collector.collect('local', lifetime, SimpleNamespace(returncode=0), log)['status'], 'UNKNOWN')
-                else:
-                    self.assertEqual(observed['status'], 'UNKNOWN'); self.assertEqual(collector.payloads, {})
-                    self.assertNotIn('PRIVATE', json.dumps(observed))
-
-    def test_short_trace_schema_requires_actual_gui_whole_paint_and_only_scalar_shapes(self):
-        spec = importlib.util.spec_from_file_location('trace_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for fault in ('none', 'extra', 'bool-number', 'float', 'unknown-enum', 'no-paint', 'cached', 'not-whole',
-                      'wrong-view', 'context', 'clock', 'duplicate-ticket', 'worker', 'initial-cache', 'nan', 'duplicate-key'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-trace-schema-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); collector = short.TraceObservations(state, ['local'])
-                path = Path(collector.app_env({}, 'local')[short.TRACE_ENV]); value = self.trace_document(); row = value['snapshot']['terminals'][0]
-                if fault == 'extra': row['private_text'] = 'PRIVATE_PAYLOAD'
-                if fault == 'bool-number': row['ticket'] = True
-                if fault == 'float': row['started_micros'] = 1.25
-                if fault == 'unknown-enum': row['kind'] = 'PRIVATE_PAYLOAD'
-                if fault == 'no-paint': row.update(outcome={'Retired': 'Unknown'}, elapsed_micros=None)
-                if fault == 'cached': row['coverage']['cached'] = True
-                if fault == 'not-whole': row['coverage']['whole'] = False
-                if fault == 'wrong-view': row['coverage']['view'] = 99
-                if fault == 'context': row['context'] = 2
-                if fault == 'clock': row['outcome']['Paint']['clock'] = 0
-                if fault == 'duplicate-ticket': value['snapshot']['terminals'][1]['ticket'] = 1
-                if fault == 'worker': value['snapshot']['lifecycle']['workers_closed'] = 0
-                if fault == 'initial-cache': row.update(origin='RpcSession', source=1, source_kind='Local', gui_view=None, gui_remote=None)
-                raw = json.dumps(value)
-                if fault == 'nan': raw = raw.replace('"started_micros": 10', '"started_micros": NaN')
-                if fault == 'duplicate-key': raw = raw.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1', 1)
-                path.write_text(raw); path.chmod(0o600); log = state/'app.log'; log.write_bytes(b''); log.chmod(0o600)
-                result = collector.collect('local', {'input_exit_code': 0, 'gui_original_exit_code': 0}, SimpleNamespace(returncode=0), log)
-                self.assertEqual(result['status'], 'passed' if fault == 'none' else 'UNKNOWN')
+                value = self.latency_report(); row = value['latencies'][0]
+                if fault == 'extra': row['text'] = 'PRIVATE'
+                if fault == 'bool': row['micros'] = True
+                if fault == 'float': row['micros'] = 1.5
+                if fault == 'kind': row['kind'] = 'PRIVATE'
+                if fault == 'renderer': value['renderer'] = 'PRIVATE'
+                if fault == 'empty': value['latencies'] = []
+                if fault == 'failed': value['exit_success'] = False
+                if fault == 'schema': value['schema_version'] = 2
+                text = json.dumps(value)
+                if fault == 'nan': text = text.replace('900', 'NaN')
+                if fault == 'duplicate-key': text = text.replace('"micros": 900', '"micros": 900, "micros": 900')
+                if fault != 'missing': path.write_text(text); path.chmod(0o600)
+                if fault == 'symlink': path.unlink(); path.symlink_to(log)
+                if fault == 'hardlink': os.link(path, state/'extra')
+                if fault == 'mode': path.chmod(0o644)
+                if fault == 'parent': path.parent.chmod(0o755)
+                if fault == 'oversize': os.truncate(path, latency.LIMIT + 1)
+                result = collector.collect('local', SimpleNamespace(returncode=None if fault == 'not-closed' else 0), log)
                 self.assertNotIn('PRIVATE', json.dumps(result))
+                self.assertEqual(result['status'], 'passed' if fault == 'none' else 'UNKNOWN')
+                if fault == 'none':
+                    self.assertEqual(result['kinds']['selection'], {'measured': 2, 'unknown': 0, 'p95_micros': 30, 'max_micros': 30})
+                    self.assertEqual(result['kinds']['local_request']['unknown'], 1)
+                    self.assertEqual(result['kinds']['reconnect'], {'measured': 0, 'unknown': 0, 'p95_micros': None, 'max_micros': None})
 
-    def test_short_actual_close_path_collects_after_wait_without_replacing_original_failure(self):
-        spec = importlib.util.spec_from_file_location('trace_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        source = ast.parse((ROOT/'desktop/wayland-short.py').read_text())
+    def test_short_collects_latencies_only_after_a_natural_close(self):
+        short, source = self.short()
         wait = next(node for node in ast.walk(source) if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute) and ast.unparse(node.value.func) == 'app.wait')
         check = next(node for node in ast.walk(source) if isinstance(node, ast.Assert) and ast.unparse(node.test) == 'app.returncode == 0')
-        collect = next(node for node in ast.walk(source) if isinstance(node, ast.If) and ast.unparse(node.test) == 'observations is not None'
-                       and any(isinstance(child, ast.Call) and ast.unparse(child.func) == 'observations.collect' for child in ast.walk(node)))
+        collect = next(node for node in ast.walk(source) if isinstance(node, ast.If) and ast.unparse(node.test) == 'latencies is not None')
         for mode in ('enabled', 'default', 'timeout', 'exit'):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix='veranda-trace-close-', dir='/tmp') as temporary:
-                state = Path(temporary); state.chmod(0o700); events=[]; observations=short.TraceObservations(state,['local']) if mode != 'default' else None
-                if observations: destination=Path(observations.app_env({},'local')[short.TRACE_ENV])
-                log=state/'app.log';log.write_bytes(b'');log.chmod(0o600)
-                app=SimpleNamespace(returncode=None)
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix='veranda-latency-close-', dir='/tmp') as temporary:
+                state = Path(temporary); state.chmod(0o700)
+                latencies = short.latency.Latencies(state) if mode != 'default' else None
+                if latencies: path = Path(latencies.app_env({}, 'local')[short.latency.OUTPUT_ENV])
+                log = state/'app.log'; log.write_bytes(b''); log.chmod(0o600)
+                app = SimpleNamespace(returncode=None)
                 def wait_app(timeout):
-                    self.assertEqual(timeout,15);events.append('wait')
-                    if mode=='timeout':raise subprocess.TimeoutExpired('owned-app',15)
-                    app.returncode=1 if mode=='exit' else 0
-                    if observations:destination.write_text(json.dumps(self.trace_document()));destination.chmod(0o600)
+                    self.assertEqual(timeout, 15)
+                    if mode == 'timeout': raise subprocess.TimeoutExpired('owned-app', 15)
+                    app.returncode = 1 if mode == 'exit' else 0
+                    if latencies: path.write_text(json.dumps(self.latency_report())); path.chmod(0o600)
                     return app.returncode
-                app.wait=wait_app; lifetime={'input_exit_code':0}
-                namespace=dict(vars(short),lifetime=lifetime,app=app,observations=observations,scenario='local',state=state,suffix='')
-                if mode in ('timeout','exit'):
-                    with self.assertRaises(subprocess.TimeoutExpired if mode=='timeout' else AssertionError):
-                        exec(compile(ast.Module(body=[wait,check,collect],type_ignores=[]),'actual-trace-close-path','exec'),namespace)
-                    self.assertNotIn('trace',lifetime);self.assertEqual(observations.collected,set())
+                app.wait = wait_app; lifetime = {}
+                namespace = dict(vars(short), lifetime=lifetime, app=app, latencies=latencies, scenario='local', state=state, suffix='')
+                def close(): exec(compile(ast.Module(body=[wait, check, collect], type_ignores=[]), 'actual-latency-close-path', 'exec'), namespace)
+                if mode in ('timeout', 'exit'):
+                    with self.assertRaises(subprocess.TimeoutExpired if mode == 'timeout' else AssertionError): close()
+                    self.assertNotIn('latencies', lifetime)
                 else:
-                    exec(compile(ast.Module(body=[wait,check,collect],type_ignores=[]),'actual-trace-close-path','exec'),namespace)
-                    self.assertEqual(lifetime['gui_original_exit_code'],0)
-                    self.assertEqual(lifetime['trace']['status'],'passed') if observations else self.assertNotIn('trace',lifetime)
-                self.assertEqual(events,['wait'])
+                    close()
+                    self.assertEqual(lifetime['gui_original_exit_code'], 0)
+                    self.assertEqual('latencies' in lifetime, mode == 'enabled')
 
     @contextlib.contextmanager
     def prepared_assets_fixture(self):

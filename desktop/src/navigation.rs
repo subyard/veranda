@@ -1,6 +1,6 @@
 use gtk::glib;
 use gtk::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Pending {
@@ -28,24 +28,13 @@ pub struct Visibility {
     state: Rc<State>,
     navigation: glib::WeakRef<gtk::ListBox>,
     scroll: glib::WeakRef<gtk::ScrolledWindow>,
-    /// The user scrolled the focused row out of view, so nothing waits for it.
-    left: Cell<bool>,
     unmap: Option<glib::SignalHandlerId>,
 }
 
 impl Visibility {
-    /// Read actual allocated target bounds at snapshot, not pending-callback state.
-    pub fn snapshot_ready(&self) -> bool {
-        self.left.get() || self.focused_selection_visible()
-    }
     /// The focused selection is in view, or about to be. Ask before changing rows.
     pub fn following(&self) -> bool {
         self.state.pending.borrow().is_some() || self.focused_selection_visible()
-    }
-    /// Keeps the scroll position that the user chose.
-    pub fn leave(&self) {
-        self.cancel();
-        self.left.set(true);
     }
     fn focused_selection_visible(&self) -> bool {
         let (Some(nav), Some(scroll)) = (self.navigation.upgrade(), self.scroll.upgrade()) else {
@@ -86,7 +75,6 @@ impl Visibility {
             state,
             navigation: navigation.downgrade(),
             scroll: scroll.downgrade(),
-            left: Cell::new(false),
             unmap: Some(unmap),
         }
     }
@@ -97,7 +85,6 @@ impl Visibility {
 
     pub fn reveal(&self, row: &gtk::ListBoxRow) {
         self.cancel();
-        self.left.set(false);
         let Some(navigation) = self.navigation.upgrade().filter(|nav| nav.is_mapped()) else {
             return;
         };
@@ -172,6 +159,7 @@ impl Drop for Visibility {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     fn rows(navigation: &gtk::ListBox) -> gtk::ListBoxRow {
@@ -217,11 +205,7 @@ mod tests {
             .build();
         let label = gtk::Label::new(Some("control"));
         let entry = gtk::Entry::new();
-        let observation = veranda_lib::observation::Observation::new();
-        let view_ordinal = observation.view();
-        let (content, paint) =
-            subyard_veranda::paint::shell(gtk::Orientation::Vertical, 0, Some(observation.clone()));
-        let paint = paint.unwrap();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&label);
         content.append(&scroll);
         content.append(&entry);
@@ -238,25 +222,6 @@ mod tests {
         let observed = paints.clone();
         let painted = clock.connect_after_paint(move |_| observed.set(observed.get() + 1));
         let visibility = Rc::new(Visibility::new(&navigation, &scroll));
-        let weak_visibility = Rc::downgrade(&visibility);
-        let blocked = Rc::new(RefCell::new(Vec::new()));
-        let blocked_snapshot = blocked.clone();
-        let weak_nav = navigation.downgrade();
-        paint.snapshot_ready(Rc::new(move || {
-            let ready = weak_visibility
-                .upgrade()
-                .is_some_and(|visibility| visibility.snapshot_ready());
-            if !ready {
-                if let Some(clock) = weak_nav.upgrade().and_then(|nav| nav.frame_clock()) {
-                    let mut frames = blocked_snapshot.borrow_mut();
-                    if frames.last() != Some(&clock.frame_counter()) {
-                        assert!(frames.len() < 64);
-                        frames.push(clock.frame_counter());
-                    }
-                }
-            }
-            ready
-        }));
         let row = navigation.row_at_index(21).unwrap();
         row.grab_focus();
         visibility.cancel();
@@ -264,36 +229,16 @@ mod tests {
         row.grab_focus();
         scroll.vadjustment().set_value(0.0);
         visibility.reveal(&row);
-        let start = observation.view_start(view_ordinal, false, false);
-        assert!(paint.applied(1, &start));
+        assert!(!visibility.focused_selection_visible());
         let before = paints.get();
         wait(|| {
             let bounds = row.compute_bounds(&scroll).unwrap();
             visibility.state.pending.borrow().is_none()
-                && observation.counts().completed == 1
                 && paints.get() > before
                 && bounds.y() >= 0.0
                 && bounds.y() + bounds.height() <= scroll.height() as f32
         });
-        assert!(
-            !blocked.borrow().is_empty(),
-            "actual off-viewport snapshot was blocked"
-        );
-        let terminals = observation.terminals();
-        if let veranda_lib::observation::TerminalOutcome::Paint { frame, .. } = terminals[0].outcome
-        {
-            assert!(
-                !blocked.borrow().contains(&frame),
-                "later after-paint correction cannot validate an old blocked snapshot"
-            );
-        } else {
-            panic!("actual matching paint required");
-        }
-        let already_ready = observation.view_start(view_ordinal, false, false);
-        assert!(visibility.snapshot_ready());
-        assert!(paint.applied(2, &already_ready));
-        label.set_text("already ready");
-        wait(|| observation.counts().completed == 2);
+        assert!(visibility.focused_selection_visible());
         assert_eq!(navigation.selected_row().as_ref(), Some(&row));
         assert_eq!(RootExt::focus(&window).as_ref(), Some(row.upcast_ref()));
 

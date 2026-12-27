@@ -1,7 +1,6 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
-use crate::local_fleet::read_frame;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -101,7 +100,7 @@ plans = {}
 execute_count = 0
 discard_count = 0
 burst_sequence = 0
-observation_armed = None
+armed = None
 unwinding = None
 def record(name):
     with open(os.path.join(os.path.dirname(pid_file), 'unwound'), 'a') as output:
@@ -176,51 +175,30 @@ while True:
             value['error']['data'] = request['params']['data']
         send(value)
         continue
-    if mode == 'manager-observation':
-        if method == 'synthetic.correlation-invalid':
-            value = fixture('snapshot-ready')
-            value.update(sequence=0, revision=0, event='incus.lifecycle', operationId='')
-            send(value)
-            continue
-        if method == 'synthetic.correlation-duplicates':
-            for sequence in (1, 1, 2):
-                event(sequence, 'incus.lifecycle', '')
-            reply(request, {'done':True})
-            continue
-        if method == 'synthetic.correlation-burst':
-            for offer in (1, 2, 3, None):
-                burst_sequence += 1
-                value = fixture('snapshot-ready')
-                value.update(sequence=burst_sequence, revision=burst_sequence,
-                             event='incus.lifecycle', operationId='', data={'offer':offer,'private':'never recorded'})
-                send(value)
-            reply(request, {'done':True})
-            continue
-        if method in ('synthetic.observation-mixed', 'synthetic.observation-gapped-mixed'):
-            for name, op in [('incus.lifecycle', ''), ('operation.progress', 'operation-measured'), ('request.accepted', 'request-ignored')]:
-                burst_sequence += 1
-                if method == 'synthetic.observation-gapped-mixed' and name == 'operation.progress':
-                    burst_sequence += 1
+    if mode == 'manager-events':
+        if method == 'synthetic.gapped-mixed':
+            for skipped, name, op in [(0, 'incus.lifecycle', ''), (1, 'operation.progress', 'operation-other'), (0, 'request.accepted', 'request-ignored')]:
+                burst_sequence += 1 + skipped
                 event(burst_sequence, name, op)
             reply(request, {'mixed':True})
             continue
-        if method == 'synthetic.observation-burst':
+        if method == 'synthetic.burst':
             for _ in range(3):
                 burst_sequence += 1
                 event(burst_sequence, 'incus.lifecycle', '')
             reply(request, {'burst':True})
             continue
         if method in ('synthetic.arm-late', 'synthetic.arm-gap'):
-            observation_armed = method
+            armed = method
             reply(request, {'armed':True})
             continue
-        if method == 'owner.inventory' and observation_armed:
-            armed, observation_armed = observation_armed, None
+        if method == 'owner.inventory' and armed:
             burst_sequence += 1
             event(burst_sequence, 'incus.lifecycle', '')
             if armed == 'synthetic.arm-gap':
                 burst_sequence += 2
                 event(burst_sequence, 'incus.lifecycle', '')
+            armed = None
     if mode in ('slow-unwind', 'ignores-cancel') and method == 'operation.execute':
         held_requests[operation] = request
         event(1, 'operation.started', operation)
@@ -402,7 +380,7 @@ impl OwnerFixture {
         (client, receiver)
     }
     #[cfg(unix)]
-    fn assert_child_reaped(&self) {
+    pub(crate) fn assert_child_reaped(&self) {
         let pid: i32 = fs::read_to_string(self.root.join("child.pid"))
             .unwrap()
             .parse()
@@ -956,310 +934,6 @@ fn close_kills_unresponsive_child_reaps_it_and_is_idempotent() {
 }
 
 #[test]
-fn correlation_raw_retention_is_opt_in_and_frame_validation_is_unchanged() {
-    let wire = json!({"version":1,"type":"event","event":"synthetic","sequence":1,"revision":1,"data":{"private":"never stored"}});
-    let mut bytes = Vec::new();
-    write_frame(&mut bytes, &wire).unwrap();
-    let (_, capture): (Frame, _) =
-        crate::local_fleet::read_frame_captured(&mut Cursor::new(&bytes), false).unwrap();
-    assert!(capture.is_none());
-    let (_, capture): (Frame, _) =
-        crate::local_fleet::read_frame_captured(&mut Cursor::new(&bytes), true).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&capture.unwrap()).unwrap(),
-        wire
-    );
-    assert!(
-        crate::local_fleet::read_frame_captured::<Frame>(&mut Cursor::new([0, 0, 0, 0]), true)
-            .is_err()
-    );
-}
-
-#[test]
-fn correlation_actual_transport_invalid_event_never_calls_classifier() {
-    use crate::observation::{EventTag, Observation, SourceKind};
-    let owner = OwnerFixture::new();
-    let calls = Arc::new(AtomicU64::new(0));
-    let observer = Observation::with_event_tagger(Arc::new({
-        let calls = calls.clone();
-        move |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(EventTag::Matched(1))
-        }
-    }));
-    let source = observer.source(SourceKind::Local);
-    let (sender, receiver) = mpsc::channel();
-    let rpc = RpcClient::open_observed(
-        owner.command("manager-observation"),
-        PRODUCT_VERSION,
-        Arc::new(move |event| {
-            let _ = sender.send(event);
-        }),
-        None,
-        Some(source),
-        None,
-    )
-    .unwrap();
-    assert!(rpc
-        .call(
-            "synthetic.correlation-invalid",
-            "",
-            json!({}),
-            Duration::from_secs(3)
-        )
-        .is_err());
-    let disconnected = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert_eq!(disconnected.event, "transport.disconnected");
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(observer.counts().received, 0);
-    assert_eq!(observer.correlation().unwrap().counts.valid_raw, 0);
-    rpc.close();
-    #[cfg(unix)]
-    owner.assert_child_reaped();
-}
-
-#[test]
-fn correlation_actual_transport_failure_duplicate_and_empty_data_still_dispatch() {
-    use crate::observation::{CorrelationAdmission, Observation, SourceKind};
-    let owner = OwnerFixture::new();
-    let observer = Observation::with_event_tagger(Arc::new(|event| {
-        assert!(event.received <= Instant::now());
-        if event.sequence == 1 {
-            return Err(());
-        }
-        panic!("synthetic classifier failure")
-    }));
-    let source = observer.source(SourceKind::Remote);
-    let (sender, receiver) = mpsc::channel();
-    let rpc = RpcClient::open_observed(
-        owner.command("manager-observation"),
-        PRODUCT_VERSION,
-        Arc::new(move |event| {
-            let _ = sender.send(event);
-        }),
-        None,
-        Some(source.clone()),
-        None,
-    )
-    .unwrap();
-    rpc.call(
-        "synthetic.correlation-duplicates",
-        "",
-        json!({}),
-        Duration::from_secs(3),
-    )
-    .unwrap();
-    let events: Vec<_> = (0..3)
-        .map(|_| receiver.recv_timeout(Duration::from_secs(3)).unwrap())
-        .collect();
-    assert_eq!(
-        events
-            .iter()
-            .map(|event| event.sequence)
-            .collect::<Vec<_>>(),
-        vec![1, 1, 2]
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.receipt.is_some())
-            .count(),
-        2
-    );
-    assert!(events[1].stale && !events[2].stale);
-    let index = observer.correlation().unwrap();
-    assert_eq!(
-        (
-            index.counts.valid_raw,
-            index.counts.unclassifiable,
-            index.counts.duplicate,
-            index.counts.admitted
-        ),
-        (3, 3, 1, 2)
-    );
-    assert_eq!(index.index[1].admission, CorrelationAdmission::Duplicate);
-    assert!(index.index[1].ticket.is_none());
-    for (event, row) in events.iter().zip(&index.index) {
-        assert_eq!(
-            event.receipt.as_ref().map(|ticket| ticket.ordinal()),
-            row.ticket
-        );
-        assert_eq!(row.source, source.ordinal());
-        assert!(serde_json::to_value(event)
-            .unwrap()
-            .get("receipt")
-            .is_none());
-    }
-    rpc.close();
-    #[cfg(unix)]
-    owner.assert_child_reaped();
-}
-
-#[test]
-fn correlation_actual_transport_classifies_when_ticket_admission_is_full() {
-    use crate::observation::{
-        CorrelationAdmission, EventTag, Observation, SourceKind, MAX_PENDING,
-    };
-    let owner = OwnerFixture::new();
-    let calls = Arc::new(AtomicU64::new(0));
-    let observer = Observation::with_event_tagger(Arc::new({
-        let calls = calls.clone();
-        move |event| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(match event.sequence {
-                1 => EventTag::Matched(17),
-                2 => EventTag::Other,
-                _ => EventTag::Unclassifiable,
-            })
-        }
-    }));
-    let source = observer.source(SourceKind::Local);
-    for _ in 0..MAX_PENDING {
-        source.request().unwrap();
-    }
-    let (sender, receiver) = mpsc::channel();
-    let rpc = RpcClient::open_observed(
-        owner.command("manager-observation"),
-        PRODUCT_VERSION,
-        Arc::new(move |event| {
-            let _ = sender.send(event);
-        }),
-        None,
-        Some(source),
-        None,
-    )
-    .unwrap();
-    rpc.call(
-        "synthetic.observation-burst",
-        "",
-        json!({}),
-        Duration::from_secs(3),
-    )
-    .unwrap();
-    for _ in 0..3 {
-        let event = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(event.event, "incus.lifecycle");
-        assert!(event.receipt.is_none());
-    }
-    let correlation = observer.correlation().unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        (
-            correlation.counts.valid_raw,
-            correlation.counts.tagged,
-            correlation.counts.other,
-            correlation.counts.unclassifiable,
-            correlation.counts.admission_drops
-        ),
-        (3, 1, 1, 1, 3)
-    );
-    assert_eq!(correlation.counts.admitted, 0);
-    assert!(correlation
-        .index
-        .iter()
-        .all(|row| row.ticket.is_none() && row.admission == CorrelationAdmission::Overflow));
-    rpc.close();
-    #[cfg(unix)]
-    owner.assert_child_reaped();
-}
-
-#[test]
-fn correlation_framed_seal_retains_validated_receipt_during_held_classifier() {
-    use crate::observation::{EventTag, Observation, SourceKind};
-    let owner = OwnerFixture::new();
-    let (entered, entry) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    let released = Mutex::new(released);
-    let observer = Observation::with_event_tagger(Arc::new(move |event| {
-        entered
-            .send((event.sequence, event.received))
-            .map_err(|_| ())?;
-        released
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| ())?;
-        Ok(EventTag::Matched(17))
-    }));
-    let source = observer.source(SourceKind::Remote);
-    let ordinal = source.ordinal();
-    let (sender, receiver) = mpsc::channel();
-    let rpc = Arc::new(
-        RpcClient::open_observed(
-            owner.command("manager-observation"),
-            PRODUCT_VERSION,
-            Arc::new(move |event| {
-                let _ = sender.send(event);
-            }),
-            None,
-            Some(source),
-            None,
-        )
-        .unwrap(),
-    );
-    let call = std::thread::spawn({
-        let rpc = rpc.clone();
-        move || {
-            rpc.call(
-                "synthetic.correlation-duplicates",
-                "",
-                json!({}),
-                Duration::from_secs(3),
-            )
-        }
-    });
-    let entered = entry.recv_timeout(Duration::from_secs(3));
-    let sealed = serde_json::to_value(observer.seal()).unwrap();
-    // Release and reap before every intended RED assertion. The callback also has a finite fallback.
-    let _ = release.send(());
-    let called = call.join();
-    let delivered: Result<Vec<_>, _> = (0..3)
-        .map(|_| receiver.recv_timeout(Duration::from_secs(3)))
-        .collect();
-    rpc.close();
-    #[cfg(unix)]
-    owner.assert_child_reaped();
-    let called = called.unwrap();
-    assert!(called.is_ok());
-    let entered = entered.unwrap();
-    let delivered = delivered.unwrap();
-    assert_eq!(
-        delivered
-            .iter()
-            .map(|event| event.sequence)
-            .collect::<Vec<_>>(),
-        vec![1, 1, 2]
-    );
-    assert_eq!(
-        serde_json::to_value(observer.seal()).unwrap(),
-        sealed,
-        "late callback cannot alter sealed ledger"
-    );
-    assert_eq!(
-        sealed["counts"]["received"], 1,
-        "validated pre-seal receipt cannot disappear while classifier is held"
-    );
-    assert_eq!(sealed["correlation"]["counts"]["valid_raw"], 1);
-    assert_eq!(sealed["correlation"]["counts"]["unclassifiable"], 1);
-    assert_eq!(sealed["correlation"]["counts"]["classification_unknown"], 1);
-    assert_eq!(sealed["correlation"]["counts"]["classification_pending"], 0);
-    assert_eq!(sealed["counts"]["unknown"], 1);
-    let row = &sealed["correlation"]["index"][0];
-    let terminal = &sealed["terminals"][0];
-    assert_eq!(row["source"], ordinal);
-    assert_eq!(row["source_kind"], "Remote");
-    assert_eq!(row["sequence"], entered.0);
-    assert_eq!(row["tag"], "Unclassifiable");
-    assert_eq!(row["classification"], "Unknown");
-    assert_eq!(row["context"], terminal["context"]);
-    assert_eq!(row["source"], terminal["source"]);
-    assert_eq!(row["ticket"], terminal["ticket"]);
-    assert_eq!(row["started_micros"], terminal["started_micros"]);
-    assert_eq!(terminal["outcome"]["Retired"], "Unknown");
-    assert_eq!(delivered[0].receipt.as_ref().unwrap().started(), entered.1);
-}
-
-#[test]
 fn unknown_vocabulary_and_fields_keep_the_wire_session_usable() {
     let fixture = OwnerFixture::new();
     let (client, notifications) = fixture.open("future-vocabulary");
@@ -1326,7 +1000,7 @@ fn logged(
     log: &Arc<crate::diagnostics::DiagnosticLog>,
     mode: &str,
 ) -> Result<RpcClient, NativeError> {
-    RpcClient::open_observed(
+    RpcClient::open_tracked_attempt(
         fixture.command(mode),
         PRODUCT_VERSION,
         Arc::new(|_| {}),
@@ -1494,7 +1168,7 @@ fn closing_the_session_and_negotiation_failures_are_logged_only_when_they_are_fa
         assert!(logged(&fixture, &log, mode).is_err());
     }
     let missing = Command::new(fixture.store_root().join("missing-program"));
-    assert!(RpcClient::open_observed(
+    assert!(RpcClient::open_tracked_attempt(
         missing,
         PRODUCT_VERSION,
         Arc::new(|_| {}),
@@ -1621,7 +1295,7 @@ fn failing_tool(fixture: &OwnerFixture, name: &str, stderr: &str, code: i32) -> 
         &tool,
         &format!("#!/bin/sh\ncat >&2 <<'END'\n{stderr}\nEND\nexit {code}\n"),
     );
-    RpcClient::open_observed(
+    RpcClient::open_tracked_attempt(
         Command::new(tool),
         PRODUCT_VERSION,
         Arc::new(|_| {}),

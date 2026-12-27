@@ -1,11 +1,10 @@
 //! Native presentation clients share RPC, trust storage and fixed session launches.
-pub mod child_usage;
+mod child;
 pub mod client;
 pub mod compatibility;
 pub mod connections;
 pub mod diagnostics;
 pub mod local_fleet;
-pub mod observation;
 pub mod protocol;
 pub mod refusals;
 pub mod sessions;

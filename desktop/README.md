@@ -126,8 +126,8 @@ CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo
 CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked
 ```
 
-Default tests run without a display. The window, navigator, sync safety and opt-in paint adapter
-regressions are explicitly ignored there and run separately on Linux with `xvfb`
+Default tests run without a display. The window, navigator, sync safety and
+latency measurement checks are explicitly ignored there and run separately on Linux with `xvfb`
 and `xauth` installed:
 
 ```sh
@@ -147,8 +147,8 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-  cargo test --manifest-path desktop/Cargo.toml --locked --lib \
-  paint::tests::adapter_tracks_real_child_frames_and_cancels_owned_lifetimes \
+  cargo test --manifest-path measurement/Cargo.toml --locked \
+  tests::a_latency_ends_at_the_painted_frame_of_the_real_window \
   -- --ignored --exact --test-threads=1
 checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
   python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
@@ -170,71 +170,37 @@ directory. Each runs in its own process.
 
 This private display and Cairo renderer belong only to the widget check; resource
 measurements use their own renderer and lifecycle policy. CI runs both the default
-headless tests and these explicit widget checks. The paint adapter accepts a
-complete represented batch for each caller-authorized revision; callers must merge
-still-covered original starts before applying a newer revision. It records actual
-snapshot plus matching GTK after-paint, not compositor presentation. The application
-does not enable this instrumentation or write measurement files by default.
+headless tests and these explicit widget checks.
 
-For an explicitly observed run, set `SUBYARD_VERANDA_TRACE` to a new absolute
-output filename in an existing directory owned by the current user with exact
-mode `0700`. Every ancestor must be a real directory, with no symlinks or `..`
-components. The Linux sink creates a new regular file with exact mode `0600`;
-it never replaces an existing output. No parent directories are created.
-`--version` returns before reading this variable or initializing observation,
-GTK, the store or owner connections.
+## Measurement build
 
-The run owns one observation context across activations, with distinct opaque
-view ordinals. After `app.run` returns, the ledger seals atomically, retires all
-pending starts as UNKNOWN, and writes only bounded scalar counts, receipt/part
-cohorts and frame timings. Subsequent callbacks and drops cannot change that
-snapshot. Actual matching Worker `Closed` updates are counted separately from
-activations. They do not prove detached monitor/read/execute producers drained:
-producer quiescence remains UNKNOWN. Zero, partial or unsuccessful run lifecycles
-are UNKNOWN. The pending/phase/terminal bounds remain 2048/8192/8192; the encoded
-file has a separate 8 MiB limit, not a completeness guarantee.
+The shipped desktop has no measurement code: memory, CPU and start time are measured from outside.
+Latencies inside the application need a build with the feature `measurement`, which links the
+crate [`measurement/`](../measurement/). `src/probe.rs` is the only place that calls it.
 
-Missing, unsafe, incomplete or failed output is UNKNOWN for measurement consumers.
-An opt-in write failure emits only `Veranda trace: UNKNOWN`, without the output
-path or underlying error; consumers must retain that outcome with the file. This
-instrumentation does not change the application exit status or owner cleanup.
-Snapshot plus matching after-paint is measured, not compositor presentation.
+```sh
+CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked --features measurement
+install -d -m 0700 .build/latencies
+SUBYARD_VERANDA_TRACE="$PWD/.build/latencies/run.json" .build/veranda-desktop/debug/veranda
+```
 
-For raw owning-child accounting, set `SUBYARD_VERANDA_OBSERVATION_CONFIG` with
-the trace output to a private schema `3` configuration:
-`{"schema":3,"child_usage":{"capacity":8192},"correlation":null}`.
-The existing private-FD rules apply. This is mutually exclusive with
-`SUBYARD_VERANDA_CORRELATION_CONFIG`; an optional `correlation` object contains
-the existing offers, cohorts and ready destination without an inner schema.
-The requested schema `3` trace retains bounded raw kernel rusage and owning
-spawn/wait metadata. Checked interval starts round down and terminal endpoints
-round up; missing, unsupported, dropped or unfinished observations remain
-UNKNOWN. Rust-relative and Python monotonic clocks are separate domains.
-No mixed-clock peak, descendant closure, resource budget or savings is implied.
-The default unset path and plain schema `1`/correlation schema `2` stay separate.
+The variable names a new file by its absolute path; an existing one is never replaced. The
+application writes it with mode `0600` after its window has closed. If that fails, it prints
+`Veranda trace: UNKNOWN` and keeps its exit status. The file holds the renderer, the display
+backend, each latency in microseconds and the number of unknown starts per kind, and no names,
+paths or addresses. A latency ends at the first frame painted after the widgets show the result;
+the compositor may present that frame later.
 
-For fixture event correlation, also set `SUBYARD_VERANDA_CORRELATION_CONFIG` to
-a private immutable JSON file before starting the GUI. It uses schema `2` with
-only `schema`, `offers`, `cohorts` and `ready`: offers contain `offer`, `action`
-and the exact actual source URI; cohorts contain an opaque `ordinal`, expected
-`owner`, optional `connection` and optional `yard`. The readiness destination is
-an absent absolute leaf in an existing owned `0700` directory. Configuration is
-bounded to 512 KiB, 2048 unique offers and 64 unique cohort targets, and must be
-an owned single-link regular `0600` file with no symlink ancestors. Private
-identities and URI mappings are never exported. The variable is ignored without
-the trace opt-in; `--version` precedes both environment lookups.
+| Kind | Starts when | The frame shows |
+| --- | --- | --- |
+| `selection` | the user selects another row | the selected host or yard, from the inventory already loaded |
+| `local_request` | the user or the window asks for a read of the local owner | the inventory of that read |
+| `owner_event` | the worker receives an owner event from the client | the next current inventory of that owner |
+| `reconnect` | the client starts to connect again, not when the network returns | the first current inventory after it |
 
-Successful current typed reads bind actual context/source ordinals through the
-existing View guards. Cache identifies a source without claiming an RPC or event
-coverage. After every expected role is bound, one owned background thread freezes
-the table and atomically publishes a scalar acknowledgement without replacing an
-existing leaf. Stale, unsafe or failed publication remains UNKNOWN. After app.run,
-the run finishes that thread, seals observation and writes schema `2`, including
-the independent writer outcome, Cold/Warming/Frozen phase, scalar bindings and
-the original same-clock freeze time. The plain trace remains schema `1`.
-Owner contradictions and later source allocation make final qualification
-UNKNOWN; source ordinals are not logical Owner identities. Readiness establishes
-neither complete event coverage nor paint, resource or latency acceptance.
+Only the selected owner is on screen, so events and reconnects of other owners are unknown. So is
+every start that fails, is replaced by another selection, repeats one that still waits, or has no
+frame when the application ends.
 
 The selection/error model and worker can also compile without GTK development files:
 
@@ -280,32 +246,12 @@ window again after activation. It does not use
 accessibility actions or synthetic window-directed key events. Both X11 and Wayland support `--remote` and `--remote --ui`;
 text uses their native keyboard injection tools. Each result identifies its backend, screenshot, original
 GUI exit and observed process identities.
-Add `--trace-observations` for a separate per-lifecycle sealed trace from the
-actual GUI. The helper gives only that GUI a unique absent output filename in
-its owned private directory; drivers, services and SSH fixtures remain unobserved.
-Collection occurs after the original successful natural close, before fixture
-state removal. The result retains traces separately from logs/screenshots and
-checks the scalar schema, ownership/modes and the fixed UNKNOWN-output marker.
-At least one original GUI request must have accepted whole coverage and an actual
-snapshot/matching-after-paint terminal. Retired UNKNOWN starts remain visible;
-producer quiescence UNKNOWN is not a cleanup failure. This opt-in establishes
-neither event latency nor p95/resource acceptance. Missing, unsafe, malformed,
-duplicate or unproven-paint output fails trace evidence independently of input
-and GUI outcomes; the original workload and close deadlines do not change.
-Add `--child-usage` with `--trace-observations` to request schema `3` and record
-the actual GUI leader through the same owning Python capture/wait boundary.
-Services, driver and compositor are outside that ledger. This is raw accounting,
-not family/resource acceptance. The normal resource measurement loop is not
-connected to this new trace mode yet.
+Add `--latencies` for a GUI from the [measurement build](#measurement-build). Each GUI lifetime
+gets its own new output file; drivers, services and SSH fixtures do not see the variable. After
+the natural close the helper checks the file and reports count, p95 and maximum per kind. A
+missing, unsafe, malformed or empty file fails the run. These are functional runs, not latency
+acceptance.
 
-With `--trace-observations`, `--correlation-config FILE` accepts a private schema2
-template containing only `schema`, `offers` and `cohorts`. The helper authors a
-separate private runtime configuration and absent ready/trace leaves for each GUI
-lifetime; it does not forward the configuration to drivers or services. Its
-bounded `wait_ready` handshake can gate a future producer, but this helper does
-not launch a burst. A matching final context, freeze table and successful writer
-outcome are still mandatory after natural GUI exit: a visible acknowledgement
-alone cannot qualify a run, including a later publication/stop failure.
 Connect requires the actual owned panel title and unique focused editable destination
 before physical text and Return. Editor continuity compares the same visible typed
 editor's text, caret and selection while Refresh has focus, before any return-focus
@@ -412,23 +358,6 @@ receipts retain their original accounting. Peaks are sampled maxima, not continu
 peak proof. Missing/partial metrics
 cannot PASS. The sampler closes its observed app tree through owned cleanup after each
 launch; natural close remains a separate SHORT assertion.
-
-Add `--child-usage` to request per-launch schema `3` app traces and the owning
-Python GUI-child usage record. Optional `--correlation-config /absolute/private.json`
-also performs the existing one-shot live readiness handshake after warmup, within
-the original readiness deadline; it starts no event producer. The resource loop
-uses the same private collector and strict validators as SHORT. Each launch gets
-a separate initially absent trace destination. Collection follows an owned-window
-natural close request and the original wait; refusal or timeout retains the
-existing process cleanup fallback and reports trace `UNKNOWN`. Valid partial raw
-records survive incomplete direct-child coverage, with the requested measurement
-still `UNKNOWN` and the original GUI result recorded separately.
-
-Schema `3` may also record the naturally mapped GTK native renderer and surface as
-fixed Cairo/GL/Vulkan/Other/Unknown and Wayland/X11/Unknown enums. Missing observations
-remain unknown. These class observations do not establish hardware acceleration.
-Rust-relative and Python monotonic intervals remain separate coordinates; the raw
-records establish no combined family peak or resource-budget result.
 
 The fixture uses a private bus and owned Xvfb/Openbox at 1920×1080, or labwc/Pixman at
 1920×1080@60 Hz, scale 1. X11 refresh rate is unmeasured. Resource children use the shipping GTK default/auto renderer with `GSK_RENDERER` unset,

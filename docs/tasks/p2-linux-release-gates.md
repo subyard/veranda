@@ -12,6 +12,9 @@ Windows and macOS platform acceptance are deferred.
   they check.
 - Budgets and the UX contract: [docs/veranda/README.md](../veranda/README.md).
 - Resource budgets are measured on disposable VMs, not hosted runners (too noisy).
+- Start time, memory, CPU and growth are measured from outside on the installed package. Latencies
+  come from the [measurement build](../../desktop/README.md#measurement-build) of the same source;
+  its `reconnect` starts at the client's attempt, so the network restore needs a clock outside.
 
 ## Steps
 1. [ ] Wayland focus: find why the focused field is empty before the IME scenario, then rerun

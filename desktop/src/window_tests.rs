@@ -17,6 +17,10 @@ if remote and os.path.exists(path('ssh-failure')):
     sys.exit(255)
 arguments = ' '.join(sys.argv).split()
 selected = arguments[arguments.index('-Y') + 1] if '-Y' in arguments else 'default'
+def active_release():
+    try: return open(path('release')).read()
+    except FileNotFoundError: return ''
+release = active_release()
 lock = threading.Lock()
 running, threads = {}, []
 def fixture(name):
@@ -61,7 +65,7 @@ def execute(request):
     while not cancelled.is_set():
         if os.path.exists(path('crash')): os._exit(1)
         if os.path.exists(path('finish')):
-            result = fixture('operation-execute')
+            result = fixture('operation-execute-follow-ups' if os.path.exists(path('follow-up')) else 'operation-execute')
             result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
             return reply(request, result)
         time.sleep(0.01)
@@ -78,6 +82,9 @@ while True:
         continue
     method = request['method']
     with lock, open(path('requests'), 'a') as log: log.write(method + '\n')
+    if method in ('operation.plan', 'operation.execute') and active_release() != release:
+        reply(request, code='owner_context_changed')
+        continue
     if method in ('operation.plan', 'operation.execute'):
         if method == 'operation.execute': running[request['operationId']] = threading.Event()
         threads.append(threading.Thread(target=plan if method == 'operation.plan' else execute, args=[request]))
@@ -505,6 +512,78 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
             "{requests}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
+    let fixture = Fixture::open(&["default"]);
+    let stack = fixture
+        .widgets()
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::Stack>().ok())
+        .unwrap();
+    stack.set_visible_child_name("Settings");
+    let editor = || {
+        fixture
+            .widgets()
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::TextView>().ok())
+    };
+    fixture.wait("a settings editor", || editor().is_some());
+    let draft = editor().unwrap();
+    draft.buffer().set_text("2300");
+    stack.set_visible_child_name("Overview");
+    let count = |method: &str| {
+        let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+        requests.lines().filter(|line| *line == method).count()
+    };
+    let reconnected = || {
+        fixture.wait("a new session", || count("rpc.negotiate") == 1);
+        fixture.wait("usable actions", || {
+            fixture
+                .button("Stop")
+                .is_some_and(|stop| stop.is_sensitive())
+        });
+        // Long enough for a loop to show.
+        fixture.pump(Duration::from_millis(1500));
+        assert_eq!(count("rpc.negotiate"), 1);
+        assert!(!fixture.shows("Connection lost"));
+        stack.set_visible_child_name("Settings");
+        fixture.wait("the same editor", || editor().as_ref() == Some(&draft));
+        let buffer = draft.buffer();
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
+            "2300"
+        );
+        assert!(fixture.stored("desktop").contains("2300"));
+        stack.set_visible_child_name("Overview");
+    };
+
+    // Another program updated Subyard: the plan is refused and not sent again.
+    fixture.set("requests", "");
+    fixture.set("release", "2");
+    fixture.click("Stop");
+    fixture.wait("the refusal", || fixture.shows("owner_context_changed: "));
+    reconnected();
+    assert_eq!(
+        (count("operation.plan"), count("operation.execute")),
+        (1, 0)
+    );
+
+    // The next change works. It reports that the session is outdated.
+    fixture.set("follow-up", "");
+    fixture.execute();
+    fixture.set("requests", "");
+    fixture.set("release", "3");
+    fixture.set("finish", "");
+    fixture.wait("the outcome", || fixture.shows("completed: "));
+    reconnected();
+    assert_eq!(
+        (count("operation.plan"), count("operation.execute")),
+        (0, 0)
+    );
+    fixture.plan("Stop");
 }
 
 #[test]

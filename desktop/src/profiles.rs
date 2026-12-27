@@ -1,0 +1,307 @@
+//! Which environment profiles a yard selects, and the one change that saves a draft of it.
+//!
+//! Subyard decides a profile by settings levels in rising precedence. A full list
+//! (`ENVIRONMENT_PROFILES`) replaces everything below its level. `ENVIRONMENT_PROFILES_ADD` and
+//! `ENVIRONMENT_PROFILES_REMOVE` change what the lower levels decided and the full list of their
+//! own level; at one level, remove wins. Veranda writes those two in the yard's own settings.
+use crate::presentation::{profile_selection, toggle_profile};
+use crate::state::{AppState, StateKey, PROFILE_DRAFT, PROFILE_SELECTION};
+use veranda_lib::client::{Profile, Provenance, Selection, Setting};
+use veranda_lib::protocol::SelectionAction;
+
+pub const LIST: &str = "ENVIRONMENT_PROFILES";
+const ADD: &str = "ENVIRONMENT_PROFILES_ADD";
+const REMOVE: &str = "ENVIRONMENT_PROFILES_REMOVE";
+/// The role of the settings that `config set --scope yard --local` writes. The yard also has
+/// Git settings, a lower level of the same scope.
+const LOCAL_ROLE: &str = "scalar settings";
+
+/// Settings with their own surface on the Profiles page.
+pub fn is_profile_setting(name: &str) -> bool {
+    matches!(name, LIST | ADD | REMOVE)
+}
+
+/// What the yard's own two settings say, and what holds without them.
+struct Levels {
+    add: Vec<String>,
+    remove: Vec<String>,
+    /// The profiles that are on without the yard's own additions and removals.
+    base: Vec<String>,
+}
+
+enum Mode {
+    /// The owner has no single additions and removals: a full list is saved.
+    List,
+    Levels(Levels),
+    /// The levels exist, but no change of this yard's settings can be made; why.
+    Blocked(&'static str),
+}
+
+/// The profile switches of one yard with the user's draft.
+pub struct ProfileForm {
+    chosen: Vec<String>,
+    mode: Mode,
+    names: Vec<String>,
+}
+
+impl Default for ProfileForm {
+    fn default() -> Self {
+        Self {
+            chosen: vec![],
+            mode: Mode::List,
+            names: vec![],
+        }
+    }
+}
+
+impl ProfileForm {
+    pub fn new(
+        profiles: &[Profile],
+        selection: &Selection,
+        settings: &[Setting],
+        state: &AppState,
+        key: &StateKey,
+    ) -> Self {
+        let mode = mode(profiles, selection, settings);
+        let names: Vec<_> = profiles
+            .iter()
+            .map(|profile| profile.name().to_owned())
+            .collect();
+        let chosen = match &mode {
+            Mode::List => profile_selection(
+                state,
+                key,
+                selection.present(),
+                selection.requested(),
+                selection.effective(),
+            ),
+            Mode::Blocked(_) => selection.effective().to_vec(),
+            Mode::Levels(levels) => names
+                .iter()
+                .filter(
+                    |name| match state.value(key, &format!("{PROFILE_DRAFT}{name}")) {
+                        Some("true") => true,
+                        Some("false") => false,
+                        _ => levels.on(name),
+                    },
+                )
+                .cloned()
+                .collect(),
+        };
+        Self {
+            chosen,
+            mode,
+            names,
+        }
+    }
+    pub fn selected(&self, name: &str) -> bool {
+        self.chosen.iter().any(|chosen| chosen == name)
+    }
+    pub fn blocked(&self) -> Option<&'static str> {
+        match self.mode {
+            Mode::Blocked(reason) => Some(reason),
+            _ => None,
+        }
+    }
+    /// Changes the draft; returns the field and value that save it.
+    pub fn toggle(&mut self, name: &str, active: bool) -> (String, String) {
+        toggle_profile(&mut self.chosen, name, active);
+        match self.mode {
+            Mode::List => (PROFILE_SELECTION.into(), self.chosen.join(" ")),
+            _ => (format!("{PROFILE_DRAFT}{name}"), active.to_string()),
+        }
+    }
+    /// The arguments of the one `config` plan that saves the draft for this yard. None if
+    /// the yard already has it.
+    pub fn change(&self) -> Option<Vec<String>> {
+        let mut arguments = vec!["set".to_owned()];
+        match &self.mode {
+            Mode::Blocked(_) => return None,
+            Mode::List => arguments.extend([LIST.into(), self.chosen.join(" ")]),
+            Mode::Levels(levels) => {
+                let (add, remove) = levels.with(&self.names, |name| self.selected(name));
+                // The owner writes all pairs of one plan together.
+                for (setting, old, new) in
+                    [(ADD, &levels.add, add), (REMOVE, &levels.remove, remove)]
+                {
+                    if *old != new {
+                        arguments.extend([setting.into(), new.join(" ")]);
+                    }
+                }
+                if arguments.len() == 1 {
+                    return None;
+                }
+            }
+        }
+        arguments.extend(["--scope", "yard", "--local"].map(String::from));
+        Some(arguments)
+    }
+    /// Whether the yard already has what this draft field asks for.
+    pub fn settled(&self, field: &str, value: &str) -> bool {
+        match (&self.mode, field.strip_prefix(PROFILE_DRAFT)) {
+            (Mode::Levels(levels), Some(name)) => levels.on(name).to_string() == value,
+            _ => false,
+        }
+    }
+    /// How a change is saved, for the page.
+    pub fn note(&self) -> &'static str {
+        match self.mode {
+            Mode::List => {
+                "A change saves the full list for this yard and takes effect after Reconcile."
+            }
+            Mode::Levels(_) => {
+                "A change is saved for this yard only and takes effect after Reconcile."
+            }
+            Mode::Blocked(reason) => reason,
+        }
+    }
+}
+
+impl Levels {
+    fn on(&self, name: &str) -> bool {
+        let has = |names: &[String]| names.iter().any(|value| value == name);
+        !has(&self.remove) && (has(&self.add) || has(&self.base))
+    }
+    /// Both settings after the switches in `wanted`. Names that need no change keep their
+    /// place, also those that the owner does not list as profiles.
+    fn with(&self, names: &[String], wanted: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+        let (mut add, mut remove) = (self.add.clone(), self.remove.clone());
+        let mut changed = false;
+        for name in names {
+            let wanted = wanted(name);
+            if wanted == self.on(name) {
+                continue;
+            }
+            changed = true;
+            let below = self.base.contains(name);
+            toggle_profile(&mut add, name, wanted && !below);
+            toggle_profile(&mut remove, name, !wanted && below);
+        }
+        if changed {
+            // Removal wins anyway; no profile stays in both.
+            add.retain(|name| !remove.contains(name));
+        }
+        (add, remove)
+    }
+}
+
+fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mode {
+    let find = |name| {
+        settings
+            .iter()
+            .find(|setting| setting.name() == name && setting.editable())
+    };
+    let (Some(add), Some(remove)) = (find(ADD), find(REMOVE)) else {
+        return Mode::List;
+    };
+    if selection
+        .provenance()
+        .iter()
+        .any(|level| level.scope() == "command" && level.status() != "unset")
+    {
+        return Mode::Blocked("The owner session was started with a fixed profile list, which overrides every saved choice. Profiles cannot be changed here.");
+    }
+    let own = |scope: &str, role: &str| scope == "yard" && role == LOCAL_ROLE;
+    let unreadable = Mode::Blocked("The owner does not report which profiles this yard adds or removes itself. Profiles cannot be changed here.");
+    let mut lists = [vec![], vec![]];
+    for (setting, names) in [add, remove].into_iter().zip(&mut lists) {
+        let Some(level) = setting
+            .provenance()
+            .iter()
+            .find(|level| own(level.scope(), level.role()))
+        else {
+            return unreadable;
+        };
+        // An empty setting is reported without a value.
+        *names = words(level);
+    }
+    let [add, remove] = lists;
+    let mut base = vec![];
+    for profile in profiles {
+        let mut below = false;
+        for level in profile.provenance() {
+            let own = own(level.scope(), level.role());
+            match level.action() {
+                // A value that was withheld must not be overwritten as if it were empty.
+                SelectionAction::Add if own => {
+                    if !add.iter().any(|name| name == profile.name()) {
+                        return unreadable;
+                    }
+                }
+                SelectionAction::Remove if own => {
+                    if !remove.iter().any(|name| name == profile.name()) {
+                        return unreadable;
+                    }
+                }
+                SelectionAction::Default | SelectionAction::List | SelectionAction::Add => {
+                    below = true;
+                }
+                SelectionAction::Excluded | SelectionAction::Remove => below = false,
+                SelectionAction::Unknown(_) => return unreadable,
+            }
+        }
+        if below {
+            base.push(profile.name().to_owned());
+        }
+    }
+    Mode::Levels(Levels { add, remove, base })
+}
+
+fn words(level: &Provenance) -> Vec<String> {
+    let mut names = vec![];
+    for name in level.value().unwrap_or("").split_whitespace() {
+        toggle_profile(&mut names, name, true);
+    }
+    names
+}
+
+fn reach(scope: &str) -> &str {
+    match scope {
+        "shared" => "all hosts",
+        "host" => "this host",
+        "yard" => "this yard",
+        "command" => "this session",
+        _ => "another level",
+    }
+}
+
+/// Single choices that a full list of a higher level hides. None if there are none.
+pub fn hidden_choices(profiles: &[Profile]) -> Option<String> {
+    let mut hidden = vec![];
+    let mut list = "";
+    for profile in profiles {
+        let levels = profile.provenance();
+        let Some(last) = levels.iter().rposition(|level| {
+            matches!(
+                level.action(),
+                SelectionAction::List | SelectionAction::Excluded
+            )
+        }) else {
+            continue;
+        };
+        for level in &levels[..last] {
+            let action = match level.action() {
+                SelectionAction::Add => "on",
+                SelectionAction::Remove => "off",
+                _ => continue,
+            };
+            list = levels[last].scope();
+            hidden.push(format!(
+                "{} {action} for {}",
+                profile.name(),
+                reach(level.scope())
+            ));
+        }
+    }
+    (!hidden.is_empty()).then(|| {
+        format!(
+            "A full list saved for {} hides these choices: {}.",
+            reach(list),
+            hidden.join(", ")
+        )
+    })
+}
+
+#[cfg(test)]
+#[path = "profiles_tests.rs"]
+mod tests;

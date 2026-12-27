@@ -16,7 +16,7 @@ Open `mockup/index.html` in a browser; it needs no server and makes no external 
 state is `index.html#s=SCENE&t=light|dark&w=wide|narrow&m=1&x=0`: `m` shows the data marks, `x` turns
 on "Show advanced details". The notes under the window explain the scene.
 
-- **Dotted mark, `0.43.0`:** the data or plan arrives with contract revision 7.
+- **Dotted mark, `0.43.0`:** the data or plan needs contract revision 7.
 - **Dashed mark, `RPC` or `verify`:** missing in Subyard, or not confirmed in its contract.
 - The Apps section and the page "Shared settings" need 0.43.0 as a whole; marks stand only at single parts.
 - All names are invented. The coding tools are called Lathe, Plumb and Chisel; the real names and their

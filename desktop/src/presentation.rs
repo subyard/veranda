@@ -35,7 +35,7 @@ pub fn profile_selection(
     let mut chosen = if present { requested } else { effective }.to_vec();
     for draft in &state.drafts {
         if &draft.scope == scope {
-            if let Some(name) = draft.field.strip_prefix("profile:") {
+            if let Some(name) = draft.field.strip_prefix(crate::state::PROFILE_DRAFT) {
                 match draft.value.as_str() {
                     "true" => toggle_profile(&mut chosen, name, true),
                     "false" => toggle_profile(&mut chosen, name, false),

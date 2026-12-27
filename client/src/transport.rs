@@ -1117,7 +1117,7 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(ErrorCode::OwnerContextChanged) => (
             "owner_context_changed",
-            "The owner context changed. Reconnect and refresh before continuing.",
+            "Subyard or this yard changed outside Veranda, so nothing was done. Try again after Veranda has reconnected.",
         ),
         Some(code) if code.is_release_gate() => (
             "owner_repair_required",

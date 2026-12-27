@@ -97,6 +97,8 @@ fn nonsecret(value: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 pub const PROFILE_SELECTION: &str = "profiles:selection";
+/// One profile switched on or off, followed by its name.
+pub const PROFILE_DRAFT: &str = "profile:";
 fn profile_list_value(value: &str) -> bool {
     value.split_whitespace().all(identity)
 }
@@ -178,7 +180,10 @@ impl AppState {
                     ]
                     .iter()
                     .any(|marker| name.to_ascii_uppercase().contains(marker))
-            }) || draft.field.strip_prefix("profile:").is_some_and(identity);
+            }) || draft
+                .field
+                .strip_prefix(PROFILE_DRAFT)
+                .is_some_and(identity);
             if !draft.scope.valid()
                 || !allowed
                 || !text(&draft.value)
@@ -233,7 +238,7 @@ impl AppState {
                 return Err(invalid());
             }
             next.drafts
-                .retain(|draft| draft.scope != scope || !draft.field.starts_with("profile:"));
+                .retain(|draft| draft.scope != scope || !draft.field.starts_with(PROFILE_DRAFT));
         }
         if let Some(draft) = next
             .drafts
@@ -283,6 +288,13 @@ impl AppState {
     /// remains in history until an authoritative owner outcome is received.
     pub fn not_submitted(&mut self, id: &str, _proof: &crate::worker::NotSubmitted) {
         self.operations.retain(|note| note.operation_id != id);
+    }
+    /// Drops the drafts of a yard that its owner already carries out. Returns whether any was.
+    pub fn settle(&mut self, scope: &StateKey, done: impl Fn(&str, &str) -> bool) -> bool {
+        let before = self.drafts.len();
+        self.drafts
+            .retain(|draft| &draft.scope != scope || !done(&draft.field, &draft.value));
+        self.drafts.len() != before
     }
     /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
     pub fn forget_drafts(&mut self, connection: &str) {

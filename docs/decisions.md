@@ -16,10 +16,11 @@ Current decisions only. Change an entry in place when a decision changes.
   engine; a feature capability enables a function. The engine version is only shown in the UI,
   refusal texts and logs.
 - A contract revision is not a runtime branch. Only the mirrored contract is kept and tested.
-- An older Veranda admits newer engines, with no upper bound. The lower bound is contract
-  revision 6, first shipped in Subyard 0.39.0. When Subyard 0.43.0 is released, the lower bound becomes
-  revision 7, and older engines are no longer supported. Subyard removes a capability no earlier than
-  two minor lines after it is deprecated.
+- Supported are the current and the previous Subyard release. The minimum contract revision is that
+  of the previous release and moves with each release. A function that the previous release lacks
+  says that Subyard needs an update.
+- An older Veranda admits newer engines, with no upper bound. Subyard removes a capability no
+  earlier than two minor lines after it is deprecated.
 
 ## Use without a terminal
 
@@ -59,7 +60,7 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Testing
 
 - Veranda is tested only in this repository's CI, against published Subyard releases. A lock file
-  pins the oldest and newest engines under test (0.39.0 and 0.42.1), with the
+  pins the previous and current releases under test (0.42.1 and 0.43.0), with the
   SHA-256 of each archive per architecture. Bumping it is a scheduled pull request.
 - Subyard does not run Veranda tests and is not gated by them. Subyard is responsible for providing
   the API and not breaking it.
@@ -70,5 +71,5 @@ Current decisions only. Change an entry in place when a decision changes.
 - Physical lanes run directly on the hosted runner, which is a disposable VM per job: the engine
   is installed from the release assets with the release installer, and the few harness helpers
   the lanes need live in this repository; no Subyard VM pool or leased VM. X11 and Wayland run on
-  the current line, X11 also on the oldest locked release; remote UI and IME run on demand on the current
+  the current line, X11 also on the previous release; remote UI and IME run on demand on the current
   line.

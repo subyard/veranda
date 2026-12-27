@@ -10,6 +10,7 @@ use crate::local_fleet::{
 use crate::protocol::*;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::transport::{self, Processes, RpcClient};
+use crate::vocabulary::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,9 @@ const MAX_PLANS: usize = 16;
 /// The first wait after a failed reconnect. It doubles up to the maximum.
 const RECONNECT_BASE: Duration = Duration::from_secs(2);
 const RECONNECT_MAX: Duration = Duration::from_secs(300);
+/// A session younger than this is not replaced because of a refused read: reads follow a
+/// reconnect by themselves, so an owner that refuses them at once would cause a loop.
+const RENEW_AGE: Duration = Duration::from_secs(60);
 /// Longer than every bounded step of opening one session.
 const OPENING_WAIT: Duration = Duration::from_secs(60);
 
@@ -76,6 +80,9 @@ struct Session {
     dirty: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
+    /// The owner refuses further plans here; only a new session can continue.
+    outdated: AtomicBool,
+    opened: Instant,
     last_used: Mutex<Instant>,
     refreshing: AtomicBool,
 }
@@ -561,6 +568,8 @@ impl Client {
             dirty,
             epoch,
             retired,
+            outdated: AtomicBool::new(false),
+            opened: Instant::now(),
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
         });
@@ -613,9 +622,69 @@ impl Client {
         }
     }
 
+    /// The owner refuses this connection's sessions with `owner_context_changed`, usually
+    /// because another Subyard release is active. Each is ended once it runs no operation; the
+    /// monitor then opens it again like a lost one, with the same backoff. No plan is repeated,
+    /// so a new session that is refused too waits for the next request of the user.
+    fn renew_sessions(&self, connection: &Option<String>) {
+        let sessions: Vec<_> = self.sessions.lock().map_or_else(
+            |_| Vec::new(),
+            |sessions| {
+                sessions
+                    .values()
+                    .filter(|session| session.key.connection == *connection)
+                    .cloned()
+                    .collect()
+            },
+        );
+        for session in sessions {
+            session.outdated.store(true, Ordering::Release);
+            self.end_outdated(&session);
+        }
+    }
+
+    fn read<T: for<'de> Deserialize<'de>>(
+        &self,
+        session: &Arc<Session>,
+        method: &str,
+    ) -> Result<T, NativeError> {
+        query(session, method).inspect_err(|error| self.read_refused(session, error))
+    }
+
+    fn read_refused(&self, session: &Session, error: &NativeError) {
+        if context_changed(error) && session.opened.elapsed() >= RENEW_AGE {
+            self.renew_sessions(&session.key.connection);
+        }
+    }
+
+    fn end_outdated(&self, session: &Arc<Session>) {
+        if !session.outdated.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            // An execute is queued under this lock, so none can start in between.
+            let Ok(running) = self.running.lock() else {
+                return;
+            };
+            if session.rpc.executing()
+                || running
+                    .values()
+                    .any(|operation| Arc::ptr_eq(&operation.session, session))
+            {
+                return;
+            }
+            // A deliberate end is not a lost connection.
+            session.retired.store(true, Ordering::Release);
+            session.epoch.fetch_add(1, Ordering::AcqRel);
+            session.rpc.retire();
+        }
+        close_session(session.clone());
+        let _ = self.wake.try_send(());
+    }
+
     fn snapshot(&self, session: &Arc<Session>) -> Result<LocalFleetSnapshot, NativeError> {
         self.validate_session(session)?;
-        let result = snapshot(session)?;
+        let result = snapshot(session).inspect_err(|error| self.read_refused(session, error))?;
         self.validate_session(session)?;
         Ok(result)
     }
@@ -924,8 +993,8 @@ impl Client {
         })?;
         session.rpc.require("profile-list-v1")?;
         session.rpc.require("settings-list-v1")?;
-        let profiles: ProfileList = query(&session, "profile.list")?;
-        let settings: SettingsList = query(&session, "settings.list")?;
+        let profiles: ProfileList = self.read(&session, "profile.list")?;
+        let settings: SettingsList = self.read(&session, "settings.list")?;
         profiles.validate(&session.current_yard)?;
         settings.validate(&session.current_yard)?;
         let diagnostics = match query::<YardStatus>(&session, "yard.status") {
@@ -950,9 +1019,9 @@ impl Client {
         })?;
         session.rpc.require("settings-list-v1")?;
         session.rpc.require("host-sync-status-v1")?;
-        let settings: SettingsList = query(&session, "settings.list")?;
+        let settings: SettingsList = self.read(&session, "settings.list")?;
         settings.validate(&session.current_yard)?;
-        let sync: HostSyncStatus = query(&session, "host.sync.status")?;
+        let sync: HostSyncStatus = self.read(&session, "host.sync.status")?;
         sync.validate(&session.host_id)?;
         let profiles = if session
             .rpc
@@ -960,7 +1029,7 @@ impl Client {
             .iter()
             .any(|capability| capability == "profile-list-v1")
         {
-            let profiles: ProfileList = query(&session, "profile.list")?;
+            let profiles: ProfileList = self.read(&session, "profile.list")?;
             profiles.validate(&session.current_yard)?;
             profiles.profiles
         } else {
@@ -1040,12 +1109,21 @@ impl Client {
         if let Some(yard) = target_yard {
             parameters["targetYard"] = json!(yard);
         }
-        let raw = session.rpc.call(
+        let raw = match session.rpc.call(
             "operation.plan",
             &operation_id,
             parameters,
             Duration::from_secs(30),
-        )?;
+        ) {
+            Ok(raw) => raw,
+            Err(error) => {
+                drop(plans);
+                if context_changed(&error) {
+                    self.renew_sessions(&session.key.connection);
+                }
+                return Err(error);
+            }
+        };
         let exact: ExactPlan =
             match session
                 .rpc
@@ -1209,6 +1287,10 @@ impl Client {
         }
         thread::spawn(move || {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
+            let outdated = match &result {
+                Ok(value) => reconnect_required(value),
+                Err(error) => context_changed(error),
+            };
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
                     Ok(()) => ("completed", "The owner verified the operation.".to_string()),
@@ -1242,6 +1324,11 @@ impl Client {
             }
             client.reported.notify_all();
             held.session.dirty.store(true, Ordering::Release);
+            if outdated {
+                client.renew_sessions(&held.session.key.connection);
+            }
+            // Another operation may have marked the session while this one ran.
+            client.end_outdated(&held.session);
             drop(held.session);
             let _ = client.wake.try_send(());
         });
@@ -1356,7 +1443,12 @@ impl Client {
             yard,
         })?;
         session.rpc.require("session-prepare-v1")?;
-        let descriptor: Descriptor = session.rpc.decode("session.prepare", session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT)?)?;
+        let prepared = session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT).inspect_err(|error| {
+            if context_changed(error) {
+                self.renew_sessions(&session.key.connection);
+            }
+        })?;
+        let descriptor: Descriptor = session.rpc.decode("session.prepare", prepared)?;
         descriptor.validate(kind, &session.current_yard, host_scope, project.as_deref())?;
         Ok((session, descriptor))
     }
@@ -1617,6 +1709,20 @@ fn required(value: &str, limit: usize) -> bool {
 fn retires_session(error: &NativeError) -> bool {
     error.code == "connection_changed"
 }
+fn context_changed(error: &NativeError) -> bool {
+    error.code == ErrorCode::OwnerContextChanged.as_str()
+}
+/// Whether a finished operation reports that this session serves the previous release.
+fn reconnect_required(result: &Value) -> bool {
+    result
+        .pointer("/result/output/followUps")
+        .and_then(Value::as_array)
+        .is_some_and(|follow_ups| {
+            follow_ups
+                .iter()
+                .any(|follow_up| follow_up["code"] == "reconnect-required")
+        })
+}
 fn incompatible(code: &str) -> bool {
     matches!(
         code,
@@ -1767,10 +1873,22 @@ pub struct Selection {
     #[serde(deserialize_with = "nullable_vec")]
     provenance: Vec<Provenance>,
 }
+/// One settings level that decides about a profile. The last one wins.
+#[derive(Deserialize, Serialize)]
+pub struct ProfileLevel {
+    action: SelectionAction,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    role: String,
+}
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     name: String,
+    /// Empty from owners before contract revision 7 and for a profile no level names.
+    #[serde(default)]
+    provenance: Vec<ProfileLevel>,
     #[serde(default)]
     has_yard_preset: bool,
     descriptor_version: Option<DescriptorVersion>,
@@ -1822,6 +1940,12 @@ impl ProfileList {
                     || !required(profile.provision_scope.as_str(), 64)
                     || !required(profile.eligibility.as_str(), 128)
                     || !required(profile.convergence.as_str(), 128)
+                    || profile.provenance.len() > MAX_ARRAY_ITEMS
+                    || profile.provenance.iter().any(|level| {
+                        !required(level.action.as_str(), 8192)
+                            || !text(&level.scope, 8192)
+                            || !text(&level.role, 8192)
+                    })
                     || profile.resources.len() > MAX_ARRAY_ITEMS
                     || profile
                         .resources
@@ -2372,6 +2496,20 @@ mod tests {
             .unwrap()
             .into_snapshot("0.41.0".into(), "default".into())
             .unwrap();
+        validate_execution(&fixture("operation-execute"), "selection-1").unwrap();
+        assert!(!reconnect_required(&fixture("operation-execute")));
+        validate_execution(&fixture("operation-execute-follow-ups"), "update-1").unwrap();
+        assert!(reconnect_required(&fixture("operation-execute-follow-ups")));
+        let profiles = decode::<ProfileList>(fixture("profile-list"))
+            .unwrap()
+            .profiles;
+        let levels: Vec<_> = profiles[0]
+            .provenance()
+            .iter()
+            .map(|level| (level.action().as_str(), level.scope()))
+            .collect();
+        assert_eq!(levels, [("add", "shared"), ("list", "yard")]);
+        assert!(profiles[1].provenance().is_empty());
         assert!(!decode::<YardStatus>(fixture("yard-status"))
             .unwrap()
             .facts()
@@ -2475,6 +2613,17 @@ impl Provenance {
         self.value.as_deref()
     }
 }
+impl ProfileLevel {
+    pub fn action(&self) -> &SelectionAction {
+        &self.action
+    }
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+}
 impl Selection {
     pub fn requested(&self) -> &[String] {
         &self.requested
@@ -2493,6 +2642,9 @@ impl Selection {
     }
 }
 impl Profile {
+    pub fn provenance(&self) -> &[ProfileLevel] {
+        &self.provenance
+    }
     pub fn descriptor_version(&self) -> Option<&str> {
         self.descriptor_version
             .as_ref()

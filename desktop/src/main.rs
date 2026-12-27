@@ -12,6 +12,7 @@ use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
 use subyard_veranda::presentation::{readiness_detail, readiness_summary};
 use subyard_veranda::probe::Probe;
+use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::worker::{Details, OwnerCommand};
@@ -105,6 +106,29 @@ impl View {
         self.worker
             .borrow()
             .save_state(revision, self.state.borrow().clone());
+    }
+    /// Drops profile drafts that the yard already has, so that it follows later changes.
+    fn settle_profiles(&self, details: &Details) {
+        let (Details::Yard(details), Some(key), true) = (
+            details,
+            self.model.borrow().state_key(),
+            self.state_writable.get(),
+        ) else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        let form = ProfileForm::new(
+            details.profiles(),
+            details.selection(),
+            details.settings(),
+            &state,
+            &key,
+        );
+        let settled = state.settle(&key, |field, value| form.settled(field, value));
+        drop(state);
+        if settled {
+            self.save_state();
+        }
     }
     fn callback(&self) -> pages::Callback {
         let weak = self.weak.borrow().clone();
@@ -1563,6 +1587,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                                     .borrow()
                                     .read_is_current(&scope.connection, invalidation) =>
                             {
+                                view.settle_profiles(&details);
                                 *view.details.borrow_mut() =
                                     Some((generation, scope, invalidation, details));
                                 view.render();

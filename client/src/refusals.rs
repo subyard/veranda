@@ -7,6 +7,8 @@ use serde_json::Value;
 
 const MAX_TEXT: usize = 512;
 const MAX_NAME: usize = 128;
+/// Replaces the next step of a host refusal that names a command.
+const HOST_STEP: &str = "this needs a step on the owner host that Veranda does not offer yet";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -185,6 +187,14 @@ impl Refusals {
             };
             lines.push(format!("• {source}{}", refusal.text));
             let next = match (&refusal.next, &refusal.command) {
+                // Veranda does not answer with a command to run on the host.
+                (next, command)
+                    if refusal.source == RefusalSource::Host
+                        && (command.is_some()
+                            || next.as_ref().is_some_and(|next| next.contains("yard "))) =>
+                {
+                    Some(HOST_STEP.into())
+                }
                 (Some(next), Some(command)) => Some(format!("{next}, then run {command}")),
                 (None, Some(command)) => Some(format!("run {command}")),
                 (Some(next), None) => Some(next.clone()),

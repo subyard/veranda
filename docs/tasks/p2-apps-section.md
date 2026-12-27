@@ -28,6 +28,5 @@ and offers one button for it.
 - For every state a test shows the sentence and the button; a check that cannot be made is never
   shown as passed.
 - The confirmation for turning an app off names the sessions that end.
-- Depends on [p2-window-layout.md](p2-window-layout.md),
-  [p2-contract-revision-7.md](p2-contract-revision-7.md) and, for the repair buttons,
+- Depends on [p2-window-layout.md](p2-window-layout.md) and, for the repair buttons,
   [p2-no-terminal-actions.md](p2-no-terminal-actions.md).

@@ -16,8 +16,7 @@ own sections, state and settings, so it is always clear what a change applies to
   shell and VS Code buttons on a yard's projects stay.
 - libadwaita (1.5 on Ubuntu 24.04, 1.7 on Debian 13) offers the adaptive sidebar, setting rows,
   dialogs and banners. It adds a package dependency and the GNOME look in other desktops.
-- Contract revision 7 ([p2-contract-revision-7.md](p2-contract-revision-7.md)) brings the data for several
-  sections: findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings
+- Contract revision 7 (Subyard 0.43.0) has the data for several sections: findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings
   history (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
   (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
 - A section whose capability is missing shows the placeholder of

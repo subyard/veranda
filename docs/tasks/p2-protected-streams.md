@@ -25,4 +25,4 @@ tested component and never through ordinary RPC frames.
 ## Acceptance
 - Tests cover both directions, each class of error, and a connection lost before and after the bytes.
 - A test proves that the bytes reach no log, state file, argument or frame.
-- Depends on [p2-contract-revision-7.md](p2-contract-revision-7.md).
+- Depends on [p2-version-mismatch.md](p2-version-mismatch.md).

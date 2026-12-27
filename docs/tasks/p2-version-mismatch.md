@@ -5,8 +5,9 @@ place says which of the two needs an update, instead of controls that fail or pa
 **Status:** not started
 
 ## Facts
-- Subyard reports its version, contract revision and capabilities when a connection opens. Every host can
-  have another version.
+- Supported are the current and the previous Subyard release, now 0.43.0 (revision 7) and 0.42.1
+  (revision 6). Every host can have another version; it reports the version, contract revision and
+  capabilities when a connection opens.
 - `client/src/compatibility.rs` admits or refuses a whole engine. Inside an admitted one, missing
   capabilities are handled in several places: `require` in `client/src/client.rs` fails the whole read,
   and the pages disable single buttons without a reason.
@@ -45,5 +46,5 @@ place says which of the two needs an update, instead of controls that fail or pa
 ## Acceptance
 - Tests with an older, equal and newer engine, each missing one capability, show the right one of the texts,
   and the rest of the page works.
-- A lane with the oldest supported release shows the placeholder and can still start and stop a yard.
+- The lane with the previous release shows the placeholder and can still start and stop a yard.
 - [p2-window-layout.md](p2-window-layout.md) builds its sections on this.

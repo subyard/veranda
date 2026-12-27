@@ -3,6 +3,7 @@ pub mod model;
 pub mod operation;
 pub mod presentation;
 pub mod probe;
+pub mod profiles;
 pub mod remote;
 pub mod state;
 pub mod worker;

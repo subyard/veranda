@@ -956,6 +956,8 @@ impl ManagerFixture {
             epoch,
             retired: Arc::new(AtomicBool::new(false)),
             last_used: Mutex::new(Instant::now()),
+            outdated: AtomicBool::new(false),
+            opened: Instant::now(),
             refreshing: AtomicBool::new(false),
         });
         client.sessions.lock().unwrap().insert(key, session.clone());
@@ -1448,6 +1450,8 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 epoch: Arc::new(AtomicU64::new(0)),
                 retired: Arc::new(AtomicBool::new(false)),
                 last_used: Mutex::new(Instant::now()),
+                outdated: AtomicBool::new(false),
+                opened: Instant::now(),
                 refreshing: AtomicBool::new(false),
             });
             ready.send(session.clone()).unwrap();
@@ -2062,6 +2066,36 @@ fn immediate_cancellation_cannot_overtake_the_execute_request() {
     }
 }
 #[test]
+fn an_outdated_session_ends_after_its_operation_and_a_young_one_not_for_a_read() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    // Keeps the monitor from opening the local owner of this machine instead.
+    fixture.session.refreshing.store(true, Ordering::Release);
+    let refused = NativeError {
+        code: "owner_context_changed".into(),
+        ..unavailable()
+    };
+    fixture.client.read_refused(&fixture.session, &refused);
+    assert!(!fixture.session.outdated.load(Ordering::Acquire));
+
+    let plan = fixture.plan();
+    let started = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    fixture.client.renew_sessions(&None);
+    assert!(!fixture.session.rpc.is_closed());
+    fixture.client.cancel(&started.operation_id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fixture.session.rpc.is_closed() {
+        assert!(Instant::now() < deadline, "the session was kept");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let outcome = fixture.events.try_iter().find_map(|event| {
+        (event.operation_id.as_deref() == Some(&started.operation_id)).then_some(event.state)
+    });
+    assert_eq!(outcome.as_deref(), Some("cancelled"));
+}
+#[test]
 fn shutdown_closes_cached_children_and_rejects_new_native_work() {
     let fixture = ManagerFixture::new("manager");
     let _ = fixture.plan();
@@ -2367,6 +2401,8 @@ fn rename_during_an_operation(shutdown: bool) {
         epoch: Arc::new(AtomicU64::new(0)),
         retired: Arc::new(AtomicBool::new(false)),
         last_used: Mutex::new(Instant::now()),
+        outdated: AtomicBool::new(false),
+        opened: Instant::now(),
         refreshing: AtomicBool::new(false),
     });
     let cached = &manager.client.sessions;

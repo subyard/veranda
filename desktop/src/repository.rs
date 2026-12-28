@@ -324,7 +324,7 @@ pub fn change_row(
     if advanced {
         said.push(commit.id.clone());
     }
-    let title = commit.subject.trim();
+    let title = veranda_lib::words::trim(&commit.subject);
     ChangeRow {
         id: commit.id.clone(),
         title: match (title.is_empty(), commit.subject_truncated) {

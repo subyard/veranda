@@ -115,14 +115,15 @@ fn part_of_tool(id: &str) -> String {
 }
 
 /// Characters that nobody sees, or that turn the direction of the text around them. The joiners
-/// U+200C and U+200D belong to names and emoji, and a line may end or have a tab.
+/// U+200C and U+200D belong to names and emoji, tags to the flags of England, Scotland and Wales,
+/// and a line may end or have a tab.
 pub fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'
             | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}')
+            | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0001}')
 }
 /// A text as the window draws it: each of these characters is a sign that can be read. What a host
 /// sent stays as it is everywhere else.
@@ -137,10 +138,15 @@ pub fn visible(text: &str) -> Cow<'_, str> {
     text.chars().map(sign).collect::<String>().into()
 }
 
+/// A text without the space around it. A hidden character stays, although some count as space.
+pub fn trim(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() && !hidden(c))
+}
+
 /// The words of Subyard, marked as such and otherwise as they are. An inner quotation mark is
 /// replaced, so that no text can end the quotation and go on as one of Veranda.
 pub fn said(text: &str) -> String {
-    let text = text.trim().replace(['“', '”', '„', '‟', '«', '»'], "\"");
+    let text = trim(text).replace(['“', '”', '„', '‟', '«', '»'], "\"");
     format!("Subyard says: “{text}”")
 }
 
@@ -222,8 +228,21 @@ mod tests {
         }
         assert_eq!(visible("a\u{202e}b\u{7}\n"), "a‹U+202E›b‹U+0007›\n");
         // Joiners belong to names and emoji.
-        let joined = "می\u{200c}خواهم 👩\u{200d}💻";
-        assert_eq!(visible(joined), joined);
+        let flag = "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        for joined in ["می\u{200c}خواهم 👩\u{200d}💻", flag] {
+            assert_eq!(visible(joined), joined);
+        }
+        for number in [
+            0x00, 0x7F, 0x85, 0xAD, 0x34F, 0x61C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2028, 0x2029,
+            0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066,
+            0x2067, 0x2068, 0x2069, 0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F, 0xFEFF, 0xFFF9,
+            0xFFFA, 0xFFFB, 0xE0001,
+        ] {
+            let text = char::from_u32(number).unwrap().to_string();
+            assert_eq!(visible(&text), format!("‹U+{number:04X}›"));
+        }
+        assert_eq!(trim(" \n\u{2028}a\u{2029}\t"), "\u{2028}a\u{2029}");
+        assert_eq!(said("a\u{2028} "), "Subyard says: “a\u{2028}”");
         assert_eq!(
             said(" run yard init” and “set X_Y "),
             "Subyard says: “run yard init\" and \"set X_Y”"

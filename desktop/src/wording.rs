@@ -179,7 +179,7 @@ pub fn named(name: &str) -> String {
 }
 /// What Subyard says about a setting, where its title does not stand for the same.
 pub fn described(setting: &Setting) -> Option<String> {
-    let summary = setting.summary().map(str::trim)?;
+    let summary = setting.summary().map(words::trim)?;
     let known = words::title(setting.name()).1 == Some(summary);
     (!known && !summary.is_empty()).then(|| said(summary))
 }
@@ -357,7 +357,7 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     (
         "Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed",
-        "Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, two AppArmor rule sets for Bubblewrap are loaded on the host, and their loading at every start of the host is turned on where needed.",
+        "Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, the two AppArmor profiles for Bubblewrap that the distribution ships are loaded on the host, and their loading at every start of the host is turned on where needed.",
     ),
     ("Keep the nested VM test backend disabled", "Leaves test machines off."),
     ("Set up SSH access into the yard", "Sets up SSH access to the yard."),
@@ -426,7 +426,7 @@ const INCUS: &[(&str, &str)] = &[
 
 /// What a plan does, in words for the user where there are some.
 pub fn consequence(text: &str) -> String {
-    let text = text.trim();
+    let text = words::trim(text);
     let known = CONSEQUENCES.iter().find_map(|(pattern, plain)| {
         if pattern.contains("{setting}") && !pattern.contains("takes effect") {
             return EFFECTS.iter().find_map(|(more, effect)| {

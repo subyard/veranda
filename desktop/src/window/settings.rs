@@ -390,8 +390,8 @@ pub struct SettingDialog {
     /// The setting that is shown, for the object that it was opened on.
     open: RefCell<Option<(u64, Scope, String)>>,
     view: RefCell<Option<SettingView>>,
-    /// The values of the choice.
-    values: RefCell<Vec<String>>,
+    /// The values of the choice, and what the user reads for them.
+    values: RefCell<Vec<(String, String)>>,
     /// A text that the editor shows with signs and does not let edit.
     raw: RefCell<Option<String>>,
     /// The program writes into the editors.
@@ -538,7 +538,7 @@ impl SettingDialog {
             }
             Editor::Choice(_) => {
                 let chosen = self.choice.selected() as usize;
-                self.values.borrow().get(chosen)?.clone()
+                self.values.borrow().get(chosen)?.0.clone()
             }
         })
     }
@@ -681,14 +681,13 @@ impl SettingDialog {
                     };
                     choices.insert(0, (text.to_owned(), format!("{text} ({state})")));
                 }
-                let values: Vec<_> = choices.iter().map(|(value, _)| value.clone()).collect();
-                if *self.values.borrow() != values {
+                if *self.values.borrow() != choices {
                     let names = choices.iter().map(|(_, name)| &**name);
                     self.choice.set_model(Some(&super::rows::choices(names)));
-                    *self.values.borrow_mut() = values;
+                    *self.values.borrow_mut() = choices;
                 }
                 let values = self.values.borrow();
-                let chosen = values.iter().position(|value| value == text);
+                let chosen = values.iter().position(|(value, _)| value == text);
                 self.choice.set_selected(chosen.unwrap_or(0) as u32);
             }
             None => {}
@@ -709,11 +708,13 @@ impl SettingDialog {
         let changes = text.is_some_and(|text| view.changes(&text));
         allow(&self.review, object.changes, current && changes);
         self.discard.set_sensitive(draft && object.writable);
-        for button in [&self.review, &self.discard] {
-            button.set_visible(view.editor.is_some());
-        }
+        self.review.set_visible(view.editor.is_some());
+        self.discard.set_visible(view.editor.is_some() || draft);
         if !current {
             self.note.old(object.reading);
+        } else if draft && view.editor.is_none() {
+            self.note
+                .say("A draft is kept here, but the setting cannot be changed. You can discard the draft.");
         } else if draft && self.raw.borrow().is_some() {
             self.note.say(
                 "The text has an invisible character, shown as a sign. Discard the draft to write another one.",

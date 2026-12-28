@@ -181,8 +181,12 @@ fn a_refusal_from_an_unknown_source_keeps_its_text_and_shows_unknown() {
 
 #[test]
 fn format_characters_are_detected_and_ordinary_text_is_accepted() {
-    for c in ['\u{61c}', '\u{200e}', '\u{2066}', '\u{feff}', '\u{202e}'] {
-        assert!(hidden(c), "{c:?}");
+    for number in [
+        0xAD, 0x34F, 0x61C, 0x200B, 0x200E, 0x2028, 0x202E, 0x2060, 0x2066, 0x206A, 0x206F, 0xFEFF,
+        0xE0001,
+    ] {
+        let c = char::from_u32(number).unwrap();
+        assert!(!text(&format!("a{c}b"), MAX_TEXT), "U+{number:04X}");
     }
     assert!(text("café — می\u{200c}خواهم", MAX_TEXT));
     assert!(!text("a\u{2069}b", MAX_TEXT));

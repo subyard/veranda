@@ -5,7 +5,7 @@ use crate::state::{AppState, Scope, StateKey};
 use crate::wording::{self, plural};
 use veranda_lib::client::{Provenance, Setting};
 use veranda_lib::functions::{Subyard, UNKNOWN};
-use veranda_lib::words::{capital, hidden};
+use veranda_lib::words::{capital, hidden, trim};
 
 /// The role of the settings that `config set --local` writes. A level also has Git settings,
 /// which are kept in the repository.
@@ -131,7 +131,7 @@ fn shown(setting: &Setting, value: Option<&str>) -> String {
         ("boolean", "0") => return "no".into(),
         _ => {}
     }
-    let mut lines = value.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines = value.lines().map(trim).filter(|line| !line.is_empty());
     match (lines.next(), lines.count()) {
         (None, _) => "empty".into(),
         (Some(line), 0) => line.into(),

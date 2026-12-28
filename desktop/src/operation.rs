@@ -9,6 +9,7 @@ use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
 use veranda_lib::protocol::{RootAuthorization, RootUse};
 use veranda_lib::refusals::NEEDS_ROOT;
+use veranda_lib::words::trim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -466,7 +467,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     ];
     // The host may say the same thing in each of these places.
     for text in places.into_iter().flatten().flatten() {
-        if !text.trim().is_empty() && !words.contains(&text.as_str()) {
+        if !trim(text).is_empty() && !words.contains(&text.as_str()) {
             words.push(text);
             consequences.push(wording::consequence(text));
         }
@@ -489,7 +490,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         "Confirmation".to_owned(),
         policy(told.confirmation).to_owned(),
     )];
-    let question = told.request.map(|request| request.summary.trim());
+    let question = told.request.map(|request| trim(&request.summary));
     if let Some(question) = question.filter(|question| !question.is_empty()) {
         said.push(("Question of the host".into(), wording::said(question)));
     }

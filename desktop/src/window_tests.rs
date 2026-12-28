@@ -457,14 +457,34 @@ impl Fixture {
         });
         fields.collect::<Vec<_>>().into_iter()
     }
-    /// What fields were filled with. Only the draft of the same field is of the user.
+    /// The owner of the drafts on the screen, as they are saved with it.
+    fn draft_scope(&self) -> serde_json::Value {
+        let open = serde_json::from_str(&self.stored("navigation"));
+        let open: serde_json::Value = open.unwrap_or_default();
+        let page = self.page();
+        // The synthetic owner is named after the account on its server.
+        let host = match page.split(" / ").next().unwrap().split_once('@') {
+            Some((user, _)) => format!("remote-owner{}", user.trim_start_matches("user")),
+            None => "example-owner".into(),
+        };
+        let yard = match (&open["yardId"], &open["yardName"]) {
+            (serde_json::Value::String(id), _) => serde_json::json!({ "id": id }),
+            (_, serde_json::Value::String(name)) => serde_json::json!({ "name": name }),
+            _ => serde_json::Value::Null,
+        };
+        serde_json::json!({"connection": open["connectionId"], "host": host, "yard": yard})
+    }
+    /// What fields were filled with. Only the draft of the same field of the same object is of the
+    /// user.
     fn prefilled(&self) -> Vec<String> {
         let state = self.stored("desktop");
         let state = serde_json::from_str(&state).unwrap_or(serde_json::Value::Null);
         let drafts = state["drafts"].as_array().cloned().unwrap_or_default();
+        let scope = self.draft_scope();
         let fields = self.fields().filter(|(field, text)| {
-            let own =
-                |draft: &serde_json::Value| draft["field"] == **field && draft["value"] == **text;
+            let own = |draft: &serde_json::Value| {
+                draft["scope"] == scope && draft["field"] == **field && draft["value"] == **text
+            };
             !text.is_empty() && !drafts.iter().any(own)
         });
         fields.map(|(_, text)| text).collect()
@@ -3884,4 +3904,67 @@ fn a_draft_is_drawn_with_signs_and_sent_as_it_is_and_the_next_setting_is_looked_
     let field = fixture.find::<adw::EntryRow>();
     assert!(field == line, "the dialog keeps its field");
     assert_eq!(fixture.prefilled(), ["take SSH_PORT"]);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_draft_belongs_to_one_object_and_can_be_discarded_without_an_editor() {
+    const MEMORY: &str = "Memory the yard may use";
+    const CPU: &str = "Number of CPUs the yard may use";
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.show_advanced();
+    let settings = |memory: &str, cpu: &str| {
+        let text = r#"[{"name": "LIMITS_MEMORY", "summary": "x", "type": "string", "value": "MEMORY"},
+            {"name": "LIMITS_CPU", "summary": "x", "type": "string", "value": "normal", "enum": CPUS}]"#;
+        let text = text.replace("\"MEMORY\"", &format!("\"{memory}\""));
+        fixture.set("settings", &text.replace("CPUS", cpu));
+        fixture.refresh();
+    };
+    let choice = |label: &str| fixture.said().iter().any(|text| text == label);
+    settings("before", r#"["one", "normal"]"#);
+    fixture.edit(MEMORY);
+    fixture.find::<adw::EntryRow>().set_text("take SSH_PORT");
+    fixture.wait("the draft", || {
+        fixture.stored("desktop").contains("take SSH_PORT") && fixture.prefilled().is_empty()
+    });
+    fixture.leave();
+    fixture.edit(CPU);
+    fixture.find::<adw::ComboRow>().set_selected(0);
+    fixture.wait("the choice", || fixture.is_open("Review change"));
+
+    // The first choice goes and comes back while it is the draft.
+    settings("take SSH_PORT", r#"["normal"]"#);
+    fixture.wait("the gone choice", || choice("one (not offered any more)"));
+    settings("take SSH_PORT", r#"["one", "normal"]"#);
+    fixture.wait("the choice again", || {
+        choice("one") && !choice("one (not offered any more)")
+    });
+    fixture.leave();
+
+    // What is a draft of one yard comes from the host in the other one.
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / work" && fixture.connected()
+    });
+    fixture.wait("the saved place", || {
+        fixture.stored("navigation").contains("\"work\"")
+    });
+    fixture.edit(MEMORY);
+    assert_eq!(fixture.prefilled(), ["take SSH_PORT"]);
+    fixture.leave();
+
+    // A value with a hidden character has no editor, and the draft can still go.
+    fixture.select(1);
+    fixture.wait("the first yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    settings(r"a\u202eb", r#"["one", "normal"]"#);
+    fixture.edit(MEMORY);
+    fixture.wait("the button", || fixture.is_open("Discard draft"));
+    assert!(fixture.button("Review change").is_none());
+    fixture.click("Discard draft");
+    fixture.wait("the end of the draft", || {
+        fixture.button("Discard draft").is_none()
+            && !fixture.stored("desktop").contains("take SSH_PORT")
+    });
 }

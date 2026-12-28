@@ -73,7 +73,7 @@ Reconcile same-host yard network policy (may restart affected running yards when
 Import desired-power state for registered local yards	Takes over for the known yards of this host whether they should run.
 Create the yard instance (+ /srv volume)	Creates the yard and its lasting storage for /srv.
 Create host dirs under /srv/subyard and mount them	Creates folders on the host under /srv/subyard and opens them to the yard.
-Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed	Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, two AppArmor rule sets for Bubblewrap are loaded on the host, and their loading at every start of the host is turned on where needed.
+Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed	Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, the two AppArmor profiles for Bubblewrap that the distribution ships are loaded on the host, and their loading at every start of the host is turned on where needed.
 Keep the nested VM test backend disabled	Leaves test machines off.
 Set up SSH access into the yard	Sets up SSH access to the yard.
 Reconcile profile owner services	Sets up the services on the host that the environments need.

@@ -385,7 +385,7 @@ fn refreshes_and_selection_keep_rows_buttons_focus_and_scroll() {
     let before = fixture.rows();
     assert_eq!(before.len(), 32);
     fixture.select(20);
-    fixture.wait("another yard", || fixture.shows("Local owner / yard-18"));
+    fixture.wait("another yard", || fixture.shows("This computer / yard-18"));
     fixture.refresh();
     assert!(
         fixture.rows() == before,
@@ -460,7 +460,7 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     };
     show(&[("default", yard_id('d')), ("work", yard_id('a'))]);
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    fixture.wait("the yard", || fixture.shows("This computer / work"));
     let before = fixture.rows();
 
     // Renamed, with a check result: the same row with new texts.
@@ -470,7 +470,7 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     );
     show(&[("default", yard_id('d')), ("lab", checked)]);
     assert!(fixture.rows() == before, "a rename replaced rows");
-    assert!(fixture.shows("Local owner / lab") && fixture.shows("lab · 2 findings"));
+    assert!(fixture.shows("This computer / lab") && fixture.shows("lab · 2 findings"));
     assert!(fixture.shows("Readiness: 2 findings") && !fixture.shows("work"));
     let row = &before[2];
     let described = || gtk::test_accessible_has_property(row, gtk::AccessibleProperty::Description);
@@ -487,7 +487,7 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     show(&[("default", yard_id('d')), ("lab", yard_id('b'))]);
     let after = fixture.rows();
     assert!(after[..2] == before[..2] && after[2] != before[2]);
-    assert!(fixture.shows("Local owner / default"));
+    assert!(fixture.shows("This computer / default"));
     assert_eq!(fixture.focus().as_ref(), Some(&after[1]));
 
     // A reviewed plan cannot reach the yard that took over its name.
@@ -502,7 +502,7 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
             .button("Stop")
             .is_some_and(|stop| stop.is_sensitive())
     });
-    assert!(fixture.shows("Local owner / default") && fixture.rows()[1] != before[1]);
+    assert!(fixture.shows("This computer / default") && fixture.rows()[1] != before[1]);
     assert!(!fixture
         .button("Execute reviewed plan")
         .unwrap()
@@ -729,7 +729,7 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     fixture.install("0.42.1 6 ordered-events cancellation");
     fixture.wait("the connection", || fixture.shows("Connected"));
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    fixture.wait("the yard", || fixture.shows("This computer / work"));
     fixture.plan("Stop");
     fixture.click("Execute reviewed plan");
     fixture.wait("the operation", || {
@@ -746,7 +746,7 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     // Another yard is open when it finishes; the session that ran it is no longer read.
     fixture.select(1);
     fixture.wait("the other yard", || {
-        fixture.shows("Local owner / default") && fixture.shows("Connected")
+        fixture.shows("This computer / default") && fixture.shows("Connected")
     });
     fixture.pump(Duration::from_millis(400));
     fixture.yards("yards", &["default", "work", "added"]);
@@ -765,7 +765,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     let select = |row, yard: &str| {
         fixture.select(row);
         fixture.wait("the yard", || {
-            fixture.shows(&format!("Local owner / {yard}"))
+            fixture.shows(&format!("This computer / {yard}"))
         });
     };
     // Only the owner's session is replaced; the one of the yard runs on.
@@ -988,7 +988,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     fixture.click("Remove connection");
     fixture.click("Remove");
     fixture.wait("the local owner", || {
-        !fixture.shows("owner.test") && fixture.shows("Local owner / default")
+        !fixture.shows("owner.test") && fixture.shows("This computer / default")
     });
     assert!(!fixture.stored("connections").contains("owner.test"));
     // The crashed owner runs nothing any more, so closing does not ask.
@@ -1072,17 +1072,17 @@ fn nothing_is_measured_for_a_view_that_was_hidden_or_replaced() {
     fixture.select(1);
     fixture.click("Connect remote host");
     fixture.click("Cancel");
-    fixture.wait("the workspace", || fixture.shows("Local owner / default"));
+    fixture.wait("the workspace", || fixture.shows("This computer / default"));
     fixture.pump(Duration::from_millis(300));
     let (selections, unknown) = fixture.measured("selection");
     assert_eq!((selections.len(), unknown), (1, 1));
 
     // The answer to the refresh puts another yard in the place of the selected one.
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    fixture.wait("the yard", || fixture.shows("This computer / work"));
     fixture.yards("yards", &["default"]);
     fixture.refresh();
-    assert!(fixture.shows("Local owner / default"));
+    assert!(fixture.shows("This computer / default"));
     assert_eq!(fixture.measured("local_request"), (vec![], 1));
     fixture.refresh();
     let (requests, unknown) = fixture.measured("local_request");

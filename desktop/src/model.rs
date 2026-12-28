@@ -8,6 +8,14 @@ pub fn session_project(project: &veranda_lib::local_fleet::LocalProject) -> Stri
     project.id.clone()
 }
 
+/// What happens to the connection of a host now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Reading,
+    Reconnecting,
+}
+
 pub struct Host {
     pub connection: Option<String>,
     /// Pinned at registration; the local owner reports it with its inventory.
@@ -15,6 +23,7 @@ pub struct Host {
     pub label: String,
     pub snapshot: Option<LocalFleetSnapshot>,
     pub status: String,
+    pub phase: Phase,
     pub fresh: bool,
     /// The last failure, kept until a read succeeds.
     error: Option<NativeError>,
@@ -32,6 +41,13 @@ impl Host {
         self.error
             .as_ref()
             .is_some_and(|error| error.code == "ssh_host_key_changed")
+    }
+    pub fn error(&self) -> Option<&NativeError> {
+        self.error.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_error(&mut self, error: NativeError) {
+        self.error = Some(error);
     }
     /// Set while Veranda does not admit the Subyard of this host: what its page says instead.
     pub fn refused(&self) -> Option<&Unavailable> {
@@ -84,9 +100,10 @@ impl Model {
         let mut hosts = vec![Host {
             connection: None,
             host_id: None,
-            label: "Local owner".into(),
+            label: crate::wording::names::LOCAL.into(),
             snapshot: None,
             status: "Connecting…".into(),
+            phase: Phase::Reading,
             fresh: false,
             error: None,
         }];
@@ -96,6 +113,7 @@ impl Model {
             label: connection.destination,
             snapshot: None,
             status: "Not connected".into(),
+            phase: Phase::Idle,
             fresh: false,
             error: None,
         }));
@@ -179,6 +197,7 @@ impl Model {
         else {
             return;
         };
+        host.phase = Phase::Idle;
         match result {
             Ok(snapshot) => {
                 host.status = "Connected".into();
@@ -246,6 +265,7 @@ impl Model {
             return "Connecting…";
         };
         let status = host.reading();
+        host.phase = Phase::Reading;
         host.status = status.into();
         status
     }
@@ -258,6 +278,10 @@ impl Model {
             .find(|host| &host.connection == connection && !host.fresh)
         else {
             return;
+        };
+        host.phase = match link {
+            Link::Reconnecting => Phase::Reconnecting,
+            Link::Failed(_) => Phase::Idle,
         };
         host.status = match link {
             Link::Reconnecting => host.error.as_ref().map_or_else(
@@ -328,6 +352,13 @@ impl Model {
             return false;
         }
         let changed_owner = self.selection.connection_id != connection;
+        if changed_owner {
+            // The reply to its read is not applied any more.
+            let left = self.selection.connection_id.clone();
+            if let Some(host) = self.hosts.iter_mut().find(|host| host.connection == left) {
+                host.phase = Phase::Idle;
+            }
+        }
         self.selection.connection_id = connection;
         let yard = yard.map(|name| {
             let id = self
@@ -347,6 +378,7 @@ impl Model {
                 .find(|host| host.connection == self.selection.connection_id)
                 .unwrap();
             host.fresh = false;
+            host.phase = Phase::Reading;
             host.status = host.reading().into();
         }
         changed_owner || !self.host().fresh
@@ -417,6 +449,7 @@ impl Model {
                 label: connection.destination,
                 snapshot: None,
                 status: "Connecting…".into(),
+                phase: Phase::Reading,
                 fresh: false,
                 error: None,
             });
@@ -430,11 +463,11 @@ fn name_and_id(yard: &LocalYard) -> (String, Option<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use veranda_lib::compatibility::{admit, Protocol};
     use veranda_lib::local_fleet::{LocalOwnerHost, LocalProject};
-    fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
+    pub(crate) fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
         LocalFleetSnapshot {
             engine_version: "test".into(),
             observed_at: "now".into(),
@@ -639,7 +672,7 @@ mod tests {
         }
         assert_eq!(
             model.owner_name(&model.state_key_for(&None, None).unwrap()),
-            "host (Local owner)"
+            "host (This computer)"
         );
         assert_eq!(
             model.owner_name(&model.state_key_for(&remote, None).unwrap()),

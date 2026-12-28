@@ -368,7 +368,7 @@ impl View {
                     .scope
                     .connection
                     .as_deref()
-                    .unwrap_or("Local owner"),
+                    .unwrap_or("This computer"),
                 operation.scope.yard.as_deref().unwrap_or("Host"),
                 operation.text
             )
@@ -1150,7 +1150,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     workspace.set_margin_end(24);
     workspace.set_margin_top(16);
     workspace.set_margin_bottom(16);
-    let heading = gtk::Label::new(Some("Local owner"));
+    let heading = gtk::Label::new(Some("This computer"));
     heading.set_xalign(0.0);
     heading.add_css_class("title-1");
     let status = gtk::Label::new(Some("Connecting…"));

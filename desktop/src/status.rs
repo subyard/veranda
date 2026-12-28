@@ -1,0 +1,283 @@
+//! The state of a host and of a yard: one word that the navigator, the headers and the checks share.
+use crate::model::{Host, Phase};
+use veranda_lib::local_fleet::LocalYard;
+
+/// The state icons. A file with this name is compiled into the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Running,
+    Stopped,
+    Busy,
+    Waiting,
+    Unknown,
+    Attention,
+    Error,
+    Offline,
+    Key,
+    Ok,
+    Info,
+}
+impl Icon {
+    pub const ALL: [Self; 11] = [
+        Self::Running,
+        Self::Stopped,
+        Self::Busy,
+        Self::Waiting,
+        Self::Unknown,
+        Self::Attention,
+        Self::Error,
+        Self::Offline,
+        Self::Key,
+        Self::Ok,
+        Self::Info,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "veranda-running-symbolic",
+            Self::Stopped => "veranda-stopped-symbolic",
+            Self::Busy => "veranda-busy-symbolic",
+            Self::Waiting => "veranda-waiting-symbolic",
+            Self::Unknown => "veranda-unknown-symbolic",
+            Self::Attention => "veranda-attention-symbolic",
+            Self::Error => "veranda-error-symbolic",
+            Self::Offline => "veranda-offline-symbolic",
+            Self::Key => "veranda-key-symbolic",
+            Self::Ok => "veranda-ok-symbolic",
+            Self::Info => "veranda-info-symbolic",
+        }
+    }
+    /// The colour, always second to the shape.
+    pub fn style(self) -> &'static str {
+        match self {
+            Self::Running | Self::Ok => "success",
+            Self::Attention | Self::Unknown | Self::Waiting => "warning",
+            Self::Error | Self::Key => "error",
+            Self::Stopped | Self::Busy | Self::Offline | Self::Info => "dim-label",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostState {
+    NotLoaded,
+    Connecting,
+    Connected,
+    Refreshing,
+    /// Something changed on the host after the last read.
+    Changed,
+    Reconnecting,
+    Unreachable,
+    KeyChanged,
+    SignIn,
+    Incompatible,
+}
+impl HostState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotLoaded => "Not connected",
+            Self::Connecting => "Connecting…",
+            Self::Connected => "Connected",
+            Self::Refreshing => "Refreshing…",
+            Self::Changed => "Changed since the last read",
+            Self::Reconnecting => "Reconnecting…",
+            Self::Unreachable => "Can’t be reached",
+            Self::KeyChanged => "Server key changed",
+            Self::SignIn => "Sign-in refused",
+            Self::Incompatible => "Needs an update",
+        }
+    }
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::NotLoaded => Icon::Stopped,
+            Self::Connecting | Self::Refreshing | Self::Changed | Self::Reconnecting => Icon::Busy,
+            Self::Connected => Icon::Ok,
+            Self::Unreachable => Icon::Offline,
+            Self::KeyChanged => Icon::Key,
+            Self::SignIn => Icon::Error,
+            Self::Incompatible => Icon::Attention,
+        }
+    }
+    /// The read ended and the user has to know or to do something.
+    pub fn failed(self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable | Self::KeyChanged | Self::SignIn | Self::Incompatible
+        )
+    }
+    /// Another machine may answer behind a changed key, so nothing known of the old one is shown.
+    pub fn hides_yards(self) -> bool {
+        self == Self::KeyChanged
+    }
+}
+
+pub fn host_state(host: &Host) -> HostState {
+    match (host.phase, host.error()) {
+        (Phase::Reconnecting, _) => HostState::Reconnecting,
+        (Phase::Reading, None) if host.snapshot.is_some() => HostState::Refreshing,
+        (Phase::Reading, _) => HostState::Connecting,
+        (Phase::Idle, Some(error)) => match error.code.as_str() {
+            _ if error.unavailable.is_some() => HostState::Incompatible,
+            "ssh_host_key_changed" | "host_identity_changed" => HostState::KeyChanged,
+            "ssh_authentication_failed" | "ssh_agent_unavailable" => HostState::SignIn,
+            "incompatible_engine" | "capability_missing" => HostState::Incompatible,
+            _ => HostState::Unreachable,
+        },
+        (Phase::Idle, None) => match &host.snapshot {
+            None => HostState::NotLoaded,
+            Some(_) if host.fresh => HostState::Connected,
+            Some(_) => HostState::Changed,
+        },
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum YardState {
+    Running,
+    Stopped,
+    NotCreated,
+    /// It runs, but it has no network address yet.
+    Waiting,
+    /// An operation that Veranda itself started on it.
+    Working(&'static str),
+    /// A word that Veranda does not know, as the host sent it.
+    Unknown(String),
+}
+impl YardState {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Running => "Running".into(),
+            Self::Stopped => "Stopped".into(),
+            Self::NotCreated => "Not created".into(),
+            Self::Waiting => "Waiting for an address".into(),
+            Self::Working(what) => (*what).into(),
+            Self::Unknown(word) if word.eq_ignore_ascii_case("unknown") => "Unknown".into(),
+            Self::Unknown(word) => format!("Unknown: {word}"),
+        }
+    }
+    pub fn icon(&self) -> Icon {
+        match self {
+            Self::Running => Icon::Running,
+            Self::Stopped | Self::NotCreated => Icon::Stopped,
+            Self::Waiting => Icon::Waiting,
+            Self::Working(_) => Icon::Busy,
+            Self::Unknown(_) => Icon::Unknown,
+        }
+    }
+    /// Whether Start and Stop are offered. With an unknown state the host decides.
+    pub fn power(&self) -> (bool, bool) {
+        match self {
+            Self::Running | Self::Waiting => (false, true),
+            Self::Stopped => (true, false),
+            Self::NotCreated | Self::Working(_) => (false, false),
+            Self::Unknown(_) => (true, true),
+        }
+    }
+}
+
+/// `working` is what an operation of Veranda does to this yard now.
+pub fn yard_state(yard: &LocalYard, working: Option<&'static str>) -> YardState {
+    if let Some(what) = working {
+        return YardState::Working(what);
+    }
+    match yard.state.to_ascii_lowercase().as_str() {
+        "running" if !yard.waiting_for_addresses.is_empty() => YardState::Waiting,
+        "running" => YardState::Running,
+        "stopped" => YardState::Stopped,
+        "not_created" => YardState::NotCreated,
+        _ => YardState::Unknown(yard.state.clone()),
+    }
+}
+
+/// What a submitted command does, in a word for the state of its yard.
+pub fn working(command: &str) -> &'static str {
+    match command {
+        "start" => "Starting…",
+        "stop" => "Stopping…",
+        "init" => "Applying settings…",
+        "provision" => "Setting up…",
+        _ => "Changing…",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::tests::fleet;
+    use crate::model::Model;
+    use veranda_lib::functions::Function;
+    use veranda_lib::local_fleet::NativeError;
+
+    #[test]
+    fn each_failure_of_a_host_has_the_state_that_says_what_to_do() {
+        let mut host = Model::new(vec![]).hosts.remove(0);
+        host.phase = Phase::Idle;
+        assert_eq!(host_state(&host), HostState::NotLoaded);
+        host.phase = Phase::Reading;
+        assert_eq!(host_state(&host), HostState::Connecting);
+        host.snapshot = Some(fleet(None));
+        assert_eq!(host_state(&host), HostState::Refreshing);
+        host.phase = Phase::Idle;
+        assert_eq!(host_state(&host), HostState::Changed);
+        host.fresh = true;
+        assert_eq!(host_state(&host), HostState::Connected);
+        host.fresh = false;
+        for (code, state) in [
+            ("ssh_host_key_changed", HostState::KeyChanged),
+            ("host_identity_changed", HostState::KeyChanged),
+            ("ssh_authentication_failed", HostState::SignIn),
+            ("ssh_agent_unavailable", HostState::SignIn),
+            ("incompatible_engine", HostState::Incompatible),
+            ("capability_missing", HostState::Incompatible),
+            ("disconnected", HostState::Unreachable),
+            ("a_later_code", HostState::Unreachable),
+        ] {
+            host.set_error(NativeError::new(code, "x"));
+            assert_eq!(host_state(&host), state, "{code}");
+            assert!(state.failed(), "{code}");
+            assert_eq!(state.hides_yards(), state == HostState::KeyChanged);
+        }
+        // A refused version is an answer for the whole host, whatever its code is.
+        let mut refused = NativeError::new("later", "x");
+        let old = veranda_lib::functions::Subyard::new("0.1.0", 1, vec![]);
+        refused.unavailable = old.offers(Function::Inventory).err();
+        host.set_error(refused);
+        assert_eq!(host_state(&host), HostState::Incompatible);
+        // An attempt that is under way hides the last cause.
+        host.phase = Phase::Reading;
+        assert_eq!(host_state(&host), HostState::Connecting);
+        host.phase = Phase::Reconnecting;
+        assert_eq!(host_state(&host), HostState::Reconnecting);
+    }
+
+    #[test]
+    fn a_yard_state_ignores_case_and_keeps_an_unknown_word() {
+        let mut yard = fleet(None).owner.yards.remove(0);
+        for (word, state) in [
+            ("RUNNING", YardState::Running),
+            ("Running", YardState::Running),
+            ("stopped", YardState::Stopped),
+            ("NOT_CREATED", YardState::NotCreated),
+            ("Frozen", YardState::Unknown("Frozen".into())),
+        ] {
+            yard.state = word.into();
+            assert_eq!(yard_state(&yard, None), state);
+        }
+        assert_eq!(yard_state(&yard, None).label(), "Unknown: Frozen");
+        assert_eq!(yard_state(&yard, None).power(), (true, true));
+        assert_eq!(YardState::Unknown("UNKNOWN".into()).label(), "Unknown");
+        yard.state = "Running".into();
+        yard.waiting_for_addresses = vec!["ipv4".into()];
+        assert_eq!(yard_state(&yard, None), YardState::Waiting);
+        let stopping = yard_state(&yard, Some(working("stop")));
+        assert_eq!(stopping.label(), "Stopping…");
+        assert_eq!(stopping.power(), (false, false));
+    }
+
+    #[test]
+    fn states_differ_in_shape_and_not_only_in_colour() {
+        let mut names: Vec<_> = Icon::ALL.iter().map(|icon| icon.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Icon::ALL.len());
+    }
+}

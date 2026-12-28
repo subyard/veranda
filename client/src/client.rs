@@ -1,4 +1,6 @@
 //! The native boundary keeps session handles, exact plans, and trust capabilities out of JS.
+#[cfg(target_os = "linux")]
+use crate::askpass;
 use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
@@ -267,6 +269,8 @@ pub struct Client {
     launch_count: Arc<AtomicUsize>,
     processes: Processes,
     diagnostics: Arc<DiagnosticLog>,
+    #[cfg(target_os = "linux")]
+    passwords: std::sync::OnceLock<askpass::broker::Passwords>,
 }
 
 /// A single provisional trust connection. Cancellation and registration share
@@ -345,12 +349,27 @@ impl Client {
             stopped: AtomicBool::new(false),
             launch_count: Arc::new(AtomicUsize::new(0)),
             processes: Processes::default(),
+            #[cfg(target_os = "linux")]
+            passwords: std::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&client);
         thread::spawn(move || monitor(weak, receiver));
         client
     }
 
+    /// Lets sessions of this computer ask for the administrator password from now on. Call it
+    /// once, before the first session, with the result of [`askpass::find`].
+    #[cfg(target_os = "linux")]
+    pub fn ask_passwords(&self, helper: Result<PathBuf, askpass::Problem>, ask: askpass::Ask) {
+        let _ = self
+            .passwords
+            .set(askpass::broker::Passwords::new(helper, ask));
+    }
+    /// Why no session of this computer can ask for the password.
+    #[cfg(target_os = "linux")]
+    pub fn password_problem(&self) -> Option<askpass::Problem> {
+        self.passwords.get()?.problem()
+    }
     pub fn connections(&self) -> Result<Vec<ConnectionSummary>, NativeError> {
         self.store.lock().map_err(|_| unavailable())?.list()
     }
@@ -558,7 +577,27 @@ impl Client {
         if pin.is_some() {
             crate::ssh::require_agent()?;
         }
-        self.launch_session(key, pin, command)
+        #[cfg(target_os = "linux")]
+        let mut command = command;
+        #[cfg(target_os = "linux")]
+        let ticket = self.name_helper(key, &mut command);
+        let session = self.launch_session(key, pin, command)?;
+        #[cfg(target_os = "linux")]
+        if let Some(ticket) = ticket {
+            ticket.serve(key.yard.clone(), &session.rpc);
+        }
+        Ok(session)
+    }
+
+    /// Only a session of this computer can ask. A server never hears of the helper.
+    #[cfg(target_os = "linux")]
+    fn name_helper(
+        &self,
+        key: &SessionKey,
+        command: &mut Command,
+    ) -> Option<askpass::broker::Ticket> {
+        let asks = self.passwords.get().filter(|_| key.connection.is_none());
+        asks?.prepare(command)
     }
 
     fn local_command(
@@ -1926,6 +1965,10 @@ impl Client {
         self.stopped.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
         self.processes.stop_accepting();
+        #[cfg(target_os = "linux")]
+        if let Some(asks) = self.passwords.get() {
+            asks.quiet();
+        }
         let sessions: Vec<_> = self.sessions.lock().map_or_else(
             |_| Vec::new(),
             |mut sessions| sessions.drain().map(|(_, session)| session).collect(),
@@ -1938,6 +1981,10 @@ impl Client {
         self.processes.shutdown();
         for session in &sessions {
             session.rpc.close();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(asks) = self.passwords.get() {
+            asks.stop();
         }
         // Every transport has ended, so each waiter reports without further waiting.
         if let Ok(waiters) = self.waiters.lock() {

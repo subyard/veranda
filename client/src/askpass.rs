@@ -6,7 +6,13 @@
 use crate::protected::Secret;
 
 #[cfg(target_os = "linux")]
+pub(crate) mod broker;
+#[cfg(target_os = "linux")]
 pub mod helper;
+#[cfg(target_os = "linux")]
+mod lookup;
+#[cfg(target_os = "linux")]
+pub use lookup::find;
 
 /// The longest answer that `sudo` reads.
 pub const MAX_ANSWER: usize = 511;
@@ -29,6 +35,37 @@ impl Asks {
         Self::Other(crate::words::trim(prompt).into())
     }
 }
+
+/// Why Veranda cannot ask for the password of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The helper program is not where the package puts it.
+    Missing,
+    /// Another account could change the helper program.
+    Unsafe,
+    /// There is no private place for the socket.
+    NoSocket,
+}
+
+/// A question that waits for the user.
+pub struct Question {
+    pub id: u64,
+    pub yard: Option<String>,
+    /// The operations that wait for the answer. They share it.
+    pub operations: Vec<String>,
+    pub asks: Asks,
+    /// The same question was answered before, so an answer was wrong.
+    pub repeated: bool,
+    /// Dropping it cancels the operations.
+    pub reply: Reply,
+}
+pub enum Event {
+    Asked(Question),
+    /// The question with this number needs no answer any more.
+    Closed(u64),
+}
+/// Told on a thread of its own, in order.
+pub type Ask = std::sync::Arc<dyn Fn(Event) + Send + Sync>;
 
 /// Why a typed value cannot be an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,9 +136,11 @@ mod wire {
     /// Name and version. Another version gets no answer.
     const MAGIC: &[u8; 4] = b"VAP\x01";
     const TOKEN: usize = 32;
+    const HEAD: usize = MAGIC.len() + TOKEN + 1;
     const MAX_PROMPT: usize = 255;
     /// Before the two bytes of the length and the answer itself.
     pub(super) const ANSWERED: u8 = 1;
+    pub(super) const DECLINED: u8 = 0;
 
     fn token(value: &[u8]) -> bool {
         value.len() == TOKEN
@@ -131,6 +170,29 @@ mod wire {
             bytes.push(end as u8);
             bytes.extend(&self.prompt.as_bytes()[..end]);
             Some(bytes)
+        }
+        /// `Ok(None)` while bytes are missing.
+        pub fn decode(bytes: &[u8]) -> Result<Option<Self>, ()> {
+            let known = bytes.len().min(MAGIC.len());
+            if bytes[..known] != MAGIC[..known] {
+                return Err(());
+            }
+            let Some(length) = bytes.get(HEAD - 1) else {
+                return Ok(None);
+            };
+            let end = HEAD + usize::from(*length);
+            if bytes.len() < end {
+                return Ok(None);
+            }
+            let session = &bytes[MAGIC.len()..HEAD - 1];
+            if bytes.len() > end || !token(session) {
+                return Err(());
+            }
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| ());
+            Ok(Some(Self {
+                token: text(session)?,
+                prompt: text(&bytes[HEAD..end])?,
+            }))
         }
     }
 

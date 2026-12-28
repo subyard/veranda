@@ -30,7 +30,8 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// The answer with its line end. `None` if the window gave none or cannot be trusted.
+/// The answer with its line end. `None` if the window gave none or cannot be trusted: its
+/// directory must be private and its process run as `user`.
 pub(super) fn ask(
     socket: &Path,
     token: &OsStr,
@@ -44,7 +45,7 @@ pub(super) fn ask(
         prompt: prompt.to_string_lossy().into(),
     }
     .encode()?;
-    if !socket.is_absolute() || !wire::private(socket.parent()?, user) {
+    if !socket.is_absolute() || !wire::private(socket.parent()?, wire::user()) {
         return None;
     }
     let mut stream = UnixStream::connect(socket).ok()?;

@@ -3525,6 +3525,30 @@ fn the_judgement_of_a_plan_is_kept_and_its_words_are_bounded_like_those_of_a_ste
     assert!(valid && plan.assessment.is_none() && plan.confirmation_request.is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_session_of_this_computer_names_the_helper() {
+    let owner = OwnerFixture::new();
+    let client = Client::new(owner.store_root(), Arc::new(|_| {}));
+    client.ask_passwords(Ok("/invented/helper".into()), Arc::new(|_| {}));
+    let named = |connection: Option<&str>| {
+        let key = SessionKey {
+            connection: connection.map(Into::into),
+            yard: None,
+        };
+        let mut command = Command::new("yard");
+        let ticket = client.name_helper(&key, &mut command);
+        assert_eq!(ticket.is_some(), connection.is_none());
+        command
+            .get_envs()
+            .filter(|(_, value)| value.is_some())
+            .count()
+    };
+    assert_eq!(named(None), 3);
+    assert_eq!(named(Some("server")), 0);
+    client.shutdown();
+}
+
 fn protected_request(fixture: &ManagerFixture, kind: protected::Kind) -> protected::Request {
     protected::Request {
         kind,

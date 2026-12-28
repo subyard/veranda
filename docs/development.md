@@ -176,6 +176,28 @@ thread; `Cancel` closes the owner's input at any time and serves one plan.
 The tests play a scripted owner for every error and loss, and the same order against the locked
 engines that offer the streams.
 
+## Administrator password of this computer
+
+[`client/src/askpass.rs`](../client/src/askpass.rs) and its modules carry the password of this
+computer as the [decision](decisions.md#use-without-a-terminal) says. Only Linux has local owners, so
+they are built only there.
+
+- `askpass::find` looks for the helper once, at the start: `../libexec/subyard-veranda/askpass` beside
+  the program's directory, then `veranda-askpass` beside the program, which `cargo build` makes. The file
+  and every directory above it must belong to the user or root and must not be writable for others. A
+  development build made with `umask 002` fails this check.
+- `Client::ask_passwords` takes the result and a receiver of questions. Each local session process then
+  gets the helper, the path of the window's socket and a token of its own in its environment. Sessions
+  over SSH get nothing.
+- The broker answers only a helper of the same user, with the token of an open session that runs an
+  operation, and the same question at most three times. Dropping a `Question` cancels every
+  operation that shares it; the engine then ends the helper, which the computer does not count as a failed
+  try. Only a helper without an operation to cancel is told that nobody answers.
+- The helper prints the answer or nothing. It never explains itself.
+
+`cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
+asks as the real tool does, and the built helper. It searches everything that is written for the password.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.

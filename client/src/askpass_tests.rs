@@ -196,7 +196,7 @@ pub(super) mod linux {
             assert!(line.is_none(), "{answer:?}");
             assert!(!received.is_empty(), "{answer:?}: the window was asked");
         }
-        // The socket belongs to this user, so for any other user it is a foreign one.
+        // The window runs as this user, so for a helper of the next one it is a foreign one.
         let (line, received) = helped(&answered(VALUE.as_bytes()), user + 1);
         assert!(line.is_none() && received.is_empty());
     }
@@ -259,5 +259,406 @@ pub(super) mod linux {
         assert!(line.is_none());
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_question_is_read_only_in_its_own_form() {
+        let bytes = question(PROMPT).encode().unwrap();
+        for end in 0..bytes.len() {
+            assert_eq!(Question::decode(&bytes[..end]), Ok(None), "{end}");
+        }
+        assert_eq!(Question::decode(&bytes), Ok(Some(question(PROMPT))));
+        let changed = |place: usize, byte: u8| {
+            let mut bytes = bytes.clone();
+            bytes[place] = byte;
+            bytes
+        };
+        for (name, bytes) in [
+            ("name", changed(0, b'X')),
+            ("version", changed(3, 2)),
+            ("token", changed(4, b'G')),
+            ("prompt", changed(40, 0xff)),
+            ("more", [&bytes[..], b"x"].concat()),
+        ] {
+            assert_eq!(Question::decode(&bytes), Err(()), "{name}");
+        }
+    }
+
+    /// A session of a scripted owner and the broker that serves it.
+    struct Window {
+        place: Place,
+        owner: crate::transport::transport_tests::OwnerFixture,
+        rpc: crate::transport::RpcClient,
+        broker: std::sync::Arc<broker::Broker>,
+        thread: Option<thread::JoinHandle<()>>,
+        events: mpsc::Receiver<Event>,
+    }
+    impl Window {
+        fn new(mode: &str) -> Self {
+            Self::with(mode, Duration::from_secs(20), wire::user())
+        }
+        fn with(mode: &str, wait: Duration, user: u32) -> Self {
+            let place = Place::new();
+            let owner = crate::transport::transport_tests::OwnerFixture::new();
+            let rpc = crate::transport::RpcClient::open(
+                owner.command(mode),
+                "0.1.0-dev",
+                std::sync::Arc::new(|_| {}),
+            )
+            .unwrap();
+            let (sender, events) = mpsc::channel();
+            let ask: Ask = std::sync::Arc::new(move |event| {
+                let _ = sender.send(event);
+            });
+            let (broker, thread) = broker::Broker::start(None, user, wait, ask).unwrap();
+            broker.admit(TOKEN.into(), Some("work".into()), rpc.operations());
+            let ended = broker.clone();
+            rpc.on_end(move || ended.forget(TOKEN));
+            Self {
+                place,
+                owner,
+                rpc,
+                broker,
+                thread: Some(thread),
+                events,
+            }
+        }
+        fn execute(&self, operation: &str) -> crate::transport::Call {
+            let parameters = serde_json::json!({});
+            self.rpc
+                .begin("operation.execute", operation, parameters)
+                .unwrap()
+        }
+        fn helper(&self, prompt: &str) -> Helper {
+            Helper::new(self.broker.socket(), &question(prompt).encode().unwrap())
+        }
+        fn asked(&self) -> super::super::Question {
+            match self.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Asked(question) => question,
+                Event::Closed(id) => panic!("{id} was closed"),
+            }
+        }
+        fn closed(&self) -> u64 {
+            match self.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Closed(id) => id,
+                Event::Asked(_) => panic!("a new question"),
+            }
+        }
+        /// Everything that was said before this helper's end is known by then.
+        fn silent(&self) {
+            let mut foreign = Helper::new(self.broker.socket(), b"");
+            foreign.stream.write_all(b"X").unwrap();
+            assert_eq!(foreign.rest(), b"");
+            assert!(self.events.try_recv().is_err());
+        }
+    }
+    impl Drop for Window {
+        fn drop(&mut self) {
+            self.broker.stop();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// The other end of the socket, without the checks of the real helper.
+    struct Helper {
+        stream: UnixStream,
+    }
+    impl Helper {
+        fn new(socket: &Path, question: &[u8]) -> Self {
+            let mut stream = UnixStream::connect(socket).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // A window that refuses it at once has closed the connection.
+            let _ = stream.write_all(question);
+            Self { stream }
+        }
+        /// Everything that the window sends until it closes the connection.
+        fn rest(&mut self) -> Vec<u8> {
+            let mut bytes = vec![];
+            if let Err(error) = self.stream.read_to_end(&mut bytes) {
+                assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+            }
+            bytes
+        }
+        fn waits(&mut self) {
+            self.stream
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let error = self.stream.read(&mut [0]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn only_a_helper_of_a_session_that_runs_an_operation_is_served() {
+        let window = Window::new("manager-cancel");
+        assert_eq!(window.helper(PROMPT).rest(), [0], "nothing runs");
+        let _call = window.execute("operation-1");
+        let foreign = Question {
+            token: TOKEN.replace('0', "f"),
+            prompt: PROMPT.into(),
+        };
+        let mut foreign = Helper::new(window.broker.socket(), &foreign.encode().unwrap());
+        assert_eq!(foreign.rest(), [0], "another session");
+        let mut newer = question(PROMPT).encode().unwrap();
+        newer[3] = 2;
+        let mut newer = Helper::new(window.broker.socket(), &newer);
+        assert_eq!(newer.rest(), b"", "another version");
+        window.silent();
+
+        // The question may arrive in parts.
+        let bytes = question(PROMPT).encode().unwrap();
+        let mut helper = Helper::new(window.broker.socket(), &bytes[..20]);
+        thread::sleep(Duration::from_millis(50));
+        helper.stream.write_all(&bytes[20..]).unwrap();
+        let asked = window.asked();
+        assert_eq!(asked.yard.as_deref(), Some("work"));
+        assert_eq!(asked.operations, ["operation-1"]);
+        assert_eq!((asked.asks, asked.repeated), (Asks::Password, false));
+        assert!(asked.reply.send(secret(VALUE)).is_ok());
+        assert_eq!(helper.rest(), answered(VALUE.as_bytes()));
+        window.silent();
+    }
+
+    #[test]
+    fn a_helper_of_another_user_gets_no_answer_and_no_dialog() {
+        // This process is the other user for a broker that serves only the next one.
+        let window = Window::with("manager-cancel", WAIT, wire::user() + 1);
+        let _call = window.execute("operation-1");
+        assert_eq!(window.helper(PROMPT).rest(), b"");
+        assert!(window.events.try_recv().is_err());
+    }
+    const WAIT: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_question_is_asked_three_times_in_each_run_and_a_repeated_one_says_so() {
+        const CODE: &str = "One-time password (OATH) for `tester': ";
+        let window = Window::new("manager-cancel");
+        let call = window.execute("operation-1");
+        for time in 0..3 {
+            for prompt in [PROMPT, CODE] {
+                let mut helper = window.helper(prompt);
+                let asked = window.asked();
+                assert_eq!(asked.asks, Asks::from_prompt(prompt));
+                assert_eq!(asked.repeated, time > 0, "{prompt} {time}");
+                assert!(asked.reply.send(secret(VALUE)).is_ok());
+                assert_eq!(helper.rest()[0], 1);
+            }
+        }
+        assert_eq!(window.helper(PROMPT).rest(), [0]);
+        assert_eq!(window.helper(CODE).rest(), [0]);
+        window.silent();
+
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(call, Duration::from_secs(5));
+        let _next = window.execute("operation-2");
+        let mut helper = window.helper(PROMPT);
+        let asked = window.asked();
+        assert_eq!(asked.operations, ["operation-2"]);
+        assert!(!asked.repeated, "a new run");
+        // Nobody answered the first one, so the second is no repetition.
+        drop(helper.stream.shutdown(std::net::Shutdown::Both));
+        assert_eq!(window.closed(), asked.id);
+        let _helper = window.helper(PROMPT);
+        assert!(!window.asked().repeated);
+        drop(asked);
+        let _ = helper.rest();
+    }
+
+    #[test]
+    fn a_closed_dialog_cancels_every_operation_that_shares_it_and_answers_nothing() {
+        let window = Window::new("manager-cancel");
+        let calls = ["operation-1", "operation-2"].map(|operation| window.execute(operation));
+        let mut helper = window.helper(PROMPT);
+        let asked = window.asked();
+        assert_eq!(asked.operations, ["operation-1", "operation-2"]);
+        drop(asked);
+        for call in calls {
+            let answer = window.rpc.wait(call, Duration::from_secs(5));
+            assert_eq!(answer.unwrap_err().code, "cancelled");
+        }
+        // An answer would count as a failed try; the engine ends the helper instead.
+        helper.waits();
+        drop(helper);
+        window.silent();
+    }
+
+    #[test]
+    fn without_a_way_to_cancel_the_helper_is_told_that_nobody_answers() {
+        let mode = format!(
+            "manager-revision-{}-cancellation-slow-unwind",
+            crate::vocabulary::CONTRACT_REVISION
+        );
+        let window = Window::new(&mode);
+        let _call = window.execute("operation-1");
+        let mut helper = window.helper(PROMPT);
+        drop(window.asked());
+        assert_eq!(helper.rest(), [0]);
+        window.silent();
+        assert_eq!(window.owner.unwound(), "", "no cancel frame");
+    }
+
+    #[test]
+    fn every_end_of_a_helper_or_its_session_closes_the_dialog() {
+        // The helper is killed: two minutes, the deadline or a cancelled operation.
+        let window = Window::new("manager-cancel");
+        let _call = window.execute("operation-1");
+        let helper = window.helper(PROMPT);
+        let asked = window.asked();
+        drop(helper);
+        assert_eq!(window.closed(), asked.id);
+        assert!(
+            asked.reply.send(secret(VALUE)).is_ok(),
+            "a late answer is dropped"
+        );
+        window.silent();
+
+        // The engine is lost.
+        let mut helper = window.helper(PROMPT);
+        let asked = window.asked();
+        window.rpc.kill_owned_child_for_test().unwrap();
+        assert_eq!(window.closed(), asked.id);
+        assert_eq!(helper.rest(), [0]);
+        assert_eq!(window.helper(PROMPT).rest(), [0], "its token is dropped");
+        drop(asked);
+        window.silent();
+
+        // Nobody ends the helper.
+        let short = Duration::from_millis(400);
+        let window = Window::with("manager-cancel", short, wire::user());
+        let _call = window.execute("operation-1");
+        let started = Instant::now();
+        let mut helper = window.helper(PROMPT);
+        let asked = window.asked();
+        assert_eq!(window.closed(), asked.id);
+        assert!(started.elapsed() >= short);
+        assert_eq!(helper.rest(), [0]);
+    }
+
+    #[test]
+    fn a_closing_window_shows_nothing_more_and_leaves_no_socket() {
+        let window = Window::new("manager-cancel");
+        let _call = window.execute("operation-1");
+        let socket = window.broker.socket().to_owned();
+        assert!(socket.exists());
+        let mut open = window.helper(PROMPT);
+        let asked = window.asked();
+        window.broker.quiet();
+        assert_eq!(window.closed(), asked.id);
+        let mut late = window.helper(PROMPT);
+        // The sessions cancel what they run, so nobody answers yet.
+        open.waits();
+        late.waits();
+        window.broker.stop();
+        assert_eq!((open.rest(), late.rest()), (vec![0], vec![0]));
+        assert!(!socket.exists() && !socket.parent().unwrap().exists());
+        assert!(window.events.try_recv().is_err());
+        assert!(window.place.0.exists());
+    }
+
+    #[test]
+    fn the_socket_lives_in_the_private_runtime_directory_or_in_a_new_one() {
+        let place = Place::new();
+        let ask: Ask = std::sync::Arc::new(|_| {});
+        let shared = place.0.join("subyard-veranda");
+        let start = || {
+            let (broker, thread) =
+                broker::Broker::start(Some(&place.0), wire::user(), WAIT, ask.clone()).unwrap();
+            let socket = broker.socket().to_owned();
+            (
+                move || {
+                    broker.stop();
+                    thread.join().unwrap();
+                },
+                socket,
+            )
+        };
+        let (stop, socket) = start();
+        assert_eq!(socket.parent().unwrap(), shared);
+        assert_eq!(
+            fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // Of a killed window, of this one and of nobody that is known.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let stale = shared.join(format!("askpass-{}-00.sock", ended.id()));
+        let foreign = shared.join("askpass-other.sock");
+        for path in [&stale, &foreign] {
+            drop(UnixListener::bind(path).unwrap());
+        }
+        let (stop_second, second) = start();
+        assert!(!stale.exists() && foreign.exists() && socket.exists());
+        assert_ne!(socket, second);
+        stop_second();
+        assert!(socket.exists() && !second.exists());
+        stop();
+        assert!(!socket.exists() && shared.exists());
+
+        // A directory that others can enter is not used.
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o750)).unwrap();
+        let (stop, socket) = start();
+        assert_ne!(socket.parent().unwrap(), shared);
+        assert!(wire::private(socket.parent().unwrap(), wire::user()));
+        stop();
+        assert!(!socket.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn the_helper_program_is_used_only_if_nobody_else_can_change_it() {
+        use super::super::lookup::find_beside;
+        let place = Place::new();
+        let make = |path: &Path| {
+            let directory = path.parent().unwrap();
+            fs::DirBuilder::new()
+                .mode(0o755)
+                .recursive(true)
+                .create(directory)
+                .unwrap();
+            fs::write(path, "").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let program = place.0.join("usr/bin/subyard-veranda");
+        make(&program);
+        let user = wire::user();
+        let find = || find_beside(&program, user);
+        assert_eq!(find(), Err(Problem::Missing));
+        let beside = place.0.join("usr/bin/veranda-askpass");
+        make(&beside);
+        assert_eq!(find(), Ok(beside.clone()));
+        let packaged = place.0.join("usr/libexec/subyard-veranda/askpass");
+        make(&packaged);
+        assert_eq!(find(), Ok(packaged.clone()));
+        // Neither root nor the user of the window.
+        assert_eq!(find_beside(&program, user + 1), Err(Problem::Unsafe));
+        // An unusable one is reported, not replaced by the next.
+        for (path, mode, safe) in [
+            (&packaged, 0o775, false),
+            (&packaged, 0o757, false),
+            (&packaged, 0o644, false),
+            (&packaged, 0o500, true),
+            (&packaged.parent().unwrap().to_owned(), 0o775, false),
+            (&packaged.parent().unwrap().to_owned(), 0o1777, true),
+            (&place.0.join("usr"), 0o757, false),
+        ] {
+            let before = fs::metadata(path).unwrap().permissions();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            let expected = if safe {
+                Ok(packaged.clone())
+            } else {
+                Err(Problem::Unsafe)
+            };
+            assert_eq!(find(), expected, "{} {mode:o}", path.display());
+            fs::set_permissions(path, before).unwrap();
+        }
+        fs::remove_file(&packaged).unwrap();
+        fs::create_dir(&packaged).unwrap();
+        assert_eq!(find(), Err(Problem::Unsafe));
+        fs::remove_dir(&packaged).unwrap();
+        std::os::unix::fs::symlink(&beside, &packaged).unwrap();
+        assert_eq!(find(), Ok(beside));
     }
 }

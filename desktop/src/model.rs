@@ -1,6 +1,7 @@
 use crate::checks::count_problems;
 use crate::sections::Section;
 use crate::state::{Scope, StateKey};
+use crate::worker::Load;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
@@ -32,6 +33,8 @@ pub struct Host {
     inventory: u64,
     /// The last failure, kept until a read succeeds.
     error: Option<NativeError>,
+    /// How often it was opened. An answer from before the last time is older than what is shown.
+    visits: u64,
 }
 
 /// What an answer stands on: the open object, and the inventory of its host that was shown when it
@@ -121,6 +124,7 @@ impl Model {
             fresh: false,
             inventory: 0,
             error: None,
+            visits: 0,
         }];
         hosts.extend(connections.into_iter().map(|connection| Host {
             connection: Some(connection.id),
@@ -131,6 +135,7 @@ impl Model {
             fresh: false,
             inventory: 0,
             error: None,
+            visits: 0,
         }));
         Self {
             hosts,
@@ -351,6 +356,64 @@ impl Model {
         }
     }
 
+    /// Asks for hosts in the background: with `open` for those that were never read, one attempt
+    /// each. The open host is read by itself.
+    pub fn load_missing(&mut self) -> Vec<Load> {
+        let open = self.selection.connection_id.clone();
+        let hosts = self.hosts.iter_mut();
+        hosts
+            .filter(|host| host.connection != open)
+            .filter(|host| host.snapshot.is_none() && host.error.is_none())
+            .map(|host| {
+                host.phase = Phase::Reading;
+                Load {
+                    connection: host.connection.clone(),
+                    visit: host.visits,
+                    open: true,
+                }
+            })
+            .collect()
+    }
+
+    /// Asks again for a host that is not open and where something happened. No connection is
+    /// opened for that.
+    pub fn load_changed(&self, connection: &Option<String>) -> Option<Load> {
+        if !self.initialized || self.selection.connection_id == *connection {
+            return None;
+        }
+        let mut hosts = self.hosts.iter();
+        let host = hosts.find(|host| host.connection == *connection)?;
+        Some(Load {
+            connection: connection.clone(),
+            visit: host.visits,
+            open: false,
+        })
+    }
+
+    /// Applies what was read in the background. False if the host is open, was open meanwhile or
+    /// is gone: its own read is newer.
+    pub fn loaded(
+        &mut self,
+        load: &Load,
+        current: bool,
+        result: Result<LocalFleetSnapshot, NativeError>,
+    ) -> bool {
+        let open = self.selection.connection_id == load.connection;
+        let find = |host: &&mut Host| host.connection == load.connection;
+        let answers = |host: &mut Host| {
+            let unread = host.snapshot.is_none() && host.error.is_none();
+            unread || host.visits == load.visit
+        };
+        if open || !self.hosts.iter_mut().find(find).is_some_and(answers) {
+            return false;
+        }
+        self.update(&load.connection, result);
+        if !current {
+            self.invalidate(&load.connection, false);
+        }
+        true
+    }
+
     /// Shows a read of the selected owner that has started.
     pub fn reading(&mut self) {
         let selected = self.selection.connection_id.clone();
@@ -460,6 +523,7 @@ impl Model {
                 .unwrap();
             host.fresh = false;
             host.phase = Phase::Reading;
+            host.visits += 1;
         }
         changed_owner || !self.host().fresh
     }
@@ -523,6 +587,7 @@ impl Model {
                 fresh: false,
                 inventory: 0,
                 error: None,
+                visits: 0,
             });
         }
         self.select(Some(connection.id), None);
@@ -1207,5 +1272,53 @@ pub(crate) mod tests {
             ReadAction::Applied
         );
         assert!(model.host().fresh);
+    }
+
+    #[test]
+    fn hosts_are_loaded_once_in_the_background_and_never_over_a_newer_read() {
+        let server = |id: &str| ConnectionSummary {
+            id: id.into(),
+            host_id: "host".into(),
+            destination: id.into(),
+            auth_label: String::new(),
+        };
+        let mut model = Model::new(vec![server("a"), server("b")]);
+        model.update(&None, Ok(fleet(None)));
+        model.initialize(None);
+        let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
+        let loads = model.load_missing();
+        assert_eq!(loads.len(), 2, "the open host is read by itself");
+        assert_eq!(host_state(&model.hosts[1]), HostState::Connecting);
+
+        let read = || Ok(fleet(Some("a".into())));
+        assert!(model.loaded(&loads[0], true, read()));
+        assert_eq!(host_state(&model.hosts[1]), HostState::Connected);
+        assert!(model.scope().connection.is_none(), "nothing was opened");
+        let failure = || Err(NativeError::new("ssh_timeout", ""));
+        assert!(model.loaded(&loads[1], true, failure()));
+        assert_eq!(host_state(&model.hosts[2]), HostState::Unreachable);
+        assert!(
+            model.load_missing().is_empty(),
+            "one attempt for each start"
+        );
+
+        // Something happens there: it is read again, and once more if that repeats meanwhile.
+        model.invalidate(&a, true);
+        let load = model.load_changed(&a).unwrap();
+        assert!(!load.open, "an event opens no connection");
+        assert!(model.loaded(&load, false, read()));
+        assert_eq!(host_state(&model.hosts[1]), HostState::Changed);
+
+        // The user opens it, and its own read is newer than the one on its way.
+        let load = model.load_changed(&a).unwrap();
+        model.select(a.clone(), None);
+        assert!(model.load_changed(&a).is_none());
+        assert!(!model.loaded(&load, true, failure()));
+        model.update(&a, read());
+        model.select(b, None);
+        assert!(!model.loaded(&load, true, failure()));
+        assert!(model.hosts[1].error().is_none());
+        model.removed("a");
+        assert!(!model.loaded(&load, true, read()));
     }
 }

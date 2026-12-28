@@ -12,6 +12,8 @@ root = os.path.dirname(os.path.abspath(sys.argv[0]))
 remote = os.path.basename(sys.argv[0]) == 'ssh'
 fixtures = os.environ['VERANDA_WINDOW_FRAMES']
 def path(name): return os.path.join(root, name)
+if remote and os.path.exists(path('ssh-starts')):
+    with open(path('ssh-starts'), 'a') as log: log.write('start\n')
 if remote and os.path.exists(path('ssh-failure')):
     sys.stderr.write(open(path('ssh-failure')).read())
     sys.exit(255)
@@ -2317,6 +2319,57 @@ fn a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays() 
     fixture.wait("the sections", || {
         fixture.connected() && sections() && !fixture.shows(reads)
     });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn saved_servers_are_read_in_the_background_and_what_is_open_stays() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    // The local host is not open now. What happens there is read all the same.
+    fixture.yards("yards", &["default", "lab"]);
+    fixture.set("change", "");
+    let named = |name: &str| {
+        let rows = fixture.rows();
+        rows.iter().any(|row| row.widget_name() == name)
+    };
+    fixture.wait("the new yard", || named("This computer / lab"));
+    assert_eq!(fixture.page(), "user@owner.test");
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    let saved = || fixture.stored("navigation").contains("default");
+    fixture.wait("the saved choice", saved);
+
+    let start = || {
+        fixture.window().close();
+        fixture.wait("the closed window", || fixture.app.windows().is_empty());
+        build_ui(
+            &fixture.app,
+            fixture.root.join("state"),
+            Probe::from_environment(),
+        );
+        fixture.wait("the local owner", || fixture.connected());
+    };
+    start();
+    fixture.wait("the server", || named("user@owner.test / default"));
+    assert_eq!(fixture.page(), "This computer / default");
+    // Its connection is closed again, so nothing is lost when the server goes away.
+    fixture.set("ssh-failure", "Connection refused\n");
+    fixture.pump(Duration::from_millis(500));
+    assert_eq!(fixture.state(3), "Connected");
+
+    // A server that does not answer is asked once and says so in its row.
+    fixture.set("ssh-starts", "");
+    start();
+    fixture.wait("the end of the attempt", || {
+        fixture.state(3).starts_with("Can’t be reached")
+    });
+    fixture.pump(Duration::from_millis(500));
+    let starts = fs::read_to_string(fixture.root.join("ssh-starts")).unwrap();
+    assert_eq!(starts.lines().count(), 1);
+    assert_eq!(fixture.page(), "This computer / default");
 }
 
 #[test]

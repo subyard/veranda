@@ -1097,6 +1097,52 @@ impl Client {
     }
     /// A read the user asked for: it starts the automatic reconnects afresh and does
     /// not settle for the failure of an attempt that was already under way.
+    /// Reads the inventory of a host that nobody has open. An open session is used if there is
+    /// one; otherwise, with `open`, a session is opened for this one read and closed. It never
+    /// enters the cache, so it takes no place from the sessions that the user needs. None if there
+    /// is no session and none may be opened.
+    pub fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        self.peek_with(connection, open, |key| self.open_session(key))
+    }
+    fn peek_with(
+        &self,
+        connection: Option<String>,
+        open: bool,
+        opens: impl FnOnce(&SessionKey) -> Result<Arc<Session>, NativeError>,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        let running = || match self.stopped.load(Ordering::Acquire) {
+            true => Err(unavailable()),
+            false => Ok(()),
+        };
+        running()?;
+        let key = SessionKey {
+            connection,
+            yard: None,
+        };
+        validate_key(&key)?;
+        if let Some(session) = self.cached_session(&key)? {
+            return self.owner_read(&session).map(Some);
+        }
+        if !open {
+            return Ok(None);
+        }
+        let session = opens(&key)?;
+        // Both ways ask the store whether this connection is still trusted with this key, so a
+        // removal or a new key during the read discards it.
+        let read = match self.initial_snapshot(&session) {
+            Some(read) => Ok(read),
+            None => self.snapshot(&session),
+        };
+        // Its end is not a lost connection.
+        session.retired.store(true, Ordering::Release);
+        close_session(session);
+        running()?;
+        read.map(Some)
+    }
     pub fn refresh(&self, connection: Option<String>) -> Result<LocalFleetSnapshot, NativeError> {
         self.reset_reconnect(&connection);
         let key = SessionKey {

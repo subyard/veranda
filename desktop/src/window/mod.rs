@@ -1010,12 +1010,18 @@ impl Window {
         }
         let mut changed = false;
         let mut read = false;
+        let mut loads = vec![];
         for (connection, available) in self.worker.borrow().take_events() {
             changed = true;
             read |= self.model.borrow_mut().invalidate(&connection, available);
-            if self.model.borrow().selection.connection_id != connection {
+            let other = self.model.borrow().load_changed(&connection);
+            if let Some(load) = other {
                 self.probe.event_discarded(&connection);
+                loads.push(load);
             }
+        }
+        if !loads.is_empty() {
+            self.worker.borrow().load(loads);
         }
         for (connection, link) in self.worker.borrow().take_links() {
             changed = true;
@@ -1060,6 +1066,8 @@ impl Window {
                 model.initialize(selection.map(|selection| *selection));
                 *self.model.borrow_mut() = model;
                 self.events();
+                let missing = self.model.borrow_mut().load_missing();
+                self.worker.borrow().load(missing);
                 self.navigator.list.set_sensitive(true);
                 self.stack.set_sensitive(true);
                 self.refresh.set_sensitive(true);
@@ -1100,6 +1108,15 @@ impl Window {
                     }
                     ReadAction::Retry => self.read(false),
                     ReadAction::Ignored => {}
+                }
+            }
+            Update::Loaded {
+                load,
+                current,
+                result,
+            } => {
+                if self.model.borrow_mut().loaded(&load, current, result) {
+                    self.render();
                 }
             }
             Update::Saved { selection, result } => {

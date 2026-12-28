@@ -2,7 +2,7 @@ use crate::model::{Basis, Link};
 use crate::probe::{Probe, Request};
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -33,6 +33,13 @@ pub enum Update {
         /// The explicit request that this read answers.
         request: Option<Request>,
         invalidation: u64,
+        result: Result<LocalFleetSnapshot, NativeError>,
+    },
+    /// The inventory of a host that was not open when it was asked for.
+    Loaded {
+        load: Load,
+        /// Nothing was reported from there since the read began.
+        current: bool,
         result: Result<LocalFleetSnapshot, NativeError>,
     },
     Saved {
@@ -358,6 +365,149 @@ fn look(native: &Client, basis: Basis) -> Update {
     Update::Looked { basis, history }
 }
 
+/// One host to read in the background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Load {
+    pub connection: Option<String>,
+    /// `Host::visits` when it was asked for. The host was open since then if it differs.
+    pub visit: u64,
+    /// Whether a connection may be opened for it. Otherwise only an open one is used.
+    pub open: bool,
+}
+
+/// How many hosts are read at once, apart from the one that is open.
+const LOAD_LIMIT: usize = 4;
+
+/// Reads hosts in the background on threads that exist only while there is something to read. A
+/// host that fails is not tried again by itself.
+#[derive(Default)]
+struct Loader(Mutex<Loads>);
+#[derive(Default)]
+struct Loads {
+    /// Each host at most once.
+    queue: VecDeque<Load>,
+    reading: HashSet<Option<String>>,
+    threads: usize,
+    stopped: bool,
+}
+impl Loads {
+    fn ask(&mut self, load: Load) {
+        let mut queue = self.queue.iter_mut();
+        match queue.find(|queued| queued.connection == load.connection) {
+            Some(queued) => {
+                queued.visit = load.visit;
+                queued.open |= load.open;
+            }
+            None => self.queue.push_back(load),
+        }
+    }
+    /// The next host that is not being read now.
+    fn next(&mut self) -> Option<Load> {
+        if self.stopped {
+            return None;
+        }
+        let free = |load: &Load| !self.reading.contains(&load.connection);
+        let place = self.queue.iter().position(free)?;
+        let load = self.queue.remove(place)?;
+        self.reading.insert(load.connection.clone());
+        Some(load)
+    }
+    /// What cannot be opened without the keys of this computer.
+    fn without_agent(&mut self) -> Vec<Load> {
+        let remote = |load: &Load| load.open && load.connection.is_some();
+        let (refused, rest) = self.queue.drain(..).partition(remote);
+        self.queue = rest;
+        refused.into()
+    }
+}
+impl Loader {
+    fn ask(
+        self: &Arc<Self>,
+        loads: Vec<Load>,
+        read: impl Fn(&Load) -> Option<Update> + Clone + Send + 'static,
+        replies: &Sender<Update>,
+    ) {
+        let mut state = self.0.lock().unwrap();
+        if state.stopped {
+            return;
+        }
+        loads.into_iter().for_each(|load| state.ask(load));
+        while state.threads < LOAD_LIMIT && state.threads < state.queue.len() + state.reading.len()
+        {
+            state.threads += 1;
+            let (loader, read, replies) = (self.clone(), read.clone(), replies.clone());
+            thread::spawn(move || loader.run(read, &replies));
+        }
+    }
+    fn run(&self, read: impl Fn(&Load) -> Option<Update>, replies: &Sender<Update>) {
+        loop {
+            let load = {
+                let mut state = self.0.lock().unwrap();
+                let Some(load) = state.next() else {
+                    state.threads -= 1;
+                    return;
+                };
+                load
+            };
+            let update = read(&load);
+            let mut refused = vec![];
+            {
+                let mut state = self.0.lock().unwrap();
+                state.reading.remove(&load.connection);
+                if let Some(error) = update.as_ref().and_then(no_agent) {
+                    let loads = state.without_agent().into_iter();
+                    refused.extend(loads.map(|load| Update::Loaded {
+                        load,
+                        current: true,
+                        result: Err(error.clone()),
+                    }));
+                }
+            }
+            for update in update.into_iter().chain(refused) {
+                // Nobody listens any more once the window is closed; the queue is stopped then.
+                let _ = replies.send_blocking(update);
+            }
+        }
+    }
+    fn stop(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.stopped = true;
+        state.queue.clear();
+    }
+}
+/// Every other server fails for the same reason, and each attempt could ask the user something.
+fn no_agent(update: &Update) -> Option<NativeError> {
+    match update {
+        Update::Loaded {
+            result: Err(error), ..
+        } => (error.code == "ssh_agent_unavailable").then(|| error.clone()),
+        _ => None,
+    }
+}
+fn load(native: &Client, events: &Mutex<Invalidations>, load: &Load) -> Option<Update> {
+    let connection = &load.connection;
+    let (version, permitted) = {
+        let events = events.lock().unwrap();
+        // The gate of a read that an event asks for: a host that keeps failing makes no loop.
+        let permitted = events.permits_read(connection, load.open);
+        (events.version(connection), permitted)
+    };
+    if !permitted {
+        return None;
+    }
+    let result = native
+        .peek(connection.clone(), load.open)
+        // Without an open connection what was read last stays, marked as it is.
+        .transpose()?;
+    let mut events = events.lock().unwrap();
+    events.finished(connection, result.is_err());
+    Some(Update::Loaded {
+        load: load.clone(),
+        current: events.version(connection) == version,
+        result,
+    })
+}
+
 enum TrustCommand {
     AssessRemoval {
         connection: String,
@@ -479,6 +629,7 @@ pub struct Worker {
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
     /// For the slow parts of a page, and for a look at the Git server.
     queues: [(Arc<SlowQueue>, Option<JoinHandle<()>>); 2],
+    loader: Arc<Loader>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
     probe: Probe,
@@ -874,6 +1025,7 @@ impl Worker {
                 updates,
                 thread: Some(thread),
                 queues: [(slow, Some(slow_thread)), (looks, Some(look_thread))],
+                loader: Arc::default(),
                 cancellation: None,
                 operation_events,
                 probe,
@@ -973,6 +1125,14 @@ impl Worker {
         false
     }
 
+    /// Reads hosts that are not open. Each one is answered by `Update::Loaded`, except where only
+    /// an open connection may be used and there is none.
+    pub fn load(&self, loads: Vec<Load>) {
+        let (native, events) = (self.client.clone(), self.events.clone());
+        let read = move |wanted: &Load| load(&native, &events, wanted);
+        self.loader.ask(loads, read, &self.updates);
+    }
+
     /// Asks only for the slow parts of a page again.
     pub fn slow_parts(&self, basis: Basis) {
         self.queues[0].0.ask(basis);
@@ -1066,6 +1226,8 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
+        // Its threads end with the shutdown of the client, and nobody has to wait for them.
+        self.loader.stop();
         let queues = self.queues.each_mut().map(|(queue, thread)| {
             queue.stop();
             thread.take()
@@ -1112,6 +1274,101 @@ impl Drop for Worker {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn wanted(id: &str, open: bool) -> Load {
+        Load {
+            connection: Some(id.into()),
+            visit: 0,
+            open,
+        }
+    }
+    fn answer(load: &Load, code: &str) -> Option<Update> {
+        Some(Update::Loaded {
+            load: load.clone(),
+            current: true,
+            result: Err(NativeError::new(code, "")),
+        })
+    }
+    fn next(updates: &Receiver<Update>) -> (String, String) {
+        match updates.recv_blocking().unwrap() {
+            Update::Loaded {
+                load,
+                result: Err(error),
+                ..
+            } => (load.connection.unwrap(), error.code),
+            _ => panic!("another update"),
+        }
+    }
+    /// Every thread of the loader has ended.
+    fn idle(loader: &Loader) {
+        while loader.0.lock().unwrap().threads > 0 {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn hosts_are_read_a_few_at_a_time_and_the_threads_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (replies, updates) = async_channel::unbounded();
+        let loader = Arc::new(Loader::default());
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counted, highest) = (now.clone(), most.clone());
+        let read = move |load: &Load| {
+            highest.fetch_max(counted.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            thread::sleep(std::time::Duration::from_millis(10));
+            counted.fetch_sub(1, Ordering::SeqCst);
+            answer(load, "ssh_timeout")
+        };
+        let hosts = (0..12).map(|id| wanted(&id.to_string(), true)).collect();
+        loader.ask(hosts, read, &replies);
+        let read: HashSet<_> = (0..12).map(|_| next(&updates).0).collect();
+        assert_eq!(read.len(), 12);
+        assert_eq!(most.load(Ordering::SeqCst), LOAD_LIMIT);
+        idle(&loader);
+        assert!(updates.is_empty(), "a failed host is not tried again");
+    }
+
+    #[test]
+    fn without_an_agent_the_rest_is_answered_without_an_attempt() {
+        let (replies, updates) = async_channel::unbounded();
+        let loader = Arc::new(Loader::default());
+        let tried = Arc::new(Mutex::new(vec![]));
+        let tries = tried.clone();
+        let read = move |load: &Load| {
+            tries.lock().unwrap().push(load.connection.clone());
+            thread::sleep(std::time::Duration::from_millis(20));
+            answer(load, "ssh_agent_unavailable")
+        };
+        let hosts = (0..12).map(|id| wanted(&id.to_string(), true)).collect();
+        loader.ask(hosts, read, &replies);
+        for _ in 0..12 {
+            assert_eq!(next(&updates).1, "ssh_agent_unavailable");
+        }
+        idle(&loader);
+        assert!(updates.is_empty());
+        assert_eq!(tried.lock().unwrap().len(), LOAD_LIMIT);
+    }
+
+    #[test]
+    fn a_host_waits_once_and_is_never_read_twice_at_a_time() {
+        let mut loads = Loads::default();
+        loads.ask(wanted("a", false));
+        loads.ask(wanted("a", true));
+        loads.ask(wanted("a", false));
+        assert_eq!(loads.next(), Some(wanted("a", true)));
+        // Something happens there during the read: once more, but afterwards.
+        loads.ask(wanted("a", false));
+        loads.ask(wanted("b", false));
+        assert_eq!(loads.next(), Some(wanted("b", false)));
+        assert_eq!(loads.next(), None);
+        loads.reading.clear();
+        assert_eq!(loads.next(), Some(wanted("a", false)));
+        loads.ask(wanted("c", false));
+        loads.stopped = true;
+        assert_eq!(loads.next(), None);
+    }
+
     #[test]
     fn authoritative_terminal_survives_progress_storm_and_late_hint() {
         let mut events = std::collections::HashMap::new();
@@ -1133,8 +1390,6 @@ mod tests {
         super::record_operation(&mut events, "active".into(), event("active", "running"));
         assert_eq!(events["active"].state, "unknown");
     }
-
-    use super::*;
 
     #[test]
     fn old_cancel_preserves_new_assessment_and_its_review() {

@@ -2621,6 +2621,70 @@ impl Drop for SmokeShutdown {
 }
 
 #[test]
+fn a_peek_reads_a_host_without_keeping_a_session() {
+    let fixture = ManagerFixture::with_registration("manager", true);
+    let connection = fixture.session.key.connection.clone();
+    let cached = || fixture.client.sessions.lock().unwrap().len();
+    let never = |_: &SessionKey| -> Result<Arc<Session>, NativeError> { panic!("opened") };
+    let peek = |open| fixture.client.peek_with(connection.clone(), open, never);
+    // The open session serves it.
+    let read = peek(true).unwrap().unwrap();
+    assert_eq!(read.connection_id, connection);
+
+    fixture.client.sessions.lock().unwrap().clear();
+    assert!(peek(false).unwrap().is_none(), "an event opens nothing");
+    while fixture.events.try_recv().is_ok() {}
+    let owner = OwnerFixture::new();
+    let opens = |key: &SessionKey| {
+        let store = fixture.client.store.lock().unwrap();
+        let pin = store.registered_ssh_command(key.connection.as_deref().unwrap())?;
+        drop(store);
+        fixture
+            .client
+            .launch_session(key, Some(pin), owner.command("manager-events"))
+    };
+    let read = fixture
+        .client
+        .peek_with(connection.clone(), true, opens)
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.connection_id, connection);
+    assert_eq!(cached(), 0);
+    #[cfg(unix)]
+    owner.assert_child_reaped();
+    let lost = fixture
+        .events
+        .try_iter()
+        .any(|event| event.state == "disconnected");
+    assert!(!lost, "its end is not a lost connection");
+
+    // The connection is removed while it is read.
+    let owner = OwnerFixture::new();
+    let opens = |key: &SessionKey| {
+        let id = key.connection.as_deref().unwrap();
+        let pin = fixture
+            .client
+            .store
+            .lock()
+            .unwrap()
+            .registered_ssh_command(id)?;
+        let session =
+            fixture
+                .client
+                .launch_session(key, Some(pin), owner.command("manager-events"))?;
+        let review = fixture.client.assess_removal(id)?;
+        fixture.client.remove(review.id(), true)?;
+        Ok(session)
+    };
+    let refused = fixture.client.peek_with(connection.clone(), true, opens);
+    assert!(refused.is_err());
+    #[cfg(unix)]
+    owner.assert_child_reaped();
+    fixture.client.shutdown();
+    assert!(peek(true).is_err());
+}
+
+#[test]
 fn a_yard_that_takes_over_a_name_gets_neither_the_old_session_nor_the_old_editor_profile() {
     let id = |digit: &str| format!("{}-0000-4000-8000-000000000000", digit.repeat(8));
     let manager = ManagerFixture::new("manager-yard-id");

@@ -116,6 +116,7 @@ jobs:
             a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
             a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
             a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \
+            saved_servers_are_read_in_the_background_and_what_is_open_stays \
             keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
             a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed \
             a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays \

@@ -200,7 +200,8 @@ row, and a refresh keeps both; a list view offers none of this, and the number o
 - One attempt for each start. A failed host waits for a selection or for Refresh. After the first unavailable
   SSH agent the rest of the queue is not tried.
 - A host that is not selected is read after an event only through a session that is already open.
-- A result is applied only to a host that exists and is not selected.
+- A result is applied only to a host that exists, is not selected and was not selected since it was asked for.
+- The store is asked before and after the read whether the key of the connection is still trusted.
 
 ## Names for tests
 

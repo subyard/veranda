@@ -1,6 +1,6 @@
 # Veranda GTK desktop
 
-This Linux shell links gtk4-rs and the existing native Rust client in one
+This Linux shell links gtk4-rs, libadwaita and the existing native Rust client in one
 GUI process. It displays the local owner and saved remote connections, host/yard
 navigation, separate Host/Yard pages and a names-only project list with Code and
 Shell actions. Selection preferences use the
@@ -129,9 +129,9 @@ pending read/detail/state requests coalesce and owner commands have bounded admi
 ## Build and focused checks
 
 Use current stable Rust selected by [`rust-toolchain.toml`](../rust-toolchain.toml),
-`pkg-config`, and system GTK4 development files
-(`libgtk-4-dev` on Debian/Ubuntu). The desktop needs GTK 4.10 or newer;
-Ubuntu 24.04 has 4.14. Build output stays outside the source directory:
+`pkg-config`, and system GTK4 and libadwaita development files
+(`libgtk-4-dev` and `libadwaita-1-dev` on Debian/Ubuntu). The desktop needs GTK 4.10
+and libadwaita 1.5 or newer; Ubuntu 24.04 has 4.14 and 1.5. Build output stays outside the source directory:
 
 ```sh
 CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo.toml --locked

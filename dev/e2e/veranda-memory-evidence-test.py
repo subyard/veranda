@@ -2600,7 +2600,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual(commands[0], ['sudo', '-n', 'apt-get', 'update', '-qq'])
                     display = ['xvfb', 'openbox', 'xdotool', 'libx11-6'] if x11 else ['labwc', 'wlrctl', 'wlr-randr', 'wayland-utils', 'wtype', 'grim']
                     base = ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends', *display,
-                            'libgtk-4-1', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
+                            'libgtk-4-1', 'libadwaita-1-0', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
                     observed[ime] = commands[1]
                     if not ime: self.assertEqual(commands[1], base)
                     else:

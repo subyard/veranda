@@ -370,7 +370,7 @@ def main():
             display_packages = ["xvfb", "openbox", "xdotool", "libx11-6"] if args.x11 else ["labwc", "wlrctl", "wlr-randr", "wayland-utils", "wtype", "grim"]
             run(["sudo", "-n", "apt-get", "install", "-y", "--no-install-recommends", *display_packages,
                  *(["libglib2.0-bin", "ibus", "ibus-hangul", "ibus-gtk4", "fonts-noto-cjk"] if args.ime else []),
-                 "libgtk-4-1",
+                 "libgtk-4-1", "libadwaita-1-0",
                  "dbus", "at-spi2-core", "python3-gi", "gir1.2-atspi-2.0", "openssh-server"], env, state / "apt-install.log", 300)
             result["stage"] = "platform"
             stack.enter_context(fixture.prepared_platform(state, args.engine, prepared_assets=args.prepared_assets)

@@ -2,9 +2,10 @@ mod navigation;
 mod pages;
 mod placeholder;
 mod rows;
-use gtk::prelude::*;
+use adw::prelude::*;
+use adw::{Application, ApplicationWindow};
+use gtk::Orientation;
 use gtk::{gio, glib};
-use gtk::{Application, ApplicationWindow, Orientation};
 use rows::{allow, set_text, ListKey, ListRow, NavigationKey, NavigationRow, OutcomeRow, Rows};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -1078,7 +1079,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .default_width(1000)
         .default_height(680)
         .build();
-    probe.attach(&window);
+    probe.attach(window.upcast_ref());
     let shell = gtk::Box::new(Orientation::Vertical, 0);
     let bar = gtk::Box::new(Orientation::Horizontal, 12);
     bar.set_margin_start(12);
@@ -1195,7 +1196,10 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     body.set_end_child(Some(&workspace));
     body.set_vexpand(true);
     shell.append(&body);
-    window.set_child(Some(&shell));
+    let frame = adw::ToolbarView::new();
+    frame.add_top_bar(&adw::HeaderBar::new());
+    frame.set_content(Some(&shell));
+    window.set_content(Some(&frame));
     let view = Rc::new(View {
         probe,
         pages,

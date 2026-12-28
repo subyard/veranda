@@ -385,7 +385,7 @@ def main():
         for name, command, timeout in (
                 ('apt-update', ['apt-get', 'update', '-qq'], 120),
                 ('apt-install', ['apt-get', 'install', '-y', '--no-install-recommends',
-                                 *(['libgtk-4-1', 'libegl-mesa0', 'libgl1-mesa-dri', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0',
+                                 *(['libgtk-4-1', 'libadwaita-1-0', 'libegl-mesa0', 'libgl1-mesa-dri', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0',
                                      *(['xvfb', 'openbox', 'xdotool', 'x11-utils', 'libglx-mesa0'] if args.x11 else ['labwc', 'wlrctl', 'wlr-randr', 'wayland-utils'])]
                                    if args.gtk else ['weston', 'wayland-utils', 'libegl-mesa0', 'libgl1-mesa-dri']), str(args.deb)], 300)):
             with private_log(state / (name + '.log')) as log:
@@ -464,7 +464,7 @@ def measure_gtk(state, args, env):
             geometry = {'width': 1920, 'height': 1080, 'scale': 1, 'refresh_millihertz': None}
             flags = ['--x11-display', env['DISPLAY']]
             compositor_name = 'Xvfb/Openbox'
-            packages = ['xvfb', 'openbox', 'xdotool', 'libgtk-4-1', 'libegl-mesa0', 'libgl1-mesa-dri', 'libglx-mesa0']
+            packages = ['xvfb', 'openbox', 'xdotool', 'libgtk-4-1', 'libadwaita-1-0', 'libegl-mesa0', 'libgl1-mesa-dri', 'libglx-mesa0']
         else:
             probe.private_dir(state / 'compositor')
             probe.private_file(state / 'compositor/rc.xml', '<labwc_config><core><xwayland>no</xwayland></core></labwc_config>\n')
@@ -491,7 +491,7 @@ def measure_gtk(state, args, env):
             flags = ['--wayland', '--toplevel-control-wlrctl', '--wlrctl-app-id', 'org.subyard.Veranda',
                      '--window-state', 'visible', '--window-state', 'minimized']
             compositor_name = 'labwc headless/Pixman'
-            packages = ['labwc', 'wlrctl', 'wlr-randr', 'libgtk-4-1', 'libegl-mesa0', 'libgl1-mesa-dri']
+            packages = ['labwc', 'wlrctl', 'wlr-randr', 'libgtk-4-1', 'libadwaita-1-0', 'libegl-mesa0', 'libgl1-mesa-dri']
         output = state / 'resources-gtk.json'
         with private_log(state / 'probe.log') as log:
             rc = run_probe([sys.executable, str(ROOT / 'dev/measure-veranda.py'), '--gtk', '--configured-fleet',

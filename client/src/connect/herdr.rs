@@ -1,5 +1,10 @@
 //! Herdr on this computer, through its command `hc`. Only the fields and error kinds of its JSON
 //! count, never its texts.
+//!
+//! Three sources have one job each. The record of Veranda says which entry is its own: the one whose
+//! target is the recorded command, byte for byte. Only that permits a removal. The state that Herdr
+//! gives a machine is the only source of "connected". The ID that a yard tells is not trusted: it
+//! tells an earlier yard from a failing one and names an entry of the user, but permits no change.
 use super::route::{Login, Route};
 use super::tool::{self, After, Failure, Ran};
 use super::{valid_name, Running};
@@ -62,12 +67,102 @@ pub const OTHER_AGENT: &str = "The yard lets this computer in, but Herdr on this
 /// For [`Herdr::end_service`].
 pub const SERVICE_ENDS: &str = "All terminals that Herdr runs on this computer end.";
 
-/// The answer of [`Herdr::here`].
+/// An entry of Herdr that Veranda made. Only [`linked`] makes this value, and only [`Herdr::remove`]
+/// takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Here {
-    Connected(Machine),
-    NotConnected,
-    Unknown,
+pub struct Owned {
+    name: String,
+    id: Option<String>,
+    target: String,
+}
+impl Owned {
+    fn of(machine: &Machine) -> Self {
+        Self {
+            name: machine.name.clone(),
+            id: machine.id.clone(),
+            target: machine.target.clone(),
+        }
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub(super) fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+/// The entry of a yard in Herdr.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Ours(Owned),
+    /// One that the user made, by its name. Veranda never changes it.
+    Users(String),
+}
+
+/// What Herdr on this computer has for a yard. While it is connected, the yard cannot be stopped or
+/// deleted, nor its Herdr turned off. So before such a plan offer to remove an entry of
+/// Veranda, or name that of the user, if this is `Yes` or `Unresolved(Some(_))`. Another computer
+/// can be in the way too, which only the refusal of the owner tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Linked {
+    /// Herdr says that it is connected. Nothing else is taken for that.
+    Yes(Entry),
+    /// Herdr has it and cannot connect.
+    No(Entry, Failed),
+    /// Veranda added it for a yard that is gone. After the user agreed: [`Herdr::remove`], then
+    /// `Routes::forget_earlier_route`, then connect again.
+    Earlier(Owned),
+    Absent,
+    /// Without an entry: one of the other machines can be this yard.
+    Unresolved(Option<Entry>),
+}
+
+/// The only place that decides whose an entry is and whether it is connected.
+pub fn linked(machines: &[Machine], route: Option<&Route>, core: Option<&str>) -> Linked {
+    use MachineState::{Connected, Connecting, NeedsLogin, NeedsUpdate, Unknown, Unreachable};
+    // Of several the first that is not connected.
+    let first = |fits: &dyn Fn(&Machine) -> bool| {
+        let mut found = machines.iter().filter(|machine| fits(machine));
+        let one = found.next()?;
+        let mut all = [one].into_iter().chain(found);
+        Some(
+            all.find(|machine| machine.state != Connected)
+                .unwrap_or(one),
+        )
+    };
+    let by_state = |machine: &Machine, entry| match machine.state {
+        Connected => Linked::Yes(entry),
+        Connecting | Unknown => Linked::Unresolved(Some(entry)),
+        NeedsLogin => Linked::No(entry, Failed::NeedsLogin),
+        NeedsUpdate => Linked::No(entry, Failed::NeedsUpdate),
+        Unreachable => Linked::No(entry, Failed::Unreachable),
+    };
+    if let Some(route) = route {
+        if let Some(machine) = first(&|machine| machine.target == route.via()) {
+            let own = Owned::of(machine);
+            return match by_state(machine, Entry::Ours(own.clone())) {
+                Linked::No(entry, failed) => match (machine.id.as_deref(), core) {
+                    (Some(id), Some(core)) if id == core => Linked::No(entry, failed),
+                    (Some(_), Some(_)) => Linked::Earlier(own),
+                    _ => Linked::Unresolved(Some(entry)),
+                },
+                linked => linked,
+            };
+        }
+        if let Some(machine) = first(&|machine| route.is_earlier(&machine.target)) {
+            return Linked::Earlier(Owned::of(machine));
+        }
+    }
+    let same = |machine: &Machine| core.is_some() && machine.id.as_deref() == core;
+    if let Some(machine) = first(&same) {
+        return by_state(machine, Entry::Users(machine.name.clone()));
+    }
+    let known = core.is_some() && machines.iter().all(|machine| machine.id.is_some());
+    if machines.is_empty() || known {
+        Linked::Absent
+    } else {
+        Linked::Unresolved(None)
+    }
 }
 
 /// Why Herdr was not asked, or did not do it.
@@ -91,25 +186,22 @@ pub enum Failed {
     NotInYard,
     /// Herdr says that it has the yard, but its list does not show it.
     AlreadyAdded,
-    /// Herdr has a machine at the place of this yard and does not tell which yard it is.
-    NoIdentity,
+    /// The entry is not the one that was shown, or Herdr has a second one for this yard. Read the
+    /// list again and ask again.
+    Changed,
 }
 
 /// What became of the wish to have the yard in Herdr.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connected {
-    Added {
-        name: String,
-    },
-    /// Herdr had it already, maybe under another name. Nothing was changed.
-    Already {
-        name: String,
+    /// What Herdr has now. If it had something before, nothing was changed. `added` says only that
+    /// Veranda made the entry just now, not that it is connected.
+    Is {
+        linked: Linked,
+        added: bool,
     },
     /// Another machine has this name. Nothing was changed; ask for another name.
     NameTaken,
-    /// The entry of a yard that was there before. Nothing was changed. [`Herdr::remove`] takes it
-    /// away once the user agrees.
-    Earlier(Machine),
     NameInvalid,
     /// The yard or its Herdr does not run, or nobody knows. Herdr was not asked, because connecting
     /// would start it in the yard.
@@ -187,16 +279,12 @@ impl Herdr {
             Ok(machines) => machines,
             Err(error) => return Connected::Failed(error),
         };
-        if let Some(machine) = by_id(&machines, &core) {
-            return Connected::Already {
-                name: machine.name.clone(),
+        let found = linked(&machines, Some(route), Some(&core));
+        if !matches!(found, Linked::Absent | Linked::Unresolved(None)) {
+            return Connected::Is {
+                linked: found,
+                added: false,
             };
-        }
-        if let Some(machine) = earlier(&machines, route, &core).next() {
-            return Connected::Earlier(machine.clone());
-        }
-        if nameless(&machines, route).next().is_some() {
-            return Connected::Failed(Failed::NoIdentity);
         }
         if machines.iter().any(|machine| machine.name == name) {
             return Connected::NameTaken;
@@ -213,51 +301,27 @@ impl Herdr {
             Err(error) => return Connected::Failed(error),
         };
         // The list has the last word, also about a success and about a call without an answer.
-        let machines = self.machines().unwrap_or_default();
-        match by_id(&machines, &core) {
-            Some(machine) if machine.target == route.via() => Connected::Added {
-                name: machine.name.clone(),
+        let Ok(machines) = self.machines() else {
+            return Connected::Failed(error);
+        };
+        match linked(&machines, Some(route), Some(&core)) {
+            Linked::Absent | Linked::Unresolved(None) => Connected::Failed(error),
+            linked => Connected::Is {
+                added: error != Failed::AlreadyAdded
+                    && machines.iter().any(|machine| machine.target == route.via()),
+                linked,
             },
-            Some(machine) => Connected::Already {
-                name: machine.name.clone(),
-            },
-            None if nameless(&machines, route).next().is_some() => {
-                Connected::Failed(Failed::NoIdentity)
-            }
-            None => Connected::Failed(error),
         }
     }
 
-    /// Whether this computer keeps the yard from being stopped or deleted, and its Herdr from being
-    /// turned off. If it does, offer [`Self::remove`] first. Another computer can do so as well,
-    /// which only the refusal of the owner tells. Like [`Self::machines`], this starts a stopped
-    /// Herdr on this computer.
-    pub fn here(&self, route: &Route, login: Option<&Login>) -> Here {
-        let Ok(machines) = self.machines() else {
-            return Here::Unknown;
-        };
+    /// Reads what Herdr has for a yard. Without a route no entry is Veranda's. Like
+    /// [`Self::machines`], this starts a stopped Herdr on this computer.
+    pub fn linked(&self, route: Option<&Route>, login: Option<&Login>) -> Result<Linked, Failed> {
         let core = match login {
             Some(Login::Accepted { core }) => core.as_deref(),
             _ => None,
         };
-        let open = |machine: &&Machine| {
-            use MachineState::{Connected, Connecting, Unknown};
-            matches!(machine.state, Connected | Connecting | Unknown)
-        };
-        let mut open = machines.iter().filter(open).peekable();
-        let ours = |machine: &&Machine| {
-            route.owns(&machine.target) || core.is_some() && machine.id.as_deref() == core
-        };
-        if open.peek().is_none() {
-            return Here::NotConnected;
-        }
-        match open.find(ours) {
-            Some(machine) if machine.state == MachineState::Unknown => Here::Unknown,
-            Some(machine) => Here::Connected(machine.clone()),
-            // One of the others can be this yard under a target that the user made.
-            None if core.is_none() => Here::Unknown,
-            None => Here::NotConnected,
-        }
+        Ok(linked(&self.machines()?, route, core))
     }
 
     /// Ends the Herdr service of this computer, so that the next start takes the SSH agent of this
@@ -274,55 +338,37 @@ impl Herdr {
         }
     }
 
-    /// Removes one machine from Herdr on this computer, if it is still the one that was shown. Its
-    /// terminals in the yard keep running.
-    pub fn remove(&self, machine: &Machine) -> Result<(), Failed> {
-        if machine.id.is_none() {
-            return Err(Failed::NoIdentity);
-        }
-        let listed = |machines: Vec<Machine>| {
-            machines
-                .iter()
-                .any(|other| other.name == machine.name && other.id == machine.id)
-        };
-        if !listed(self.machines()?) {
+    /// Removes an entry of Veranda from Herdr on this computer, if it is still the one that was shown.
+    /// Its terminals in the yard keep running. `hc` removes by name, so another program can still
+    /// change the machine of this name between the last look and the removal.
+    pub fn remove(&self, own: &Owned) -> Result<(), Failed> {
+        if !self.has(own)? {
             return Ok(());
         }
-        let ran = self.run(&["machine", "rm", &machine.name], LIST)?;
-        if ran.code == Some(0) || !listed(self.machines()?) {
-            Ok(())
+        let ran = self.run(&["machine", "rm", &own.name], LIST);
+        // The list has the last word here too.
+        if self.has(own)? {
+            Err(ran.map_or_else(|error| error, |ran| failed(&ran)))
         } else {
-            Err(failed(&ran))
+            Ok(())
         }
     }
-}
-
-pub(super) fn by_id<'a>(machines: &'a [Machine], core: &str) -> Option<&'a Machine> {
-    machines
-        .iter()
-        .find(|machine| machine.id.as_deref() == Some(core))
-}
-/// The machines that Veranda added for this yard name and that are another yard, by their ID.
-pub(super) fn earlier<'a>(
-    machines: &'a [Machine],
-    route: &'a Route,
-    core: &'a str,
-) -> impl Iterator<Item = &'a Machine> {
-    machines.iter().filter(move |machine| {
-        machine.id.as_deref().is_some_and(|id| id != core) && ours(machine, route)
-    })
-}
-/// Those of them that have no ID, so that nothing can be said about them.
-pub(super) fn nameless<'a>(
-    machines: &'a [Machine],
-    route: &'a Route,
-) -> impl Iterator<Item = &'a Machine> {
-    machines
-        .iter()
-        .filter(move |machine| machine.id.is_none() && ours(machine, route))
-}
-fn ours(machine: &Machine, route: &Route) -> bool {
-    route.owns(&machine.target) || route.is_earlier(&machine.target)
+    /// An entry with the same name or target that differs is `Changed`: the record of the way is the
+    /// proof for it and must not be forgotten while Herdr uses it.
+    fn has(&self, own: &Owned) -> Result<bool, Failed> {
+        let machines = self.machines()?;
+        let mut like = machines
+            .iter()
+            .filter(|machine| machine.name == own.name || machine.target == own.target)
+            .map(Owned::of)
+            .peekable();
+        if like.peek().is_none() {
+            return Ok(false);
+        }
+        like.any(|machine| machine == *own)
+            .then_some(true)
+            .ok_or(Failed::Changed)
+    }
 }
 
 fn kind(ran: &Ran) -> Option<String> {

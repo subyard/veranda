@@ -15,7 +15,8 @@ use crate::ssh;
 use serde::Deserialize;
 
 /// Which yard an entry is for, whoever connects to its host. A yard that was created anew has the
-/// same name. It can have the same key too, so only the ID of its Herdr tells it from the old one.
+/// same name. It can have the same key too; then Herdr does not connect the old entry any more and the ID
+/// of its service is another one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct YardRef {
     host: String,

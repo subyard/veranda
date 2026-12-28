@@ -10,7 +10,7 @@
 //! `~/.ssh/config` is neither read nor changed: Herdr takes the whole command, `ssh -F` with the file
 //! of Veranda. So the names in it exist for nobody else, and Orca, which lists every `Host` of the
 //! user's file as a server, does not see them.
-use super::herdr::Machine;
+use super::herdr::Owned;
 use super::keys::{ComputerKey, Holder};
 use super::tool::{self, After, Failure};
 use super::{Endpoint, YardRef};
@@ -417,9 +417,9 @@ impl Routes {
         )
     }
     /// The same for the earlier yard that this machine was for. The way of the yard itself stays.
-    pub fn forget_earlier_route(&self, seen: &Route, machine: &Machine) -> Result<(), NativeError> {
+    pub fn forget_earlier_route(&self, seen: &Route, machine: &Owned) -> Result<(), NativeError> {
         let mut earlier = seen.earlier.iter();
-        match earlier.find(|way| way.via == machine.target) {
+        match earlier.find(|way| way.via == machine.target()) {
             Some(way) => self.forget(way),
             None => Ok(()),
         }
@@ -614,15 +614,6 @@ impl Route {
     /// earlier yards.
     pub(super) fn knows_all_earlier(&self) -> bool {
         self.complete
-    }
-
-    /// Whether a machine of Herdr goes to this yard over a file of Veranda, maybe under the alias of
-    /// an entry that is gone.
-    pub(super) fn owns(&self, target: &str) -> bool {
-        let alias = self.via.strip_suffix(&self.way.alias);
-        alias
-            .and_then(|start| target.strip_prefix(start))
-            .is_some_and(generated_alias)
     }
 
     /// Logs in once and reads the ID of the Herdr service from its file. To ask the service itself

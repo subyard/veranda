@@ -2,7 +2,7 @@
 //! at most, or two if nothing tells which place it is. A check passes only if something proves it;
 //! what could not be asked is unknown. While the yard or the app does not run, that comes first and
 //! no other check offers what cannot work then.
-use super::herdr::{self, Machine, MachineState};
+use super::herdr::{self, Entry, Linked, Owned};
 use super::keys::{Access, ComputerKey, Listed};
 use super::orca::{self, Reach};
 use super::route::{EarlierServers, Login, Route, Server};
@@ -47,7 +47,7 @@ pub enum Repair {
     /// The plan of the verb `sync`.
     RefreshProjects,
     /// `Herdr::remove`, then `Routes::forget_earlier_route` with the route of these facts.
-    RemoveMachine(Machine),
+    RemoveMachine(Owned),
     /// `Orca::remove`, then `Routes::forget_earlier_server`.
     RemoveServer(Server),
 }
@@ -61,6 +61,8 @@ pub struct Check {
     pub repair: Option<Repair>,
     /// The repair of the second place that it can be.
     pub other: Option<Repair>,
+    /// The name of the entry that the user made for this yard in the app.
+    pub entry: Option<String>,
 }
 fn passed(id: Id) -> Check {
     Check {
@@ -69,6 +71,7 @@ fn passed(id: Id) -> Check {
         cause: None,
         repair: None,
         other: None,
+        entry: None,
     }
 }
 fn failed(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Check {
@@ -78,6 +81,7 @@ fn failed(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Che
         cause: Some(cause),
         repair: repair.into(),
         other: None,
+        entry: None,
     }
 }
 fn unknown(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Check {
@@ -97,7 +101,8 @@ pub struct HerdrFacts<'a> {
     pub route: Option<&'a Route>,
     /// The answer of `Route::login` for this route.
     pub login: Option<&'a Login>,
-    pub machines: Option<&'a Result<Vec<Machine>, herdr::Failed>>,
+    /// The answer of `Herdr::linked` for this route and login.
+    pub linked: Option<&'a Result<Linked, herdr::Failed>>,
     /// Why the last `Herdr::connect` failed, if it did.
     pub refused: Option<&'a herdr::Failed>,
     /// Whether the last current check of the yard found its projects in the app.
@@ -257,17 +262,10 @@ fn address_reachable(login: Option<&Login>, route: Option<&Route>) -> Check {
     }
 }
 
-fn core<'a>(facts: &HerdrFacts<'a>) -> Option<&'a str> {
-    match facts.login {
-        Some(Login::Accepted { core }) => core.as_deref(),
-        _ => None,
-    }
-}
-
 fn machine_known(facts: &HerdrFacts) -> Check {
     let id = Id::YardKnown;
-    let machines = match facts.machines {
-        Some(Ok(machines)) => machines,
+    let linked = match facts.linked {
+        Some(Ok(linked)) => linked,
         Some(Err(herdr::Failed::NotInstalled)) => {
             return unknown(
                 id,
@@ -278,22 +276,59 @@ fn machine_known(facts: &HerdrFacts) -> Check {
         Some(Err(_)) => return unknown(id, "Herdr on this computer gave no clear answer.", None),
         None => return unknown(id, NOT_ASKED, None),
     };
-    let missing = "Herdr on this computer does not list the yard.";
-    let machine = core(facts).and_then(|core| herdr::by_id(machines, core));
-    let state = machine.map(|machine| &machine.state);
-    let refused = machine.is_none() && facts.refused == Some(&herdr::Failed::NeedsLogin);
-    match core(facts) {
-        Some(_) if refused || state == Some(&MachineState::NeedsLogin) => {
+    let logged_in = matches!(facts.login, Some(Login::Accepted { .. }));
+    let other_agent =
+        |failed: Option<&herdr::Failed>| logged_in && failed == Some(&herdr::Failed::NeedsLogin);
+    let check = match linked {
+        Linked::Yes(_) => passed(id),
+        Linked::No(_, why) if other_agent(Some(why)) => {
             failed(id, herdr::OTHER_AGENT, Repair::EndHerdrService)
         }
-        Some(_) if machine.is_some() => passed(id),
-        Some(_) => failed(id, missing, Repair::Connect),
-        None if machines.is_empty() => failed(id, missing, Repair::Connect),
-        None => unknown(
+        Linked::No(_, herdr::Failed::NeedsUpdate) => failed(
             id,
-            "Herdr lists other machines. Without a login to the yard Veranda cannot tell whether one of them is this yard.",
+            "Herdr on this computer has the yard, but the versions of Herdr here and in the yard do not fit. Update the older one.",
+            None,
+        ),
+        Linked::No(..) => failed(
+            id,
+            "Herdr on this computer has the yard but cannot connect to it. Connect it again in Herdr.",
+            None,
+        ),
+        Linked::Earlier(_) => failed(
+            id,
+            "Herdr on this computer has only the yard that was here before.",
             Repair::Connect,
         ),
+        // `hc` keeps no entry that it could not add.
+        Linked::Absent | Linked::Unresolved(None) if other_agent(facts.refused) => {
+            failed(id, herdr::OTHER_AGENT, Repair::EndHerdrService)
+        }
+        Linked::Absent => failed(
+            id,
+            "Herdr on this computer does not list the yard.",
+            Repair::Connect,
+        ),
+        Linked::Unresolved(Some(_)) => unknown(
+            id,
+            "Herdr on this computer has the yard and does not say that it is connected.",
+            None,
+        ),
+        Linked::Unresolved(None) => unknown(
+            id,
+            "Herdr lists other machines. Veranda cannot tell whether one of them is this yard.",
+            Repair::Connect,
+        ),
+    };
+    let entry = match linked {
+        Linked::Yes(entry) | Linked::No(entry, _) | Linked::Unresolved(Some(entry)) => entry,
+        _ => return check,
+    };
+    Check {
+        entry: match entry {
+            Entry::Users(name) => Some(name.clone()),
+            Entry::Ours(_) => None,
+        },
+        ..check
     }
 }
 
@@ -315,35 +350,30 @@ fn projects_visible(known: &Check, projects: Option<bool>) -> Check {
 
 fn no_old_machine(facts: &HerdrFacts) -> Check {
     let id = Id::NoOldEntry;
-    let Some(Ok(machines)) = facts.machines else {
+    let Some(Ok(linked)) = facts.linked else {
         return unknown(id, NOT_ASKED, None);
     };
-    if machines.is_empty() {
-        return passed(id);
-    }
-    let (Some(route), Some(core)) = (facts.route, core(facts)) else {
-        return unknown(
+    match linked {
+        Linked::Earlier(own) => failed(
             id,
-            "Without a login to the yard Veranda cannot tell its entries apart.",
+            "Herdr still has the yard that was here before.",
+            Repair::RemoveMachine(own.clone()),
+        ),
+        Linked::Unresolved(Some(Entry::Ours(_))) => unknown(
+            id,
+            "Herdr has an entry for this yard and does not say whether it is still the same yard.",
             None,
-        );
-    };
-    if let Some(machine) = herdr::earlier(machines, route, core).next() {
-        failed(
+        ),
+        // Only a route knows the entries of earlier yards.
+        Linked::Unresolved(None) if facts.route.is_none() => unknown(
             id,
-            "Herdr still has the yard that had this name before.",
-            Repair::RemoveMachine(machine.clone()),
-        )
-    } else if herdr::nameless(machines, route).next().is_some() {
-        unknown(
-            id,
-            "Herdr has an entry for this yard and does not tell which yard it reached.",
+            "Herdr lists other machines. Before the first connection Veranda cannot tell whose they are.",
             None,
-        )
-    } else if !route.knows_all_earlier() {
-        unknown(id, UNREADABLE, None)
-    } else {
-        passed(id)
+        ),
+        _ if facts.route.is_some_and(|route| !route.knows_all_earlier()) => {
+            unknown(id, UNREADABLE, None)
+        }
+        _ => passed(id),
     }
 }
 

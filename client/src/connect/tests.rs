@@ -1,6 +1,6 @@
 //! Every program is a stub and every directory is invented. All secrets are invented.
 use super::checks::{self, Answer, HerdrFacts, Id, OrcaFacts, Repair};
-use super::herdr::{self, Connected, Failed, Herdr, Here, Machine, MachineState};
+use super::herdr::{self, Connected, Entry, Failed, Herdr, Linked, MachineState, Owned};
 use super::keys::{self, Access, Agent, ComputerKey, Holder, Keys, Listed};
 use super::orca::{self, Orca, Paired, Reach};
 use super::route::{EarlierServers, Login, Route, Routes, Server};
@@ -568,12 +568,8 @@ fn only_what_was_shown_is_forgotten() {
     let seen = route(&place);
     routes.set_orca(&own, server("x", "work")).unwrap();
     let new = routes.put(&instead, &endpoint(2223), &agent, None).unwrap();
-    let machine = Machine {
-        name: "work".into(),
-        id: Some("old".into()),
-        target: seen.via().into(),
-        state: MachineState::Connected,
-    };
+    let machines = json!([row("work", Some("old"), seen.via(), "unreachable")]);
+    let machine = owned(linked(Some(&new), machines, None));
     // Another one connects the yard anew, with another key and another server.
     let mut other = key(Holder::Agent);
     (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
@@ -671,12 +667,7 @@ fn an_unreadable_earlier_entry_leaves_the_check_unknown() {
     let instead = yard("work", "two", &["two"]);
     let agent = key(Holder::Agent);
     routes.put(&instead, &endpoint(2223), &agent, None).unwrap();
-    let machines = Ok(vec![Machine {
-        name: "work".into(),
-        id: Some("new".into()),
-        target: "box".into(),
-        state: MachineState::Connected,
-    }]);
+    let linked = Ok(Linked::Yes(Entry::Users("work".into())));
     let servers = Ok(vec![server("e2", "work")]);
     let own = server("e2", "work");
     let login = accepted("new");
@@ -686,7 +677,7 @@ fn an_unreadable_earlier_entry_leaves_the_check_unknown() {
         let herdr = checks::herdr(&HerdrFacts {
             route: Some(&route),
             login: Some(&login),
-            machines: Some(&machines),
+            linked: Some(&linked),
             ..Default::default()
         });
         let orca = checks::orca(&OrcaFacts {
@@ -776,20 +767,18 @@ fn only_a_yard_that_is_gone_is_an_earlier_one_and_each_is_forgotten_by_itself() 
     routes.forget_earlier_server(&instead, &one).unwrap();
     assert_eq!(earlier(), (vec![true, true], vec![zero.clone()]));
     let seen = routes.route(&instead).unwrap().unwrap();
-    let machine = Machine {
-        name: "work".into(),
-        id: Some("old".into()),
-        target: vias[1].clone(),
-        state: MachineState::Unreachable,
+    let machine = |via: &str| {
+        let machines = json!([row("work", Some("old"), via, "unreachable")]);
+        owned(linked(Some(&seen), machines, None))
     };
-    routes.forget_earlier_route(&seen, &machine).unwrap();
+    routes
+        .forget_earlier_route(&seen, &machine(&vias[1]))
+        .unwrap();
     assert_eq!(earlier(), (vec![true, false], vec![zero]));
     // The way of the yard itself is not one of them.
-    let machine = Machine {
-        target: way.via().into(),
-        ..machine
-    };
-    routes.forget_earlier_route(&seen, &machine).unwrap();
+    routes
+        .forget_earlier_route(&seen, &machine(way.via()))
+        .unwrap();
     assert!(routes.route(&instead).unwrap().is_some());
 }
 
@@ -974,21 +963,244 @@ impl Stub {
         self.place.read("calls").lines().map(Into::into).collect()
     }
 }
+/// A row of `hc machine ls --json` with all fields that the real one has.
+fn row(name: &str, id: Option<&str>, target: &str, state: &str) -> Value {
+    json!({"host":name,"id":id,"keeps_running_after_logout":true,"logout_linger_user":"dev",
+        "name":name,"session":null,"state":state,"target":target,"temporary":false,
+        "version":"0.1.23","via":true})
+}
 fn machine(name: &str, id: &str, target: &str) -> Value {
-    json!({"name":name,"id":id,"target":target,"state":"connected","why":null})
+    row(name, Some(id), target, "connected")
+}
+/// What Herdr with these machines has for the yard whose service has the ID `core`.
+fn linked(route: Option<&Route>, machines: Value, core: Option<&str>) -> Linked {
+    let place = Place::new();
+    let herdr = Herdr::at(place.program("hc", HC));
+    let own = route.map_or("OWN", Route::via);
+    place.write("machines", &machines.to_string().replace("OWN", own));
+    herdr.linked(route, core.map(accepted).as_ref()).unwrap()
+}
+fn owned(linked: Linked) -> Owned {
+    match linked {
+        Linked::Yes(Entry::Ours(own))
+        | Linked::No(Entry::Ours(own), _)
+        | Linked::Unresolved(Some(Entry::Ours(own)))
+        | Linked::Earlier(own) => own,
+        other => panic!("{other:?}"),
+    }
+}
+/// A short name for each outcome, with the name of the entry.
+fn told(linked: &Linked) -> String {
+    let entry = |entry: &Entry| match entry {
+        Entry::Ours(own) => format!("ours {}", own.name()),
+        Entry::Users(name) => format!("users {name}"),
+    };
+    match linked {
+        Linked::Yes(of) => format!("yes {}", entry(of)),
+        Linked::No(of, why) => format!("no {} {why:?}", entry(of)),
+        Linked::Earlier(own) => format!("earlier {}", own.name()),
+        Linked::Absent => "absent".into(),
+        Linked::Unresolved(Some(of)) => format!("unresolved {}", entry(of)),
+        Linked::Unresolved(None) => "unresolved".into(),
+    }
+}
+
+#[test]
+fn herdr_has_the_yard_only_by_the_record_and_is_connected_only_by_its_word() {
+    let place = Place::new();
+    let routes = place.routes();
+    // An earlier yard had this name, and Veranda still has its record.
+    let gone = yard("work", "zero", &["zero"]);
+    let agent = key(Holder::Agent);
+    let before = routes.put(&gone, &endpoint(2222), &agent, None).unwrap();
+    let route = route(&place);
+    let file = route.via().rsplit_once(' ').unwrap().0;
+    let unrecorded = format!("{file} veranda-00112233445566ff");
+    let longer = format!("{} -v", route.via());
+    let one = |id, target: &str, state| json!([row("m", id, target, state)]);
+    let (new, old) = (Some("new"), Some("old"));
+    let with = Some(&route);
+    let table = [
+        // The entry of Veranda, by the state in Herdr. A yard that says something else changes nothing.
+        (with, one(new, "OWN", "connected"), new, "yes ours m"),
+        (with, one(old, "OWN", "connected"), new, "yes ours m"),
+        (with, one(None, "OWN", "connected"), None, "yes ours m"),
+        (
+            with,
+            one(new, "OWN", "connecting"),
+            new,
+            "unresolved ours m",
+        ),
+        (with, one(new, "OWN", "later"), new, "unresolved ours m"),
+        (with, one(old, "OWN", "unreachable"), new, "earlier m"),
+        (with, one(old, "OWN", "needs_login"), new, "earlier m"),
+        (with, one(old, "OWN", "needs_update"), new, "earlier m"),
+        (
+            with,
+            one(new, "OWN", "unreachable"),
+            new,
+            "no ours m Unreachable",
+        ),
+        (
+            with,
+            one(new, "OWN", "needs_login"),
+            new,
+            "no ours m NeedsLogin",
+        ),
+        (
+            with,
+            one(new, "OWN", "needs_update"),
+            new,
+            "no ours m NeedsUpdate",
+        ),
+        (
+            with,
+            one(None, "OWN", "unreachable"),
+            new,
+            "unresolved ours m",
+        ),
+        (
+            with,
+            one(Some(""), "OWN", "unreachable"),
+            new,
+            "unresolved ours m",
+        ),
+        (
+            with,
+            one(old, "OWN", "unreachable"),
+            None,
+            "unresolved ours m",
+        ),
+        // The record of an earlier yard, whatever the ID.
+        (
+            with,
+            one(old, before.via(), "unreachable"),
+            new,
+            "earlier m",
+        ),
+        (
+            with,
+            one(None, before.via(), "connecting"),
+            None,
+            "earlier m",
+        ),
+        (with, one(new, before.via(), "connected"), new, "earlier m"),
+        // The ID alone names an entry of the user. So does a target without a record.
+        (with, one(new, "box", "connected"), new, "yes users m"),
+        (
+            with,
+            one(new, "box", "connecting"),
+            new,
+            "unresolved users m",
+        ),
+        (
+            with,
+            one(new, "box", "unreachable"),
+            new,
+            "no users m Unreachable",
+        ),
+        (with, one(new, &unrecorded, "connected"), new, "yes users m"),
+        (with, one(old, &unrecorded, "unreachable"), new, "absent"),
+        (with, one(old, &longer, "unreachable"), new, "absent"),
+        (None, one(new, "OWN", "connected"), None, "unresolved"),
+        // Something else.
+        (with, json!([]), None, "absent"),
+        (None, json!([]), None, "absent"),
+        (with, one(old, "box", "connected"), new, "absent"),
+        (with, one(old, "box", "connected"), None, "unresolved"),
+        (with, one(None, "box", "connected"), new, "unresolved"),
+        // Several: the one that is not connected decides.
+        (
+            with,
+            json!([
+                row("a", new, "OWN", "connected"),
+                row("b", new, "OWN", "unreachable")
+            ]),
+            new,
+            "no ours b Unreachable",
+        ),
+        (
+            with,
+            json!([
+                row("a", new, "box", "connected"),
+                row("b", old, "OWN", "unreachable")
+            ]),
+            new,
+            "earlier b",
+        ),
+    ];
+    for (route, machines, core, expected) in table {
+        let shown = format!("{machines} {core:?}");
+        assert_eq!(told(&linked(route, machines, core)), expected, "{shown}");
+    }
+}
+
+#[test]
+fn only_a_connected_entry_passes_and_only_an_earlier_one_is_offered_for_removal() {
+    let place = Place::new();
+    let route = route(&place);
+    let login = accepted("new");
+    let one = |id, target, state| {
+        let machines = json!([row("m", Some(id), target, state)]);
+        linked(Some(&route), machines, Some("new"))
+    };
+    use Answer::{Failed as Bad, Passed as Good, Unknown as Open};
+    let connect = || Some(Repair::Connect);
+    for (linked, known, old, repair, named) in [
+        (one("new", "OWN", "connected"), Good, Good, None, false),
+        (one("new", "box", "connected"), Good, Good, None, true),
+        (one("new", "OWN", "unreachable"), Bad, Good, None, false),
+        (one("new", "OWN", "needs_update"), Bad, Good, None, false),
+        (
+            one("new", "OWN", "needs_login"),
+            Bad,
+            Good,
+            Some(Repair::EndHerdrService),
+            false,
+        ),
+        (one("new", "box", "unreachable"), Bad, Good, None, true),
+        (one("old", "OWN", "unreachable"), Bad, Bad, connect(), false),
+        (one("old", "box", "connected"), Bad, Good, connect(), false),
+        (one("new", "OWN", "connecting"), Open, Open, None, false),
+        (one("new", "box", "connecting"), Open, Good, None, true),
+        (Linked::Unresolved(None), Open, Good, connect(), false),
+    ] {
+        let removal = match &linked {
+            Linked::Earlier(own) => Some(Repair::RemoveMachine(own.clone())),
+            _ => None,
+        };
+        let shown = told(&linked);
+        let linked = Ok(linked);
+        let checks = checks::herdr(&HerdrFacts {
+            running: Running::Yes,
+            route: Some(&route),
+            login: Some(&login),
+            linked: Some(&linked),
+            projects: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(
+            (checks[3].answer, checks[5].answer),
+            (known, old),
+            "{shown}"
+        );
+        assert_eq!((&checks[3].repair, &checks[5].repair), (&repair, &removal));
+        assert_eq!(checks[3].entry.is_some(), named, "{shown}");
+        assert_eq!(checks[4].answer == Good, known == Good, "{shown}");
+    }
 }
 
 #[test]
 fn a_yard_is_added_to_herdr_once_and_nothing_else_changes() {
     let stub = Stub::new(json!([machine("mine", "x", "box")]), "");
-    let added = Connected::Added {
-        name: "work".into(),
-    };
-    assert_eq!(stub.connect(), added);
-    let already = Connected::Already {
-        name: "work".into(),
-    };
-    assert_eq!(stub.connect(), already);
+    for expected in [true, false] {
+        let Connected::Is { linked, added } = stub.connect() else {
+            panic!("not added");
+        };
+        // Herdr is still connecting, so nobody may say that it is connected.
+        assert_eq!(told(&linked), "unresolved ours work");
+        assert_eq!(added, expected);
+    }
     let machines = stub.herdr.machines().unwrap();
     assert_eq!(machines.len(), 2);
     assert_eq!(machines[1].target, stub.route.via());
@@ -997,22 +1209,25 @@ fn a_yard_is_added_to_herdr_once_and_nothing_else_changes() {
 
 #[test]
 fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
-    let old = |target: &str| Machine {
-        name: "work".into(),
-        id: Some("old".into()),
-        target: target.into(),
-        state: MachineState::Connected,
+    let is = |linked| Connected::Is {
+        linked,
+        added: false,
     };
-    let own = Stub::new(json!([machine("work", "old", "OWN")]), "");
-    let earlier = Connected::Earlier(old(own.route.via()));
-    let elsewhere = Connected::Already {
-        name: "elsewhere".into(),
-    };
+    let own = Stub::new(json!([row("work", Some("old"), "OWN", "unreachable")]), "");
+    let earlier = own.herdr.linked(Some(&own.route), Some(&accepted("new")));
+    let earlier = is(earlier.unwrap());
+    assert!(matches!(
+        earlier,
+        Connected::Is {
+            linked: Linked::Earlier(_),
+            ..
+        }
+    ));
     for (stub, expected) in [
         (own, earlier),
         (
             Stub::new(json!([machine("elsewhere", "new", "box")]), ""),
-            elsewhere,
+            is(Linked::Yes(Entry::Users("elsewhere".into()))),
         ),
         (
             Stub::new(json!([machine("work", "x", "box")]), ""),
@@ -1056,58 +1271,36 @@ fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
 }
 
 #[test]
-fn a_yard_that_kept_its_id_is_found_by_the_target_of_its_old_machine() {
-    // Its entry was made anew, so the old machine has another alias.
-    let stub = Stub::new(json!([]), "");
-    let (start, alias) = stub.route.via().rsplit_once(' ').unwrap();
-    let old = format!("{start} veranda-00112233445566ff");
-    assert_ne!(old, stub.route.via());
-    for (target, earlier) in [
-        (old.clone(), true),
-        (format!("{old} -v"), false),
-        (format!("{start} box"), false),
-        (format!("ssh -F /elsewhere/ssh_config -T {alias}"), false),
-    ] {
-        let machines = json!([machine("before", "old", &target)]);
-        stub.place.write("machines", &machines.to_string());
-        let found = matches!(stub.connect(), Connected::Earlier(_));
-        assert_eq!(found, earlier, "{target}");
-    }
-}
-
-#[test]
 fn herdr_that_uses_an_old_agent_is_told_from_a_yard_that_refuses() {
     let stub = Stub::new(json!([]), "needs_login");
     assert_eq!(stub.connect(), Connected::Failed(Failed::NeedsLogin));
     let login = accepted("new");
-    let known = |machines: &Result<Vec<Machine>, Failed>, refused: Option<&Failed>| {
+    let known = |machines: Value, refused: Option<&Failed>| {
+        let linked = Ok(linked(Some(&stub.route), machines, Some("new")));
         checks::herdr(&HerdrFacts {
             running: Running::Yes,
             route: Some(&stub.route),
             login: Some(&login),
-            machines: Some(machines),
+            linked: Some(&linked),
             refused,
             ..Default::default()
         })
         .remove(3)
     };
-    let mut entry = Machine {
-        name: "work".into(),
-        id: Some("new".into()),
-        target: stub.route.via().into(),
-        state: MachineState::NeedsLogin,
-    };
     for check in [
-        known(&Ok(vec![]), Some(&Failed::NeedsLogin)),
-        known(&Ok(vec![entry.clone()]), None),
+        known(json!([]), Some(&Failed::NeedsLogin)),
+        known(
+            json!([row("work", Some("new"), "OWN", "needs_login")]),
+            None,
+        ),
     ] {
         assert_eq!(check.answer, Answer::Failed);
         assert_eq!(check.cause, Some(herdr::OTHER_AGENT));
         assert_eq!(check.repair, Some(Repair::EndHerdrService));
     }
     // It is connected now, so the old refusal is over.
-    entry.state = MachineState::Connected;
-    let check = known(&Ok(vec![entry]), Some(&Failed::NeedsLogin));
+    let connected = json!([machine("work", "new", "OWN")]);
+    let check = known(connected, Some(&Failed::NeedsLogin));
     assert_eq!(check.answer, Answer::Passed);
     assert_eq!(stub.herdr.end_service(), Ok(()));
     let stopped = Stub::new(json!([]), "stopped");
@@ -1116,46 +1309,6 @@ fn herdr_that_uses_an_old_agent_is_told_from_a_yard_that_refuses() {
     let calls = stub.calls();
     let ends = calls.iter().filter(|call| *call == "server stop");
     assert_eq!(ends.count(), 1);
-}
-
-#[test]
-fn a_connected_herdr_is_named_before_the_yard_is_stopped() {
-    let login = accepted("new");
-    let state = |name: &str, id: &str, target: &str, state: &str| json!([{"name":name,"id":id,"target":target,"state":state}]);
-    for (machines, login, expected) in [
-        (state("work", "new", "OWN", "connected"), None, Some(true)),
-        (state("work", "new", "OWN", "connecting"), None, Some(true)),
-        (
-            state("mine", "new", "box", "connected"),
-            Some(&login),
-            Some(true),
-        ),
-        (
-            state("work", "new", "OWN", "unreachable"),
-            None,
-            Some(false),
-        ),
-        (
-            state("mine", "x", "box", "connected"),
-            Some(&login),
-            Some(false),
-        ),
-        (json!([]), None, Some(false)),
-        // The user could have added the yard as this one.
-        (state("mine", "x", "box", "connected"), None, None),
-        (state("work", "new", "OWN", "later"), None, None),
-    ] {
-        let stub = Stub::new(machines, "");
-        let here = stub.herdr.here(&stub.route, login);
-        let answer = match &here {
-            Here::Connected(_) => Some(true),
-            Here::NotConnected => Some(false),
-            Here::Unknown => None,
-        };
-        assert_eq!(answer, expected, "{here:?}");
-    }
-    let silent = Stub::new(json!([]), "stopped");
-    assert_eq!(silent.herdr.here(&silent.route, None), Here::Unknown);
 }
 
 #[test]
@@ -1169,34 +1322,11 @@ fn a_yard_or_app_that_does_not_run_is_not_started_by_connecting() {
 }
 
 #[test]
-fn a_machine_without_an_id_is_neither_this_yard_nor_an_earlier_one() {
-    for id in [json!(null), json!("")] {
-        let entry = json!({"name":"work","id":id,"target":"OWN","state":"connecting"});
-        let stub = Stub::new(json!([entry]), "");
-        assert_eq!(stub.connect(), Connected::Failed(Failed::NoIdentity));
-        assert_eq!(stub.calls(), ["machine ls"]);
-        let machines = stub.herdr.machines();
-        let login = accepted("new");
-        let checks = checks::herdr(&HerdrFacts {
-            route: Some(&stub.route),
-            login: Some(&login),
-            machines: Some(&machines),
-            ..Default::default()
-        });
-        assert_eq!(checks[5].answer, Answer::Unknown);
-        assert_eq!(checks[5].repair, None);
-    }
-}
-
-#[test]
 fn after_a_call_without_an_answer_the_list_decides() {
     let stub = Stub::new(json!([]), "hang");
     assert_eq!(stub.connect(), Connected::Failed(Failed::TimedOut));
     let stub = Stub::new(json!([]), "hang-added");
-    let added = Connected::Added {
-        name: "work".into(),
-    };
-    assert_eq!(stub.connect(), added);
+    assert!(matches!(stub.connect(), Connected::Is { added: true, .. }));
 }
 
 #[test]
@@ -1213,17 +1343,56 @@ fn a_herdr_that_a_query_started_is_neither_awaited_nor_ended() {
 }
 
 #[test]
-fn a_machine_is_removed_only_while_it_is_the_one_that_was_shown() {
-    let stub = Stub::new(json!([machine("work", "old", "OWN")]), "");
-    let mut shown = stub.herdr.machines().unwrap().remove(0);
-    shown.id = None;
-    assert_eq!(stub.herdr.remove(&shown), Err(Failed::NoIdentity));
-    shown.id = Some("another".into());
-    assert_eq!(stub.herdr.remove(&shown), Ok(()));
-    assert_eq!(stub.herdr.machines().unwrap().len(), 1);
-    shown.id = Some("old".into());
-    assert_eq!(stub.herdr.remove(&shown), Ok(()));
-    assert_eq!(stub.herdr.machines().unwrap(), []);
+fn an_entry_is_removed_only_while_it_is_the_one_that_was_shown() {
+    let shown = json!([row("work", Some("old"), "OWN", "unreachable")]);
+    let removals = |stub: &Stub| {
+        let calls = stub.calls();
+        calls.iter().filter(|call| *call == "machine rm").count()
+    };
+    let user = row("mine", Some("x"), "box", "connected");
+    for (now, expected, rest, asked) in [
+        (json!([shown[0], user]), Ok(()), json!([user]), 1),
+        (json!([user]), Ok(()), json!([user]), 0),
+        // Another ID, another target, another name.
+        (
+            json!([machine("work", "new", "OWN")]),
+            Err(Failed::Changed),
+            json!([machine("work", "new", "OWN")]),
+            0,
+        ),
+        (
+            json!([machine("work", "old", "box")]),
+            Err(Failed::Changed),
+            json!([machine("work", "old", "box")]),
+            0,
+        ),
+        (
+            json!([machine("other", "old", "OWN")]),
+            Err(Failed::Changed),
+            json!([machine("other", "old", "OWN")]),
+            0,
+        ),
+        // A second entry over the same way still needs its record.
+        (
+            json!([shown[0], machine("second", "old", "OWN")]),
+            Err(Failed::Changed),
+            json!([machine("second", "old", "OWN")]),
+            1,
+        ),
+    ] {
+        let stub = Stub::new(shown.clone(), "");
+        let own = owned(
+            stub.herdr
+                .linked(Some(&stub.route), Some(&accepted("new")))
+                .unwrap(),
+        );
+        let text = |machines: &Value| machines.to_string().replace("OWN", stub.route.via());
+        stub.place.write("machines", &text(&now));
+        assert_eq!(stub.herdr.remove(&own), expected, "{now}");
+        assert_eq!(removals(&stub), asked, "{now}");
+        let left: Value = serde_json::from_str(&stub.place.read("machines")).unwrap();
+        assert_eq!(left.to_string(), text(&rest));
+    }
 }
 
 /// Keeps its servers in a file beside it. It notes the link only by its length.
@@ -1542,15 +1711,14 @@ fn without_evidence_no_check_passes() {
     assert_eq!(nothing[1].repair, Some(Repair::CreateKey));
     let nothing = checks::orca(&OrcaFacts::default());
     assert!(nothing.iter().all(|check| check.answer == Unknown));
-    // The list alone proves no login, and a machine without its ID no yard.
+    // The list alone proves no login.
     let place = Place::new();
     let route = route(&place);
-    let machines = Ok(vec![Machine {
-        name: "work".into(),
-        id: Some("new".into()),
-        target: route.via().into(),
-        state: MachineState::Connected,
-    }]);
+    let linked = Ok(linked(
+        Some(&route),
+        json!([machine("m", "new", "OWN")]),
+        None,
+    ));
     let listed = Listed {
         computers: vec![(PRINT.into(), "active".into())],
         complete: true,
@@ -1558,13 +1726,13 @@ fn without_evidence_no_check_passes() {
     let mut facts = HerdrFacts {
         listed: Some(&listed),
         route: Some(&route),
-        machines: Some(&machines),
+        linked: Some(&linked),
         projects: Some(true),
         running: Running::Yes,
         ..Default::default()
     };
     let checks = checks::herdr(&facts);
-    assert!(checks[1..].iter().all(|check| check.answer == Unknown));
+    assert!(checks[1..3].iter().all(|check| check.answer == Unknown));
     let login = accepted("new");
     facts.login = Some(&login);
     let checks = checks::herdr(&facts);
@@ -1580,7 +1748,7 @@ fn without_evidence_no_check_passes() {
 fn each_cause_of_a_refused_way_has_its_own_repair() {
     let place = Place::new();
     let route = route(&place);
-    let machines = Ok(vec![]);
+    let linked = Ok(Linked::Absent);
     for (status, login, at, repair) in [
         ("stale", Login::KeyRefused, 1, Some(Repair::Reconcile)),
         ("changed", Login::KeyRefused, 1, Some(Repair::AllowComputer)),
@@ -1600,7 +1768,7 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
             listed: Some(&listed),
             route: Some(&route),
             login: Some(&login),
-            machines: Some(&machines),
+            linked: Some(&linked),
             ..Default::default()
         });
         assert_eq!(checks[at].answer, Answer::Failed, "{status} {login:?}");
@@ -1613,24 +1781,7 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
 }
 
 #[test]
-fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
-    let place = Place::new();
-    let route = route(&place);
-    let old = Machine {
-        name: "work".into(),
-        id: Some("old".into()),
-        target: route.via().into(),
-        state: MachineState::Unreachable,
-    };
-    let machines = Ok(vec![old.clone()]);
-    let login = accepted("new");
-    let checks = checks::herdr(&HerdrFacts {
-        route: Some(&route),
-        login: Some(&login),
-        machines: Some(&machines),
-        ..Default::default()
-    });
-    assert_eq!(checks[5].repair, Some(Repair::RemoveMachine(old)));
+fn a_server_of_an_earlier_yard_is_named_with_its_removal() {
     let server = |id: &str| Server {
         id: id.into(),
         name: "work".into(),
@@ -1762,7 +1913,7 @@ fn what_runs_is_read_from_the_resources_of_the_contract() {
 fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
     let place = Place::new();
     let route = route(&place);
-    let machines = Ok(vec![]);
+    let linked = Ok(Linked::Absent);
     let servers = Ok(vec![]);
     let accepted = accepted("new");
     for (running, login, start) in [
@@ -1778,7 +1929,7 @@ fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
             running,
             route: Some(&route),
             login: Some(login),
-            machines: Some(&machines),
+            linked: Some(&linked),
             ..Default::default()
         });
         let orca = checks::orca(&OrcaFacts {

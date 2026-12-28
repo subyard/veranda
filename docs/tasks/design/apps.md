@@ -46,6 +46,7 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 | In the app | Herdr lists the yard and can log in; Orca is paired | Connect; End the Herdr service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
 
+Whether the yard runs is the boolean `running` of `resource.list`; the state in the inventory is only shown.
 While the yard is stopped or the app is off, that check comes first with its Start, and no other check offers
 Connect: connecting would start the service that the user turned off.
 
@@ -93,12 +94,14 @@ unknown kind is listed with its switch and "Connect this app from the app itself
 
 Read `hc machine ls --json` first; `hc` starts a stopped Herdr on this computer. Cases:
 
-- The yard is already listed under another name: connected, change nothing.
+- The yard is already listed under another name: nothing is changed. It counts as connected if Herdr says so.
 - The name belongs to another machine: ask for another name.
 - An entry of an earlier yard with the same address: show it and replace it only after confirmation
-  (`hc machine rm`). Veranda recognizes only entries that it added itself, by their target.
+  (`hc machine rm`). Veranda removes only entries that it added itself: the target is the recorded command.
+- Only the state `connected` of Herdr counts as connected. While it is connecting, the page says so.
 
-Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls --json` against `id` in
+The ID of the Herdr service tells an earlier yard from one that cannot be reached, and names an entry that the
+user made. It comes from the yard and proves nothing, so it never permits a change: `id` in `hc machine ls --json` against `id` in
 `~/.local/state/herdr-core/default/core.json` of the yard, read over the alias. `herdr-core server status` is not
 asked, because it starts a stopped service. `hc` writes its errors as JSON to the error output; the texts in
 `why` are not a contract. A yard that was created anew can keep its own ID and gets a new one for Herdr.

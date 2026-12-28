@@ -345,11 +345,14 @@ replaces or removes an entry that it was not asked to.
   `ssh_config` counts there: it holds the record as comments and what `ssh` reads, so one replacement
   publishes both, and directives that do not fit the record count as damaged. The names of its other files
   have everything that varies in them, so an interrupted change leaves the old way whole. Only files of
-  exactly these forms are cleaned up. Forgetting compares what the user was shown under the lock. The hop through the server is made from saved data and
+  exactly these forms are cleaned up. An empty file is damaged, not absent. Forgetting compares
+  the whole record that the user was shown under the lock. The hop through the server is made from saved data and
   uses the pin of the saved connection, so it ends when that connection is removed.
   The login of a check only reads the ID of Herdr in the yard; it starts nothing there.
+- `herdr::linked` alone decides whose an entry of Herdr is and whether it is connected. The recorded command as
+  target makes an entry `Owned`, and `Herdr::remove` takes nothing else. Remove first, then forget the record.
 - `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
-  change their list decides whether it happened. What has no ID is unknown, never an earlier yard. A server of
+  change their list decides whether it happened. A server of
   Orca is known by its ID; a new one by the name that Veranda made for it alone.
 - The pairing link goes from the protected stream through a pipe to a shell that becomes `orca-ide`, because
   `std::process::Command` does not overwrite its arguments. This constant script is the only exception from the
@@ -357,6 +360,12 @@ replaces or removes an entry that it was not asked to.
   of the call ends with it.
 - `checks.rs` turns what was read into the checks of the page, without asking anything itself. A yard or app
   that does not run comes first, and `Herdr::connect` refuses it.
+
+Accepted limits: `hc` removes by name, so another program can change the machine of that name after the last
+look. A yard that lies about its ID can have its own entry offered as an earlier one, and can show the name of a
+machine of the user on its row, but changes nothing that Veranda did not make. A connected entry of Veranda is
+not compared by ID, because the pinned way is the proof. An entry whose record is gone is one of the other
+machines, and the user removes it in Herdr.
 
 Only Linux was tried. On macOS and Windows the search for the apps answers `app_connect_unsupported`.
 

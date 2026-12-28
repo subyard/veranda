@@ -1591,14 +1591,15 @@ impl Client {
         Ok(plan)
     }
     /// Plans an operation where its administrator password can be sent: for a server whose session
-    /// lacks the rights on a stream, else in the session. Blocks.
+    /// lacks the rights on a stream, else in the session. Blocks. The first of the two ends the
+    /// planning in the session, the second the one on the stream and later its execution.
     pub fn plan_authorized(
         self: &Arc<Self>,
         connection: Option<String>,
         yard: Option<String>,
         command: String,
         arguments: Vec<String>,
-        cancel: &protected::Cancel,
+        (planning, cancel): (&PlanCancel, &protected::Cancel),
     ) -> Result<Planned, NativeError> {
         let request = protected::Request {
             kind: protected::Kind::RootPassword,
@@ -1607,18 +1608,22 @@ impl Client {
             command,
             arguments,
         };
-        self.plan_or_stream(request, |request| self.plan_protected(request, cancel))
+        self.plan_or_stream(request, planning, |request| {
+            self.plan_protected(request, cancel)
+        })
     }
     fn plan_or_stream(
         &self,
         request: protected::Request,
+        planning: &PlanCancel,
         stream: impl FnOnce(protected::Request) -> Result<protected::Plan, NativeError>,
     ) -> Result<Planned, NativeError> {
-        let plan = self.plan(
+        let plan = self.plan_until(
             request.connection.clone(),
             request.yard.clone(),
             request.command.clone(),
             request.arguments.clone(),
+            planning,
         )?;
         let lacks_rights = plan.privilege.as_ref().is_some_and(|privilege| {
             privilege.root != RootUse::None

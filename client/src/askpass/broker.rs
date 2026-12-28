@@ -271,8 +271,10 @@ struct Served {
 }
 #[derive(Default)]
 struct Asked {
+    /// Since the last start of an operation.
     times: u32,
-    answered: bool,
+    /// The operations that the last answered dialog named. While one runs, its answer was wrong.
+    answered: Vec<String>,
 }
 
 /// A helper that waits for its answer.
@@ -394,12 +396,13 @@ impl Broker {
         match value {
             Some(value) => {
                 let waiting = waiting.remove(place);
+                let stream = waiting.stream;
                 if let Some(asked) =
                     session.and_then(|session| session.asked.get_mut(&waiting.prompt))
                 {
-                    asked.answered = true;
+                    asked.answered = waiting.operations;
                 }
-                send(&waiting.stream, Some(&value));
+                send(&stream, Some(&value));
             }
             None => {
                 let named = &mut waiting[place].operations;
@@ -611,14 +614,17 @@ fn judge(inner: &mut Inner, question: &Wire) -> Verdict {
     let run = session.operations.run();
     if session.run != run {
         session.run = run;
-        session.asked.clear();
+        for asked in session.asked.values_mut() {
+            asked.times = 0;
+        }
     }
     let asked = session.asked.entry(question.prompt.clone()).or_default();
     if asked.times == TRIES {
         return Verdict::Refuse;
     }
     asked.times += 1;
-    Verdict::Show(operations, asked.answered)
+    let repeated = operations.iter().any(|one| asked.answered.contains(one));
+    Verdict::Show(operations, repeated)
 }
 
 impl Inner {

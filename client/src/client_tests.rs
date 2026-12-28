@@ -3747,15 +3747,17 @@ fn planned(manager: &ManagerFixture, owner: &StreamOwner) -> Planned {
         arguments: vec![],
         ..protected_request(manager, protected::Kind::RootPassword)
     };
-    let plan = manager.client.plan_or_stream(request, |request| {
-        manager.client.plan_on_stream(
-            manager.session.clone(),
-            owner.command(),
-            request,
-            None,
-            &Default::default(),
-        )
-    });
+    let plan = manager
+        .client
+        .plan_or_stream(request, &PlanCancel::default(), |request| {
+            manager.client.plan_on_stream(
+                manager.session.clone(),
+                owner.command(),
+                request,
+                None,
+                &Default::default(),
+            )
+        });
     plan.unwrap_or_else(|error| panic!("{}", error.summary()))
 }
 const BOTH: &[&str] = &["root-authorization-v1", "root-password-input-v1"];

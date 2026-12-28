@@ -690,7 +690,33 @@ pub(super) mod linux {
         let _helper = window.helper(PROMPT);
         let asked = window.asked();
         assert_eq!(asked.operations, ["operation-2", "operation-long"]);
-        assert!(!asked.repeated, "nobody answered for it yet");
+        assert!(
+            asked.repeated,
+            "the long one still waits for a right answer"
+        );
+    }
+
+    #[test]
+    fn a_wrong_answer_is_told_although_another_operation_started() {
+        let window = Window::new("manager-cancel");
+        let first = window.execute("operation-1");
+        let mut helper = window.helper(PROMPT);
+        window.asked().reply.send(secret(VALUE)).ok().unwrap();
+        assert_eq!(helper.rest()[0], 1);
+        let other = window.execute("operation-2");
+        let mut retry = window.helper(PROMPT);
+        let asked = window.asked();
+        assert!(asked.repeated);
+        asked.reply.send(secret(VALUE)).ok().unwrap();
+        assert_eq!(retry.rest()[0], 1);
+        // Only for as long as one of the operations runs that got the answer.
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(first, Duration::from_secs(5));
+        window.rpc.cancel("operation-2").unwrap();
+        let _ = window.rpc.wait(other, Duration::from_secs(5));
+        let _new = window.execute("operation-3");
+        let _helper = window.helper(PROMPT);
+        assert!(!window.asked().repeated, "nobody answered for it yet");
     }
 
     #[test]

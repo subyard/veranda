@@ -3143,6 +3143,19 @@ fn only_an_explicit_look_asks_the_git_server_and_only_for_what_it_has() {
 }
 
 #[test]
+fn an_inventory_that_fails_names_the_yards_whose_settings_do_not_load() {
+    for (mode, expected) in [
+        ("manager-unloaded", &["lab", "research", "work"][..]),
+        ("manager-unloaded-silent", &[]),
+    ] {
+        let error = ManagerFixture::new(mode).client.fleet(None).unwrap_err();
+        assert_eq!(error.code, "owner_inventory_failed");
+        let yards: Vec<_> = error.yards().iter().map(|yard| &*yard.yard).collect();
+        assert_eq!(yards, expected);
+    }
+}
+
+#[test]
 fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
     let new = "This server has a newer Subyard that works differently. Update Veranda.";
     for (method, affected) in [

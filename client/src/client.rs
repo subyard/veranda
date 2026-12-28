@@ -16,6 +16,7 @@ use crate::protocol::*;
 use crate::readiness::Readiness;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::transport::{self, Processes, RpcClient};
+use crate::validation::name_yards;
 use crate::vocabulary::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -435,7 +436,8 @@ impl Client {
         )?;
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)?,
+            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
+                .map_err(|error| name_yards(&rpc, error))?,
         )?;
         let context: CurrentContext = rpc.decode(
             "context.get",
@@ -642,7 +644,8 @@ impl Client {
         let outcomes = self.outcomes.load(Ordering::Acquire);
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)?,
+            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
+                .map_err(|error| name_yards(&rpc, error))?,
         )?;
         let snapshot =
             inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name.clone())?;
@@ -1959,7 +1962,8 @@ fn snapshot(session: &Session, outcomes: u64) -> Result<LocalFleetSnapshot, Nati
     let snapshot = match initial.filter(current) {
         Some(initial) => initial.fleet,
         None => {
-            let inventory: OwnerInventory = query(session, "owner.inventory")?;
+            let inventory: OwnerInventory = query(session, "owner.inventory")
+                .map_err(|error| name_yards(&session.rpc, error))?;
             inventory.into_snapshot(
                 session.rpc.subyard.version().to_owned(),
                 session.current_yard.clone(),

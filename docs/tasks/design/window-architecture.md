@@ -34,6 +34,7 @@ GTK-free library, tested without a display:
 | `checks.rs` | the checks of an Overview |
 | `settings.rs` | rows, levels and editor of a setting; its plan arguments and its draft |
 | `repository.rs` | how the settings of a host stand to the shared ones; what Repository and Keys and secrets say |
+| `failure.rs` | what stands in place of the sections: a host that cannot be used, settings that do not load, a yard that is gone |
 | `network.rs` | what Network says, and whether there is anything to say |
 | `profiles.rs` | rows of Environments; the rule for them: draft, selection, plan |
 | `navigator.rs` | rows, filter and folding of the navigator |
@@ -53,7 +54,8 @@ GTK binary:
 | `window/operation_bar.rs` | bar, plan dialog, list of unknown outcomes |
 | `window/connect.rs` | connect page, key review, removal |
 | `window/navigator.rs` | list, filter entry, scroll position |
-| `window/overview.rs` | header, checks, yards, projects, details, failure pages, "Hosts and yards" |
+| `window/overview.rs` | header, checks, yards, projects, details, "Hosts and yards" |
+| `window/failure_page.rs`, `connect.rs` | the failure page; the steps that connect a server or review its key |
 | `window/settings.rs`, `environments.rs` | the two sections and the setting dialog |
 | `window/repository.rs`, `keys.rs`, `network.rs` | the three sections that only a host has; the dialog to connect a repository |
 | `window/create.rs` | the dialog for a new yard |
@@ -66,7 +68,7 @@ GTK binary:
 
 ```rust
 enum HostState { NotLoaded, Connecting, Connected, Refreshing, Changed, Reconnecting, Unreachable,
-                 KeyChanged, SignIn, Incompatible }
+                 KeyChanged, SignIn, Incompatible, Unloaded }
 enum YardState { Running, Stopped, NotCreated, Waiting, Working(&'static str), Unknown(String) }
 enum Section { Overview, Apps, Settings, Environments, Repository, Keys, Network }
 struct Gates { changes: Gate, sessions: Gate, creation: Gate, history: Gate }

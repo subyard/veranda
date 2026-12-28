@@ -16,6 +16,7 @@ pub mod refusals;
 pub mod sessions;
 pub mod ssh;
 pub mod transport;
+pub mod validation;
 pub mod vocabulary;
 
 #[cfg(test)]

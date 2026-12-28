@@ -43,6 +43,9 @@
     "knownHosts": [
       "host-list-v1"
     ],
+    "settingsReview": [
+      "settings-review-v1"
+    ],
     "cancellation": [
       "cancellation"
     ],

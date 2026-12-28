@@ -623,7 +623,7 @@ impl RpcClient {
             );
             return Err(invalid());
         }
-        client.subyard = crate::compatibility::admit(
+        let admitted = crate::compatibility::admit(
             own_version,
             &negotiation.engine_version,
             protocol,
@@ -637,7 +637,16 @@ impl RpcClient {
                 &error.code,
                 &request,
             );
-        })?;
+        });
+        client.subyard = match admitted {
+            Ok(subyard) => subyard,
+            Err(error) => {
+                let revision = negotiation.contract_revision.unwrap_or(0);
+                let engine = &negotiation.engine_version;
+                client.subyard = Subyard::new(engine, revision, negotiation.capabilities);
+                return Err(crate::validation::name_yards(&client, error));
+            }
+        };
         let cancels = client.subyard.offers(Function::Cancellation).is_ok();
         let shared = &client.engine.shared;
         shared.cancels.store(cancels, Ordering::Release);
@@ -1143,6 +1152,10 @@ fn public_fault(code: &str) -> NativeError {
         Some(ErrorCode::ProfileCatalogInvalid) => (
             "incompatible_engine",
             "The owner profile catalog is incompatible or invalid. Install a supported Subyard release on the owner.",
+        ),
+        Some(ErrorCode::OwnerInventoryFailed) => (
+            "owner_inventory_failed",
+            "Subyard could not list the yards of this host.",
         ),
         Some(ErrorCode::OwnerConfigurationInvalid) => (
             "owner_configuration_invalid",

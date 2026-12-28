@@ -1,5 +1,6 @@
 //! Native presentation and off-main-thread access to the native client.
 pub mod checks;
+pub mod failure;
 pub mod model;
 pub mod navigator;
 pub mod network;

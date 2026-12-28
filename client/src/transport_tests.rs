@@ -67,7 +67,8 @@ if mode == 'negotiation-blocked':
 result = fixture('negotiate')['result']
 # The published golden is illustrative and keeps an older revision.
 result['contractRevision'] = CONTRACT_REVISION
-result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1']
+result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1',
+                           'settings-review-v1']
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
@@ -89,6 +90,10 @@ elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'capability-missing':
+    result['capabilities'].remove('owner-inventory-v1')
+    result['capabilities'].remove('settings-review-v1')
+elif mode == 'settings-unloaded':
+    # The settings of the host itself: it offers no inventory and tells why.
     result['capabilities'].remove('owner-inventory-v1')
 elif mode.startswith('manager-revision-'):
     # manager-revision-REVISION-CAPABILITY: an owner of that revision without the capability.
@@ -214,6 +219,12 @@ while True:
     if mode in ('slow-unwind', 'ignores-cancel') and method == 'operation.execute':
         held_requests[operation] = request
         event(1, 'operation.started', operation)
+        continue
+    if mode.startswith('manager-unloaded') and method == 'owner.inventory':
+        reply(request, error='owner_inventory_failed')
+        continue
+    if mode == 'manager-unloaded-silent' and method == 'settings.validate':
+        reply(request, error='internal')
         continue
     if mode == 'manager-fails-' + method:
         reply(request, error='internal')
@@ -347,7 +358,8 @@ while True:
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact',
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
-             'host.list':'host-list', 'host.sync.history':'host-sync-history'}
+             'host.list':'host-list', 'host.sync.history':'host-sync-history',
+             'settings.validate':'settings-validate'}
     if mode.startswith('manager-answers-') and method == answer_method:
         result = fixture(names[method])['result']
         if answer_fault == 'schema': result['schemaVersion'] = 2
@@ -599,6 +611,7 @@ fn released_engines_negotiate_with_native_rust_client() {
                     | Function::Network
                     | Function::SettingsHistory
                     | Function::KnownHosts
+                    | Function::SettingsReview
             );
             let expected = if added && version.starts_with("0.42.") {
                 Err(Reason::UpdateSubyard)
@@ -693,6 +706,7 @@ fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
         ("wire-outside-range", "invalid_response"),
         ("wire-inverted-range", "invalid_response"),
         ("capability-missing", "capability_missing"),
+        ("settings-unloaded", "owner_inventory_failed"),
     ] {
         let fixture = OwnerFixture::new();
         let error = RpcClient::open(fixture.command(mode), PRODUCT_VERSION, Arc::new(|_| {}))

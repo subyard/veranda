@@ -127,7 +127,11 @@ while True:
     names = {'rpc.negotiate': 'negotiate', 'owner.inventory': 'owner-inventory', 'context.get': 'context',
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
-             'network.status': 'network-status', 'host.list': 'host-list'}
+             'network.status': 'network-status', 'host.list': 'host-list',
+             'settings.validate': 'settings-validate'}
+    if method == 'owner.inventory' and os.path.exists(path('unloaded')):
+        reply(request, code='owner_inventory_failed')
+        continue
     result = fixture(names[method]) if method in names else {'pong': True}
     if method == 'owner.inventory':
         while os.path.exists(path('hold-reads')):
@@ -145,7 +149,7 @@ while True:
     # The golden negotiation keeps an older revision.
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
-        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1']
+        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
@@ -529,10 +533,10 @@ impl Fixture {
     }
     fn connect(&self) {
         self.click("Connect a server");
-        let destination: gtk::Entry = self.find();
-        destination.set_text("user@owner.test");
-        self.click("Review host key");
+        self.find::<adw::EntryRow>().set_text("user@owner.test");
+        self.click("Continue");
         self.click("Accept and connect");
+        self.click("Open server");
         self.wait("the remote owner", || {
             self.page() == "user@owner.test" && self.connected()
         });
@@ -714,20 +718,28 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     show(&[("default", yard_id('d')), ("lab", yard_id('b'))]);
     let after = fixture.rows();
     assert!(after[..2] == before[..2] && after[2] != before[2]);
-    assert!(fixture.page() == "This computer / default");
-    assert_eq!(fixture.focus().as_ref(), Some(&after[1]));
+    assert!(fixture.page() == "This computer");
+    assert!(fixture.shows("Yard “lab” is no longer here"));
+    assert!(fixture.shows("Another one has its name now."));
+    assert_eq!(fixture.focus().as_ref(), Some(&after[0]));
+    // It stays until something is opened, and reading again does not change that.
+    fixture.refresh();
+    fixture.click("Show yards");
+    assert!(fixture.page() == "This computer" && !fixture.shows("no longer here"));
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
 
     // A reviewed plan cannot reach the yard that took over its name.
     fixture.plan("Stop…");
     assert!(fixture.button("Stop yard").unwrap().is_sensitive());
     show(&[("default", yard_id('c')), ("lab", yard_id('b'))]);
-    fixture.wait("the details of the new yard", || {
-        fixture
-            .button("Stop…")
-            .is_some_and(|stop| stop.is_sensitive())
+    fixture.wait("the page for the yard that is gone", || {
+        fixture.shows("Yard “default” is no longer here")
     });
-    assert!(fixture.page() == "This computer / default" && fixture.rows()[1] != before[1]);
-    assert!(!fixture.button("Stop yard").unwrap().is_sensitive());
+    assert!(fixture.page() == "This computer" && fixture.rows()[1] != before[1]);
+    assert!(!fixture.is_open("Stop yard"));
 }
 
 #[test]
@@ -2190,7 +2202,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     let add = fixture.button("Connect a server").unwrap();
     assert!(!add.is_sensitive());
     add.emit_clicked();
-    assert!(fixture.button("Review host key").is_none());
+    assert!(!fixture.is_open("Continue"));
     fixture.unset("hold-reads");
     fixture.wait("the question", || fixture.shows("Remove user@owner.test?"));
     fixture.click("Keep server");
@@ -2201,12 +2213,14 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         "private-marker\nHost key verification failed.\n",
     );
     fixture.wait("the reason and the next action", || {
-        fixture.shows("ssh_host_key_changed: ") && fixture.shows("choose Review server key")
+        fixture.shows("The key of user@owner.test changed") && fixture.is_open("Review new key…")
     });
+    fixture.find::<adw::ExpanderRow>().set_expanded(true);
+    fixture.wait("the code", || fixture.shows("ssh_host_key_changed"));
     assert!(!fixture.shows("private-marker"));
-    fixture.wait("the review of the new key", || {
-        fixture.button("Review server key…").is_some()
-    });
+    // Another machine may answer there, so nothing known of the old one is shown.
+    assert_eq!(fixture.rows().len(), 3);
+    assert!(!fixture.shows("Yards as last seen"));
     fixture.act("remove");
     fixture.wait("the question", || fixture.shows("Remove user@owner.test?"));
     assert!(fixture.shows("The remote host and its yards are unchanged."));
@@ -2225,6 +2239,84 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     // The crashed owner runs nothing any more, so closing does not ask.
     fixture.window().close();
     fixture.wait("the closed window", || fixture.app.windows().is_empty());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.click("Connect a server");
+    fixture.find::<adw::EntryRow>().set_text("not an address");
+    fixture.click("Continue");
+    fixture.wait("the reason", || {
+        fixture.shows("This is not the address of a server") && fixture.is_open("Try again")
+    });
+    assert!(fixture.shows("Error code: invalid_destination"));
+    fixture.find::<adw::EntryRow>().set_text("user@owner.test");
+    fixture.click("Try again");
+    fixture.wait("the review", || fixture.is_open("Accept and connect"));
+    assert!(!fixture.shows("Error code"));
+    assert!(fixture.shows("This is the first connection to user@owner.test."));
+    let focus = fixture.focus().and_downcast::<gtk::Label>();
+    assert!(focus.is_some_and(|print| print.text().starts_with("SHA256:")));
+    assert!(!fixture.is_open("Continue"));
+    fixture.click("Accept and connect");
+    fixture.wait("what was found", || {
+        fixture.shows("Found 1 yard") && fixture.shows("Subyard works with this Veranda")
+    });
+
+    // The page is about this server until something is opened, from here or from the list.
+    fixture.select(0);
+    fixture.wait("the other host", || fixture.page() == "This computer");
+    fixture.select(2);
+    fixture.wait("the server", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+    // A saved server is reviewed at its own address, so its key comes at once.
+    fixture.act("review-key");
+    fixture.wait("the review", || {
+        fixture.shows("is the one you confirmed before") && fixture.is_open("Connect")
+    });
+    fixture.click("Connect");
+    fixture.wait("its page", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays() {
+    let fixture = Fixture::open(&["default"]);
+    let reads = "What has to be corrected";
+    fixture.set("unloaded", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the banner", || {
+        fixture.shows(
+            "The settings of yards lab, research and work do not load. This is what was last seen.",
+        )
+    });
+    assert!(!fixture.is_open("Stop…") && !fixture.shows(reads));
+    fixture.select(0);
+    fixture.wait("the page", || {
+        fixture.shows(reads) && fixture.shows("The value of SSH_PORT is not valid.")
+    });
+    assert!(fixture.shows("Its block storage has no size."));
+    let sections = || fixture.shows("Checks");
+    assert!(!sections() && fixture.shows("Details for support"));
+    // No command of the host is an answer for the user.
+    assert!(!fixture.shows("config validate"));
+
+    // The yard as it was seen can be opened from here.
+    fixture.wait("the end of the read", || fixture.is_open("Try again"));
+    ActionRowExt::activate(&fixture.row("default"));
+    assert_eq!(fixture.page(), "This computer / default");
+    fixture.select(0);
+    fixture.wait("the end of the read", || fixture.is_open("Try again"));
+    fixture.unset("unloaded");
+    fixture.click("Try again");
+    fixture.wait("the sections", || {
+        fixture.connected() && sections() && !fixture.shows(reads)
+    });
 }
 
 #[test]
@@ -2422,13 +2514,14 @@ fn nothing_is_measured_for_a_view_that_was_hidden_or_replaced() {
     let (selections, unknown) = fixture.measured("selection");
     assert_eq!((selections.len(), unknown), (1, 1));
 
-    // The answer to the refresh puts another yard in the place of the selected one.
+    // After the refresh the selected yard is gone, so its page is not what comes to the screen.
     fixture.select(2);
     fixture.wait("the yard", || fixture.page() == "This computer / work");
     fixture.yards("yards", &["default"]);
     fixture.refresh();
-    assert!(fixture.page() == "This computer / default");
+    assert!(fixture.page() == "This computer" && fixture.shows("no longer here"));
     assert_eq!(fixture.measured("local_request"), (vec![], 1));
+    fixture.select(1);
     fixture.refresh();
     let (requests, unknown) = fixture.measured("local_request");
     assert_eq!((requests.len(), unknown), (1, 1));

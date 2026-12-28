@@ -78,6 +78,7 @@ functions! {
     Network: "network", "Network", [NetworkStatusV1];
     SettingsHistory: "settingsHistory", "History of the settings", [HostSyncHistoryV1];
     KnownHosts: "knownHosts", "Servers a host knows", [HostListV1];
+    SettingsReview: "settingsReview", "Check of the settings", [SettingsReviewV1];
     /// Of a running operation or request. Closing a session needs nothing: the end of input
     /// cancels what it runs.
     Cancellation: "cancellation", "Cancellation", [Cancellation];

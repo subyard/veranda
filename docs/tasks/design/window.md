@@ -13,6 +13,9 @@ How it is built is in [window-architecture.md](window-architecture.md).
 - Rows survive a refresh: selection, focus and scroll position stay.
 - An unreachable host shows its yards as last seen in this session, without actions. There is no
   inventory cache on disk.
+- One yard whose settings do not load makes Subyard refuse the list of all yards. The failure page of the
+  host names each such yard with its reason; the yards as last seen stay below it.
+- A yard that disappeared gets a page of its own that says so once. No other yard is opened in its place.
 - Saved hosts load in the background with a limit on simultaneous connections.
 
 ## Checks of an Overview

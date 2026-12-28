@@ -240,6 +240,25 @@ pub fn expander(title: &str) -> adw::ExpanderRow {
         .title(title)
         .build()
 }
+/// A page that says one thing. Its text is markup in libadwaita, so only `set_status` writes it.
+pub fn status_page(child: &impl IsA<gtk::Widget>) -> adw::StatusPage {
+    adw::StatusPage::builder()
+        .child(child)
+        .vexpand(true)
+        .build()
+}
+pub fn set_status(page: &adw::StatusPage, icon: Icon, title: &str, text: &str) {
+    if page.icon_name().as_deref() != Some(icon.name()) {
+        page.set_icon_name(Some(icon.name()));
+    }
+    if page.title() != title {
+        page.set_title(title);
+    }
+    let text = glib::markup_escape_text(text);
+    if page.description().as_deref() != Some(&*text) {
+        page.set_description(Some(&text));
+    }
+}
 pub fn banner() -> adw::Banner {
     adw::Banner::builder().use_markup(false).build()
 }

@@ -1,6 +1,5 @@
 //! The sentences of the window, and the names that tests drive it by. Words of the engine are
 //! turned into words of the user here and nowhere else.
-use crate::status::HostState;
 use veranda_lib::client::Fact;
 use veranda_lib::local_fleet::LocalYard;
 use veranda_lib::protocol::ProjectMode;
@@ -67,24 +66,6 @@ pub fn origin(mode: Option<&ProjectMode>) -> Option<&'static str> {
         ProjectMode::Bound => Some("folder used in place"),
         ProjectMode::Unknown(_) => None,
     }
-}
-
-/// What stands above the sections while the host cannot be used. `seen` says that they show an
-/// earlier read.
-pub fn failure(state: HostState, host: &str, seen: bool) -> Option<String> {
-    let mut text = match state {
-        HostState::Unreachable => format!("{host} can’t be reached."),
-        HostState::KeyChanged => format!(
-            "{host} answers with another key than the one you confirmed. Nothing was sent to it."
-        ),
-        HostState::SignIn => format!("{host} did not accept the sign-in."),
-        HostState::Incompatible => format!("{host} and this Veranda do not fit together."),
-        _ => return None,
-    };
-    if seen && state != HostState::KeyChanged {
-        text.push_str(" This is what was last seen.");
-    }
-    Some(text)
 }
 
 pub const WAITING: &str = "Starting: the yard is running and waiting for its network address.";

@@ -71,6 +71,8 @@ pub enum HostState {
     KeyChanged,
     SignIn,
     Incompatible,
+    /// The settings of a yard make the whole host unreadable.
+    Unloaded,
 }
 impl HostState {
     pub fn label(self) -> &'static str {
@@ -85,6 +87,7 @@ impl HostState {
             Self::KeyChanged => "Server key changed",
             Self::SignIn => "Sign-in refused",
             Self::Incompatible => "Needs an update",
+            Self::Unloaded => "Settings do not load",
         }
     }
     pub fn icon(self) -> Icon {
@@ -94,7 +97,7 @@ impl HostState {
             Self::Connected => Icon::Ok,
             Self::Unreachable => Icon::Offline,
             Self::KeyChanged => Icon::Key,
-            Self::SignIn => Icon::Error,
+            Self::SignIn | Self::Unloaded => Icon::Error,
             Self::Incompatible => Icon::Attention,
         }
     }
@@ -106,7 +109,10 @@ pub fn failure(host: &Host) -> Option<HostState> {
     let error = host.error()?;
     Some(match error.code.as_str() {
         _ if error.unavailable.is_some() => HostState::Incompatible,
-        "ssh_host_key_changed" | "host_identity_changed" => HostState::KeyChanged,
+        _ if !error.yards().is_empty() => HostState::Unloaded,
+        "ssh_host_key_changed" | "host_key_changed" | "host_identity_changed" => {
+            HostState::KeyChanged
+        }
         "ssh_authentication_failed" | "ssh_agent_unavailable" => HostState::SignIn,
         "incompatible_engine" | "capability_missing" => HostState::Incompatible,
         _ => HostState::Unreachable,

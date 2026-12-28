@@ -98,6 +98,9 @@ pub struct Model {
     /// The same for what is read of a whole host: another yard of it leaves such a reply valid.
     pub epoch: u64,
     pub initialized: bool,
+    /// The name of a yard that was open and is gone. It is said until the user opens something;
+    /// meanwhile its host is open, and nothing takes the place of the yard.
+    pub gone: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -135,6 +138,7 @@ impl Model {
             generation: 0,
             epoch: 0,
             initialized: false,
+            gone: None,
         }
     }
 
@@ -397,13 +401,9 @@ impl Model {
 
     pub fn restore(&mut self, saved: Option<NavigationSelection>) {
         if let Some(saved) = saved.filter(|saved| {
-            self.hosts.iter().any(|host| {
-                host.connection == saved.connection_id
-                    && host.snapshot.is_some()
-                    && saved
-                        .yard_key()
-                        .is_none_or(|key| host.yard_keyed(&key).is_some())
-            })
+            self.hosts
+                .iter()
+                .any(|host| host.connection == saved.connection_id && host.snapshot.is_some())
         }) {
             self.selection = saved;
         } else {
@@ -439,6 +439,7 @@ impl Model {
                 host.phase = Phase::Idle;
             }
         }
+        self.gone = None;
         self.selection.connection_id = connection;
         let yard = yard.map(|name| {
             let id = self
@@ -474,8 +475,10 @@ impl Model {
                     host.yard_named(&name)
                         .filter(|yard| yard.id.is_none() || id.is_none())
                 })
-                .or_else(|| host.current_yard())
                 .map(name_and_id);
+            if yard.is_none() && host.snapshot.is_some() {
+                self.gone = Some(name.clone());
+            }
             // The scope alone cannot tell a yard from its namesake, so details
             // and forms of the previous yard are retired by generation.
             if yard
@@ -783,12 +786,21 @@ pub(crate) mod tests {
         let saved = model.selection.clone();
         let reused = fleet_with(&[("work", Some("id-b"))]);
         model.update(&None, Ok(reused.clone()));
-        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+        let gone = |model: &Model| {
+            assert_eq!(model.selection.yard_name, None);
+            assert_eq!(model.gone.as_deref(), Some("work"));
+        };
+        gone(&model);
         assert_ne!(model.state_key_for(&None, Some("work")), key);
+        // It is said until the user opens something, and reading again changes nothing.
+        model.update(&None, Ok(reused.clone()));
+        gone(&model);
+        model.select(None, Some("work".into()));
+        assert_eq!(model.gone, None);
         let mut restarted = Model::new(vec![]);
         restarted.update(&None, Ok(reused));
         restarted.initialize(Some(saved));
-        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+        gone(&restarted);
 
         // The selected current yard is replaced under its own name.
         let current = |id: &str| {
@@ -799,13 +811,12 @@ pub(crate) mod tests {
         let mut model = Model::new(vec![]);
         model.update(&None, Ok(current("id-a")));
         model.initialize(None);
-        let (key, generation) = (model.state_key(), model.generation);
+        let generation = model.generation;
         model.update(&None, Ok(current("id-a")));
-        assert_eq!(model.generation, generation);
+        assert_eq!((model.generation, &model.gone), (generation, &None));
         model.update(&None, Ok(current("id-b")));
-        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
-        assert_ne!(model.state_key(), key);
-        assert!(model.generation > generation);
+        assert_eq!(model.selection.yard_name, None);
+        assert_eq!(model.gone.as_deref(), Some("default"));
     }
     #[test]
     fn a_yard_without_an_id_is_keyed_by_a_name_that_no_id_matches() {
@@ -828,7 +839,7 @@ pub(crate) mod tests {
         let mut restarted = Model::new(vec![]);
         restarted.update(&None, Ok(identified));
         restarted.initialize(Some(saved));
-        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+        assert_eq!(restarted.selection.yard_name.as_deref(), Some("work"));
     }
     #[test]
     fn owners_that_report_the_same_host_id_keep_separate_saved_state() {
@@ -896,18 +907,22 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn missing_remote_or_yard_falls_back_to_local_current_yard() {
-        for (connection, name) in [("missing", None), ("remote", Some("missing".into()))] {
+    fn a_saved_choice_that_is_gone_opens_nothing_else_in_its_place() {
+        for (connection, name) in [("missing", None), ("remote", Some("missing".to_owned()))] {
             let mut model = Model::new(vec![remote()]);
             model.update(&None, Ok(fleet(None)));
             model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
             let saved = NavigationSelection {
-                yard_name: name,
+                yard_name: name.clone(),
                 ..NavigationSelection::new(Some(connection.into()), "Environments")
             };
             model.restore(Some(saved));
-            assert_eq!(model.selection.connection_id, None);
-            assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+            // A server that was removed is not missed: the local host opens as on the first start.
+            let removed = name.is_none();
+            let opened = &model.selection;
+            assert_eq!(opened.connection_id.is_none(), removed);
+            assert_eq!(opened.yard_name.as_deref(), removed.then_some("default"));
+            assert_eq!(model.gone, name);
         }
     }
     #[test]

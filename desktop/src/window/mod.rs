@@ -3,6 +3,7 @@ pub mod action;
 mod connect;
 mod create;
 mod environments;
+mod failure_page;
 mod keys;
 mod navigator;
 mod network;
@@ -16,8 +17,10 @@ mod settings;
 use action::{Action, Callback};
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
+use connect::ConnectPage;
 use create::CreateDialog;
 use environments::EnvironmentsPage;
+use failure_page::FailurePage;
 use gtk::Orientation;
 use gtk::{gio, glib};
 use keys::KeysPage;
@@ -36,6 +39,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 use subyard_veranda::checks::Known;
+use subyard_veranda::failure as failures;
 use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
@@ -47,7 +51,7 @@ use subyard_veranda::sections::{Gates, Moment, Section};
 use subyard_veranda::state::{
     AppState, OperationNote, Scope, StateKey, CREATE_NAME, CREATE_PRESET,
 };
-use subyard_veranda::status::{failure, yard_state, HostState, YardState};
+use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand};
@@ -109,19 +113,13 @@ struct Window {
     banner: adw::Banner,
     /// Why the host or the details of the selection could not be read.
     cause: gtk::Label,
-    /// In place of every section of a host whose Subyard is not admitted.
-    refused: crate::placeholder::Placeholder,
+    /// In place of every section of a host that cannot be used and of a yard that is gone.
+    failure: FailurePage,
     stack: adw::ViewStack,
     overview: Overview,
     creation: Rc<CreateDialog>,
-    remote_panel: gtk::Box,
+    connect: ConnectPage,
     workspace_content: gtk::Box,
-    destination: gtk::Entry,
-    remote_title: gtk::Label,
-    remote_detail: gtk::Label,
-    assess: gtk::Button,
-    accept: gtk::Button,
-    cancel: gtk::Button,
     flow: RefCell<Option<Flow>>,
     next_flow: Cell<u64>,
     /// The controls that last had the focus in the navigator and in the content.
@@ -563,6 +561,7 @@ impl Window {
         self.render_navigation(&model, &selection);
         self.render_remote_actions(&model);
         self.render_frame(&model);
+        self.render_connect(&model);
         drop(model);
         self.render_details();
         self.render_operation();
@@ -629,29 +628,44 @@ impl Window {
         if self.refresh.tooltip_text().as_deref() != Some(&read) {
             self.refresh.set_tooltip_text(Some(&read));
         }
-        let refused = host.refused().map(|answer| answer.text.as_str());
-        self.refused.show(refused);
-        self.stack.set_visible(refused.is_none());
+        let page = match &model.gone {
+            Some(name) if failed.is_none() => {
+                let snapshot = host.snapshot.as_ref();
+                let again = snapshot.is_some_and(|read| read.owner.yard(name).is_some());
+                Some(failures::gone(&host.label, name, again))
+            }
+            _ => failures::page(host, yard.is_some()),
+        };
+        if let Some(page) = &page {
+            let seen = host.snapshot.as_ref();
+            let seen = seen.map(|read| rows::moment(&read.observed_at));
+            let can = (model.basis().is_some(), self.trusts(model));
+            self.failure
+                .render(page, host, &failures::support(host, seen), can);
+        }
+        self.failure.root.set_visible(page.is_some());
+        if page.is_some() {
+            // What was asked for never comes to the screen.
+            self.probe.view_hidden();
+        }
+        self.stack.set_visible(page.is_none());
         for tabs in &self.tabs {
-            tabs.set_visible(refused.is_none() && self.flow.borrow().is_none());
+            tabs.set_visible(page.is_none() && self.flow.borrow().is_none());
         }
         let waiting = yard.is_some_and(|yard| {
             subyard_veranda::status::yard_state(yard, None)
                 == subyard_veranda::status::YardState::Waiting
         });
-        let banner = if refused.is_some() {
-            None
-        } else {
-            failed
-                .and_then(|failed| wording::failure(failed, &host.label, host.snapshot.is_some()))
-                .or_else(|| waiting.then(|| wording::WAITING.into()))
+        let banner = match (&page, failed) {
+            (Some(_), _) => None,
+            (None, Some(_)) => failures::banner(host),
+            (None, None) => waiting.then(|| wording::WAITING.into()),
         };
         if let Some(text) = &banner {
             self.banner.set_title(text);
         }
-        let review = failed == Some(HostState::KeyChanged) && host.connection.is_some();
-        self.banner
-            .set_button_label(review.then_some("Review server key…"));
+        let again = failed.is_some() && host.phase == subyard_veranda::model::Phase::Idle;
+        self.banner.set_button_label(again.then_some("Try again"));
         self.banner.set_revealed(banner.is_some());
 
         let sections = Section::of(yard.is_some(), self.networked(model));
@@ -746,13 +760,28 @@ impl Window {
         action.expect("a known action").set_enabled(enabled);
     }
 
-    /// The answer of the host in its own words, under the sentence of the banner.
+    fn press_failure(&self, press: failures::Press) {
+        use failures::Press::*;
+        let host = self.scope().connection;
+        match press {
+            Again => self.read(true),
+            ReviewKey => self.open_remote(true),
+            Remove => self.assess_removal(),
+            Connect => self.open_remote(false),
+            ShowYards => self.choose(host, None),
+            Create => {
+                self.choose(host, None);
+                self.act(Action::Create);
+            }
+        }
+    }
+
+    /// Why the details of the open object could not be read. A failed host says it by itself.
     fn render_cause(&self) {
         let model = self.model.borrow();
         let host = model.host();
         let details = self.details.borrow();
         let cause = match (host.error(), known(&model, &details)) {
-            (Some(error), _) if error.unavailable.is_none() => Some(error.summary()),
             (None, Some((true, Err(error)))) => Some(error.summary()),
             _ => None,
         };
@@ -781,6 +810,10 @@ impl Window {
 
     /// Opens an object that the user chose in the navigator or on a page.
     fn choose(&self, connection: Option<String>, yard: Option<YardKey>) {
+        let finished = |flow: &Flow| flow.phase == Phase::Done;
+        if self.flow.borrow().as_ref().is_some_and(finished) {
+            self.finish_remote();
+        }
         // The row stands for a yard, not for whichever yard has its name now.
         let yard = match yard {
             None => None,
@@ -808,7 +841,9 @@ impl Window {
         }
         self.render();
         self.overview.root.vadjustment().set_value(0.0);
-        let shown = self.scope() == scope && self.model.borrow().host().snapshot.is_some();
+        let shown = self.scope() == scope
+            && self.model.borrow().host().snapshot.is_some()
+            && !self.failure.root.is_visible();
         self.probe.selection_finished(&scope, shown);
         if needs_read {
             self.read(true);
@@ -830,9 +865,19 @@ impl Window {
             return;
         }
         if in_navigator {
-            self.stack.child_focus(gtk::DirectionType::TabForward);
+            self.focus_content();
         } else {
             self.navigator.focus_selected();
+        }
+    }
+
+    /// The first control of what is shown: the sections, a failure page or the connect page.
+    fn focus_content(&self) {
+        let forward = gtk::DirectionType::TabForward;
+        if self.connect.root.is_visible() {
+            self.connect.root.child_focus(forward);
+        } else {
+            self.workspace_content.child_focus(forward);
         }
     }
 
@@ -848,7 +893,7 @@ impl Window {
             }
             near = widget.parent();
         }
-        self.stack.child_focus(gtk::DirectionType::TabForward);
+        self.focus_content();
     }
 
     /// Closing would end a running operation, so the user decides first.
@@ -907,7 +952,7 @@ impl Window {
             .list_actions()
             .iter()
             .for_each(|action| self.enable(action, false));
-        self.remote_panel.set_sensitive(false);
+        self.connect.root.set_sensitive(false);
         self.bar.root.set_sensitive(false);
         self.plan.dialog.close();
         self.about_operation.dialog.close();
@@ -1259,56 +1304,29 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .margin_top(12)
         .visible(false)
         .build();
-    let refused = crate::placeholder::Placeholder::new();
-    refused.label.set_margin_start(18);
-    refused.label.set_margin_end(18);
-    refused.label.set_margin_top(18);
+    let failure = FailurePage::new();
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
     workspace_content.append(&storage);
     workspace_content.append(&banner);
     workspace_content.append(&cause);
-    workspace_content.append(&refused.label);
+    workspace_content.append(&failure.root);
     workspace_content.append(&stack);
-    let remote_panel = gtk::Box::new(Orientation::Vertical, 8);
-    remote_panel.set_margin_start(24);
-    remote_panel.set_margin_end(24);
-    remote_panel.set_margin_top(16);
-    remote_panel.set_margin_bottom(16);
-    let remote_title = gtk::Label::new(None);
-    remote_title.set_xalign(0.0);
-    remote_title.add_css_class("title-2");
-    let destination = gtk::Entry::builder()
-        .placeholder_text("user@host:port")
-        .max_length(320)
-        .build();
-    destination.update_property(&[gtk::accessible::Property::Label("Remote SSH destination")]);
-    let remote_detail = gtk::Label::new(None);
-    remote_detail.set_xalign(0.0);
-    remote_detail.set_wrap(true);
-    remote_detail.set_selectable(true);
-    let actions = gtk::Box::new(Orientation::Horizontal, 12);
-    let assess = gtk::Button::with_mnemonic("_Review host key");
-    let accept = gtk::Button::with_mnemonic("_Accept and connect");
-    let cancel = gtk::Button::with_mnemonic("Ca_ncel");
-    actions.append(&assess);
-    actions.append(&accept);
-    actions.append(&cancel);
-    remote_panel.append(&remote_title);
-    remote_panel.append(&destination);
-    remote_panel.append(&remote_detail);
-    remote_panel.append(&actions);
-    remote_panel.set_visible(false);
+    let connect = ConnectPage::new();
     let body = gtk::Box::new(Orientation::Vertical, 0);
     body.append(&workspace_content);
-    body.append(&remote_panel);
+    body.append(&connect.root);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&body));
     let shared = Rc::new(RefCell::new(Weak::<Window>::new()));
     let page = adw::ToolbarView::new();
-    page.add_top_bar(&bar);
-    page.add_top_bar(&tabs);
+    // One bar for both: libadwaita makes the header lower beside a second bar, and it would stay
+    // so after the tabs are hidden.
+    let top = gtk::Box::new(Orientation::Vertical, 0);
+    top.append(&bar);
+    top.append(&tabs);
+    page.add_top_bar(&top);
     page.set_content(Some(&toasts));
     let press = |act: fn(&Window, Button)| {
         let view = shared.clone();
@@ -1351,6 +1369,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
             operations.fold(&point);
             environments.fold(&point);
             settings.fold(&point);
+            failure.fold(&point);
         }
         window.add_breakpoint(point);
     }
@@ -1408,18 +1427,12 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         tabs: [tabs.upcast(), narrow.upcast()],
         banner,
         cause,
-        refused,
+        failure,
         stack,
         overview,
         creation: CreateDialog::new(),
-        remote_panel,
+        connect,
         workspace_content,
-        destination,
-        remote_title,
-        remote_detail,
-        assess,
-        accept,
-        cancel,
         flow: RefCell::new(None),
         next_flow: Cell::new(0),
         used: Default::default(),
@@ -1493,9 +1506,14 @@ impl Window {
             });
         }
         self.on_click(&self.add_remote, |view| view.open_remote(false));
-        self.on_click(&self.assess, Self::assess_remote);
-        self.on_click(&self.accept, Self::accept_remote);
-        self.on_click(&self.cancel, Self::cancel_remote);
+        self.on_click(&self.connect.go_on, Self::assess_remote);
+        self.on_click(&self.connect.accept, Self::accept_remote);
+        self.on_click(&self.connect.cancel, Self::cancel_remote);
+        self.on_click(&self.connect.another, Self::connect_another);
+        self.on_click(&self.connect.open, |view| {
+            view.finish_remote();
+            view.navigator.focus_selected();
+        });
         self.on_click(&self.refresh, |view| view.read(true));
         let act = |name: &str, act: fn(&Self)| {
             let action = gio::SimpleAction::new(name, None);
@@ -1520,11 +1538,26 @@ impl Window {
         let weak = self.weak.borrow().clone();
         self.banner.connect_button_clicked(move |_| {
             if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-                view.open_remote(true);
+                view.read(true);
             }
         });
         let weak = self.weak.borrow().clone();
-        self.destination.connect_activate(move |_| {
+        let pressed = weak.clone();
+        self.failure.connect(
+            move |press| {
+                if let Some(view) = pressed.upgrade().filter(|view| !view.closing.get()) {
+                    view.press_failure(press);
+                }
+            },
+            move |yard| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    let connection = view.scope().connection;
+                    view.choose(connection, Some(yard));
+                }
+            },
+        );
+        let weak = self.weak.borrow().clone();
+        self.connect.address.connect_entry_activated(move |_| {
             if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
                 view.assess_remote();
             }

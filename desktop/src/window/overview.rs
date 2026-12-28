@@ -209,6 +209,7 @@ pub struct Overview {
     projects: Group<String, ProjectLine>,
     no_projects: gtk::Label,
     details: Facts,
+    support: Facts,
     /// The yard of the header.
     yard: Rc<RefCell<Option<YardKey>>>,
     sender: Sender,
@@ -265,6 +266,7 @@ impl Overview {
         no_projects.set_text("No projects in this yard yet.");
         projects.root.append(&no_projects);
         let details = Facts::new("Details");
+        let support = Facts::new("Details for support");
 
         let page = gtk::Box::new(Orientation::Vertical, 24);
         page.append(&head);
@@ -272,6 +274,7 @@ impl Overview {
         page.append(&yards.root);
         page.append(&projects.root);
         page.append(&details.root);
+        page.append(&support.root);
         Self {
             root: clamped(&page),
             title,
@@ -285,6 +288,7 @@ impl Overview {
             projects,
             no_projects,
             details,
+            support,
             yard,
             sender,
         }
@@ -504,6 +508,9 @@ impl Window {
             }
             page.details.set(&facts);
         }
+        let seen = host.snapshot.as_ref().map(|read| moment(&read.observed_at));
+        page.support
+            .set(&subyard_veranda::failure::support(host, seen));
         // Nothing is concluded about a host that does not answer.
         if failed {
             checks.clear();

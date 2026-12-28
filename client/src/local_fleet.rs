@@ -135,6 +135,9 @@ pub struct NativeError {
     /// Set only when Veranda does not admit the owner's Subyard: the answer for the whole host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<Unavailable>,
+    /// The yards whose settings do not load, if that is why the inventory failed.
+    #[serde(skip)]
+    pub unloaded: Option<Box<crate::validation::Unloaded>>,
 }
 
 impl NativeError {
@@ -144,7 +147,13 @@ impl NativeError {
             message: message.into(),
             refusals: None,
             unavailable: None,
+            unloaded: None,
         }
+    }
+
+    /// The yards whose settings do not load; empty if the reason is another one.
+    pub fn yards(&self) -> &[crate::validation::YardValidation] {
+        self.unloaded.as_ref().map_or(&[], |unloaded| &unloaded.0)
     }
 
     /// The fixed message followed by every owner refusal and its next step.

@@ -361,7 +361,9 @@ replaces or removes an entry that it was not asked to.
   rule against shells. Other users of the computer see the link for the length of the call. The process group
   of the call ends with it.
 - `checks.rs` turns what was read into the checks of the page, without asking anything itself. A yard or app
-  that does not run comes first, and `Herdr::connect` refuses it.
+  that does not run comes first, and `Herdr::connect` refuses it. The caller tells it what only the page knows:
+  whether the last start was refused (`start_refused`), and whether the yard was restarted because of SSH
+  (`restarted`).
 
 Accepted limits: `hc` removes by name, so another program can change the machine of that name after the last
 look. A yard that lies about its ID can have its own entry offered as an earlier one, and can show the name of a

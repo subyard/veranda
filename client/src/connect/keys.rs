@@ -88,6 +88,10 @@ impl Listed {
 }
 
 impl Keys {
+    pub(super) fn has(&self, fingerprint: &str) -> bool {
+        self.keys.iter().any(|key| key.fingerprint == fingerprint)
+    }
+
     /// The key to offer: one that the yard accepts already, else the first.
     pub fn offered(&self, listed: Option<&Listed>) -> Option<&ComputerKey> {
         let active = |key: &&ComputerKey| {

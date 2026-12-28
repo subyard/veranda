@@ -3,7 +3,7 @@
 //! what could not be asked is unknown. While the yard or the app does not run, that comes first and
 //! no other check offers what cannot work then.
 use super::herdr::{self, Entry, Linked, Owned};
-use super::keys::{Access, ComputerKey, Listed};
+use super::keys::{Access, ComputerKey, Keys, Listed};
 use super::orca::{self, Reach, Server};
 use super::route::{EarlierServers, Login, Recorded, Route};
 use super::Running;
@@ -31,17 +31,24 @@ pub enum Answer {
 pub enum Repair {
     /// The plan of `start`.
     StartYard,
+    /// The plan of `stop`, then the plan of `start`. Show [`WORK_ENDS`].
+    RestartYard,
+    /// Reads the yards of the host again.
+    Refresh,
     /// The plan of the resource's `bring_up`.
     StartApp,
     /// `Client::create_computer_key`
     CreateKey,
     /// `Client::plan_access_add`
     AllowComputer,
+    /// Another key than that of the way: `Client::plan_access_add`, unless the yard lists it as active,
+    /// then `Routes::put` with it. Show its fingerprint.
+    UseKey(ComputerKey),
     /// The plan of `init`.
     Reconcile,
     /// Opens the connection to the server again.
     Reconnect,
-    /// Prepares the way again and connects, or issues a new link.
+    /// Prepares the way again, with the key that it has, and connects, or issues a new link.
     Connect,
     /// `Herdr::end_service`, after the user has closed Herdr. Show `herdr::SERVICE_ENDS`.
     EndHerdrService,
@@ -53,6 +60,9 @@ pub enum Repair {
     RemoveServer(Recorded),
 }
 
+/// For [`Repair::RestartYard`].
+pub const WORK_ENDS: &str = "All work that runs in the yard ends.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     pub id: Id,
@@ -62,8 +72,8 @@ pub struct Check {
     pub repair: Option<Repair>,
     /// The repair of the second place that it can be.
     pub other: Option<Repair>,
-    /// The name in the app of the entry that this is about, if it is one that the user made or a server
-    /// to remove.
+    /// The name in the app of the entry that this is about, if it is one that the user made or one to
+    /// remove.
     pub entry: Option<String>,
 }
 fn passed(id: Id) -> Check {
@@ -97,8 +107,12 @@ fn unknown(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Ch
 #[derive(Default)]
 pub struct HerdrFacts<'a> {
     pub running: Running,
-    /// The key to offer while there is no route.
-    pub key: Option<&'a ComputerKey>,
+    /// Why the last `start` of the yard was refused, if it was.
+    pub start_refused: Option<&'a NativeError>,
+    /// Whether the yard was restarted after a login had ended before the yard, and none succeeded since.
+    pub restarted: bool,
+    /// The keys of this computer.
+    pub keys: Option<&'a Keys>,
     pub listed: Option<&'a Listed>,
     pub route: Option<&'a Route>,
     /// The answer of `Route::login` for this route.
@@ -119,16 +133,18 @@ const NOT_ASKED: &str = "Herdr on this computer was not asked.";
 pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
     let known = machine_known(facts);
     let checks = vec![
-        running(facts.running),
+        running(facts.running, facts.start_refused),
         key_accepted(facts),
-        address_reachable(facts.login, facts.route),
+        address_reachable(facts),
         known.clone(),
         projects_visible(&known, facts.projects),
         no_old_machine(facts),
     ];
     let mut checks = waiting(facts.running, checks);
-    // `Herdr::connect` refuses while nobody knows whether the app runs.
-    if facts.running == Running::Unknown {
+    // `Herdr::connect` refuses while nobody knows whether the app runs. A key that is gone cannot make
+    // the way again, and only the user chooses another one.
+    let other_key = |check: &Check| matches!(check.repair, Some(Repair::UseKey(_)));
+    if facts.running == Running::Unknown || checks.iter().any(other_key) {
         for check in &mut checks {
             check.repair.take_if(|repair| *repair == Repair::Connect);
         }
@@ -136,10 +152,21 @@ pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
     checks
 }
 
-fn running(running: Running) -> Check {
+fn running(running: Running, start_refused: Option<&NativeError>) -> Check {
     let id = Id::Running;
     match running {
         Running::Yes => passed(id),
+        // No typed fact of the contract tells a deleted yard, and this is the code of any failure.
+        Running::YardStopped if start_refused.is_some_and(|e| e.code == "owner_request_failed") => {
+            Check {
+                other: Some(Repair::Refresh),
+                ..failed(
+                    id,
+                    "The yard could not be started. It may be gone. Refresh to see whether it still exists.",
+                    Repair::StartYard,
+                )
+            }
+        }
         Running::YardStopped => failed(id, "The yard is stopped.", Repair::StartYard),
         Running::AppOff => failed(id, "The app is turned off in the yard.", Repair::StartApp),
         Running::Unknown => unknown(id, "Veranda does not know whether the app runs.", None),
@@ -157,13 +184,14 @@ fn waiting(running: Running, checks: Vec<Check>) -> Vec<Check> {
         );
         let access = matches!(
             check.repair,
-            Some(Repair::AllowComputer | Repair::Reconcile)
+            Some(Repair::AllowComputer | Repair::UseKey(_) | Repair::Reconcile)
         );
         match running {
             Running::YardStopped => !local,
             // The login does not need the app.
             Running::AppOff => {
-                let login = check.repair == Some(Repair::Reconnect)
+                let login = check.repair == Some(Repair::RestartYard)
+                    || check.cause == Some(SSH_OFF)
                     || check.id == Id::KeyAccepted && check.repair.is_none();
                 !local && !access && !login
             }
@@ -189,16 +217,27 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         Some(Err(_)) => return unknown(id, NOT_CURRENT, None),
         _ => {}
     }
-    let fingerprint = facts
-        .route
-        .map(Route::fingerprint)
-        .or(facts.key.map(|key| key.fingerprint.as_str()));
-    let Some(fingerprint) = fingerprint else {
-        return failed(
-            id,
-            "This computer has no SSH key that Veranda can use.",
-            Repair::CreateKey,
-        );
+    let offered = facts.keys.and_then(|keys| keys.offered(facts.listed));
+    let fingerprint = match (facts.route, facts.keys) {
+        (Some(route), Some(keys)) if !keys.has(route.fingerprint()) && offered.is_some() => {
+            return failed(
+                id,
+                "The key of this way is no longer on this computer or in its SSH agent. Another key is there and can be used instead.",
+                offered.cloned().map(Repair::UseKey),
+            )
+        }
+        (Some(route), _) => route.fingerprint(),
+        (None, None) => return unknown(id, "Veranda has not looked for an SSH key.", None),
+        (None, Some(_)) => match offered {
+            Some(key) => &key.fingerprint,
+            None => {
+                return failed(
+                    id,
+                    "This computer has no SSH key that Veranda can use.",
+                    Repair::CreateKey,
+                )
+            }
+        },
     };
     let access = facts
         .listed
@@ -243,9 +282,11 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
     }
 }
 
-fn address_reachable(login: Option<&Result<Login, NativeError>>, route: Option<&Route>) -> Check {
+const SSH_OFF: &str = "SSH is turned off inside the yard. Veranda cannot turn it on.";
+
+fn address_reachable(facts: &HerdrFacts) -> Check {
     let id = Id::AddressReachable;
-    match login {
+    match facts.login {
         // The yard has proved its host key before it looks at the key of this computer.
         Some(Ok(Login::Accepted { .. } | Login::NoHerdr | Login::KeyRefused)) => passed(id),
         Some(Err(_)) => unknown(id, NOT_CURRENT, None),
@@ -259,19 +300,24 @@ fn address_reachable(login: Option<&Result<Login, NativeError>>, route: Option<&
             "The yard has another SSH key than before. It was probably created anew.",
             Repair::Connect,
         ),
+        Some(Ok(Login::ServerRefused)) if facts.restarted => failed(id, SSH_OFF, None),
         Some(Ok(Login::ServerRefused)) => Check {
-            other: Some(Repair::Reconcile),
+            // Without a server there is nothing to connect again.
+            other: facts
+                .route
+                .is_some_and(Route::has_server)
+                .then_some(Repair::Reconnect),
             ..failed(
                 id,
-                "The connection ends before the yard. Either the server refuses this computer, or SSH in the yard does not answer.",
-                Repair::Reconnect,
+                "The connection ends before the yard answers. SSH in the yard has stopped, or a server on the way refuses this computer.",
+                Repair::RestartYard,
             )
         },
         Some(Ok(Login::Unknown)) => unknown(id, "The login gave no clear answer.", None),
         None => unknown(
             id,
             "This was not tried yet.",
-            route.is_none().then_some(Repair::Connect),
+            facts.route.is_none().then_some(Repair::Connect),
         ),
     }
 }
@@ -310,11 +356,15 @@ fn machine_known(facts: &HerdrFacts) -> Check {
             "Herdr on this computer has the yard but cannot connect to it. Connect it again in Herdr.",
             None,
         ),
-        Linked::Earlier(_) => failed(
-            id,
-            "Herdr on this computer has only the yard that was here before.",
-            connect,
-        ),
+        // `Herdr::connect` changes nothing while that entry is there.
+        Linked::Earlier(own) => Check {
+            entry: Some(own.name().to_owned()),
+            ..failed(
+                id,
+                "Herdr on this computer has only the yard that was here before. Remove its entry, then connect.",
+                Repair::RemoveMachine(own.clone()),
+            )
+        },
         // `hc` keeps no entry that it could not add.
         Linked::Absent | Linked::Unresolved(None) if other_agent(facts.refused) => {
             failed(id, herdr::OTHER_AGENT, Repair::EndHerdrService)
@@ -373,11 +423,14 @@ fn no_old_machine(facts: &HerdrFacts) -> Check {
         return unknown(id, NOT_ASKED, None);
     };
     match linked {
-        Linked::Earlier(own) => failed(
-            id,
-            "Herdr still has the yard that was here before.",
-            Repair::RemoveMachine(own.clone()),
-        ),
+        Linked::Earlier(own) => Check {
+            entry: Some(own.name().to_owned()),
+            ..failed(
+                id,
+                "Herdr still has the yard that was here before.",
+                Repair::RemoveMachine(own.clone()),
+            )
+        },
         Linked::Unresolved(Some(Entry::Ours(_))) => unknown(
             id,
             "Herdr has an entry for this yard and does not say whether it is still the same yard.",
@@ -400,6 +453,8 @@ fn no_old_machine(facts: &HerdrFacts) -> Check {
 #[derive(Default)]
 pub struct OrcaFacts<'a> {
     pub running: Running,
+    /// As in [`HerdrFacts`].
+    pub start_refused: Option<&'a NativeError>,
     /// The answer of [`orca::port_answers`].
     pub port: Option<bool>,
     /// `Routes::orca`
@@ -416,7 +471,7 @@ pub struct OrcaFacts<'a> {
 pub fn orca(facts: &OrcaFacts) -> Vec<Check> {
     let known = server_known(facts);
     let checks = vec![
-        running(facts.running),
+        running(facts.running, facts.start_refused),
         port_reachable(facts),
         known.clone(),
         projects_visible(&known, facts.projects),

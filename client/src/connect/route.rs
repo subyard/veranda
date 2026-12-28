@@ -173,7 +173,7 @@ pub enum Login {
     OtherHostKey,
     /// Nothing answers at the address of the yard.
     Unreachable,
-    /// The way ends at the server.
+    /// The connection ends before SSH in the yard answers, there or at the server before it.
     ServerRefused,
     Unknown,
 }
@@ -648,6 +648,9 @@ impl Route {
         &self.via
     }
     /// The fingerprint of the key that it offers.
+    pub(super) fn has_server(&self) -> bool {
+        self.way.through.is_some()
+    }
     pub fn fingerprint(&self) -> &str {
         &self.way.fingerprint
     }
@@ -721,6 +724,8 @@ impl Route {
     /// Reads the fixed phrases of OpenSSH. The messages of the hop through the server are among them.
     fn failure(&self, text: &str) -> Login {
         let says = |phrase: &str| text.contains(phrase);
+        // The port of the way itself, so the yard has closed it, without a word about the key.
+        let closed = format!("Connection closed by 127.0.0.1 port {}", self.way.port);
         let host = host_alias(&self.way.alias);
         if says(&format!("host key is known for {host} "))
             || says(&format!("Host key for {host} has changed"))
@@ -734,6 +739,8 @@ impl Route {
             Login::ServerRefused
         } else if says(&format!("{}@127.0.0.1: Permission denied", self.way.user)) {
             Login::KeyRefused
+        } else if text.lines().any(|line| line.trim_end() == closed) {
+            Login::ServerRefused
         } else {
             Login::Unknown
         }

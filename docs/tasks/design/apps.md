@@ -40,19 +40,31 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 | This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda checks for each desktop app separately from its command line tools |
 | Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
-| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list`, a login |
-| Route | Herdr, VS Code: the yard answers through its server | Reconnect; Repair, if SSH in the yard does not answer | a login |
+| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer…; Use the other key…, if that of the way is gone | `access.list`, the keys here, a login |
+| Route | Herdr, VS Code: the yard answers through its server | Restart yard…, if SSH in the yard does not answer; Reconnect, if there is a server | a login |
 | Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
-| In the app | Herdr lists the yard and can log in; Orca is paired | Connect; End the Herdr service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
+| In the app | Herdr lists the yard and can log in; Orca is paired | Connect; Remove the entry of the earlier yard; End the Herdr service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
 
 Whether the yard runs is the boolean `running` of `resource.list`; the state in the inventory is only shown.
 While the yard is stopped or the app is off, that check comes first with its Start, and no other check offers
-Connect: connecting would start the service that the user turned off.
+Connect: connecting would start the service that the user turned off. No typed fact tells a deleted yard: it is
+only not running. If its Start is refused, the row says that the yard may be gone and adds Refresh.
+
+`init` does not start SSH in the yard again; a stop and a start do, unless SSH is turned off there. Restarting ends
+the work in the yard, so say it. The same answer after a restart means that SSH is turned off inside the yard,
+which Veranda cannot change. On the own host `ssh` says "Connection closed by 127.0.0.1 port N", over a server
+"Connection closed by UNKNOWN port 65535"; both are this one cause.
+
+While Herdr has only the entry of the earlier yard, connecting adds nothing: that entry goes first. A new SSH agent
+may have another key than the way. The user chooses it, allows it and the way is prepared again; it never changes
+by itself.
 
 Herdr keeps the SSH agent of the login that first started its service. Its answer `needs_login`, while Veranda
 can log in, means an earlier agent: close Herdr, `hc server stop`, open it again. This ends the terminals that
-Herdr runs on this computer, so say it and do it only on a click.
+Herdr runs on this computer, so say it and do it only on a click. An open Herdr starts its service again at once with
+the old agent, and `hc` has no look that surely starts nothing (`server status` can start it), so the button says to
+close Herdr first and the next check decides.
 
 ## Create yard
 

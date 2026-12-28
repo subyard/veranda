@@ -65,7 +65,7 @@ struct Fault {
 /// For [`Failed::NeedsLogin`].
 pub const OTHER_AGENT: &str = "The yard lets this computer in, but Herdr on this computer still uses an SSH agent of an earlier login. Close Herdr, end its service and open it again.";
 /// For [`Herdr::end_service`].
-pub const SERVICE_ENDS: &str = "All terminals that Herdr runs on this computer end.";
+pub const SERVICE_ENDS: &str = "All terminals that Herdr runs on this computer end. Close Herdr first: while it is open, it starts its service again and nothing changes. Veranda cannot see that, the next check shows it.";
 
 /// An entry of Herdr that Veranda made. Only [`linked`] makes this value, and only [`Herdr::remove`]
 /// takes it.
@@ -338,6 +338,8 @@ impl Herdr {
 
     /// Ends the Herdr service of this computer, so that the next start takes the SSH agent of this
     /// login. The user has to close Herdr first. Only on a click, with [`SERVICE_ENDS`] beside it.
+    /// Ok says that it ended, not that it is gone: an open Herdr starts it again. `hc` has no look that
+    /// surely starts nothing, so the next check of the yard decides.
     pub fn end_service(&self) -> Result<(), Failed> {
         #[derive(Deserialize)]
         struct Stopped {
@@ -346,6 +348,8 @@ impl Herdr {
         let ran = self.run(&["server", "stop"], LIST)?;
         match ran.json::<Stopped>() {
             Some(Stopped { stopped: true }) if ran.code == Some(0) => Ok(()),
+            // None was running.
+            Some(Stopped { stopped: false }) => Ok(()),
             _ => Err(failed(&ran)),
         }
     }

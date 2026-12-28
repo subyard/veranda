@@ -2466,8 +2466,9 @@ def admission_session(argv):
                     mutations = [name for name in usable if name.split(' ')[0] in
                                  ('Start', 'Stop', 'Stop\u2026', 'Create', 'Create\u2026', 'Review', 'Apply')]
                     menus = named(roles.TOGGLE_BUTTON, usable=True).count('More actions')
+                    # The rows of the navigator only: the page has rows as well.
                     states = {node.get_name(): node.get_description() for node in items
-                              if node.get_role() == roles.LIST_ITEM}
+                              if node.get_role() == roles.LIST_ITEM and node.get_parent().get_name() == 'Navigator'}
                     yards = [name for name in states if (name or '').startswith('This computer / ')]
                     if role == 'admitted':
                         assert tree.gtk_observation['kind'] == 'gtk-controllable-fleet'
@@ -2484,8 +2485,9 @@ def admission_session(argv):
                         assert not any('incompatible_engine' in (name or '') for name in labels), labels
                         assert not yards and not named(roles.PAGE_TAB)
                         # Nothing but these can be used, whatever a later action is called.
-                        assert set(usable) <= {'Refresh', 'Connect a server', 'Main menu', 'Hide the yards', 'Minimize', 'Maximize', 'Close'}, usable
-                        assert not menus and list(states) == ['This computer'], states
+                        assert set(usable) <= {'Refresh', 'Connect a server', 'Try again', 'Search', 'Main menu', 'Hide the yards', 'Minimize', 'Maximize', 'Close'}, usable
+                        assert usable.count('Try again') == usable.count('Connect a server') == 1, usable
+                        assert not menus and set(states) == {'Hosts and yards', 'This computer'}, states
                     results.append({'role': role, 'engineVersion': negotiated['engineVersion'],
                                     'contractRevision': revision, 'refusal': expected, 'mutationButtons': mutations})
                 finally:

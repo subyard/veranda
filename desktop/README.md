@@ -7,7 +7,10 @@ built](../docs/tasks/design/window-architecture.md) describe it. Up to 900 pixel
 move to the bottom, up to 640 pixels the window shows the navigator or the content.
 
 The selection is kept in the client's private store. A saved selection that is gone falls back to
-the current yard of this computer. A server loads when it is selected.
+the current yard of this computer. Saved servers load in the background, a few at a time, and each is tried
+once at the start. `Hosts and yards` shows all hosts on one page. Ctrl+K searches hosts, yards, sections and the
+settings of the open object, Alt+1 to Alt+5 open a section, and the main menu has the other shortcuts and the
+choice of colours.
 
 `Connect a server` opens a page in the window. Enter a host or `user@host`, optionally `:port`
 (brackets for IPv6), and review the public SSH fingerprint and the consequences. Accepting it
@@ -17,7 +20,7 @@ the new key with `Review server key…`. A failed check, a changed identity of t
 metadata cannot replace a registration. The desktop never reads or writes registrations of the
 CLI and never handles private keys, passwords or tokens.
 
-`Remove connection…` deletes the selected server's saved connection, drafts and pinned position.
+`Remove server…` deletes the selected server's saved connection, drafts and pinned position.
 
 A row of the navigator tells its state in its tooltip and accessible description. Overview
 turns what the host reports into checks: a line for each fact, with its problems and the time of
@@ -87,10 +90,8 @@ mutations until reopen. Each unknown outcome stays in the bar
 until the user dismisses it; dismissing never retries, and a retry needs an
 authoritative refresh and a fresh plan. At 32 unknown outcomes one must be dismissed
 before another operation starts. Draft text uses GTK text widgets, including
-multiline and Unicode values, and survives tab/scope changes, Refresh and restart.
-Same-selection background reads retain editor widgets and buffers while updating
-authoritative labels and mutation gates in place. Deliberate navigation may rebuild
-forms. A removed focused setting stays visibly Unavailable until focus leaves.
+multiline and Unicode values, and survives other sections and objects, Refresh and restart.
+A read in the background keeps every row, editor and buffer, and updates texts and buttons in place.
 Reads, preparation, execution, cancellation, launch and draft writes run off GTK;
 pending read/detail/state requests coalesce and owner commands have bounded admission.
 
@@ -253,12 +254,12 @@ same-build GUI lifetime. X11 is the primary operating scenario: add `--x11` for 
 private Xvfb display with Openbox and XTEST input through `xdotool`. The existing
 default runs Wayland on labwc headless/Pixman with `wtype`; both backends require
 their own native result. AT-SPI only reads accessibility. Physical Refresh,
-Projects selection and close are checked. A new inventory
+the sections and close are checked. A new inventory
 observation and ten visible project names are checked before natural GUI close,
 observed child death and fixture cleanup. Configured records do not establish
 container start/provision lifecycle. A captured screenshot is separate from any
 latency or resource measurement.
-The X11 driver verifies that its one visible window belongs to the exact owned
+The X11 driver verifies that the one visible window with the title of the application belongs to the exact owned
 GUI PID before activation and each key or text event, and verifies the active
 window again after activation. It does not use
 accessibility actions or synthetic window-directed key events. Both X11 and Wayland support `--remote` and `--remote --ui`;
@@ -268,17 +269,17 @@ Add `--latencies` for a GUI from the [measurement build](#measurement-build). Ea
 gets its own new output file; drivers, services and SSH fixtures do not see the variable. After
 the natural close the helper checks the file and reports count, p95 and maximum per kind. A
 missing, unsafe, malformed or empty file fails the run. These are functional runs, not latency
-acceptance. `--ime` and `--profile-diagnostic` have nothing to measure and refuse the option.
+acceptance. `--ime` and `--environments-diagnostic` have nothing to measure and refuse the option.
 
-Connect requires the actual owned panel title and unique focused editable destination
-before physical text and Return. Editor continuity compares the same visible typed
-editor's text, caret and selection while Refresh has focus, before any return-focus
-navigation: [GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
+Text is typed only while the one focused, editable entry has the expected name, such as `Server address`.
+Places are opened through the search. The refresh check keeps the focus in `Search settings` and compares the
+same entry's text, caret and selection before and after F5:
+[GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
 
 For a focused local diagnosis, use `wayland-short.py GUI ENGINE --x11
---profile-diagnostic` on a disposable machine.
+--environments-diagnostic` on a disposable machine.
 This diagnostic runs one configured-fleet GTK lifetime through the same physical
-Profiles → Review profile selection → Discard plan sequence as `--remote --ui`,
+Environments → Review change → Discard sequence as `--remote --ui`,
 then closes naturally. It excludes SSH onboarding and restoration and establishes
 no acceptance or timing result. Its local workload budget stays 90 seconds.
 The existing full remote UI workload and its 600-second per-lifetime budget are
@@ -309,14 +310,14 @@ and `wayland-ime` (`--ime`). `--remote` uses [`dev/e2e/loopback-sshd.sh`](../dev
 Add `--remote` to run three same-build lifetimes against an isolated real loopback
 SSH server and system SSH agent with synthetic keys on the disposable VM. This
 checks first-key decline/accept, compatible owner discovery, cancellation during
-an authenticated but blocked RPC negotiation, remote Refresh, saved owner/yard/tab
+an authenticated but blocked RPC negotiation, remote Refresh, saved host/yard/section
 restoration, local selection restoration and a separate replacement-key Repair.
 It checks private metadata and natural death of observed GUI/engine/SSH identities.
 The SSH fixture routes to a separate configured owner environment on the same VM;
 it establishes actual SSH/RPC use, not inter-host network recovery. Every dependent
 stage stops on its first failure. Trust and connected-fleet screenshots are UI
-evidence only. Add `--ui` for focused keyboard-driven typed Profiles plan/discard, Host Sync
-metadata, Unicode named-yard draft and draft restoration checks on the same
+evidence only. Add `--ui` for keyboard-driven checks of an Environments plan and its discard, Repository,
+Keys and secrets, a Unicode draft of a yard name and its restoration on the same
 remote candidate. These remain tests to run, not native proof from unit checks.
 The helper does not measure resource/latency budgets, create running
 yards or establish full UX/IME/platform/package behavior.
@@ -393,16 +394,6 @@ baseline does not promote them to PASS.
 
 ## Local GTK IBus composition probe
 
-For a focused Wayland navigation diagnostic, the SHORT also accepts
-`--remote --owner-focus` with the normal GUI and engine inputs.
-It uses real SSH onboarding and product trust storage, saves Local/default/Projects,
-closes naturally, then restores that context and navigates to the saved remote owner.
-These two lifetimes are diagnostic only. After a strict focus rejection it records
-at most one fresh observation within the same remaining observation deadline,
-sends no further input, and retains the original failure even if focus converges.
-Focused role/PID and actual parent relations are recorded as bounded opaque scalars;
-missing relations remain unknown. The local `--owner-focus` mode is unchanged.
-
 The SHORT's optional `--ime` mode is separate from `--remote --ui`: it runs two
 local GUI lifetimes against the same genuine owner, without repeating SSH flows.
 It adds `libglib2.0-bin` (the `gsettings` provider), `ibus`, `ibus-hangul`,
@@ -414,7 +405,7 @@ selects the `hangul` engine and verifies the two-set, initial-Latin, syllable-pr
 settings by readback. `GTK_IM_MODULE=ibus` explicitly tests the GTK module, including
 on Wayland; it does not establish compositor-native input-method support.
 
-In the actual local owner's Yard name editor, physical Shift+Space, `r`, `k`,
+In the `Yard name` entry of the `Create yard…` dialog of this computer, physical Shift+Space, `r`, `k`,
 Shift+Space should compose ㄱ → 가 and commit U+AC00. No Hangul text injection,
 clipboard, accessibility action or owner operation supplies that syllable.
 Committed AT-SPI text must remain empty and the exact local-owner draft empty

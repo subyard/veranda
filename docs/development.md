@@ -193,10 +193,10 @@ Yard RPC version. Only for a host below the minimum contract revision X is the o
   owner is read again.
 - A section or block that is not offered shows the text in place of its controls
   ([`desktop/src/placeholder.rs`](../desktop/src/placeholder.rs)); a single button is disabled with the
-  text as its tooltip and accessible description. No tab or button is hidden because of a version.
+  text as its tooltip and accessible description. No section or button is hidden because of a version.
 - What Veranda does not understand is read-only, and what does not depend on it stays usable: a setting
-  whose type, kind, application or provenance state is unknown (also the settings behind the profiles), a
-  profile that an unknown level decides about, the Git actions with an unknown registration, Sync now
+  whose type, kind, application or provenance state is unknown (also the settings behind the environments), an
+  environment that an unknown level decides about, the actions of Repository with an unknown registration, `Sync now`
   with an unknown credential state, and both with an unknown automation policy. If the engine is newer,
   the page adds "Update Veranda to change this." Drafts are kept; an editor without one shows the
   engine's value.

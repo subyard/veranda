@@ -188,16 +188,14 @@ def disposable_machine(env):
 sshd_option_supported = ssh_fixture.sshd_option_supported
 
 
-def short_scenarios(remote, owner_focus, ime=False, profile_diagnostic=False):
-    if profile_diagnostic:
-        if remote or owner_focus or ime: raise ValueError('profile diagnostic is one local lifetime')
-        return ['profile-diagnostic']
+def short_scenarios(remote, ime=False, diagnostic=False):
+    if (remote, ime, diagnostic).count(True) > 1:
+        raise ValueError('these are lifetimes of their own')
+    if diagnostic:
+        return ['environments-diagnostic']
     if ime:
-        if remote or owner_focus: raise ValueError("IME probe is local only")
         return ['ime', 'ime-restore']
-    if remote and owner_focus:
-        return ['owner-focus-connect', 'owner-focus-restore']
-    return ['owner-focus'] if owner_focus else ['connect', 'remote-restore', 'local-restore'] if remote else ['local']
+    return ['connect', 'remote-restore', 'local-restore'] if remote else ['local']
 
 
 def workload_budget(remote, ui):
@@ -206,15 +204,6 @@ def workload_budget(remote, ui):
 
 def keyboard_lifetime_ms(scenarios, workload_seconds):
     return max(120000, len(scenarios) * (workload_seconds + 30) * 1000)
-
-
-def verify_persisted_selection(selected, connection_id, scenario):
-    assert scenario in ('connect', 'remote-restore', 'local-restore', 'owner-focus-connect', 'owner-focus-restore')
-    restored_owner = scenario in ('local-restore', 'owner-focus-restore')
-    assert selected['tab'] == ('Overview' if restored_owner else 'Projects')
-    assert selected['connectionId'] == (None if scenario in ('remote-restore', 'owner-focus-connect') else connection_id)
-    assert selected['yardName'] == (None if restored_owner else 'default')
-
 
 
 def prepare_ime(state, env, service, evidence):
@@ -300,22 +289,19 @@ def main():
     parser.add_argument("--remote", action="store_true", help="include real loopback SSH onboarding, cancellation and saved selection lifetimes")
     parser.add_argument("--ui", action="store_true", help="include focused typed GTK pages, plan/discard and Unicode draft restoration")
     parser.add_argument("--ime", action="store_true", help="two local lifetimes: physical IBus Hangul composition and committed draft restart")
-    parser.add_argument("--owner-focus", action="store_true", help="diagnose local owner-row focus; with --remote, real onboarding and one restored remote-owner focus lifetime")
-    parser.add_argument("--profile-diagnostic", action="store_true", help="diagnostic only: one local configured-fleet Profiles/Review/Discard lifetime; no acceptance")
+    parser.add_argument("--environments-diagnostic", action="store_true", help="diagnostic only: one local configured-fleet Environments/Review/Discard lifetime; no acceptance")
     parser.add_argument("--prepared-assets", type=Path, help="validated staged runtime and exact Debian container image assets")
     parser.add_argument("--latencies", action="store_true", help="GUI built with the measurement feature: collect its latencies after each natural exit; not a resource benchmark")
     args = parser.parse_args()
     args.gui, args.engine = args.gui.absolute(), args.engine.absolute()
-    if args.profile_diagnostic and (args.remote or args.ui or args.owner_focus or args.ime):
-        parser.error('--profile-diagnostic requires one standalone local lifetime')
-    if args.ime and (args.remote or args.ui or args.owner_focus):
-        parser.error("--ime requires standalone local lifetimes without --remote, --ui or --owner-focus")
-    if args.owner_focus and args.ui:
-        parser.error("--owner-focus is diagnostic only, without --ui")
+    if args.environments_diagnostic and (args.remote or args.ui or args.ime):
+        parser.error('--environments-diagnostic requires one standalone local lifetime')
+    if args.ime and (args.remote or args.ui):
+        parser.error("--ime requires standalone local lifetimes without --remote or --ui")
     if args.ui and not args.remote:
         parser.error("--ui currently requires the three --remote lifetimes")
-    if args.latencies and (args.ime or args.profile_diagnostic):
-        parser.error("--latencies has nothing to measure with --ime or --profile-diagnostic")
+    if args.latencies and (args.ime or args.environments_diagnostic):
+        parser.error("--latencies has nothing to measure with --ime or --environments-diagnostic")
     if args.prepared_assets is not None:
         parser.error("--prepared-assets is not ported: it binds helpers built from Subyard source; lanes install the staged release assets")
     if not disposable_machine(os.environ) or os.getuid() == 0:
@@ -337,12 +323,9 @@ def main():
               "scope": "GTK IBus Hangul local app-draft composition/restart; no resource or visual acceptance" if args.ime else "GTK Linux local/SSH connection SHORT; no resource acceptance" if args.remote else "GTK Linux read-only shell SHORT; no resource acceptance",
               "gui_sha256": hashlib.sha256(args.gui.read_bytes()).hexdigest(),
               "engine_sha256": hashlib.sha256(args.engine.read_bytes()).hexdigest()}
-    if args.profile_diagnostic:
-        result['scope'] = 'DIAGNOSTIC ONLY: local configured-fleet physical profile plan/discard; no acceptance'
+    if args.environments_diagnostic:
+        result['scope'] = 'DIAGNOSTIC ONLY: local configured-fleet physical environments plan/discard; no acceptance'
         result['diagnostic_only'] = True
-    if args.owner_focus:
-        result['diagnostic_only'] = True
-        result['scope'] = 'DIAGNOSTIC ONLY: physical owner navigation; no full platform acceptance'
     try:
         with fixture.recorded_state() as state, contextlib.ExitStack() as stack:
             state_info = state.stat()
@@ -351,13 +334,13 @@ def main():
             ime_failure_images = {} if args.ime else None
             def retain_evidence():
                 result['private_logs'] = {}
-                for name in ('app.log', 'input.log', 'app-remote-restore.log', 'input-remote-restore.log', 'app-local-restore.log', 'input-local-restore.log', 'app-owner-focus-connect.log', 'input-owner-focus-connect.log', 'app-owner-focus-restore.log', 'input-owner-focus-restore.log', 'ssh-preflight.log', 'sshd.log', 'listener.log', 'platform-prepare.log', 'platform-cleanup.log', 'xvfb.log', 'window-manager.log', 'x11-display-ready.log', 'x11-wm-ready.log', 'session-bus.log', 'accessibility.log', 'fleet.log', 'ibus.log', 'ime-setup.log', 'app-ime-restore.log', 'input-ime-restore.log', 'app-profile-diagnostic.log', 'input-profile-diagnostic.log'):
+                for name in ('app.log', 'input.log', 'app-remote-restore.log', 'input-remote-restore.log', 'app-local-restore.log', 'input-local-restore.log', 'ssh-preflight.log', 'sshd.log', 'listener.log', 'platform-prepare.log', 'platform-cleanup.log', 'xvfb.log', 'window-manager.log', 'x11-display-ready.log', 'x11-wm-ready.log', 'session-bus.log', 'accessibility.log', 'fleet.log', 'ibus.log', 'ime-setup.log', 'app-ime-restore.log', 'input-ime-restore.log', 'app-environments-diagnostic.log', 'input-environments-diagnostic.log'):
                     path = state / name
                     if path.exists():
                         assert path.stat().st_nlink == 1 and path.stat().st_size <= 2 * 1024 * 1024
                         result['private_logs'][name] = base64.b64encode(path.read_bytes()).decode('ascii')
                 result['screenshots'] = {}
-                for name in ('useful.png', 'failure.png', 'trust.png', 'remote-restore.png', 'local-restore.png', 'owner-focus-connect.png', 'owner-focus-restore.png', 'ime-preedit-consonant.png', 'ime-preedit-syllable.png', 'ime-committed.png', 'ime-restore.png', 'profile-diagnostic.png'):
+                for name in ('useful.png', 'failure.png', 'trust.png', 'remote-restore.png', 'local-restore.png', 'ime-preedit-consonant.png', 'ime-preedit-syllable.png', 'ime-committed.png', 'ime-restore.png', 'environments-diagnostic.png'):
                     capture = state / name
                     if capture.exists():
                         assert capture.stat().st_size <= 2 * 1024 * 1024
@@ -479,7 +462,7 @@ def main():
                 result['stage'] = 'ime-prerequisites'
                 result['ime'] = {}
                 prepare_ime(state, env, service, result['ime'])
-            scenarios = short_scenarios(args.remote, args.owner_focus, args.ime, args.profile_diagnostic)
+            scenarios = short_scenarios(args.remote, args.ime, args.environments_diagnostic)
             latencies = latency.Latencies(state) if args.latencies else None
             workload_seconds = workload_budget(args.remote, args.ui)
             keeper_ms = keyboard_lifetime_ms(scenarios, workload_seconds)
@@ -494,7 +477,7 @@ def main():
             result['input_workload_budget_seconds'] = workload_seconds
             for scenario in scenarios:
                 result["stage"] = "launch-" + scenario
-                suffix = '' if scenario in ('local', 'connect', 'owner-focus', 'ime') else '-' + scenario
+                suffix = '' if scenario in ('local', 'connect', 'ime') else '-' + scenario
                 if args.ime:
                     assert subprocess.check_output(['ibus', 'engine'], env=env, stderr=subprocess.DEVNULL, text=True, timeout=5).strip() == 'hangul', 'ime_engine_readback_mismatch'
                 app_log = stack.enter_context(fixture.private_log(state / ('app' + suffix + '.log')))
@@ -548,18 +531,11 @@ def main():
                         store = state / 'xdg-data/subyard/veranda'
                         record = json.loads((store / 'connections.json').read_bytes())
                         assert len(record['connections']) == 1
-                        if args.owner_focus:
-                            saved_hash = hashlib.sha256((store / 'connections.json').read_bytes()).hexdigest()
-                            if scenario == 'owner-focus-connect':
-                                result['diagnostic_saved_pins_sha256'] = saved_hash
-                            else:
-                                assert saved_hash == result['diagnostic_saved_pins_sha256'], 'diagnostic_changed_saved_pins'
-                                lifetime['diagnostic_saved_pins_unchanged'] = True
                         for path in store.iterdir():
                             info = path.lstat()
                             assert info.st_uid == os.getuid() and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
                         selected = json.loads((store / 'navigation.json').read_bytes())
-                        verify_persisted_selection(selected, record['connections'][0]['id'], scenario)
+                        assert input_driver.saved_selection(selected, record['connections'][0]['id'], scenario)
                         lifetime['private_metadata_and_selection_verified'] = True
                     if latencies is not None:
                         lifetime['latencies'] = latencies.collect(scenario, app, state / ('app' + suffix + '.log'))

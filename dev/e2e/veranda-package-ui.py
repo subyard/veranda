@@ -12,12 +12,14 @@ import time
 
 
 HOST = 'This computer'
-# The states of a host that need the user, from desktop/src/status.rs, and what the page must then
-# explain, from failure() in desktop/src/wording.rs and compatibility.rs in client/src.
-FINAL = {'Can\u2019t be reached': 'This computer can\u2019t be reached.',
-         'Server key changed': 'This computer answers with another key',
-         'Sign-in refused': 'This computer did not accept the sign-in.',
-         'Needs an update': 'Needs Subyard '}
+# The states of this computer that need the user, from desktop/src/status.rs, and the titles of
+# the page that must then explain them, from reason() in desktop/src/failure.rs. The page of a
+# computer without Subyard offers to connect a server, next to the button below the navigator.
+FINAL = {'Can\u2019t be reached': {'Subyard is not on this computer': 2,
+                              'The yards on this computer could not be read': 1,
+                              'Subyard on this computer does not answer': 1,
+                              'Can\u2019t reach this computer': 1},
+         'Needs an update': {'Veranda and the Subyard on this computer do not fit together': 1}}
 
 
 def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None):
@@ -63,12 +65,12 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
             return {'kind': 'gtk-controllable-configured-overview', 'visible_yards': 20,
                     'default_project_summary': 10, 'project_name_widgets_verified': False}
         return None  # A healthy configured owner cannot pass via an error screen.
-    if buttons.count('Connect a server') != 1:
-        return None
+    connects = buttons.count('Connect a server')
     if hosts == ['Connected']:
-        return {'kind': 'gtk-controllable-fleet'}
+        return {'kind': 'gtk-controllable-fleet'} if connects == 1 else None
     # The state in the navigator is not enough: the page says what happened.
-    if hosts[0] in FINAL and any(text.startswith(FINAL[hosts[0]]) for text in said):
+    titles = [title for title in FINAL.get(hosts[0], ()) if title in said]
+    if len(titles) == 1 and connects == FINAL[hosts[0]][titles[0]] and buttons.count('Try again') == 1:
         return {'kind': 'gtk-controllable-actionable-owner-error'}
     return None
 

@@ -17,6 +17,8 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod exchange;
+mod input;
 pub mod protected;
 
 const MAX_PENDING: usize = 64;
@@ -151,38 +153,12 @@ pub struct Call {
     receiver: mpsc::Receiver<Result<Value, NativeError>>,
 }
 
-/// What the writer sends, in order. Only a protected stream sends bytes.
-enum Outgoing {
-    Frame(Value),
-    /// Raw bytes, cleared once written, and who learns that they were.
-    Bytes(protected::Secret, mpsc::SyncSender<()>),
-}
-
-/// Writes until the queue ends. False if the owner's input closed first.
-fn write_queued(input: &mut impl Write, writes: &mpsc::Receiver<Outgoing>) -> bool {
-    while let Ok(next) = writes.recv() {
-        let sent = match next {
-            Outgoing::Frame(frame) => write_frame(input, &frame).is_ok(),
-            Outgoing::Bytes(secret, written) => {
-                let sent = input.write_all(secret.expose()).is_ok() && input.flush().is_ok();
-                drop(secret);
-                if sent {
-                    let _ = written.try_send(());
-                }
-                sent
-            }
-        };
-        if !sent {
-            return false;
-        }
-    }
-    true
-}
-
 /// The owned child and the state needed to end it safely from any owner.
 struct Engine {
     child: Mutex<Option<OwnedChild>>,
-    outgoing: Mutex<Option<mpsc::SyncSender<Outgoing>>>,
+    /// Absent for a protected stream, which writes through its exchange.
+    outgoing: Mutex<Option<mpsc::SyncSender<Value>>>,
+    exchange: Option<Arc<exchange::Exchange>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
 }
@@ -194,6 +170,7 @@ impl Engine {
 
     /// Refuses new requests, then queues cancellation and end of input. Never waits.
     fn retire(&self) {
+        self.end_exchange();
         self.shared.closing.store(true, Ordering::Release);
         self.shared.closed.store(true, Ordering::Release);
         if let (Ok(pending), Ok(mut outgoing)) = (self.shared.pending.lock(), self.outgoing.lock())
@@ -222,6 +199,12 @@ impl Engine {
                 }
                 drop(outgoing);
             }
+        }
+    }
+
+    fn end_exchange(&self) {
+        if let Some(exchange) = &self.exchange {
+            exchange.end(exchange::End::Closed);
         }
     }
 
@@ -264,6 +247,7 @@ impl Engine {
 
     /// Ends a child that never served a session at once, any other as `close` does.
     fn stop(&self) {
+        self.end_exchange();
         if self.shared.executing() || self.shared.closing.load(Ordering::Acquire) {
             self.close();
         } else if let Ok(mut child) = self.child.lock() {
@@ -604,17 +588,19 @@ impl RpcClient {
             let _ = std::io::copy(&mut output, &mut std::io::sink());
             reader_shared.ended.store(true, Ordering::Release);
         });
-        let (outgoing, writes) = mpsc::sync_channel::<Outgoing>(16);
+        let (outgoing, writes) = mpsc::sync_channel::<Value>(16);
         let writer_shared = shared.clone();
         let writer = thread::spawn(move || {
-            if !write_queued(&mut input, &writes) {
-                writer_shared.closed.store(true, Ordering::Release);
-                if let Ok(mut pending) = writer_shared.pending.lock() {
-                    for (_, waiter) in pending.drain() {
-                        let _ = waiter.sender.try_send(Err(disconnected()));
+            while let Ok(request) = writes.recv() {
+                if write_frame(&mut input, &request).is_err() || input.flush().is_err() {
+                    writer_shared.closed.store(true, Ordering::Release);
+                    if let Ok(mut pending) = writer_shared.pending.lock() {
+                        for (_, waiter) in pending.drain() {
+                            let _ = waiter.sender.try_send(Err(disconnected()));
+                        }
                     }
+                    return;
                 }
-                return;
             }
             let farewell = writer_shared
                 .farewell
@@ -631,6 +617,7 @@ impl RpcClient {
             engine: Arc::new(Engine {
                 child: Mutex::new(Some(child)),
                 outgoing: Mutex::new(Some(outgoing)),
+                exchange: None,
                 shared,
                 next_id: AtomicU64::new(1),
             }),
@@ -810,7 +797,7 @@ impl RpcClient {
         }
         let id = self.engine.request_id();
         self.engine.outgoing.lock().map_err(|_| disconnected())?.as_ref().ok_or_else(disconnected)?
-            .try_send(Outgoing::Frame(cancellation(&id, operation_id)))
+            .try_send(cancellation(&id, operation_id))
             .map_err(|_| NativeError::new("request_capacity", "The Yard cancellation queue is busy. Retry cancellation or disconnect the owner."))
     }
 
@@ -875,7 +862,7 @@ impl RpcClient {
         let result = (|| {
             let outgoing = self.engine.outgoing.lock().map_err(|_| disconnected())?;
             let outgoing = outgoing.as_ref().ok_or_else(disconnected)?;
-            outgoing.try_send(Outgoing::Frame(request)).map_err(|_| NativeError::new(
+            outgoing.try_send(request).map_err(|_| NativeError::new(
                 "request_capacity", "The bounded Yard request queue is busy. Finish an existing request and try again."))
         })();
         match result {
@@ -900,6 +887,10 @@ impl RpcClient {
         self.engine.shared.stale.swap(false, Ordering::AcqRel)
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_stale_for_test(&self) {
+        self.engine.shared.stale.store(true, Ordering::Release);
+    }
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn kill_owned_child_for_test(&self) -> Result<(), NativeError> {
         self.engine

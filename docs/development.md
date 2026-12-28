@@ -130,8 +130,15 @@ needs its own acceptance.
 [decision](decisions.md#protected-streams) says. `Client::plan_protected` checks the
 [function](#functions-and-versions) of the stream in the ordinary session and starts
 `yard rpc --protected-input` or `--root-password` over the same registration. `Plan::confirm` executes
-the plan once, passes the bytes and returns an `Outcome`. Both calls block, so they run off the UI thread; `Cancel` closes the owner's input at any time.
+the plan once, passes the bytes and returns an `Outcome`. Both calls block, so they run off the UI
+thread; `Cancel` closes the owner's input at any time and serves one plan.
 
+- [`exchange.rs`](../client/src/transport/exchange.rs) holds the phase of a stream behind one lock.
+  The reader, every write, cancel, a limit, expiry and shutdown go through it. After the input is
+  closed no byte is handed to the pipe, also when a write was in progress
+  ([`input.rs`](../client/src/transport/input.rs)). Bytes already in the pipe cannot be recalled.
+- A plan is executed only while the session it was reviewed with lives and saw no change of its
+  owner. Ordinary plans use the same check, `Client::still_reviewed`.
 - `Secret` holds the bytes in both directions. It has no `Debug`, `Clone` or `Serialize` and is
   overwritten when dropped. Pipes, the kernel and `ssh` keep copies that Veranda cannot clear.
 - `unchanged` maps the owner's error code to the outcome. The code is judged before it is mapped to a

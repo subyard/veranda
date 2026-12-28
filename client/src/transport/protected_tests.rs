@@ -18,7 +18,9 @@ source, sink = sys.stdin.buffer, sys.stdout.buffer
 def note(name, data, mode='ab'):
     with open(os.path.join(root, name), mode) as output:
         output.write(data)
-note('process', json.dumps([sys.argv, dict(os.environ)]).encode())
+# Only whether the invented secret is there: an environment can hold real ones.
+seen = any('INVENTED' in part for part in [*sys.argv, *os.environ, *os.environ.values()])
+note('process', b'secret' if seen else b'clean')
 note('child.pid', str(os.getpid()).encode(), 'wb')
 def read():
     header = source.read(4)
@@ -52,10 +54,14 @@ def play(steps, request):
         elif step == 'take-half':
             note('received', source.read(size // 2))
         elif step == 'link':
-            link = 'LINK'.encode()
+            link = bytes(byte ^ 0xa5 for byte in script.get('masked', [])) * 8 or 'LINK'.encode()
             event('output.ready', number, operation, outputBytes=int(detail or len(link)))
             sink.write(link)
             sink.flush()
+        elif step == 'pause':
+            note('paused', b'')
+            while not os.path.exists(os.path.join(root, 'go')):
+                time.sleep(0.01)
         elif step == 'half-link':
             event('output.ready', number, operation, outputBytes=20)
             sink.write(b'invented')
@@ -92,6 +98,7 @@ exact['plan'].update(script.get('planned', {}))
 exact['expiresAt'] = (now + datetime.timedelta(milliseconds=script.get('expiresIn', 300000))).isoformat().replace('+00:00', 'Z')
 exact.update(script['terms'])
 answer(request, result=exact)
+play(script.get('beforeExecute', []), request)
 execute = read()
 execute['plan'] = exact['plan']
 play(script['then'], execute)
@@ -154,7 +161,13 @@ impl StreamOwner {
     pub(crate) fn command(&self) -> Command {
         let python = std::env::var_os("VERANDA_TEST_PYTHON").unwrap_or_else(|| "python3".into());
         let mut command = Command::new(python);
+        // Nothing else of this environment: what the tests run in is not theirs to pass on.
+        let kept = ["PATH", "LD_LIBRARY_PATH", "SystemRoot", "TMPDIR", "TEMP"]
+            .into_iter()
+            .filter_map(|name| Some((name, std::env::var_os(name)?)));
         command
+            .env_clear()
+            .envs(kept)
             .args(["-I", "-u", "-c", &OWNER.replace("LINK", LINK)])
             .arg(self.root())
             .arg(self.script.to_string());
@@ -166,6 +179,14 @@ impl StreamOwner {
         cancel: &Cancel,
         admit: Result<(), NativeError>,
     ) -> Result<Plan, NativeError> {
+        self.plan_admitted(kind, cancel, Box::new(move || admit.clone()))
+    }
+    fn plan_admitted(
+        &self,
+        kind: Kind,
+        cancel: &Cancel,
+        admit: Admit,
+    ) -> Result<Plan, NativeError> {
         let finished = self.finished.clone();
         Opening {
             command: self.command(),
@@ -175,7 +196,7 @@ impl StreamOwner {
             processes: &self.processes,
             diagnostics: Some(DiagnosticLog::new(self.fixture.store_root())),
             limits: self.limits,
-            admit: Box::new(move || admit.clone()),
+            admit,
             finished: Box::new(move |reconnect| finished.lock().unwrap().push(reconnect)),
         }
         .plan(cancel, |raw, ended| {
@@ -336,13 +357,13 @@ fn the_bytes_reach_no_frame_argument_variable_log_or_error() {
             .filter(|(name, _)| name.ends_with(crate::diagnostics::FILE))
             .count();
         for (name, bytes) in texts {
-            // The script that the fake owner runs names its own link.
             assert!(!contains(&bytes, VALUE), "{then:?}: value in {name}");
             assert!(
-                name.ends_with("process") || !contains(&bytes, "INVENTED-link"),
+                !contains(&bytes, "INVENTED-link"),
                 "{then:?}: link in {name}"
             );
         }
+        assert_eq!(owner.file("process"), b"clean", "{then:?}");
     }
     assert!(logs >= 4, "failures are logged without the bytes");
 }
@@ -436,6 +457,43 @@ fn no_copy_of_a_sent_value_stays_in_the_memory_of_this_process() {
         let outcome = plan.confirm(Some(marked()));
         assert_eq!(told(&outcome).starts_with("done"), then[2] == "ok");
         assert_eq!(copies_in_memory(&masked), 0, "{then:?}");
+    }
+}
+
+/// A received link, one that is shorter than announced and one that is too long.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_copy_of_a_received_link_stays_in_the_memory_of_this_process() {
+    for (then, terms, expected) in [
+        (&["link", "ok"][..], 4096, "done link"),
+        (&["link", "exit"], 4096, "unknown disconnected"),
+        (&["link:300", "exit"], 4096, "unknown disconnected"),
+        (&["link:100", "ok"], 4096, "unknown invalid_response"),
+        (&["link", "ok"], 64, "unknown invalid_response"),
+    ] {
+        let mut masked = [0; 32];
+        getrandom::fill(&mut masked).unwrap();
+        // The rest of a link is no length of a frame.
+        masked.iter_mut().for_each(|byte| *byte &= 0x7f);
+        let owner = StreamOwner::new(Kind::PairingLink, then)
+            .with("masked", json!(masked))
+            .with("terms", json!({"output":{"maxBytes":terms}}));
+        let outcome = owner.plan(Kind::PairingLink).confirm(None);
+        assert_eq!(told(&outcome), expected, "{then:?}");
+        if let Outcome::Done(Some(link)) = &outcome {
+            assert_eq!(link.len(), 256);
+            assert!(
+                copies_in_memory(&masked) > 0,
+                "the search finds a held link"
+            );
+        }
+        drop(outcome);
+        // The reader drops what it read of a broken link after the end of the output.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while copies_in_memory(&masked) > 0 {
+            assert!(Instant::now() < deadline, "{then:?}: a copy is left");
+            thread::sleep(POLL);
+        }
     }
 }
 
@@ -975,6 +1033,10 @@ fn cancel_closes_the_input_at_every_point_and_sends_nothing_more() {
     let refused = owner.plan_with(kind, &early, Ok(()));
     assert_eq!(refused.err().unwrap().code, "cancelled");
     assert!(owner.frames().is_empty());
+    assert!(
+        owner.processes.children.lock().unwrap().is_empty(),
+        "no process was started"
+    );
 
     let planning = Cancel::default();
     let owner = StreamOwner::new(kind, &[]).with("beforePlan", json!(["hang"]));
@@ -1023,6 +1085,21 @@ fn cancel_closes_the_input_at_every_point_and_sends_nothing_more() {
             true,
             &["ready", "take", "end", "error:cancelled"],
             "received",
+            "unknown cancelled",
+        ),
+        // It starts only with the password, and none of it was handed over.
+        (
+            Kind::RootPassword,
+            true,
+            &["end", "ready", "exit"],
+            "",
+            "unchanged cancelled",
+        ),
+        (
+            Kind::RootPassword,
+            false,
+            &["end", "exit"],
+            "",
             "unknown cancelled",
         ),
         (
@@ -1103,6 +1180,143 @@ fn an_unused_plan_ends_its_process_when_it_is_dropped_or_expires() {
     }
     assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged plan_stale");
     assert_eq!(owner.methods(), ["operation.plan"]);
+}
+
+#[test]
+fn a_ready_event_before_the_execution_ends_the_stream() {
+    for (kind, early) in [
+        (Kind::Credential, "ready"),
+        (Kind::RootPassword, "ready"),
+        (Kind::PairingLink, "link"),
+        (Kind::Credential, "error:internal"),
+    ] {
+        let owner = StreamOwner::new(kind, &["take", "ok"]).with("beforeExecute", json!([early]));
+        // The event can overtake the end of the planning.
+        let error = match owner.plan_with(kind, &Cancel::default(), Ok(())) {
+            Err(error) => error,
+            Ok(plan) => {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !plan.review().session_ended() {
+                    assert!(Instant::now() < deadline, "the stream does not end");
+                    thread::sleep(POLL);
+                }
+                let value = (kind != Kind::PairingLink).then(|| secret(VALUE)).flatten();
+                let Outcome::Unchanged(error) = plan.confirm(value) else {
+                    panic!("{kind:?} {early}");
+                };
+                error
+            }
+        };
+        assert_eq!(error.code, "invalid_response", "{kind:?} {early}");
+        owner.assert_ends();
+        assert_eq!(owner.methods(), ["operation.plan"], "{kind:?} {early}");
+        assert_eq!(owner.file("received"), b"");
+    }
+}
+
+/// The owner asks for the bytes, stops reading when the pipe is full and reads on after the
+/// client has ended the stream.
+#[test]
+fn no_byte_is_handed_over_after_a_cancel_a_limit_or_a_shutdown() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ending {
+        Cancel,
+        Limit,
+        Shutdown,
+    }
+    let kind = Kind::Credential;
+    for (ending, expected) in [
+        (Ending::Cancel, "unknown cancelled"),
+        (Ending::Limit, "unknown rpc_timeout"),
+        (Ending::Shutdown, "unknown disconnected"),
+    ] {
+        let owner = StreamOwner::new(kind, &["ready", "pause", "end", "exit"])
+            .with("terms", json!({"input":{"maxBytes":MAX_BYTES}}))
+            .limited(|limits| {
+                if ending == Ending::Limit {
+                    limits.bytes = Duration::from_millis(400);
+                }
+            });
+        let cancel = Cancel::default();
+        let plan = owner.plan_with(kind, &cancel, Ok(())).unwrap();
+        thread::scope(|scope| {
+            let outcome = scope.spawn(|| plan.confirm(Some(Secret::new(vec![b'v'; MAX_BYTES]))));
+            owner.wait_for("paused");
+            // Time to fill the pipe, and for the limit to pass.
+            thread::sleep(Duration::from_millis(300));
+            match ending {
+                Ending::Cancel => cancel.cancel(),
+                Ending::Limit => thread::sleep(Duration::from_millis(500)),
+                Ending::Shutdown => {
+                    scope.spawn(|| owner.processes.shutdown());
+                    thread::sleep(Duration::from_millis(200));
+                }
+            }
+            fs::write(owner.root().join("go"), "").unwrap();
+            assert_eq!(told(&outcome.join().unwrap()), expected, "{ending:?}");
+        });
+        owner.assert_ends();
+        let taken = owner.file("rest").len();
+        assert!(taken > 0, "{ending:?}: the write was not in progress");
+        assert!(taken <= MAX_BYTES / 4, "{ending:?}: {taken} bytes came");
+    }
+}
+
+#[test]
+fn an_owner_that_answers_without_the_rest_of_the_bytes_is_heard_at_once() {
+    let kind = Kind::Credential;
+    let owner = StreamOwner::new(kind, &["ready", "error:invalid_params", "hang"])
+        .with("terms", json!({"input":{"maxBytes":MAX_BYTES}}));
+    let plan = owner.plan(kind);
+    let started = Instant::now();
+    let outcome = plan.confirm(Some(Secret::new(vec![b'v'; MAX_BYTES])));
+    assert!(
+        told(&outcome).starts_with("unchanged "),
+        "{}",
+        told(&outcome)
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    owner.assert_ends();
+}
+
+#[test]
+fn a_cancel_serves_one_plan_and_that_plan_never_executes_after_it() {
+    let kind = Kind::Credential;
+    let owner = StreamOwner::new(kind, &["ready", "take", "ok"]);
+    let other = StreamOwner::new(kind, &["ready", "take", "ok"]);
+    let cancel = Cancel::default();
+    let plan = owner.plan_with(kind, &cancel, Ok(())).unwrap();
+    let refused = other.plan_with(kind, &cancel, Ok(()));
+    assert_eq!(refused.err().unwrap().code, "cancel_already_used");
+    assert!(other.file("child.pid").is_empty(), "no process was started");
+    cancel.cancel();
+    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged cancelled");
+    owner.assert_ends();
+    assert_eq!(owner.methods(), ["operation.plan"]);
+    let refused = other.plan_with(kind, &cancel, Ok(()));
+    assert_eq!(refused.err().unwrap().code, "cancelled");
+}
+
+#[test]
+fn a_plan_that_expires_during_its_last_check_is_not_executed() {
+    let kind = Kind::Credential;
+    let owner = StreamOwner::new(kind, &["ready", "take", "ok"]).with("expiresIn", json!(1500));
+    let slow: Admit = Box::new(|| {
+        thread::sleep(Duration::from_secs(2));
+        Ok(())
+    });
+    let plan = owner.plan_admitted(kind, &Cancel::default(), slow).unwrap();
+    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged plan_stale");
+    owner.assert_ends();
+    assert_eq!(owner.methods(), ["operation.plan"]);
+
+    // The admission itself refuses too, whether or not the watch was in time.
+    let mut child = owner.command().stdin(Stdio::piped()).spawn().unwrap();
+    let exchange = Exchange::new(Input::new(child.stdin.take().unwrap()).unwrap());
+    assert!(exchange.answered());
+    assert!(!exchange.execute(Instant::now(), true, 0));
+    assert_eq!(exchange.ended(), Some(End::Expired));
+    child.wait().unwrap();
 }
 
 #[test]

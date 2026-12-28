@@ -3,11 +3,14 @@
 //! One engine process carries one plan, its confirmation, the bytes and the final response.
 //! The bytes never enter a frame, an argument, a log or an error. A stream never sends again:
 //! after an [`Outcome::Unknown`] the caller reads the current state and plans anew.
+use super::exchange::{End, Exchange, Progress};
+use super::input::Input;
 use super::*;
 use crate::client::{reconnect_required, validate_execution, OperationPlan};
 use crate::ssh::RpcMode;
 use crate::vocabulary::EventName;
-use std::sync::atomic::{compiler_fence, AtomicUsize};
+use std::sync::atomic::compiler_fence;
+use std::sync::PoisonError;
 
 /// The most bytes a stream carries, in either direction: the contract's `inputBytes` maximum.
 const MAX_BYTES: usize = 1024 * 1024;
@@ -128,38 +131,62 @@ pub(crate) const LIMITS: Limits = Limits {
 const MARGIN: Duration = Duration::from_secs(5);
 const TIMEOUT: mpsc::RecvTimeoutError = mpsc::RecvTimeoutError::Timeout;
 
-/// Cancels one stream, also while it is being planned.
+/// Cancels one stream, also while it is being planned. Each plan needs a new one.
 #[derive(Default)]
-pub struct Cancel {
-    cancelled: Arc<AtomicBool>,
-    stream: Mutex<Option<(Weak<Engine>, Grace)>>,
+pub struct Cancel(Mutex<Bound>);
+#[derive(Default)]
+enum Bound {
+    #[default]
+    Unused,
+    Starting,
+    Stream(Weak<Engine>, Grace),
+    Cancelled,
 }
 impl Cancel {
     /// Closes the owner's input, which cancels the operation at any time. Never waits:
-    /// `plan_protected` or `confirm` then returns what the owner answered.
+    /// `plan_protected` or `confirm` then returns what the owner answered. A plan that is
+    /// not executed yet never will be.
     pub fn cancel(&self) {
-        let Ok(mut stream) = self.stream.lock() else {
-            return;
-        };
-        self.cancelled.store(true, Ordering::Release);
-        if let Some((engine, grace)) = stream.take() {
+        let before = std::mem::replace(&mut *self.bound(), Bound::Cancelled);
+        if let Bound::Stream(engine, grace) = before {
             if let Some(engine) = engine.upgrade() {
-                end(engine, grace);
+                end(engine, grace, End::Cancelled);
             }
         }
     }
+    fn bound(&self) -> std::sync::MutexGuard<'_, Bound> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Takes this handle for one stream.
+    fn claim(&self) -> Result<(), NativeError> {
+        let mut bound = self.bound();
+        match *bound {
+            Bound::Unused => *bound = Bound::Starting,
+            Bound::Cancelled => return Err(cancelled()),
+            _ => {
+                return Err(NativeError::new(
+                    "cancel_already_used",
+                    "Veranda could not start this operation. Nothing was sent; try again.",
+                ))
+            }
+        }
+        Ok(())
+    }
     fn attach(&self, engine: &Arc<Engine>, grace: Grace) -> Result<(), NativeError> {
-        let mut stream = self.stream.lock().map_err(|_| disconnected())?;
-        if self.cancelled.load(Ordering::Acquire) {
+        let mut bound = self.bound();
+        if matches!(*bound, Bound::Cancelled) {
             return Err(cancelled());
         }
-        *stream = Some((Arc::downgrade(engine), grace));
+        *bound = Bound::Stream(Arc::downgrade(engine), grace);
         Ok(())
     }
 }
 
 /// Closes the input now and ends the process within its bounds in the background.
-fn end(engine: Arc<Engine>, grace: Grace) {
+fn end(engine: Arc<Engine>, grace: Grace, cause: End) {
+    if let Some(exchange) = &engine.exchange {
+        exchange.end(cause);
+    }
     engine.retire();
     thread::spawn(move || engine.close_within(grace));
 }
@@ -253,14 +280,12 @@ enum Step {
 pub struct Plan {
     engine: Arc<Engine>,
     inbox: mpsc::Receiver<Message>,
-    /// The longest link the reader accepts now.
-    max_link: Arc<AtomicUsize>,
+    exchange: Arc<Exchange>,
     operation_id: String,
     kind: Kind,
     limits: Limits,
     /// A limit passed, and the process is being ended.
     timed_out: bool,
-    cancelled: Arc<AtomicBool>,
     reviewed: Option<Reviewed>,
     admit: Option<Admit>,
     finished: Option<Finished>,
@@ -269,30 +294,24 @@ struct Reviewed {
     plan: OperationPlan,
     expires: Instant,
     terms: Terms,
-    expiry: Expiry,
+    /// Dropping it ends the watch.
+    expiry: mpsc::Sender<()>,
 }
 
-/// Ends a stream whose plan expired unconfirmed.
-struct Expiry {
-    stop: mpsc::Sender<()>,
-    watcher: JoinHandle<()>,
-}
-impl Expiry {
-    fn watch(engine: Arc<Engine>, expires: Instant) -> Self {
-        let (stop, stopped) = mpsc::channel();
-        let watcher = thread::spawn(move || {
-            let left = expires.saturating_duration_since(Instant::now());
-            if stopped.recv_timeout(left) == Err(TIMEOUT) {
-                engine.stop();
-            }
-        });
-        Self { stop, watcher }
-    }
-    /// Afterwards the watcher ends nothing any more.
-    fn stop(self) {
-        drop(self.stop);
-        let _ = self.watcher.join();
-    }
+/// Ends a stream whose plan expires unconfirmed.
+fn watch_expiry(
+    engine: Arc<Engine>,
+    exchange: Arc<Exchange>,
+    expires: Instant,
+) -> mpsc::Sender<()> {
+    let (stop, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        let left = expires.saturating_duration_since(Instant::now());
+        if stopped.recv_timeout(left) == Err(TIMEOUT) && exchange.expire() {
+            engine.stop();
+        }
+    });
+    stop
 }
 
 impl Opening<'_> {
@@ -301,35 +320,48 @@ impl Opening<'_> {
         cancel: &Cancel,
         review: impl FnOnce(Value, Ended) -> Result<(OperationPlan, Instant), NativeError>,
     ) -> Result<Plan, NativeError> {
+        cancel.claim()?;
         let Spawned {
             child,
-            mut input,
+            input,
             output,
             end: early,
             shared,
         } = spawn(self.command, "operation.plan", self.diagnostics)?;
-        let max_link = Arc::new(AtomicUsize::new(0));
+        let input = Input::new(input);
+        let mut engine = Engine {
+            child: Mutex::new(Some(child)),
+            outgoing: Mutex::new(None),
+            exchange: None,
+            shared,
+            next_id: AtomicU64::new(1),
+        };
+        let Ok(input) = input else {
+            engine.stop();
+            return Err(disconnected());
+        };
+        let exchange = Arc::new(Exchange::new(input));
+        engine.exchange = Some(exchange.clone());
         let (sender, inbox) = mpsc::sync_channel(4);
-        let (reader_shared, limit) = (shared.clone(), max_link.clone());
+        let (reader_shared, reader_exchange) = (engine.shared.clone(), exchange.clone());
         let operation = self.operation_id.clone();
-        thread::spawn(move || read(output, &operation, &limit, &reader_shared, &sender));
-        let (outgoing, writes) = mpsc::sync_channel(4);
-        // The end of this thread closes the owner's input. No cancel frame is sent.
-        thread::spawn(move || write_queued(&mut input, &writes));
+        thread::spawn(move || {
+            read(
+                output,
+                &operation,
+                &reader_exchange,
+                &reader_shared,
+                &sender,
+            )
+        });
         let mut plan = Plan {
-            engine: Arc::new(Engine {
-                child: Mutex::new(Some(child)),
-                outgoing: Mutex::new(Some(outgoing)),
-                shared,
-                next_id: AtomicU64::new(1),
-            }),
+            engine: Arc::new(engine),
             inbox,
-            max_link,
+            exchange,
             operation_id: self.operation_id,
             kind: self.kind,
             limits: self.limits,
             timed_out: false,
-            cancelled: cancel.cancelled.clone(),
             reviewed: None,
             admit: Some(self.admit),
             finished: Some(self.finished),
@@ -337,12 +369,9 @@ impl Opening<'_> {
         self.processes.track(&plan.engine)?;
         cancel.attach(&plan.engine, plan.limits.grace)?;
         let (id, frame) = plan.request("operation.plan", self.parameters);
-        let step = if plan.queue(frame) {
-            plan.next("operation.plan", &id, plan.limits.plan)
-        } else {
-            Step::Lost(plan.loss())
-        };
-        let raw = match step {
+        let limit = plan.limits.plan;
+        plan.send("operation.plan", &id, &frame, limit);
+        let raw = match plan.next("operation.plan", &id, limit) {
             Step::Answer(raw) => raw,
             Step::Refused(_, error) => return Err(error),
             Step::Lost(error) if error.code == "disconnected" => {
@@ -361,8 +390,11 @@ impl Opening<'_> {
             plan: review,
             expires,
             terms,
-            expiry: Expiry::watch(plan.engine.clone(), expires),
+            expiry: watch_expiry(plan.engine.clone(), plan.exchange.clone(), expires),
         });
+        if plan.exchange.ended().is_some() {
+            return Err(plan.loss());
+        }
         Ok(plan)
     }
 }
@@ -371,7 +403,7 @@ impl Opening<'_> {
 fn read(
     mut output: impl Read,
     operation: &str,
-    max_link: &AtomicUsize,
+    exchange: &Exchange,
     shared: &Shared,
     inbox: &mpsc::SyncSender<Message>,
 ) {
@@ -382,7 +414,11 @@ fn read(
             Ok(frame) if frame.version != PROTOCOL_VERSION => Message::Broken,
             Ok(frame) if frame.kind == "response" => {
                 shared.answered(&frame.id);
-                Message::Answer(Box::new(frame))
+                if exchange.answered() {
+                    Message::Answer(Box::new(frame))
+                } else {
+                    Message::Broken
+                }
             }
             Ok(frame) if frame.kind != "event" => Message::Broken,
             Ok(frame) => match EventName::parse(&frame.event) {
@@ -391,29 +427,30 @@ fn read(
                 {
                     Message::Broken
                 }
-                Some(EventName::InputReady) => Message::InputReady,
-                Some(EventName::OutputReady) => {
-                    // One link at most, and none before the confirmation.
-                    let limit = max_link.swap(0, Ordering::AcqRel) as u64;
-                    match frame.data["outputBytes"].as_u64() {
-                        Some(size) if (1..=limit).contains(&size) => {
-                            let mut link = Secret::new(vec![0; size as usize]);
-                            if output.read_exact(&mut link.0).is_err() {
-                                break;
-                            }
-                            Message::Output(link)
+                Some(EventName::InputReady) if exchange.ready() => Message::InputReady,
+                Some(EventName::InputReady) => Message::Broken,
+                Some(EventName::OutputReady) => match frame.data["outputBytes"].as_u64() {
+                    Some(size) if exchange.link(size) => {
+                        let mut link = Secret::new(vec![0; size as usize]);
+                        if output.read_exact(&mut link.0).is_err() {
+                            break;
                         }
-                        _ => Message::Broken,
+                        Message::Output(link)
                     }
-                }
+                    _ => Message::Broken,
+                },
                 _ => continue,
             },
         };
         let broken = matches!(message, Message::Broken);
+        if broken {
+            exchange.end(End::Broken);
+        }
         if inbox.send(message).is_err() || broken {
             break;
         }
     }
+    exchange.end(End::Closed);
     shared.closed.store(true, Ordering::Release);
     // The owner may still unwind an operation; reading on keeps its writes from failing.
     // What it sends now can still be a link.
@@ -461,29 +498,30 @@ impl Plan {
         let Some(reviewed) = self.reviewed.take() else {
             return Outcome::Unchanged(crate::client::expired());
         };
-        reviewed.expiry.stop();
-        if Instant::now() >= reviewed.expires {
-            return Outcome::Unchanged(crate::client::expired());
-        }
         if let Some(Err(error)) = self.admit.as_ref().map(|admit| admit()) {
             return Outcome::Unchanged(error);
         }
-        self.max_link.store(
-            reviewed.terms.output.map_or(0, |output| output.max_bytes),
-            Ordering::Release,
-        );
         let mut parameters = json!({"confirmed":true,"digest":reviewed.plan.digest});
         if let Some(value) = &value {
             parameters["inputBytes"] = json!(value.len());
         }
         let (id, frame) = self.request("operation.execute", parameters);
+        // Counted first, so that a shutdown in between gives the operation its time.
         if let Ok(mut executing) = self.engine.shared.executing.lock() {
             executing.insert(id.clone(), self.operation_id.clone());
         }
-        if !self.queue(frame) {
+        let max_link = reviewed.terms.output.map_or(0, |output| output.max_bytes);
+        let limit = self.limits.ready;
+        // The expiry is checked in this admission, after everything that can wait.
+        if !self
+            .exchange
+            .execute(reviewed.expires, value.is_some(), max_link)
+            || self.send("operation.execute", &id, &frame, limit) == Progress::Nothing
+        {
             self.engine.shared.answered(&id);
             return Outcome::Unchanged(self.loss());
         }
+        drop(reviewed.expiry);
         let mut reconnect = false;
         let outcome = self.exchange(&id, value, &mut reconnect);
         if let Some(finished) = self.finished.take() {
@@ -514,7 +552,7 @@ impl Plan {
     fn exchange(&mut self, id: &str, mut value: Option<Secret>, reconnect: &mut bool) -> Outcome {
         const METHOD: &str = "operation.execute";
         let announced = value.is_some();
-        let (mut sent, mut link) = (false, None);
+        let (mut sent, mut link) = (Progress::Nothing, None);
         loop {
             let limit = if value.is_some() {
                 self.limits.ready
@@ -529,12 +567,8 @@ impl Plan {
                         self.broken(METHOD, id);
                         return unknown(&invalid());
                     };
-                    // A stream that was cancelled meanwhile does not take the bytes.
-                    let (written, done) = mpsc::sync_channel(1);
-                    sent = self.queue(Outgoing::Bytes(value, written));
-                    if sent && receive(&done, self.limits.bytes) == Err(TIMEOUT) {
-                        self.time_out(METHOD, id);
-                    }
+                    // An exchange that has ended meanwhile does not take the bytes.
+                    sent = self.send(METHOD, id, value.expose(), self.limits.bytes);
                     continue;
                 }
                 Step::Output(bytes) => {
@@ -543,7 +577,7 @@ impl Plan {
                 }
                 Step::Answer(result) => {
                     *reconnect = reconnect_required(&result);
-                    let complete = sent == announced
+                    let complete = (sent == Progress::All) == announced
                         && link.is_some() == (self.kind == Kind::PairingLink)
                         && validate_execution(&result, &self.operation_id).is_ok();
                     if complete {
@@ -557,7 +591,9 @@ impl Plan {
                 Step::Lost(error) => (None, error),
             };
             let code = code.as_deref();
-            return if !unchanged(self.kind, announced, sent, code, &error) {
+            let sent = sent != Progress::Nothing;
+            let ours = matches!(self.exchange.ended(), Some(End::Cancelled | End::TimedOut));
+            return if !unchanged(self.kind, announced && !sent, sent, ours, code, &error) {
                 unknown(&error)
             } else if sent && code == Some(ErrorCode::InvalidParams.as_str()) {
                 Outcome::Unchanged(NativeError {
@@ -573,18 +609,24 @@ impl Plan {
         }
     }
 
-    fn request(&self, method: &str, params: Value) -> (String, Outgoing) {
+    /// The ID and the encoded frame of a request.
+    fn request(&self, method: &str, params: Value) -> (String, Vec<u8>) {
         let id = self.engine.request_id();
-        let frame = json!({"version":PROTOCOL_VERSION,"type":"request","id":id,"method":method,"operationId":self.operation_id,"params":params});
-        (id, Outgoing::Frame(frame))
+        let mut frame = vec![];
+        // A request over the frame limit stays empty and is not sent.
+        let _ = write_frame(
+            &mut frame,
+            &json!({"version":PROTOCOL_VERSION,"type":"request","id":id,"method":method,"operationId":self.operation_id,"params":params}),
+        );
+        (id, frame)
     }
-    /// False if the stream has ended; then nothing of it is sent.
-    fn queue(&self, next: Outgoing) -> bool {
-        self.engine.outgoing.lock().is_ok_and(|outgoing| {
-            outgoing
-                .as_ref()
-                .is_some_and(|outgoing| outgoing.try_send(next).is_ok())
-        })
+    /// When the limit passes, the process is ended too.
+    fn send(&mut self, method: &str, id: &str, bytes: &[u8], limit: Duration) -> Progress {
+        let progress = self.exchange.send(bytes, limit);
+        if progress != Progress::All && self.exchange.ended() == Some(End::TimedOut) {
+            self.time_out(method, id);
+        }
+        progress
     }
 
     /// The next message for this request. When its limit passes, the input is closed, and
@@ -630,16 +672,16 @@ impl Plan {
     fn time_out(&mut self, method: &str, id: &str) {
         self.timed_out = true;
         self.engine.shared.record_failure(method, id, &timed_out());
-        end(self.engine.clone(), self.limits.grace);
+        end(self.engine.clone(), self.limits.grace, End::TimedOut);
     }
     /// Why there is no answer.
     fn loss(&self) -> NativeError {
-        if self.cancelled.load(Ordering::Acquire) {
-            cancelled()
-        } else if self.timed_out {
-            timed_out()
-        } else {
-            disconnected()
+        match self.exchange.ended() {
+            Some(End::Cancelled) => cancelled(),
+            Some(End::TimedOut) => timed_out(),
+            Some(End::Expired) => crate::client::expired(),
+            Some(End::Broken) => invalid(),
+            Some(End::Closed) | None => disconnected(),
         }
     }
 }
@@ -661,19 +703,20 @@ impl Drop for Plan {
     }
 }
 
-/// Whether the contract says that nothing was changed after `operation.execute` was sent.
-/// `code` is the owner's own error code, or `None` if the stream ended without an answer.
+/// Whether nothing was changed after `operation.execute` was sent. The owner starts only with
+/// the announced bytes: `waiting` says that they were announced and none was handed over, and
+/// `ours` that this client then closed the input. `code` is the owner's own error code, or
+/// `None` if the stream ended without an answer.
 fn unchanged(
     kind: Kind,
-    announced: bool,
+    waiting: bool,
     sent: bool,
+    ours: bool,
     code: Option<&str>,
     error: &NativeError,
 ) -> bool {
-    // The owner starts only with the announced bytes.
-    let waiting = announced && !sent;
     let Some(code) = code else {
-        return waiting && kind.stores_value();
+        return waiting && (ours || kind.stores_value());
     };
     waiting
         || match ErrorCode::parse(code) {

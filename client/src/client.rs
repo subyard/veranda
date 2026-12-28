@@ -643,6 +643,15 @@ impl Client {
         self.validate_cached_session(&mut sessions, session)
     }
 
+    /// Whether what was reviewed on this session at `epoch` still holds: the session lives, and
+    /// the client saw no change of its owner.
+    fn still_reviewed(&self, session: &Session, epoch: u64) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+            && !session.rpc.is_closed()
+            && !session.rpc.take_stale()
+            && epoch == session.epoch.load(Ordering::Acquire)
+    }
+
     fn invalidate_session(&self, session: &Arc<Session>) {
         session.epoch.fetch_add(1, Ordering::AcqRel);
         close_session(session.clone());
@@ -1284,8 +1293,12 @@ impl Client {
     ) -> Result<protected::Plan, NativeError> {
         let operation_id = format!("operation-{}", random_id()?);
         let (admitting, finishing) = (Arc::downgrade(self), Arc::downgrade(self));
-        let bound = session.clone();
-        protected::Opening {
+        if session.rpc.take_stale() {
+            let _ = self.snapshot(&session)?;
+        }
+        let epoch = session.epoch.load(Ordering::Acquire);
+        let (bound, planned) = (session.clone(), session.clone());
+        let plan = protected::Opening {
             command,
             kind: request.kind,
             parameters: plan_parameters(&request.command, &request.arguments, target.as_deref()),
@@ -1294,10 +1307,12 @@ impl Client {
             diagnostics: Some(self.diagnostics.clone()),
             limits: protected::LIMITS,
             admit: Box::new(move || {
-                admitting
-                    .upgrade()
-                    .ok_or_else(unavailable)?
-                    .validate_session(&bound)
+                let client = admitting.upgrade().ok_or_else(unavailable)?;
+                client.validate_session(&bound)?;
+                if !client.still_reviewed(&bound, epoch) {
+                    return Err(expired());
+                }
+                Ok(())
             }),
             finished: Box::new(move |reconnect| {
                 session.dirty.store(true, Ordering::Release);
@@ -1314,7 +1329,11 @@ impl Client {
         }
         .plan(cancel, |raw, ended| {
             review_plan(raw, &operation_id, &request.command, ended)
-        })
+        })?;
+        if !self.still_reviewed(&planned, epoch) {
+            return Err(expired());
+        }
+        Ok(plan)
     }
     /// Drops the plans that can no longer be executed. Returns when the next one expires.
     fn expire_plans(&self) -> Option<Instant> {
@@ -1403,9 +1422,7 @@ impl Client {
         .ok_or_else(expired)?;
         if held.plan.digest != digest
             || Instant::now() >= held.expires
-            || held.session.rpc.is_closed()
-            || held.session.rpc.take_stale()
-            || held.epoch != held.session.epoch.load(Ordering::Acquire)
+            || !self.still_reviewed(&held.session, held.epoch)
         {
             let _ = held.session.rpc.discard(&held.plan.operation_id);
             return Err(expired());

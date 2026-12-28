@@ -755,3 +755,52 @@ fn an_answered_server_is_silent_until_the_end() {
     assert_eq!(op.bar(false).unwrap().detail, password::SERVER_RUNS);
     assert_eq!(op.cancel_target(), Some("operation-1"));
 }
+
+#[test]
+fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
+    let end = |streamed: bool, state: &str, restart: bool, error: NativeError| {
+        let mut op = asking(streamed);
+        op.root.asking = false;
+        op.root.notice = Some(Notice {
+            text: "Needed.".into(),
+            steps: vec![],
+            restart: restart.then(String::new),
+            obstacle: None,
+        });
+        assert!(op.terminal("operation-1", state, Some(&error)));
+        op.explain(Some(&error), Obstacle::default());
+        op.bar(false).unwrap()
+    };
+    let plain = || NativeError::new("owner_request_failed", "Fixed text.");
+    let says = |bar: &Bar| {
+        bar.detail
+            .contains("may have to be restarted now. Restart ")
+    };
+    let pressed = |bar: &Bar| bar.buttons.iter().map(|(one, _)| *one).collect::<Vec<_>>();
+    let bar = end(false, "failed", true, plain());
+    assert!(says(&bar) && bar.detail.starts_with("This computer "));
+    assert!(pressed(&bar).contains(&Button::ReviewAgain));
+    // A server is read first, because nobody knows how far it came.
+    let bar = end(true, "unknown", true, plain());
+    assert!(says(&bar) && pressed(&bar).contains(&Button::Refresh));
+    // With a reason, or without the notice, that is told.
+    let refused = root_refusal("root-authorization-failed");
+    assert!(!says(&end(false, "failed", true, refused)));
+    assert!(!says(&end(false, "failed", false, plain())));
+    let other = NativeError::new("deadline_exceeded", "Fixed text.");
+    assert!(!says(&end(false, "failed", true, other)));
+}
+
+#[test]
+fn a_closing_window_knows_which_operation_was_never_sent() {
+    let id = Some("operation-1".to_owned());
+    assert_eq!(asking(true).leave_unsent(), id);
+    // The server has the password, this computer runs the operation, or it ended.
+    let mut answered = asking(true);
+    answered.root.asking = false;
+    assert_eq!(answered.leave_unsent(), None);
+    assert_eq!(asking(false).leave_unsent(), None);
+    let mut ended = asking(true);
+    ended.not_sent(password::dialog_cancelled(false), true);
+    assert_eq!(ended.leave_unsent(), None);
+}

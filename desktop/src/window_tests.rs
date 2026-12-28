@@ -4133,16 +4133,43 @@ impl Fixture {
     /// Types into the field and presses Enter.
     fn answer(&self, value: &str) {
         let field = self.field();
-        field.set_text(value);
+        let text: gtk::Text = field.delegate().and_downcast().unwrap();
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let seen = changes.clone();
+        text.connect_insert_text(move |_, new, _| seen.borrow_mut().push_str(new));
+        // As typed, with a mistake.
+        let (first, rest) = value.split_at(value.len() / 2);
+        for part in [first, "x"] {
+            text.insert_text(part, &mut text.position());
+            text.set_position(-1);
+        }
+        text.delete_text(text.position() - 1, text.position());
+        text.insert_text(rest, &mut text.position());
+        // GTK gives the text of the field and each change to every accessibility client.
+        let dots = "●".repeat(value.chars().count());
+        assert_eq!(
+            (field.text(), text.text()),
+            (dots.as_str().into(), dots.as_str().into())
+        );
+        assert!(
+            changes.borrow().chars().all(|one| one == '●'),
+            "{changes:?}"
+        );
+        // Its button shows the text to the user, and the text does not change by that.
+        text.set_visibility(true);
+        assert_eq!(field.text(), value);
+        text.set_visibility(false);
+        assert_eq!(field.text(), dots);
         assert!(
             value.is_empty() || !self.everything().contains(value),
             "it is on the screen"
         );
-        let text: gtk::Text = field.delegate().and_downcast().unwrap();
         text.emit_activate();
         // The button takes a moment to look pressed.
         let gone = || field.root().is_none() && field.text().is_empty();
         self.wait("the answer", || value.is_empty() || gone());
+        // At once, because the next answer would replace it.
+        assert!(value.is_empty() || !self.everything().contains(value));
     }
     /// Everything that the window tells the eye and a screen reader.
     fn everything(&self) -> String {

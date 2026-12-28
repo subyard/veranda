@@ -146,9 +146,10 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
 checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
   python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
 # The helper for the administrator password works only where no other account can change it.
-cargo build --manifest-path desktop/Cargo.toml --locked --bin veranda-askpass
+helper="$(cargo build --manifest-path desktop/Cargo.toml --locked --bin veranda-askpass --message-format=json |
+  python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
 install -d -m 0700 "$fixture_root/bin"
-install -m 0755 "$checks" "$(dirname "$checks")/../veranda-askpass" "$fixture_root/bin"
+install -m 0755 "$checks" "$helper" "$fixture_root/bin"
 checks="$fixture_root/bin/$(basename "$checks")"
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \

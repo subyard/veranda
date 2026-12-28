@@ -213,7 +213,9 @@ because the contract has no code for it. `Dialog` is the content of the password
 in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
 
 [`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
-field is new for every question and its text is read straight into a `Secret`. The outcome of a stream arrives as
+field is new for every question. GTK hands the text of a hidden field, and every change of it, to accessibility
+clients (4.18 for `AdwPasswordEntryRow`, 4.14 also for `GtkText`), so the field holds only dots and what is typed
+goes to `Typed`. Only the button that shows the password puts it into the field. The outcome of a stream arrives as
 an ordinary operation event. The intent of a server operation is saved at the confirmation and removed again when
 its dialog ends without an answer, because then nothing was sent.
 

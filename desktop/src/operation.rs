@@ -412,6 +412,14 @@ impl<P> Operation<P> {
         });
         self.root.told = Some(told);
     }
+    /// The window closes. Drops a stream that got no password and returns the confirmed operation
+    /// that was never sent on it.
+    pub fn leave_unsent(&mut self) -> Option<String> {
+        let waits = self.root.streamed && self.root.asking;
+        let unsent = self.root.stream.take().is_some() || waits;
+        let id = self.operation_id.clone();
+        id.filter(|_| unsent && self.submitted())
+    }
     /// Says in plain words how the password had to do with the final word of the owner, which
     /// `terminal` took before. `obstacle` is the one of now.
     pub fn explain(&mut self, error: Option<&NativeError>, obstacle: Obstacle) {
@@ -431,13 +439,27 @@ impl<P> Operation<P> {
                 let unchanged = *outcome != Outcome::Unknown;
                 let (host, root) = (&self.task.host, &self.root);
                 let given = root.given;
-                Some(password::ended(error, unchanged, host, &root.known, given))
+                let mut told = password::ended(error, unchanged, host, &root.known, given);
+                if !unchanged && self.restart_due(error) {
+                    told.text = password::restart_due(self.place()).text;
+                }
+                Some(told)
+            }
+            (Some(Outcome::Failed(_)), Some(error)) if self.restart_due(error) => {
+                Some(password::restart_due(self.place()))
             }
             _ => refusal.map(|refusal| {
                 password::refused(refusal, self.place(), &self.root.known, obstacle)
             }),
         };
         self.root.told = told;
+    }
+    /// The owner stopped without a reason that it names, after a plan with such a stop.
+    fn restart_due(&self, error: &NativeError) -> bool {
+        let notice = self.root.notice.as_ref();
+        error.code == "owner_request_failed"
+            && error.refusals.is_none()
+            && notice.is_some_and(|notice| notice.restart.is_some())
     }
     /// Nobody knows how it ended, and its own line says what is known.
     pub fn tells_unknown(&self) -> bool {

@@ -618,3 +618,23 @@ fn a_dialog_of_a_server_ends_with_its_stream() {
     assert_eq!(queue.lose(&Key::Question(20), late), Some(plan_expired()));
     assert_eq!(shown(&queue), None);
 }
+
+#[test]
+fn what_is_typed_is_kept_by_characters_and_shown_as_dots() {
+    let mut typed = Typed::default();
+    assert_eq!((typed.readable(), typed.secret().is_empty()), ("", true));
+    typed.insert(0, "grün");
+    typed.insert(3, "€x");
+    assert_eq!(
+        (typed.readable(), typed.dots().as_str()),
+        ("grü€xn", "●●●●●●")
+    );
+    typed.remove(2, 5);
+    assert_eq!(typed.secret().expose(), "grn".as_bytes());
+    // Beyond the end, as GTK says "until the end".
+    typed.remove(1, usize::MAX);
+    typed.insert(usize::MAX, "!");
+    assert_eq!(typed.readable(), "g!");
+    typed.remove(0, usize::MAX);
+    assert!(typed.secret().is_empty());
+}

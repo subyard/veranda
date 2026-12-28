@@ -6,7 +6,7 @@ use super::rows::*;
 use super::*;
 use std::time::Instant;
 use subyard_veranda::operation::{Closed, Showing};
-use subyard_veranda::password::{self, Dialog, Key, Told};
+use subyard_veranda::password::{self, Dialog, Key, Told, Typed};
 use subyard_veranda::worker::NotSubmitted;
 use veranda_lib::askpass::Event;
 use veranda_lib::protected::Secret;
@@ -20,7 +20,7 @@ pub struct PasswordDialog {
     fields: gtk::ListBox,
     /// A new one for each question, so that nothing of the last one is left, also not that its
     /// text was shown.
-    field: RefCell<Option<adw::PasswordEntryRow>>,
+    field: RefCell<Option<Field>>,
     explained: gtk::Label,
     error: Note,
     go_on: gtk::Button,
@@ -116,42 +116,92 @@ impl PasswordDialog {
         self.question.set_visible(!question.is_empty());
         set_text(&self.explained, &dialog.note);
         self.error.say(dialog.error.unwrap_or_default());
-        let field = adw::PasswordEntryRow::builder()
-            .use_markup(false)
-            .title(&dialog.label)
-            .activates_default(true)
-            .build();
-        self.fields.append(&field);
-        *self.field.borrow_mut() = Some(field.clone());
-        field
+        let field = Field::new(&dialog.label);
+        let row = field.row.clone();
+        self.fields.append(&row);
+        *self.field.borrow_mut() = Some(field);
+        row
     }
     /// Nothing that was typed outlives its question.
     fn empty(&self) {
         if let Some(field) = self.field.take() {
-            field.set_text("");
-            self.fields.remove(&field);
+            field.row.set_text("");
+            self.fields.remove(&field.row);
         }
     }
-    /// What was typed, without another copy of it on the way.
     fn typed(&self) -> Secret {
         let field = self.field.borrow();
-        let Some(field) = field.as_ref() else {
-            return Secret::new(vec![]);
-        };
-        // SAFETY: the text belongs to the living field, ends with NUL and is copied before
-        // anything can change it.
-        Secret::new(unsafe {
-            let text =
-                gtk::ffi::gtk_editable_get_text(field.upcast_ref::<gtk::Editable>().as_ptr());
-            std::ffi::CStr::from_ptr(text).to_bytes().to_vec()
-        })
+        let empty = || Secret::new(vec![]);
+        field.as_ref().map_or_else(empty, Field::typed)
     }
     fn unfit(&self, text: &str) {
         self.error.say(text);
         if let Some(field) = &*self.field.borrow() {
-            field.grab_focus();
+            field.row.grab_focus();
         }
     }
+}
+
+/// The hidden field. What is typed goes to [`Typed`]; GTK gets as many dots.
+struct Field {
+    row: adw::PasswordEntryRow,
+    typed: Rc<RefCell<Typed>>,
+}
+impl Field {
+    fn new(label: &str) -> Self {
+        let row = adw::PasswordEntryRow::builder()
+            .use_markup(false)
+            .title(label)
+            .activates_default(true)
+            .build();
+        let text: gtk::Text = row.delegate().and_downcast().expect("the row has a text");
+        // It would bring dots back that stand for nothing.
+        text.set_enable_undo(false);
+        let typed = Rc::new(RefCell::new(Typed::default()));
+        // Set while the field gets its dots, or the text that its button shows.
+        let own = Rc::new(Cell::new(false));
+        let (keep, quiet) = (typed.clone(), own.clone());
+        text.connect_insert_text(move |text, new, position| {
+            if quiet.get() {
+                return;
+            }
+            let at = usize::try_from(*position).unwrap_or(usize::MAX);
+            keep.borrow_mut().insert(at, new);
+            if !readable(text) {
+                text.stop_signal_emission_by_name("insert-text");
+                quiet.set(true);
+                text.insert_text(&password::dots(new), position);
+                quiet.set(false);
+            }
+        });
+        let (keep, quiet) = (typed.clone(), own.clone());
+        text.connect_delete_text(move |_, start, end| {
+            if !quiet.get() {
+                let at = |position| usize::try_from(position).unwrap_or(usize::MAX);
+                keep.borrow_mut().remove(at(start), at(end));
+            }
+        });
+        let keep = typed.clone();
+        text.connect_visibility_notify(move |text| {
+            let content = if readable(text) {
+                keep.borrow().readable().to_owned()
+            } else {
+                keep.borrow().dots()
+            };
+            let position = text.position();
+            own.set(true);
+            text.set_text(&content);
+            own.set(false);
+            text.set_position(position);
+        });
+        Self { row, typed }
+    }
+    fn typed(&self) -> Secret {
+        self.typed.borrow().secret()
+    }
+}
+fn readable(text: &gtk::Text) -> bool {
+    text.property("visibility")
 }
 
 impl Window {
@@ -325,12 +375,9 @@ impl Window {
 
     /// The window closes: nobody answers any more, and a plan that was not sent never is.
     pub(super) fn leave_password(&self) {
-        let unsent = self.operation.borrow_mut().as_mut().and_then(|operation| {
-            let root = &mut operation.root;
-            let unsent = root.stream.take().is_some() || (root.streamed && root.asking);
-            let id = operation.operation_id.clone();
-            id.filter(|_| unsent && operation.submitted())
-        });
+        let mut operation = self.operation.borrow_mut();
+        let unsent = operation.as_mut().and_then(Operation::leave_unsent);
+        drop(operation);
         if let Some(id) = unsent {
             self.forget_intent(&id);
         }

@@ -353,6 +353,50 @@ impl Dialog {
     }
 }
 
+/// What is typed into the hidden field. The field itself holds only dots: GTK gives its text, and
+/// each change of it, to every program that asks for accessible objects.
+#[derive(Default)]
+pub struct Typed(Option<Secret>);
+impl Typed {
+    /// Positions count characters, as those of the field do.
+    pub fn insert(&mut self, at: usize, new: &str) {
+        self.replace(at, at, new);
+    }
+    pub fn remove(&mut self, start: usize, end: usize) {
+        self.replace(start, end, "");
+    }
+    /// Only for a field that the user made readable.
+    pub fn readable(&self) -> &str {
+        let bytes = self.0.as_ref().map_or(&[][..], Secret::expose);
+        std::str::from_utf8(bytes).unwrap_or_default()
+    }
+    pub fn dots(&self) -> String {
+        dots(self.readable())
+    }
+    /// A copy to send. The field keeps its content until its dialog ends.
+    pub fn secret(&self) -> Secret {
+        Secret::new(self.readable().as_bytes().to_vec())
+    }
+    fn replace(&mut self, start: usize, end: usize, new: &str) {
+        let old = self.readable();
+        let byte = |at: usize| {
+            old.char_indices()
+                .nth(at)
+                .map_or(old.len(), |(byte, _)| byte)
+        };
+        let (before, after) = (&old[..byte(start)], &old[byte(end.max(start))..]);
+        // One allocation, so that nothing of it is left behind.
+        let mut bytes = Vec::with_capacity(before.len() + new.len() + after.len());
+        for part in [before, new, after] {
+            bytes.extend_from_slice(part.as_bytes());
+        }
+        self.0 = Some(Secret::new(bytes));
+    }
+}
+pub fn dots(text: &str) -> String {
+    "●".repeat(text.chars().count())
+}
+
 /// Beside the field while its content cannot be sent.
 pub fn unfit(unfit: Unfit) -> &'static str {
     match unfit {
@@ -541,6 +585,13 @@ pub fn ended(
         Next::Refresh
     };
     Told::new(&cause, rest, next)
+}
+/// The plan said that the host may have to be restarted, and the operation stopped. Subyard gives no
+/// reason that Veranda could recognise.
+pub fn restart_due(place: Place) -> Told {
+    let first = place.first_word();
+    let cause = format!("{first} may have to be restarted now. Restart {place} and plan again.");
+    Told::new(&cause, STAY_DONE, Next::PlanAgain)
 }
 fn cause(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) -> (String, Next) {
     let text: String = match (refusal, place) {

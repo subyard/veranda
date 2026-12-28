@@ -203,13 +203,28 @@ For a server `Client::plan_authorized` plans in the session first. If that plan 
 rights and the server takes a password, it is dropped and the operation is planned again on a `--root-password`
 stream. `askpass::for_stream` turns that plan into the reply of the dialog, so an answer can be sent only once. It
 also tells when the stream is over, so that `Queue::lose` closes the dialog. Its callbacks come from other
-threads, never from within a call of the queue.
+threads, never from within a call of the queue. A plan that says nothing about these rights runs in the session.
+If the server then refuses for want of them, the window offers `Enter password`, which plans on a stream.
 
 [`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
 the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown
 values refuse nothing. A restart of the host is read from the `desired` text of `init.stage.network`,
 because the contract has no code for it. `Dialog` is the content of the password dialog and `Queue` keeps one of them
 in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
+
+[`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
+field is new for every question and its text is read straight into a `Secret`. The outcome of a stream arrives as
+an ordinary operation event. The intent of a server operation is saved at the confirmation and removed again when
+its dialog ends without an answer, because then nothing was sent.
+
+Measured with Subyard 0.43.0 on Ubuntu 24.04:
+
+- A one-time code is a second run of the helper with the text of the computer. A helper that ends without an
+  answer counts as one failed try, a cancelled operation does not.
+- One wrong password on a server counts twice towards locking the account. A server that also asks for a code
+  refuses in the same way as for a wrong password, and it reports nothing between the password and the end.
+- Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
+- The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
 
 `cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
 asks as the real tool does, and the built helper. It searches everything that is written for the password.

@@ -81,6 +81,10 @@ the plan was requested; otherwise the bar at the bottom of the window offers Rev
 
 A plan can take most of a minute. The bar says so, and Cancel ends the wait at once.
 
+The password dialog lists the steps that need administrator rights and has one hidden field. A wrong answer on
+this computer opens it again with an empty field; for a server the password is sent once, and only `Review again`
+starts another try. If rights are needed that nobody can be asked for, the plan cannot be confirmed.
+
 The bar stays while the user moves between objects. It shows one operation and, on a line of its own,
 the outcomes that are unknown. Cancellation waits for the outcome that the host reports. Connection
 loss or interrupted execution remains Unknown, never success. A rejection before admission is typed

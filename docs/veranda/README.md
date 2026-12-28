@@ -57,6 +57,9 @@ Veranda shows no agent status and guesses no activity of a project.
 
 - Every change is a plan of the host that the user sees first: whether it can be undone, what it changes,
   whether the administrator password is needed. The window adds what it knows itself in words of its own.
+- The review names the steps that need the administrator password. On this computer Veranda asks for it while
+  the operation runs, for a server after the confirmation. The dialog names the operation and the host, and it
+  stays while the user looks at another page. Cancelling it cancels the operation.
 - The plan works once and for a limited time. The confirming button names the action and never takes the
   focus by itself.
 - One operation runs at a time. Its bar stays while the user moves between objects.

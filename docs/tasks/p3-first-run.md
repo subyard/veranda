@@ -30,5 +30,4 @@ dialogs and the first page remain.
 ## Acceptance
 - On clean disposable VMs with Ubuntu 24.04 and Debian 13 the assistant ends with a working yard, on
   the same computer and on a server.
-- Depends on [p2-administrator-password.md](p2-administrator-password.md) and
-  [p2-apps-connect.md](p2-apps-connect.md).
+- Depends on [p2-apps-connect.md](p2-apps-connect.md).

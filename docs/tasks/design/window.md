@@ -1,5 +1,7 @@
 # Window
 
+How it is built is in [window-architecture.md](window-architecture.md).
+
 ## Sections
 
 - Navigator: "Hosts and yards", "Shared settings" (from two hosts with Subyard on), then each host with
@@ -74,7 +76,7 @@ libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.m
 | Window, navigator, content | `AdwApplicationWindow`, `AdwNavigationSplitView`, `AdwBreakpoint` |
 | Header, operation bar | `AdwToolbarView` with `AdwHeaderBar`; the bar is its bottom bar |
 | Sections | `AdwViewStack` with `AdwViewSwitcher`; `AdwViewSwitcherBar` when narrow; mark by `needs-attention` |
-| Hosts and yards | `GtkListView` with `GtkTreeListModel` and `GtkTreeExpander` |
+| Navigator | `GtkListBox` with rows kept by key |
 | Checks, groups of rows | `GtkListBox.boxed-list` with `AdwActionRow`; content in `AdwClamp` |
 | Row of an app | `AdwExpanderRow` with a switch |
 | Plan, forms | `AdwDialog`, `AdwEntryRow`, `AdwComboRow`, `AdwSwitchRow`, `AdwSpinRow` |
@@ -97,16 +99,3 @@ libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.m
   must follow the selection, and activating a row must select it. After unfolding the focus needs a test.
 - Enter in a dialog needs `activates-default` on its entry rows.
 - Four sections do not fit beside the window buttons at 1000 px: the switcher moves to the bottom below 900 px.
-
-## Source files
-
-| File | Change |
-| --- | --- |
-| `desktop/src/main.rs` | New window frame; connecting a server becomes a page; "Repair host key" moves to the failure page and the host menu |
-| `desktop/src/navigation.rs` | Less to restore once rows survive a refresh |
-| `desktop/src/pages.rs` | Text columns become rows; new sections. Drafts and the building of plans stay |
-| `desktop/src/model.rs`, `presentation.rs` | Host status becomes an enumeration; a model of checks: state, text, source, section |
-| `desktop/src/operation.rs` | Same phases; fields for dialog and bar instead of one text |
-| `desktop/src/view_observation.rs`, `paint.rs` | Measurement follows the new widget tree |
-| `client/src/` | Decoders of the answers above, each with its fixture; background loading with a limit |
-| `dev/e2e/`, widget tests | New names of buttons and sections |

@@ -1454,6 +1454,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
 
     // Content.
     let stack = adw::ViewStack::new();
+    // A page that is not open does not widen the one that is, as with large text.
+    stack.set_hhomogeneous(false);
     stack.set_sensitive(false);
     stack.set_vexpand(true);
     let overview = Overview::new();
@@ -1562,7 +1564,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         let condition = adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             f64::from(width),
-            adw::LengthUnit::Px,
+            // Pixels at the usual size of the text; large text folds a wider window.
+            adw::LengthUnit::Sp,
         );
         let point = adw::Breakpoint::new(condition);
         point.add_setter(&wide, "visible", Some(&false.to_value()));

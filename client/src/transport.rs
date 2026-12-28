@@ -138,6 +138,14 @@ impl Operations {
             running
         })
     }
+    /// Tells each time that one of them has ended. It must not wait or ask for them itself.
+    pub(crate) fn on_answer(&self, told: impl Fn() + Send + 'static) {
+        if let Some(engine) = self.0.upgrade() {
+            if let Ok(mut slot) = engine.shared.on_answer.lock() {
+                *slot = Some(Box::new(told));
+            }
+        }
+    }
     /// Changes with every operation that starts.
     pub(crate) fn run(&self) -> u64 {
         let engine = self.0.upgrade();
@@ -175,6 +183,9 @@ struct Shared {
     /// Admitted operation.execute requests the owner has not answered, including
     /// those whose waiter timed out, with their operations.
     executing: Mutex<HashMap<String, String>>,
+    /// Told each time that an execution is answered.
+    #[cfg(target_os = "linux")]
+    on_answer: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Counts the executions.
     runs: AtomicU64,
     /// Told once when the session is over.
@@ -219,8 +230,13 @@ impl Shared {
             .map_or(true, |requests| !requests.is_empty())
     }
     fn answered(&self, request: &str) {
-        if let Ok(mut executing) = self.executing.lock() {
-            executing.remove(request);
+        let removed = self.executing.lock().ok();
+        let _ended = removed.and_then(|mut executing| executing.remove(request));
+        #[cfg(target_os = "linux")]
+        if let (Some(_), Ok(told)) = (_ended, self.on_answer.lock()) {
+            if let Some(told) = &*told {
+                told();
+            }
         }
     }
     fn record(&self, class: Class, method: &str, code: &str, request: &str) {
@@ -490,6 +506,8 @@ fn spawn(
         shared: Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
             executing: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "linux")]
+            on_answer: Mutex::new(None),
             runs: AtomicU64::new(0),
             on_end: Mutex::new(None),
             ended: AtomicBool::new(false),

@@ -1,7 +1,7 @@
 //! The window's side: decides which helper is served and passes its question on.
 //!
-//! One thread waits on the socket. It wakes for a helper, a changed state or the limit of an
-//! open question, so nothing runs while no question is open.
+//! One thread waits on the socket. It wakes for a helper, a changed state, the end of an operation
+//! or the limit of an open question, so nothing runs while no question is open.
 use super::wire::{self, Question as Wire, Unread, ANSWERED, DECLINED, SESSION, SOCKET, WAIT};
 use super::{Ask, Asks, Event, Problem, Question, Reply, MAX_ANSWER};
 use crate::protected::Secret;
@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 const TRIES: u32 = 3;
 /// How long a helper may take to say what it asks. It sends everything at once.
 const OPENING: Duration = Duration::from_secs(10);
-/// How often to look whether the operations of a closed dialog have ended while its helper waits.
-const CANCELLING: Duration = Duration::from_millis(100);
 /// How long no helper is accepted after that failed, as without a free descriptor.
 const PAUSE: Duration = Duration::from_secs(1);
 /// The directory in the runtime directory, and the start of the name of one in the temporary one.
@@ -277,6 +275,25 @@ struct Asked {
     answered: Vec<String>,
 }
 
+impl Served {
+    /// What was asked with this prompt since the last start of an operation.
+    fn asked(&mut self, prompt: &str) -> &mut Asked {
+        let run = self.operations.run();
+        if self.run != run {
+            self.run = run;
+            for asked in self.asked.values_mut() {
+                asked.times = 0;
+            }
+        }
+        self.asked.entry(prompt.to_owned()).or_default()
+    }
+    /// Whether an answer to this helper still belongs to an operation that it named.
+    fn runs(&self, waiting: &Waiting) -> bool {
+        let running = self.operations.running();
+        waiting.operations.iter().any(|one| running.contains(one))
+    }
+}
+
 /// A helper that waits for its answer.
 struct Waiting {
     id: u64,
@@ -337,7 +354,18 @@ impl Broker {
         &self.place.socket
     }
 
-    pub(super) fn admit(&self, token: String, yard: Option<String>, operations: Operations) {
+    pub(super) fn admit(
+        self: &Arc<Self>,
+        token: String,
+        yard: Option<String>,
+        operations: Operations,
+    ) {
+        let broker = Arc::downgrade(self);
+        operations.on_answer(move || {
+            if let Some(broker) = broker.upgrade() {
+                broker.wake();
+            }
+        });
         let served = Served {
             yard,
             operations,
@@ -396,14 +424,18 @@ impl Broker {
         match value {
             Some(value) => {
                 let waiting = waiting.remove(place);
-                let stream = waiting.stream;
-                if let Some(asked) =
-                    session.and_then(|session| session.asked.get_mut(&waiting.prompt))
-                {
-                    asked.times += 1;
-                    asked.answered = waiting.operations;
-                }
-                send(&stream, Some(&value));
+                // Both can have changed since the question was shown: the operation can have
+                // ended, and the same question of another helper can have used the last try.
+                let asked = session
+                    .filter(|session| session.runs(&waiting))
+                    .map(|session| session.asked(&waiting.prompt))
+                    .filter(|asked| asked.times < TRIES);
+                let Some(asked) = asked else {
+                    return send(&waiting.stream, None);
+                };
+                asked.times += 1;
+                asked.answered = waiting.operations;
+                send(&waiting.stream, Some(&value));
             }
             None => {
                 let named = &mut waiting[place].operations;
@@ -428,17 +460,16 @@ impl Broker {
         let mut arriving: Vec<Arriving> = vec![];
         let mut paused: Option<Instant> = None;
         loop {
-            self.end_left_over();
-            let (closed, stopped, cancelling, waiting) = {
+            self.end_useless();
+            let (closed, stopped, waiting) = {
                 let mut inner = lock(&self.inner);
                 let waiting: Vec<_> = inner
                     .waiting
                     .iter()
                     .map(|one| (one.id, one.stream.clone(), one.deadline))
                     .collect();
-                let cancelling = !inner.quiet && inner.waiting.iter().any(|one| !one.shown);
                 let closed = std::mem::take(&mut inner.closed);
-                (closed, inner.stopped, cancelling, waiting)
+                (closed, inner.stopped, waiting)
             };
             for id in closed {
                 (self.ask)(Event::Closed(id));
@@ -452,12 +483,7 @@ impl Broker {
                 .chain(waiting.iter().map(|one| (one.1.as_raw_fd(), one.2)));
             let now = Instant::now();
             paused = paused.filter(|until| *until > now);
-            let deadline = streams
-                .clone()
-                .map(|one| one.1)
-                .chain(cancelling.then(|| now + CANCELLING))
-                .chain(paused)
-                .min();
+            let deadline = streams.clone().map(|one| one.1).chain(paused).min();
             // A negative descriptor is not watched.
             let accepts = paused.map_or(listener.as_raw_fd(), |_| -1);
             let mut watched: Vec<_> = [woken.as_raw_fd(), accepts]
@@ -547,25 +573,26 @@ impl Broker {
             (self.ask)(Event::Asked(question));
         }
     }
-    /// Ends helpers whose operations are over. The engine asks only for an operation that this
-    /// client had started before, so such a helper never waits for a later one, which gets its own.
-    fn end_left_over(&self) {
+    /// Ends helpers that no answer can serve: every try is used up, or the operations are over. The
+    /// engine asks only for an operation that this client had started before, so such a helper
+    /// never waits for a later one, which gets its own.
+    fn end_useless(&self) {
         let mut inner = lock(&self.inner);
         if inner.quiet || inner.stopped {
             return;
         }
         let Inner {
             sessions, waiting, ..
-        } = &*inner;
-        let over = |one: &&Waiting| {
-            sessions.get(&one.token).is_some_and(|session| {
-                let running = session.operations.running();
+        } = &mut *inner;
+        let useless = |one: &&Waiting| {
+            sessions.get_mut(&one.token).is_some_and(|session| {
                 !session.operations.ending()
-                    && !one.operations.iter().any(|named| running.contains(named))
+                    && (!session.runs(one)
+                        || one.shown && session.asked(&one.prompt).times >= TRIES)
             })
         };
-        let over: Vec<_> = waiting.iter().filter(over).map(|one| one.id).collect();
-        inner.end(|waiting| over.contains(&waiting.id));
+        let useless: Vec<_> = waiting.iter().filter(useless).map(|one| one.id).collect();
+        inner.end(|waiting| useless.contains(&waiting.id));
     }
     fn question(self: &Arc<Self>, inner: &Inner, waiting: &Waiting) -> Question {
         let (broker, id) = (Arc::downgrade(self), waiting.id);
@@ -597,15 +624,8 @@ fn judge(inner: &mut Inner, question: &Wire) -> Verdict {
     if inner.quiet || session.operations.ending() {
         return Verdict::Hold;
     }
-    let run = session.operations.run();
-    if session.run != run {
-        session.run = run;
-        for asked in session.asked.values_mut() {
-            asked.times = 0;
-        }
-    }
-    let asked = session.asked.entry(question.prompt.clone()).or_default();
-    if asked.times == TRIES {
+    let asked = session.asked(&question.prompt);
+    if asked.times >= TRIES {
         return Verdict::Refuse;
     }
     let repeated = operations.iter().any(|one| asked.answered.contains(one));

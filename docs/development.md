@@ -194,6 +194,8 @@ they are built only there.
   `Question` cancels the operations that it named; the engine then ends the helper, which the computer does
   not count as a failed try. A helper that outlives its operations is told that nobody answers: a later
   operation asks with a helper of its own. A closed dialog is no try.
+- An answer counts when it is sent, and only then: after three, and for an operation that has ended, the
+  helper is told that nobody answers. Every end of an execution wakes the broker, which closes its dialog.
 - A helper of another version gets no answer. `Client::password_problem` then says that Veranda was
   updated while it was open, so ask it again when an operation is refused.
 - Each start removes the sockets and directories of windows that were killed.
@@ -231,6 +233,8 @@ Measured with Subyard 0.43.0 on Ubuntu 24.04:
   Subyard refuses an operation that was planned before or during another one that still runs.
 - Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
 - The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
+  Subyard reports only `operation_failed` for its stage `incus`; `/var/lib/subyard/nm-guard-state` then ends
+  with `unread init`. Whether an operation was cancelled before makes no difference.
 
 `cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
 asks as the real tool does, and the built helper. It searches everything that is written for the password.

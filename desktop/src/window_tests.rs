@@ -671,6 +671,70 @@ impl Fixture {
         window.set_default_size(size.0, size.1);
         self.pump(Duration::from_millis(300));
     }
+    /// With text of twice the size every button at the bottom is inside of the narrowest window, and
+    /// as many of them are shown as `count` says.
+    fn fits_large(&self, what: &str, count: usize) {
+        let window = self.window();
+        let settings = gtk::Settings::default().unwrap();
+        let (size, usual) = (window.default_size(), settings.gtk_xft_dpi());
+        settings.set_gtk_xft_dpi(2 * 96 * 1024);
+        // The frame, which a desktop without a compositor draws inside of that size.
+        let content = window.first_child().unwrap();
+        let area = || content.compute_bounds(&window).unwrap();
+        let frame = size.0 - area().width() as i32;
+        window.set_default_size(360 + frame, 640);
+        self.wait("the narrow window", || area().width() == 360.0);
+        self.pump(Duration::from_millis(500));
+        let in_dialog = self.dialogs() > 0;
+        let buttons = self.widgets().into_iter();
+        let buttons = buttons.filter(|one| {
+            let above = |class| one.ancestor(class).is_some();
+            let mut parents = std::iter::successors(one.parent(), |one| one.parent());
+            one.is::<gtk::Button>()
+                && parents.any(|one| one.has_css_class("operation"))
+                && above(adw::Dialog::static_type()) == in_dialog
+        });
+        let buttons: Vec<_> = buttons
+            .filter(|one| one.ancestor(adw::PasswordEntryRow::static_type()).is_none())
+            .collect();
+        assert_eq!(buttons.len(), count, "{what}");
+        let narrow = area();
+        let mut seen: Vec<gtk::graphene::Rect> = vec![];
+        for button in &buttons {
+            let place = button.compute_bounds(&window).unwrap();
+            let inside = narrow.contains_rect(&place);
+            assert!(inside, "{what}: {place:?} is not in {narrow:?}");
+            let needed = button.measure(gtk::Orientation::Horizontal, -1).0;
+            assert!(
+                place.width() >= needed as f32,
+                "{what}: a button is cut off"
+            );
+            let covered = seen
+                .iter()
+                .any(|other| other.intersection(&place).is_some());
+            assert!(!covered, "{what}: buttons overlap");
+            seen.push(place);
+        }
+        // In a wide window they leave room for the text, with either size of it.
+        window.set_default_size(1100, 780);
+        for size in [settings.gtk_xft_dpi(), usual] {
+            settings.set_gtk_xft_dpi(size);
+            self.pump(Duration::from_millis(500));
+            let of_bar = |label: &&gtk::Label| {
+                let mut parents = std::iter::successors(label.parent(), |one| one.parent());
+                label.wraps() && parents.any(|one| one.has_css_class("operation"))
+            };
+            for label in self.labels().iter().filter(of_bar) {
+                assert!(label.width() > 100, "{what}: {}", label.text());
+            }
+            for button in &buttons {
+                let place = button.compute_bounds(&window).unwrap();
+                assert!(area().contains_rect(&place), "{what}: {place:?}");
+            }
+        }
+        window.set_default_size(size.0, size.1);
+        self.pump(Duration::from_millis(300));
+    }
     fn labels(&self) -> Vec<gtk::Label> {
         self.widgets()
             .into_iter()
@@ -4324,6 +4388,7 @@ fn an_operation_ends_with_its_password_dialog_and_says_why() {
     fixture.wait("the closed dialog", || fixture.dialogs() == 0);
     fixture.unset("no-answer");
     fixture.fits_folded("an end with three buttons");
+    fixture.fits_large("an end with three buttons", 3);
     // The same three times over: the tool gives up.
     fixture.press_bar("Review again");
     fixture.wait("the plan", || fixture.reviewing());
@@ -4710,10 +4775,12 @@ fn the_password_dialog_fits_the_narrowest_window() {
     fixture.plan("Stop…");
     assert!(fixture.shows("• 3 more, marked in the details"));
     fixture.fits_folded("the plan");
+    fixture.fits_large("the plan", 2);
     fixture.click("Stop yard");
     let label = format!("Administrator password of {server}");
     fixture.asked(&label);
     fixture.fits_folded("the password dialog");
+    fixture.fits_large("the password dialog", 2);
     // The field stays on the screen, however long the list above it is.
     let field = fixture.field();
     let scroll = gtk::ScrolledWindow::static_type();

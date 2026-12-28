@@ -1,5 +1,5 @@
 //! What an operation looks like: the bar at the bottom, the plan under review and the details.
-use super::bottom::bottom;
+use super::bottom::{self, bottom};
 use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
@@ -21,6 +21,7 @@ struct Line {
     icon: gtk::Image,
     title: gtk::Label,
     detail: gtk::Label,
+    fold: bottom::Buttons,
     buttons: Vec<(Button, gtk::Button)>,
 }
 impl Line {
@@ -43,9 +44,8 @@ impl Line {
         let said = gtk::Box::new(Orientation::Horizontal, 12);
         said.append(&icon);
         said.append(&texts);
-        let actions = gtk::Box::new(Orientation::Horizontal, 8);
+        let (actions, fold) = bottom::buttons(8, false);
         actions.set_valign(gtk::Align::Center);
-        actions.set_halign(gtk::Align::End);
         let buttons = Button::ALL.map(|kind| {
             let button = gtk::Button::with_label(kind.label());
             if matches!(
@@ -69,6 +69,7 @@ impl Line {
             icon,
             title,
             detail,
+            fold,
             buttons: buttons.into(),
         }
     }
@@ -131,6 +132,7 @@ impl OperationBar {
         for line in [&self.unknown, &self.current] {
             let vertical = Orientation::Vertical.to_value();
             point.add_setter(&line.root, "orientation", Some(&vertical));
+            point.add_setter(&line.fold, "folds", Some(&true.to_value()));
         }
     }
     pub fn set(&self, unknown: Option<&Bar>, current: Option<&Bar>, free: bool) {
@@ -196,14 +198,13 @@ pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
 }
 /// The same with a note above the buttons, which keep their line whatever is in the way.
 pub fn noted(title: &str, content: &gtk::Box, class: &str) -> (Popup, Note, gtk::Box) {
-    let (dialog, bottom) = dialog(title, content);
-    bottom.set_halign(gtk::Align::Fill);
-    bottom.set_orientation(Orientation::Vertical);
+    let (dialog, below) = dialog(title, content);
+    below.set_halign(gtk::Align::Fill);
+    below.set_orientation(Orientation::Vertical);
     let note = Note::new(class);
-    let buttons = gtk::Box::new(Orientation::Horizontal, 12);
-    buttons.set_halign(gtk::Align::End);
-    bottom.append(&note.root);
-    bottom.append(&buttons);
+    let (buttons, _) = bottom::buttons(12, true);
+    below.append(&note.root);
+    below.append(&buttons);
     (dialog, note, buttons)
 }
 pub fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {

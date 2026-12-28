@@ -159,6 +159,10 @@ while True:
         record('cancel')
         unwinding = held_requests.pop(operation)
         continue
+    if request['type'] == 'cancel' and mode == 'manager-cancel-twice' and unwinding != operation:
+        # Still runs; the next cancel ends it.
+        unwinding = operation
+        continue
     if request['type'] == 'cancel':
         if operation in held_requests:
             reply(held_requests.pop(operation), error='cancelled')
@@ -287,7 +291,7 @@ while True:
                 with os.fdopen(fd, 'w') as output:
                     output.write(str(execute_count))
                 os._exit(0)
-            if mode == 'manager-cancel' or mode.endswith('-slow-unwind'):
+            if mode.startswith('manager-cancel') or mode.endswith('-slow-unwind'):
                 held_requests[operation] = request
                 continue
             if mode.startswith('manager-root-') and root.get('refusal'):

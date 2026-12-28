@@ -296,6 +296,8 @@ pub(super) mod linux {
         broker: std::sync::Arc<broker::Broker>,
         thread: Option<thread::JoinHandle<()>>,
         events: mpsc::Receiver<Event>,
+        /// Whoever holds it stops the thread of the broker after its next event.
+        gate: std::sync::Arc<std::sync::Mutex<()>>,
     }
     impl Window {
         fn new(mode: &str) -> Self {
@@ -311,8 +313,11 @@ pub(super) mod linux {
             )
             .unwrap();
             let (sender, events) = mpsc::channel();
+            let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+            let passed = gate.clone();
             let ask: Ask = std::sync::Arc::new(move |event| {
                 let _ = sender.send(event);
+                drop(passed.lock());
             });
             let (broker, thread) =
                 broker::Broker::start(None, &std::env::temp_dir(), user, wait, ask).unwrap();
@@ -326,6 +331,7 @@ pub(super) mod linux {
                 broker,
                 thread: Some(thread),
                 events,
+                gate,
             }
         }
         fn execute(&self, operation: &str) -> crate::transport::Call {
@@ -355,6 +361,22 @@ pub(super) mod linux {
             foreign.stream.write_all(b"X").unwrap();
             assert_eq!(foreign.rest(), b"");
             assert!(self.events.try_recv().is_err());
+        }
+    }
+    impl Window {
+        /// Holds the thread of the broker in the middle of an event.
+        fn halt(
+            &self,
+        ) -> (
+            std::sync::MutexGuard<'_, ()>,
+            Helper,
+            super::super::Question,
+        ) {
+            // It has left the event before.
+            self.silent();
+            let gate = self.gate.lock().unwrap();
+            let other = self.helper("Another question: ");
+            (gate, other, self.asked())
         }
     }
     impl Drop for Window {
@@ -754,6 +776,7 @@ pub(super) mod linux {
         let _later = window.execute("operation-later");
         window.rpc.cancel("operation-1").unwrap();
         let _ = window.rpc.wait(named, Duration::from_secs(5));
+        assert_eq!(window.closed(), asked.id);
         drop(asked);
         assert_eq!(helper.rest(), [0]);
         window.silent();
@@ -921,5 +944,90 @@ pub(super) mod linux {
             assert_eq!(helper.rest()[0], 1);
         }
         assert_eq!(window.helper(PROMPT).rest(), [0], "used up");
+    }
+
+    #[test]
+    fn two_open_questions_share_the_last_try() {
+        let window = Window::new("manager-cancel");
+        let _call = window.execute("operation-1");
+        let ask = |window: &Window| (window.helper(PROMPT), window.asked());
+        for _ in 0..2 {
+            let (mut helper, asked) = ask(&window);
+            assert!(asked.reply.send(secret(VALUE)).is_ok());
+            assert_eq!(helper.rest()[0], 1);
+        }
+        let ((mut third, last), (mut fourth, more)) = (ask(&window), ask(&window));
+        // The thread stands still, so only the answer itself can keep the limit.
+        let (gate, _other, _shown) = window.halt();
+        assert!(last.reply.send(secret(VALUE)).is_ok());
+        assert!(more.reply.send(secret(VALUE)).is_ok());
+        assert_eq!(third.rest(), answered(VALUE.as_bytes()));
+        assert_eq!(fourth.rest(), [0], "nobody answers");
+        drop(gate);
+        assert_eq!(window.helper(PROMPT).rest(), [0]);
+        window.silent();
+    }
+
+    #[test]
+    fn the_last_try_closes_the_same_question_of_another_helper() {
+        let window = Window::new("manager-cancel");
+        let _call = window.execute("operation-1");
+        let mut open: Vec<_> = (0..4)
+            .map(|_| (window.helper(PROMPT), window.asked()))
+            .collect();
+        let (mut left, last) = open.pop().unwrap();
+        for (mut helper, asked) in open {
+            assert!(asked.reply.send(secret(VALUE)).is_ok());
+            assert_eq!(helper.rest()[0], 1);
+        }
+        assert_eq!(window.closed(), last.id);
+        assert_eq!(left.rest(), [0]);
+    }
+
+    #[test]
+    fn a_dialog_closes_when_its_operation_ends_although_its_helper_stays() {
+        for cancelled_first in [false, true] {
+            let window = Window::new("manager-cancel-twice");
+            let call = window.execute("operation-1");
+            if cancelled_first {
+                window.rpc.cancel("operation-1").unwrap();
+            }
+            let mut helper = window.helper(PROMPT);
+            let dialog = window.asked();
+            if !cancelled_first {
+                window.rpc.cancel("operation-1").unwrap();
+            }
+            window.silent();
+            window.rpc.cancel("operation-1").unwrap();
+            let _ = window.rpc.wait(call, Duration::from_secs(5));
+            let ended = Instant::now();
+            // Nobody connects, answers or closes anything.
+            assert_eq!(window.closed(), dialog.id);
+            assert_eq!(helper.rest(), [0]);
+            assert!(ended.elapsed() < Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn an_answer_after_the_end_of_its_operation_is_discarded_and_no_try() {
+        let window = Window::new("manager-cancel");
+        let first = window.execute("operation-1");
+        let mut helper = window.helper(PROMPT);
+        let dialog = window.asked();
+        let _second = window.execute("operation-2");
+        // The thread stands still and closes nothing.
+        let (gate, _other, _shown) = window.halt();
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(first, Duration::from_secs(5));
+        assert!(dialog.reply.send(secret(VALUE)).is_ok());
+        assert_eq!(helper.rest(), [0]);
+        drop(gate);
+        for time in 0..3 {
+            let mut helper = window.helper(PROMPT);
+            let asked = window.asked();
+            assert_eq!(asked.repeated, time > 0);
+            assert!(asked.reply.send(secret(VALUE)).is_ok());
+            assert_eq!(helper.rest()[0], 1);
+        }
     }
 }

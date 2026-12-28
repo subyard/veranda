@@ -45,4 +45,3 @@ hosts and sees that it is in force there.
   a value saved on one host that hides the shared one.
 - When one host fails or is unreachable, the other one finishes and the result says so.
 - Veranda does not lend this computer's key to a host.
-- Depends on [p2-window-layout.md](p2-window-layout.md).

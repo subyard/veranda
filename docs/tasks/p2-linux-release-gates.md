@@ -8,7 +8,7 @@ Windows and macOS platform acceptance are deferred.
 ## Facts
 - Earlier native and package evidence was made on older source and must be redone on the current
   build.
-- The gates are run after [p2-window-layout.md](p2-window-layout.md); the new window changes what
+- The gates are run with the new window ([design](design/window.md)), which changes what
   they check.
 - Budgets and the UX contract: [docs/veranda/README.md](../veranda/README.md).
 - Resource budgets are measured on disposable VMs, not hosted runners (too noisy).

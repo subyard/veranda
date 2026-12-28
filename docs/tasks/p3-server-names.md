@@ -15,4 +15,3 @@
 
 ## Acceptance
 - A name survives a restart and a key repair. Two servers with the same name stay distinguishable.
-- Done after [p2-window-layout.md](p2-window-layout.md).

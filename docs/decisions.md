@@ -35,7 +35,9 @@ Current decisions only. Change an entry in place when a decision changes.
   The package depends on the SVG loader and the icon theme, because libadwaita draws icons of its own the
   same way; icons built into Veranda would leave those missing.
 - In a trial it cost 11 to 19 MiB of resident memory and about 0.1 s of start against the same content in
-  plain GTK4, with no measurable idle CPU. In return it provides the folding window, dialogs, setting rows and
+  plain GTK4, with no measurable idle CPU. With the engine child an early window had about 161 MiB idle with the
+  Cairo renderer and up to 220 MiB with GL in software: under the limit of 256 MiB, over the target of 128 MiB,
+  which the previous window missed as well. In return it provides the folding window, dialogs, setting rows and
   dark theme.
 - Veranda has the GNOME look on every desktop and does not follow GTK themes. Its menu offers Follow the
   system, Light and Dark.

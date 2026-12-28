@@ -47,7 +47,7 @@ struct Entry {
     yard: YardKey,
     name: String,
     ssh: Option<Way>,
-    orca: Option<Recorded>,
+    orca: Option<StoredServer>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -129,12 +129,24 @@ fn generated(name: &str) -> bool {
 }
 
 /// A server that Veranda added to Orca. It comes only from the record of Veranda, and only such a one
-/// can be removed. One that Orca merely lists is a [`Server`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// can be removed. So it cannot be read from any other data. One that Orca merely lists is a
+/// [`Server`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
     id: String,
     name: String,
+}
+/// Its form in the record.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredServer {
+    id: String,
+    name: String,
+}
+impl From<StoredServer> for Recorded {
+    fn from(StoredServer { id, name }: StoredServer) -> Self {
+        Self { id, name }
+    }
 }
 impl Recorded {
     pub(super) fn id(&self) -> &str {
@@ -187,6 +199,12 @@ pub struct EarlierServers {
     pub servers: Vec<Recorded>,
     /// Whether every entry could be read. If not, there can be more.
     pub complete: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What another window does between the publication of a way and the return of `put`.
+    pub(super) static PUBLISHED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// The files of Veranda for the apps of this computer.
@@ -271,12 +289,13 @@ impl Routes {
         Ok((found, complete))
     }
 
-    /// Changes one entry under the lock.
+    /// Changes one entry under the lock and gives what was published. Read again, it could be that of
+    /// another window.
     fn change(
         &self,
         yard: &YardRef,
         change: impl FnOnce(&mut Entry) -> Result<(), NativeError>,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Entry, NativeError> {
         let directory = self.yard(&yard.host, &yard.yard)?;
         let _lock = lock_private_root(&self.directory)?;
         let found = self.read(&directory)?;
@@ -291,7 +310,8 @@ impl Routes {
         });
         change(&mut entry)?;
         entry.name = yard.name.clone();
-        self.publish(&directory, &entry, &old)
+        self.publish(&directory, &entry, &old)?;
+        Ok(entry)
     }
 
     /// The configuration comes last. Until then the old one holds, with the files that it names.
@@ -379,7 +399,7 @@ impl Routes {
         {
             return Err(crate::transport::invalid());
         }
-        self.change(yard, |entry| {
+        let published = self.change(yard, |entry| {
             let way = Way {
                 alias: match entry.ssh.take() {
                     Some(way) => way.alias,
@@ -400,24 +420,29 @@ impl Routes {
             entry.ssh = Some(way);
             Ok(())
         })?;
-        self.route(yard)?.ok_or_else(damaged)
+        #[cfg(test)]
+        if let Some(meanwhile) = PUBLISHED.take() {
+            meanwhile();
+        }
+        self.route_of(yard, published.ssh.ok_or_else(damaged)?)
     }
 
     /// The prepared way; None before the first `Client::prepare_route`.
     pub fn route(&self, yard: &YardRef) -> Result<Option<Route>, NativeError> {
-        let Some(way) = self.find(yard)?.and_then(|entry| entry.ssh) else {
-            return Ok(None);
-        };
+        let way = self.find(yard)?.and_then(|entry| entry.ssh);
+        way.map(|way| self.route_of(yard, way)).transpose()
+    }
+    fn route_of(&self, yard: &YardRef, way: Way) -> Result<Route, NativeError> {
         let (earlier, complete) = self.earlier(yard)?;
         let earlier = earlier
             .into_iter()
             .filter_map(|(directory, entry)| Route::new(self, directory, entry.ssh?).ok());
         let route = Route::new(self, self.yard(&yard.host, &yard.yard)?, way)?;
-        Ok(Some(Route {
+        Ok(Route {
             earlier: earlier.collect(),
             complete,
             ..route
-        }))
+        })
     }
 
     /// Removes this way if its record is still the one that the user was shown. The record is the only
@@ -480,12 +505,15 @@ impl Routes {
 
     /// The server that Veranda added to Orca for this yard.
     pub fn orca(&self, yard: &YardRef) -> Result<Option<Recorded>, NativeError> {
-        Ok(self.find(yard)?.and_then(|entry| entry.orca))
+        let server = self.find(yard)?.and_then(|entry| entry.orca);
+        Ok(server.map(Recorded::from))
     }
     /// The same for the earlier yards of this name.
     pub fn earlier_orca(&self, yard: &YardRef) -> Result<EarlierServers, NativeError> {
         let (earlier, complete) = self.earlier(yard)?;
-        let servers = earlier.into_iter().filter_map(|(_, entry)| entry.orca);
+        let servers = earlier
+            .into_iter()
+            .filter_map(|(_, entry)| entry.orca.map(Recorded::from));
         Ok(EarlierServers {
             servers: servers.collect(),
             complete,
@@ -494,12 +522,12 @@ impl Routes {
     /// Notes a server that Orca has just confirmed.
     pub(crate) fn set_orca(&self, yard: &YardRef, server: Server) -> Result<Recorded, NativeError> {
         let Server { id, name } = server;
-        let server = Recorded { id, name };
-        self.change(yard, |entry| {
-            entry.orca = Some(server.clone());
+        let server = StoredServer { id, name };
+        let published = self.change(yard, |entry| {
+            entry.orca = Some(server);
             Ok(())
         })?;
-        Ok(server)
+        published.orca.map(Recorded::from).ok_or_else(damaged)
     }
 }
 

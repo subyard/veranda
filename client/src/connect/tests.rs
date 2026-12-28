@@ -637,6 +637,50 @@ fn an_empty_file_is_damaged_and_only_an_absent_one_is_none() {
 }
 
 #[test]
+fn a_prepared_way_is_the_one_that_was_asked_for_and_not_that_of_another_window() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    let mut other = key(Holder::Agent);
+    (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
+    let (beside, yard) = (routes.clone(), own.clone());
+    super::route::PUBLISHED.set(Some(Box::new(move || {
+        let theirs = beside.put(&yard, &endpoint(2223), &other, None).unwrap();
+        assert_eq!(theirs.fingerprint(), OTHER_PRINT);
+    })));
+    let mine = route(&place);
+    assert_eq!(mine.fingerprint(), PRINT);
+    let saved = routes.route(&own).unwrap().unwrap();
+    assert_eq!(saved.fingerprint(), OTHER_PRINT);
+    // So the login notices that this way is not the saved one.
+    let ssh = Command::new(place.path("absent"));
+    let login = mine.login_by(ssh, Duration::from_secs(5));
+    assert_eq!(login.unwrap_err().code, "app_entry_changed");
+}
+
+/// What permits a removal comes only from the record, never from other data.
+#[test]
+fn a_permission_to_remove_cannot_be_read_from_data() {
+    struct Of<T>(std::marker::PhantomData<T>);
+    trait Otherwise {
+        const READABLE: bool = false;
+    }
+    impl<T> Otherwise for Of<T> {}
+    // Where it applies it goes before the constant of the trait.
+    impl<T: serde::de::DeserializeOwned> Of<T> {
+        const READABLE: bool = true;
+    }
+    assert_eq!(
+        [
+            Of::<Server>::READABLE,
+            Of::<Recorded>::READABLE,
+            Of::<Owned>::READABLE
+        ],
+        [true, false, false]
+    );
+}
+
+#[test]
 fn directives_that_do_not_fit_the_record_count_as_damaged() {
     let place = Place::new();
     route(&place);

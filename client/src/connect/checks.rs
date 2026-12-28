@@ -3,7 +3,7 @@
 use super::herdr::{self, Machine};
 use super::keys::{Access, ComputerKey, Listed};
 use super::orca::{self, Reach};
-use super::route::{Login, Route, Server};
+use super::route::{EarlierServers, Login, Route, Server};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Id {
@@ -36,7 +36,7 @@ pub enum Repair {
     Connect,
     /// The plan of the verb `sync`.
     RefreshProjects,
-    /// `Herdr::remove`, then `Routes::forget_earlier_route`.
+    /// `Herdr::remove`, then `Routes::forget_earlier_route` with the route of these facts.
     RemoveMachine(Machine),
     /// `Orca::remove`, then `Routes::forget_earlier_server`.
     RemoveServer(Server),
@@ -89,6 +89,7 @@ pub struct HerdrFacts<'a> {
     pub projects: Option<bool>,
 }
 
+const UNREADABLE: &str = "Veranda could not read all its files about earlier yards.";
 const NOT_ASKED: &str = "Herdr on this computer was not asked.";
 
 pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
@@ -272,6 +273,8 @@ fn no_old_machine(facts: &HerdrFacts) -> Check {
             "Herdr has an entry for this yard and does not tell which yard it reached.",
             None,
         )
+    } else if !route.knows_all_earlier() {
+        unknown(id, UNREADABLE, None)
     } else {
         passed(id)
     }
@@ -285,7 +288,7 @@ pub struct OrcaFacts<'a> {
     /// `Routes::orca`
     pub own: Option<&'a Server>,
     /// `Routes::earlier_orca`
-    pub earlier: &'a [Server],
+    pub earlier: Option<&'a EarlierServers>,
     pub servers: Option<&'a Result<Vec<Server>, orca::Failed>>,
     /// The answer of `Orca::reach` for `own`.
     pub reach: Option<Reach>,
@@ -366,16 +369,21 @@ fn no_old_server(facts: &OrcaFacts) -> Check {
     let Some(Ok(servers)) = facts.servers else {
         return unknown(id, "Orca on this computer was not asked.", None);
     };
+    let known = facts.earlier.map_or(&[][..], |earlier| &earlier.servers);
     let old = servers
         .iter()
-        .find(|server| facts.earlier.iter().any(|earlier| earlier.id == server.id));
+        .find(|server| known.iter().any(|earlier| earlier.id == server.id));
     match old {
         Some(server) => failed(
             id,
             "Orca still has the yard that had this name before.",
             Repair::RemoveServer(server.clone()),
         ),
-        None if facts.own.is_some() || servers.is_empty() => passed(id),
+        None if servers.is_empty() => passed(id),
+        None if !facts.earlier.is_some_and(|earlier| earlier.complete) => {
+            unknown(id, UNREADABLE, None)
+        }
+        None if facts.own.is_some() => passed(id),
         None => unknown(
             id,
             "Orca has servers that Veranda did not add. One of them may be an earlier yard.",

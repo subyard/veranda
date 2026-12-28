@@ -1587,7 +1587,7 @@ pub(crate) fn ensure_private_root(path: &Path) -> Result<(), NativeError> {
     }
     check_private_dir(path)
 }
-fn check_private_dir(path: &Path) -> Result<(), NativeError> {
+pub(crate) fn check_private_dir(path: &Path) -> Result<(), NativeError> {
     let metadata = fs::symlink_metadata(path).map_err(|_| store_io())?;
     if is_link(&metadata) || !metadata.is_dir() {
         return Err(unsafe_store());
@@ -1663,6 +1663,13 @@ fn create_private_file(path: &Path) -> Result<File, NativeError> {
     file.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|_| store_io())?;
     Ok(file)
+}
+
+/// Creates a private directory if it is missing, and locks it.
+pub(crate) fn lock_private_root(path: &Path) -> Result<StoreLock, NativeError> {
+    // Another window can create it at the same moment. Then it is there the second time.
+    ensure_private_root(path).or_else(|_| ensure_private_root(path))?;
+    StoreLock::acquire(path)
 }
 
 pub(crate) struct StoreLock {

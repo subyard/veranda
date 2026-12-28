@@ -3,7 +3,7 @@ use super::checks::{self, Answer, HerdrFacts, Id, OrcaFacts, Repair};
 use super::herdr::{Connected, Failed, Herdr, Machine, MachineState};
 use super::keys::{self, Access, Agent, ComputerKey, Holder, Keys, Listed};
 use super::orca::{self, Orca, Paired, Reach};
-use super::route::{Login, Route, Routes, Server};
+use super::route::{EarlierServers, Login, Route, Routes, Server};
 use super::*;
 use crate::connections::Through;
 use crate::protected::protected_tests::{copies_in_memory, StreamOwner};
@@ -231,9 +231,58 @@ fn a_new_key_replaces_nothing_that_is_there() {
     let precious = place.write("precious", "KEEP");
     fs::create_dir(own.join("key")).unwrap();
     std::os::unix::fs::symlink(&precious, own.join("key/id_ed25519.pub")).unwrap();
-    assert_eq!(keys::create(&own).unwrap_err().code, "key_not_created");
+    assert_eq!(keys::create(&own).unwrap_err().code, "key_incomplete");
     assert_eq!(place.read("precious"), "KEEP");
     assert_eq!(names(&place, "apps/key"), ["id_ed25519.pub"]);
+}
+
+#[test]
+fn an_incomplete_key_is_named_and_left_as_it_is() {
+    type Damage = fn(&Path);
+    let damages: [(&str, Damage); 7] = [
+        ("no private half", |key| {
+            fs::remove_file(key.join("id_ed25519")).unwrap()
+        }),
+        ("no public half", |key| {
+            fs::remove_file(key.join("id_ed25519.pub")).unwrap()
+        }),
+        ("open directory", |key| {
+            fs::set_permissions(key, fs::Permissions::from_mode(0o755)).unwrap()
+        }),
+        ("open private half", |key| {
+            let mode = fs::Permissions::from_mode(0o640);
+            fs::set_permissions(key.join("id_ed25519"), mode).unwrap()
+        }),
+        ("private half with two names", |key| {
+            fs::hard_link(key.join("id_ed25519"), key.join("second")).unwrap()
+        }),
+        ("another kind of key", |key| {
+            fs::write(key.join("id_ed25519.pub"), "ssh-rsa AAAA x\n").unwrap()
+        }),
+        ("directory elsewhere", |key| {
+            let moved = key.with_file_name("moved");
+            fs::rename(key, &moved).unwrap();
+            std::os::unix::fs::symlink(moved, key).unwrap()
+        }),
+    ];
+    for (name, damage) in damages {
+        let place = Place::new();
+        let own = place.path("apps");
+        keys::create(&own).unwrap();
+        damage(&own.join("key"));
+        let state = || {
+            let mut files = names(&place, "apps/key");
+            files.push(place.read("apps/key/id_ed25519.pub"));
+            files
+        };
+        let before = state();
+        let error = keys::create(&own).unwrap_err();
+        assert_eq!(error.code, "key_incomplete", "{name}");
+        assert!(error.message.contains(own.join("key").to_str().unwrap()));
+        assert_eq!(state(), before, "{name}");
+        let offered = Keys::from(&own, None, Command::new("false"));
+        assert_eq!(offered.keys, [], "{name}");
+    }
 }
 
 #[test]
@@ -258,6 +307,11 @@ fn only_a_public_key_in_a_file_of_its_own_is_taken() {
     });
     let answer = receiver.recv_timeout(Duration::from_secs(10));
     assert_eq!(answer.expect("the search waits"), []);
+    fs::remove_file(&public).unwrap();
+    // A second name of a file could be that of a private key.
+    let elsewhere = place.write("elsewhere", KEY);
+    fs::hard_link(elsewhere, &public).unwrap();
+    assert_eq!(found(), []);
     fs::remove_file(&public).unwrap();
     // The private half under the wrong name is overwritten in memory, not kept.
     let masked = masked_link();
@@ -379,7 +433,7 @@ fn a_yard_has_a_private_directory_that_ssh_resolves_with_its_pinned_key() {
     let read = |name: &str| place.read(&format!("{}/{name}", folder("one")));
     assert_eq!(read(&files[0]), format!("{KEY}\n"));
     assert_eq!(read(&files[1]), format!("{alias}-key {HOST_KEY}\n"));
-    routes.forget_route(&renamed).unwrap();
+    routes.forget_route(&renamed, &again).unwrap();
     assert!(!place.path(&folder("one")).exists());
     assert_eq!(routes.route(&renamed).unwrap(), None);
     assert_eq!(routes.route(&two).unwrap(), Some(second));
@@ -395,13 +449,12 @@ fn an_interrupted_change_leaves_the_old_way_whole() {
     // The change to another key stops while it writes the new files.
     let mut other = key(Holder::Agent);
     (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
-    let blocked = format!(
+    let blocked = place.path(&format!(
         "{}/key-{}.pub",
         folder("one"),
         OTHER_PRINT[7..].replace('/', "_")
-    );
-    let blocked = place.write(&blocked, "left by someone");
-    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
+    ));
+    fs::create_dir(&blocked).unwrap();
     assert!(routes.put(&own, &endpoint(2299), &other, None).is_err());
     assert_eq!(resolved(&place, route.via()), before);
     assert_eq!(routes.route(&own).unwrap().as_ref(), Some(&route));
@@ -414,10 +467,198 @@ fn an_interrupted_change_leaves_the_old_way_whole() {
         assert!(text.contains(KEY) || text.contains(HOST_KEY), "{line}");
     }
     // Then it succeeds, and what the old way used goes.
-    fs::remove_file(blocked).unwrap();
+    fs::remove_dir(blocked).unwrap();
     let changed = routes.put(&own, &endpoint(2299), &other, None).unwrap();
     assert_eq!(changed.fingerprint(), OTHER_PRINT);
     assert_eq!(names(&place, &folder("one")).len(), 3);
+}
+
+#[test]
+fn what_an_interrupted_first_change_left_is_no_obstacle() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    let config = place.path(&(folder("one") + "/ssh_config"));
+    let made = route(&place);
+    // It stopped before the configuration was there, and one file is not even right.
+    fs::remove_file(&config).unwrap();
+    assert_eq!(routes.route(&own).unwrap(), None);
+    let left = names(&place, &folder("one"));
+    fs::write(place.path(&folder("one")).join(&left[0]), "half").unwrap();
+    let again = route(&place);
+    assert_ne!(again, made);
+    let files = names(&place, &folder("one"));
+    assert_eq!(files.len(), 3);
+    let read = |name: &str| place.read(&format!("{}/{name}", folder("one")));
+    assert_eq!(read(&files[0]), format!("{KEY}\n"));
+    assert!(read(&files[1]).contains(HOST_KEY));
+    // While the configuration names a file, another content is no work of Veranda.
+    fs::write(place.path(&folder("one")).join(&files[0]), "changed").unwrap();
+    let agent = key(Holder::Agent);
+    let error = routes.put(&own, &endpoint(2222), &agent, None).unwrap_err();
+    assert_eq!(error.code, "app_entries_invalid");
+    assert_eq!(read(&files[0]), "changed");
+}
+
+#[test]
+fn files_that_veranda_did_not_make_stay() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    let first = route(&place);
+    let hash = &PRINT[7..].replace('/', "_").replace('+', "-");
+    let mut foreign = vec![
+        "key-backup".to_owned(),
+        "known_hosts-manual".into(),
+        "notes.editor.tmp".into(),
+        format!("key-{hash}.pub.bak"),
+        format!("known_hosts-{hash}"),
+        format!("known_hosts-veranda-00112233445566zz-{hash}"),
+    ];
+    for name in &foreign {
+        place.write(&format!("{}/{name}", folder("one")), "mine");
+    }
+    // One that an interrupted change left goes.
+    let ours = format!("{}/{}.editor.tmp", folder("one"), "0a".repeat(24));
+    place.write(&ours, "x");
+    let mut other = key(Holder::Agent);
+    (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
+    let second = routes.put(&own, &endpoint(2222), &other, None).unwrap();
+    assert_eq!(first.via(), second.via());
+    assert!(!place.path(&ours).exists());
+    assert_eq!(names(&place, &folder("one")).len(), foreign.len() + 3);
+    routes.forget_route(&own, &second).unwrap();
+    foreign.sort();
+    assert_eq!(names(&place, &folder("one")), foreign);
+}
+
+#[test]
+fn only_what_was_shown_is_forgotten() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    let instead = yard("work", "two", &["two"]);
+    let agent = key(Holder::Agent);
+    let code = |result: Result<(), NativeError>| result.unwrap_err().code;
+    // This window has seen these.
+    let seen = route(&place);
+    routes.set_orca(&own, server("x", "work")).unwrap();
+    let new = routes.put(&instead, &endpoint(2223), &agent, None).unwrap();
+    let machine = Machine {
+        name: "work".into(),
+        id: Some("old".into()),
+        target: seen.via().into(),
+        state: MachineState::Connected,
+    };
+    // Another one connects the yard anew, with another key and another server.
+    let mut other = key(Holder::Agent);
+    (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
+    let newer = routes.put(&own, &endpoint(2222), &other, None).unwrap();
+    routes.set_orca(&own, server("y", "work")).unwrap();
+    let x = server("x", "work");
+    for result in [
+        routes.forget_route(&own, &seen),
+        routes.forget_server(&own, &x),
+        routes.forget_earlier_route(&new, &machine),
+        routes.forget_earlier_server(&instead, &x),
+    ] {
+        assert_eq!(code(result), "app_entry_changed");
+    }
+    assert_eq!(routes.route(&own).unwrap().as_ref(), Some(&newer));
+    let y = server("y", "work");
+    assert_eq!(routes.orca(&own).unwrap().as_ref(), Some(&y));
+    routes.forget_server(&own, &y).unwrap();
+    routes.forget_route(&own, &newer).unwrap();
+    assert_eq!(code(routes.forget_route(&own, &newer)), "app_entry_changed");
+    assert!(!place.path(&folder("one")).exists());
+}
+
+#[test]
+fn directives_that_do_not_fit_the_record_count_as_damaged() {
+    let place = Place::new();
+    route(&place);
+    let own = yard("work", "one", &["one"]);
+    let file = place.path(&(folder("one") + "/ssh_config"));
+    let good = fs::read_to_string(&file).unwrap();
+    for bad in [
+        good.replace("\n  Port 2222", "\n  Port 2223"),
+        good.replace("StrictHostKeyChecking yes", "StrictHostKeyChecking no"),
+        good.clone() + "  ProxyCommand something\n",
+    ] {
+        assert_ne!(bad, good);
+        fs::write(&file, bad).unwrap();
+        let error = place.routes().route(&own).unwrap_err();
+        assert_eq!(error.code, "app_entries_invalid");
+    }
+    fs::write(&file, good).unwrap();
+    assert!(place.routes().route(&own).unwrap().is_some());
+}
+
+#[test]
+fn an_unreadable_earlier_entry_leaves_the_check_unknown() {
+    let place = Place::new();
+    let routes = place.routes();
+    route(&place);
+    let instead = yard("work", "two", &["two"]);
+    let agent = key(Holder::Agent);
+    routes.put(&instead, &endpoint(2223), &agent, None).unwrap();
+    let machines = Ok(vec![Machine {
+        name: "work".into(),
+        id: Some("new".into()),
+        target: "box".into(),
+        state: MachineState::Connected,
+    }]);
+    let servers = Ok(vec![server("e2", "work")]);
+    let own = server("e2", "work");
+    let login = accepted("new");
+    let last = || {
+        let route = routes.route(&instead).unwrap().unwrap();
+        let earlier = routes.earlier_orca(&instead).unwrap();
+        let herdr = checks::herdr(&HerdrFacts {
+            route: Some(&route),
+            login: Some(&login),
+            machines: Some(&machines),
+            ..Default::default()
+        });
+        let orca = checks::orca(&OrcaFacts {
+            own: Some(&own),
+            earlier: Some(&earlier),
+            servers: Some(&servers),
+            ..Default::default()
+        });
+        (herdr[4].answer, orca[3].answer)
+    };
+    assert_eq!(last(), (Answer::Passed, Answer::Passed));
+    let file = place.path(&(folder("one") + "/ssh_config"));
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("work", "wor")).unwrap();
+    // The changed record is valid, and another name is no earlier yard.
+    assert_eq!(last(), (Answer::Passed, Answer::Passed));
+    fs::write(&file, "damaged").unwrap();
+    assert_eq!(last(), (Answer::Unknown, Answer::Unknown));
+    // A yard that is there is no earlier one, whatever its file says.
+    let both = yard("work", "two", &["one", "two"]);
+    assert!(routes.earlier_orca(&both).unwrap().complete);
+}
+
+#[test]
+fn two_windows_can_make_the_directory_at_the_same_moment() {
+    for _ in 0..200 {
+        let place = Place::new();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in ["one", "two", "three", "four"] {
+                let (place, start) = (&place, &start);
+                scope.spawn(move || {
+                    let own = yard("work", id, &[id]);
+                    start.wait();
+                    if let Err(error) = place.routes().set_orca(&own, server(id, "work")) {
+                        assert_eq!(error.code, "connection_store_busy");
+                    }
+                });
+            }
+        });
+    }
 }
 
 #[test]
@@ -436,10 +677,7 @@ fn only_a_yard_that_is_gone_is_an_earlier_one_and_each_is_forgotten_by_itself() 
     let place = Place::new();
     let routes = place.routes();
     let key = key(Holder::Agent);
-    let server = |id: &str| Server {
-        id: id.into(),
-        name: "work".into(),
-    };
+    let server = |id: &str| server(id, "work");
     let mut vias = vec![];
     // Two generations, each with both apps.
     for id in ["one", "zero"] {
@@ -452,14 +690,14 @@ fn only_a_yard_that_is_gone_is_an_earlier_one_and_each_is_forgotten_by_itself() 
     let beside = yard("work", "two", &["one", "two", "zero"]);
     let way = routes.put(&beside, &endpoint(2223), &key, None).unwrap();
     assert!(!vias.iter().any(|via| way.is_earlier(via)));
-    assert_eq!(routes.earlier_orca(&beside).unwrap(), []);
+    assert_eq!(routes.earlier_orca(&beside).unwrap().servers, []);
     // They were deleted.
     let instead = yard("work", "two", &["two"]);
     let earlier = || {
         let way = routes.route(&instead).unwrap().unwrap();
         assert!(!way.is_earlier(way.via()));
         let ways: Vec<_> = vias.iter().map(|via| way.is_earlier(via)).collect();
-        (ways, routes.earlier_orca(&instead).unwrap())
+        (ways, routes.earlier_orca(&instead).unwrap().servers)
     };
     let (one, zero) = (server("one"), server("zero"));
     assert_eq!(
@@ -468,20 +706,21 @@ fn only_a_yard_that_is_gone_is_an_earlier_one_and_each_is_forgotten_by_itself() 
     );
     routes.forget_earlier_server(&instead, &one).unwrap();
     assert_eq!(earlier(), (vec![true, true], vec![zero.clone()]));
+    let seen = routes.route(&instead).unwrap().unwrap();
     let machine = Machine {
         name: "work".into(),
         id: Some("old".into()),
         target: vias[1].clone(),
         state: MachineState::Unreachable,
     };
-    routes.forget_earlier_route(&instead, &machine).unwrap();
+    routes.forget_earlier_route(&seen, &machine).unwrap();
     assert_eq!(earlier(), (vec![true, false], vec![zero]));
     // The way of the yard itself is not one of them.
     let machine = Machine {
         target: way.via().into(),
         ..machine
     };
-    routes.forget_earlier_route(&instead, &machine).unwrap();
+    routes.forget_earlier_route(&seen, &machine).unwrap();
     assert!(routes.route(&instead).unwrap().is_some());
 }
 
@@ -495,6 +734,7 @@ fn a_file_that_cannot_be_published_or_read_harms_no_other_yard() {
     assert_eq!(error.code, "app_path_unsupported");
     assert!(!place.path("with space").exists());
     let route = route(&place);
+    let seen = route.clone();
     let routes = place.routes();
     let file = folder("one") + "/ssh_config";
     let config = place.read(&file);
@@ -509,7 +749,7 @@ fn a_file_that_cannot_be_published_or_read_harms_no_other_yard() {
     fs::write(place.path(&file), &damaged).unwrap();
     for error in [
         routes.put(&own, &endpoint(1), &agent, None).unwrap_err(),
-        routes.forget_route(&own).unwrap_err(),
+        routes.forget_route(&own, &seen).unwrap_err(),
     ] {
         assert_eq!(error.code, "app_entries_invalid");
     }
@@ -937,19 +1177,31 @@ fn a_link_goes_from_the_yard_to_orca_and_leaves_no_copy() {
 }
 
 #[test]
-fn a_link_that_orca_never_had_is_still_valid() {
+fn only_a_link_that_never_left_veranda_is_called_valid() {
+    // It takes the link and ends as if the shell had not found it.
+    for status in [126, 127] {
+        let place = Place::new();
+        place.program(
+            "orca-ide",
+            &format!("#!/bin/sh\n[ \"$2\" = list ] || exit {status}\necho '{{\"ok\":true,\"result\":{{\"environments\":[]}}}}'\n"),
+        );
+        let owner = StreamOwner::new(Kind::PairingLink, &["link", "ok"])
+            .with("masked", json!(masked_link()));
+        let Paired::Unconfirmed(error) = pair(&place, &owner, "work") else {
+            panic!("{status}")
+        };
+        assert_eq!(error.code, "orca_result_unknown");
+    }
+    // No link of Orca has a space, so this one was not given to it.
     let place = Place::new();
-    // It answers the first question and then is gone.
-    place.program(
-        "orca-ide",
-        "#!/bin/sh\nrm \"$0\"\necho '{\"ok\":true,\"result\":{\"environments\":[]}}'\n",
-    );
-    let owner =
-        StreamOwner::new(Kind::PairingLink, &["link", "ok"]).with("masked", json!(masked_link()));
+    place.program("orca-ide", ORCA);
+    let owner = StreamOwner::new(Kind::PairingLink, &["link", "ok"])
+        .with("masked", json!(vec![b' ' ^ 0xa5; 32]));
     assert!(matches!(
         pair(&place, &owner, "work"),
-        Paired::NotAdded(orca::Failed::NotInstalled)
+        Paired::NotAdded(orca::Failed::Unclear)
     ));
+    assert!(!place.path("added").exists());
 }
 
 #[test]
@@ -1160,15 +1412,19 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
         id: id.into(),
         name: "work".into(),
     };
-    let (servers, own, earlier) = (
+    let (servers, own, known) = (
         Ok(vec![server("e1"), server("e2")]),
         server("e2"),
         [server("e1")],
     );
+    let earlier = EarlierServers {
+        servers: known.into(),
+        complete: true,
+    };
     let mut facts = OrcaFacts {
         port: Some(true),
         own: Some(&own),
-        earlier: &earlier,
+        earlier: Some(&earlier),
         servers: Some(&servers),
         reach: Some(Reach::Connected),
         projects: Some(true),

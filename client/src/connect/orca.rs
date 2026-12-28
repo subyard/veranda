@@ -154,6 +154,7 @@ impl Plan {
                 "Use at most 32 characters: small letters, digits, dots, dashes and underscores, with a letter or digit first.",
             ));
         }
+        // This runs Orca, so a missing one is noticed while there is no link.
         let (before, own) = match (orca.servers(), self.routes.orca(&self.yard)) {
             (Ok(servers), Ok(own)) => (servers, own),
             (Err(_), _) => {
@@ -273,11 +274,9 @@ impl Orca {
         let ran = tool::run(&mut command, Some(&line), ADD, After::EndGroup);
         drop(line);
         let ran = match ran {
+            // The shell itself. That it could not become Orca (126, 127) proves nothing: Orca can end
+            // with the same status.
             Err(Failure::NotStarted) => return Err(Failed::NotInstalled),
-            // The shell could not become Orca.
-            Ok(ran) if matches!(ran.code, Some(126 | 127)) && ran.text().is_empty() => {
-                return Err(Failed::NotInstalled)
-            }
             Err(Failure::TimedOut) => None,
             Ok(ran) => Some(ran),
         };

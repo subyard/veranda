@@ -1,7 +1,7 @@
 //! Which key this computer offers to a yard. Only public keys are read: a private key is a path that
 //! `ssh` opens, and `ssh-keygen` writes a new one.
 use super::tool::{self, After};
-use crate::connections::{ensure_private_root, StoreLock};
+use crate::connections::{check_private_dir, ensure_private_root, lock_private_root};
 use crate::local_fleet::NativeError;
 use crate::protected::Secret;
 use crate::ssh;
@@ -119,20 +119,19 @@ impl Keys {
                 keys.extend(known(line, Holder::Agent, true));
             }
         }
-        let own = std::iter::once(own.join(DIRECTORY).join(OWN));
         let usual = ssh
             .into_iter()
             .flat_map(|directory| NAMES.map(|name| directory.join(name)));
-        for private in own.chain(usual) {
+        let usual = usual.filter_map(|private| {
             // Whether it is there, not what is in it.
-            if !private.is_file() {
-                continue;
-            }
-            let Some(key) = read(&private.with_extension("pub"))
-                .and_then(|line| known(&line, Holder::File(private), false))
-            else {
-                continue;
-            };
+            private.is_file().then_some(())?;
+            known(
+                &read(&private.with_extension("pub"))?,
+                Holder::File(private),
+                false,
+            )
+        });
+        for key in made_before(&own.join(DIRECTORY)).into_iter().chain(usual) {
             match keys.iter_mut().find(|other| other.public == key.public) {
                 // `ssh` asks the agent for it first and can still use the file later.
                 Some(other) => other.holder = key.holder,
@@ -156,6 +155,25 @@ fn known(line: &str, holder: Holder, in_agent: bool) -> Option<ComputerKey> {
     })
 }
 
+/// On Unix the metadata tells it.
+#[cfg(not(windows))]
+fn single(_file: &std::fs::File) -> bool {
+    true
+}
+#[cfg(windows)]
+fn single(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // SAFETY: the handle is open, and the structure is plain data that the call fills.
+    unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        GetFileInformationByHandle(file.as_raw_handle().cast(), &mut info) != 0
+            && info.nNumberOfLinks == 1
+    }
+}
+
 /// The first line of a file of this user, if that is a public key. A link is not followed: it could
 /// lead to a private key. Until the line has proved to be a public key it is overwritten after use.
 fn read(file: &Path) -> Option<String> {
@@ -174,17 +192,10 @@ fn read(file: &Path) -> Option<String> {
     }
     let mut file = options.open(file).ok()?;
     let metadata = file.metadata().ok()?;
-    // Through a link of Windows this is the link itself.
-    if !metadata.file_type().is_file() {
+    // Through a symbolic link of Windows this is the link itself. A second name could be that of a
+    // private key, so nothing is read then.
+    if !own_file(&metadata, 0) || !single(&file) {
         return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: the call has no conditions.
-        if metadata.uid() != unsafe { libc::geteuid() } {
-            return None;
-        }
     }
     let mut text = Secret::new(vec![0; 16 * 1024]);
     let mut len = 0;
@@ -221,8 +232,7 @@ pub fn pasted(text: &str) -> Result<(String, String), NativeError> {
 /// Both halves are made in a new directory, which then gets its name at once. That never replaces
 /// something, because a directory with files in it cannot be replaced.
 pub(crate) fn create(own: &Path) -> Result<ComputerKey, NativeError> {
-    ensure_private_root(own)?;
-    let _lock = StoreLock::acquire(own)?;
+    let _lock = lock_private_root(own)?;
     let failed = || {
         NativeError::new(
             "key_not_created",
@@ -243,10 +253,48 @@ pub(crate) fn create(own: &Path) -> Result<ComputerKey, NativeError> {
         }
         made?;
     }
+    made_before(&place)
+}
+/// The key of Veranda, if the directory has all that [`create`] publishes and nobody else can change
+/// it. Of the private half only the metadata is looked at.
+fn made_before(place: &Path) -> Result<ComputerKey, NativeError> {
     let private = place.join(OWN);
-    read(&private.with_extension("pub"))
+    let public = private.with_extension("pub");
+    let complete = check_private_dir(place).is_ok()
+        && std::fs::symlink_metadata(&private).is_ok_and(|file| own_file(&file, 0o177))
+        && std::fs::symlink_metadata(&public).is_ok_and(|file| own_file(&file, 0o022));
+    complete
+        .then(|| read(&public))
+        .flatten()
+        .filter(|line| line.starts_with("ssh-ed25519 "))
         .and_then(|line| known(&line, Holder::File(private), false))
-        .ok_or_else(failed)
+        .ok_or_else(|| {
+            NativeError::new(
+                "key_incomplete",
+                format!(
+                    "The SSH key of Veranda in {} is incomplete or was changed. Veranda leaves it as it is. Move this directory away to make a new key.",
+                    place.display()
+                ),
+            )
+        })
+}
+/// A regular file of this user under one name only and without these permissions.
+fn own_file(file: &std::fs::Metadata, forbidden: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: the call has no conditions.
+        let user = unsafe { libc::geteuid() };
+        file.is_file()
+            && file.uid() == user
+            && file.nlink() == 1
+            && file.mode() & (forbidden | 0o7000) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = forbidden;
+        file.is_file()
+    }
 }
 fn make(private: &Path) -> Option<()> {
     let mut command = Command::new("ssh-keygen");

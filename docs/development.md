@@ -343,8 +343,9 @@ replaces or removes an entry that it was not asked to.
   `plan_access_revoke` are ordinary plans.
 - `route.rs`: the way to a yard, in `apps/host-HOST/id-YARD/` below the data directory of Veranda. Only
   `ssh_config` counts there: it holds the record as comments and what `ssh` reads, so one replacement
-  publishes both. The files that it names carry the fingerprint of their key in their name and never change,
-  so an interrupted change leaves the old way whole. The hop through the server is made from saved data and
+  publishes both, and directives that do not fit the record count as damaged. The names of its other files
+  have everything that varies in them, so an interrupted change leaves the old way whole. Only files of
+  exactly these forms are cleaned up. Forgetting compares what the user was shown under the lock. The hop through the server is made from saved data and
   uses the pin of the saved connection, so it ends when that connection is removed.
 - `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
   change their list decides whether it happened. What has no ID is unknown, never an earlier yard. A server of

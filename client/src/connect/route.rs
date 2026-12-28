@@ -2,9 +2,10 @@
 //!
 //! Every yard has a directory of its own, `host-HOST/id-YARD/`. Its `ssh_config` is the only file that
 //! counts: it holds the record of Veranda as comments and, made from that record, what `ssh` reads.
-//! So one atomic replacement publishes both. It names a known_hosts file and a public key file that
-//! have the fingerprint of their key in their names and are never changed. An interrupted change
-//! therefore leaves the old way whole; files that nothing names are removed later.
+//! So one atomic replacement publishes both, and a file whose two parts do not fit counts as damaged.
+//! It names a known_hosts file and a public key file. Their names have everything that varies in them,
+//! and as long as the configuration names them they are never changed. An interrupted change
+//! therefore leaves the old way whole; files that nothing names are replaced or removed later.
 //!
 //! `~/.ssh/config` is neither read nor changed: Herdr takes the whole command, `ssh -F` with the file
 //! of Veranda. So the names in it exist for nobody else, and Orca, which lists every `Host` of the
@@ -14,7 +15,8 @@ use super::keys::{ComputerKey, Holder};
 use super::tool::{self, After, Failure};
 use super::{Endpoint, YardRef};
 use crate::connections::{
-    atomic_private_replace, ensure_private_root, read_private_store_file, StoreLock, Through,
+    atomic_private_replace, ensure_private_root, lock_private_root, read_private_store_file,
+    Through,
 };
 use crate::local_fleet::{safe_name, NativeError, YardKey};
 use crate::sessions::{display_command, ssh_config_path};
@@ -61,9 +63,7 @@ struct Way {
 }
 impl Way {
     fn valid(&self) -> bool {
-        self.alias
-            .strip_prefix("veranda-")
-            .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        generated_alias(&self.alias)
             && safe_name(&self.user)
             && self.port != 0
             && ssh::validate_key(&self.host_key).is_ok()
@@ -72,16 +72,56 @@ impl Way {
             && ssh::valid_fingerprint(&self.fingerprint)
     }
     fn known_hosts(&self) -> String {
-        file_name(KNOWN_HOSTS, &self.host_fingerprint)
+        format!(
+            "{KNOWN_HOSTS}{}-{}",
+            self.alias,
+            hash(&self.host_fingerprint)
+        )
     }
     fn public_key(&self) -> String {
-        file_name(PUBLIC_KEY, &self.fingerprint) + ".pub"
+        format!("{PUBLIC_KEY}{}.pub", hash(&self.fingerprint))
+    }
+    /// The names of the files that the configuration needs.
+    fn named(&self) -> Vec<String> {
+        let mut named = vec![self.known_hosts()];
+        if self.holder == Holder::Agent {
+            named.push(self.public_key());
+        }
+        named
     }
 }
-/// The fingerprint is the SHA-256 of the key, which is all that varies in such a file.
-fn file_name(kind: &str, fingerprint: &str) -> String {
+/// The SHA-256 of the key, in characters that a file name can have.
+fn hash(fingerprint: &str) -> String {
     let hash = fingerprint.trim_start_matches("SHA256:");
-    format!("{kind}{}", hash.replace('+', "-").replace('/', "_"))
+    hash.replace('+', "-").replace('/', "_")
+}
+fn generated_alias(alias: &str) -> bool {
+    alias
+        .strip_prefix("veranda-")
+        .is_some_and(|id| hexadecimal(id, 16))
+}
+fn hexadecimal(text: &str, length: usize) -> bool {
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == length && text.bytes().all(digit)
+}
+/// Whether a name has exactly the form of those that Veranda makes. Everything else in the directory
+/// is not its own.
+fn generated(name: &str) -> bool {
+    let hash = |text: &str| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_-".contains(&byte);
+        text.len() == 43 && text.bytes().all(plain)
+    };
+    let known_hosts = |name: &str| {
+        let (alias, rest) = name.split_at_checked(24)?;
+        Some(generated_alias(alias) && hash(rest.strip_prefix('-')?))
+    };
+    let public_key = |name: &str| Some(hash(name.strip_suffix(".pub")?));
+    let temporary = |name: &str| Some(hexadecimal(name.strip_suffix(".editor.tmp")?, 48));
+    name.strip_prefix(KNOWN_HOSTS)
+        .and_then(known_hosts)
+        .or_else(|| name.strip_prefix(PUBLIC_KEY).and_then(public_key))
+        .or_else(|| temporary(name))
+        .unwrap_or(false)
 }
 
 /// A server that Veranda added to Orca.
@@ -120,8 +160,26 @@ pub struct Route {
     fingerprint: String,
     /// What Herdr runs and shows as the target of the machine.
     via: String,
-    /// The same for the earlier yards of this name, which are gone.
-    earlier: Vec<String>,
+    /// The ways to the earlier yards of this name, which are gone.
+    earlier: Vec<EarlierWay>,
+    /// Whether every entry of an earlier yard could be read.
+    complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EarlierWay {
+    directory: PathBuf,
+    alias: String,
+    fingerprint: String,
+    via: String,
+}
+
+/// The servers that Veranda added to Orca for the earlier yards of a name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EarlierServers {
+    pub servers: Vec<Server>,
+    /// Whether every entry could be read. If not, there can be more.
+    pub complete: bool,
 }
 
 /// The files of Veranda for the apps of this computer.
@@ -160,73 +218,96 @@ impl Routes {
             .map_while(|line| line.strip_prefix(RECORD))
             .collect();
         let entry: Entry = serde_json::from_str(&record).map_err(|_| damaged())?;
+        // What `ssh` reads must be what this record means. A change of `render` therefore needs a
+        // new schema version.
         let valid = entry.schema_version == 1
             && self.yard(&entry.host, &entry.yard)? == directory
-            && entry.ssh.as_ref().is_none_or(Way::valid);
+            && entry.ssh.as_ref().is_none_or(Way::valid)
+            && self.render(directory, &entry)? == text;
         valid.then_some(Some(entry)).ok_or_else(damaged)
     }
     fn find(&self, yard: &YardRef) -> Result<Option<Entry>, NativeError> {
         self.read(&self.yard(&yard.host, &yard.yard)?)
     }
-    /// The entries of yards that had this name and that the host has no more. One that cannot be
-    /// read is left out, because nothing proves what it was.
-    fn earlier(&self, yard: &YardRef) -> Result<Vec<Entry>, NativeError> {
-        let Ok(directories) = std::fs::read_dir(self.host(&yard.host)?) else {
-            return Ok(vec![]);
-        };
-        let mut found: Vec<Entry> = directories
-            .filter_map(|directory| self.read(&directory.ok()?.path()).ok()?)
-            .filter(|entry| entry.name == yard.name && !yard.present.contains(&entry.yard))
+    /// The entries of yards that had this name and that the host has no more, and whether all could
+    /// be read. Nobody knows what name an unreadable one had.
+    fn earlier(&self, yard: &YardRef) -> Result<(Vec<(PathBuf, Entry)>, bool), NativeError> {
+        let present = yard.present.iter().chain([&yard.yard]);
+        let present: Vec<PathBuf> = present
+            .filter_map(|key| self.yard(&yard.host, key).ok())
             .collect();
-        found.sort_by(|one, other| one.yard_text().cmp(other.yard_text()));
-        Ok(found)
+        let directories = match std::fs::read_dir(self.host(&yard.host)?) {
+            Ok(directories) => directories,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((vec![], true))
+            }
+            Err(_) => return Ok((vec![], false)),
+        };
+        let (mut found, mut complete) = (vec![], true);
+        for directory in directories {
+            let Ok(directory) = directory else {
+                complete = false;
+                continue;
+            };
+            let name = directory.file_name();
+            let ours = |name: &str| name.starts_with("id-") || name.starts_with("name-");
+            let path = directory.path();
+            if !name.to_str().is_some_and(ours) || present.contains(&path) {
+                continue;
+            }
+            match self.read(&path) {
+                Ok(Some(entry)) if entry.name == yard.name => found.push((path, entry)),
+                Ok(_) => {}
+                Err(_) => complete = false,
+            }
+        }
+        found.sort_by(|(one, _), (other, _)| one.cmp(other));
+        Ok((found, complete))
     }
 
     /// Changes one entry under the lock.
     fn change(
         &self,
-        host: &str,
-        yard: &YardKey,
+        yard: &YardRef,
         change: impl FnOnce(&mut Entry) -> Result<(), NativeError>,
     ) -> Result<(), NativeError> {
-        let directory = self.yard(host, yard)?;
-        ensure_private_root(&self.directory)?;
-        let _lock = StoreLock::acquire(&self.directory)?;
-        let mut entry = self.read(&directory)?.unwrap_or_else(|| Entry {
+        let directory = self.yard(&yard.host, &yard.yard)?;
+        let _lock = lock_private_root(&self.directory)?;
+        let found = self.read(&directory)?;
+        let old = named(found.as_ref());
+        let mut entry = found.unwrap_or_else(|| Entry {
             schema_version: 1,
-            host: host.into(),
-            yard: yard.clone(),
+            host: yard.host.clone(),
+            yard: yard.yard.clone(),
             name: String::new(),
             ssh: None,
             orca: None,
         });
         change(&mut entry)?;
-        if entry.ssh.is_some() || entry.orca.is_some() {
-            self.publish(&directory, &entry)
-        } else {
-            withdraw(&directory)
-        }
+        entry.name = yard.name.clone();
+        self.publish(&directory, &entry, &old)
     }
 
     /// The configuration comes last. Until then the old one holds, with the files that it names.
-    fn publish(&self, directory: &Path, entry: &Entry) -> Result<(), NativeError> {
+    fn publish(&self, directory: &Path, entry: &Entry, old: &[String]) -> Result<(), NativeError> {
+        if entry.ssh.is_none() && entry.orca.is_none() {
+            return withdraw(directory);
+        }
         let text = self.render(directory, entry)?;
         if text.len() > LIMIT {
             return Err(damaged());
         }
         ensure_private_root(directory)?;
-        let mut named = vec![];
         if let Some(way) = &entry.ssh {
             let line = format!("{} {}\n", host_alias(&way.alias), way.host_key);
-            write_once(directory, &way.known_hosts(), &line)?;
-            named.push(way.known_hosts());
+            depend(directory, &way.known_hosts(), &line, old)?;
             if way.holder == Holder::Agent {
-                write_once(directory, &way.public_key(), &format!("{}\n", way.public))?;
-                named.push(way.public_key());
+                let line = format!("{}\n", way.public);
+                depend(directory, &way.public_key(), &line, old)?;
             }
         }
         atomic_private_replace(&directory.join(CONFIG), text.as_bytes())?;
-        clean(directory, &named);
+        clean(directory, &named(Some(entry)));
         Ok(())
     }
 
@@ -292,7 +373,7 @@ impl Routes {
         {
             return Err(crate::transport::invalid());
         }
-        self.change(&yard.host, &yard.yard, |entry| {
+        self.change(yard, |entry| {
             let way = Way {
                 alias: match entry.ssh.take() {
                     Some(way) => way.alias,
@@ -310,7 +391,6 @@ impl Routes {
             if !way.valid() {
                 return Err(damaged());
             }
-            entry.name = yard.name.clone();
             entry.ssh = Some(way);
             Ok(())
         })?;
@@ -322,62 +402,97 @@ impl Routes {
         let Some(way) = self.find(yard)?.and_then(|entry| entry.ssh) else {
             return Ok(None);
         };
-        let earlier = self
-            .earlier(yard)?
-            .iter()
-            .filter_map(|entry| self.target(entry))
-            .collect();
+        let (earlier, complete) = self.earlier(yard)?;
+        let earlier = earlier.into_iter().filter_map(|(directory, entry)| {
+            let way = entry.ssh?;
+            Some(EarlierWay {
+                via: command(&directory, &way.alias).ok()?,
+                directory,
+                alias: way.alias,
+                fingerprint: way.fingerprint,
+            })
+        });
         Ok(Some(Route {
             config: self.yard(&yard.host, &yard.yard)?.join(CONFIG),
             via: self.via(yard, &way.alias)?,
             alias: way.alias,
             user: way.user,
             fingerprint: way.fingerprint,
-            earlier,
+            earlier: earlier.collect(),
+            complete,
         }))
     }
 
-    /// Removes the way to this yard. A machine that Herdr still has for it stops working.
-    pub fn forget_route(&self, yard: &YardRef) -> Result<(), NativeError> {
-        self.forget(self.find(yard)?, |entry| entry.ssh = None)
+    /// Removes the way to this yard if it is still `seen`, the one that the user was shown. A machine
+    /// that Herdr still has for it stops working.
+    pub fn forget_route(&self, yard: &YardRef, seen: &Route) -> Result<(), NativeError> {
+        let directory = self.yard(&yard.host, &yard.yard)?;
+        self.forget_way(&directory, &seen.alias, &seen.fingerprint)
     }
-    /// Removes the note about the server of this yard, after [`super::orca::Orca::remove`].
-    pub fn forget_server(&self, yard: &YardRef) -> Result<(), NativeError> {
-        self.forget(self.find(yard)?, |entry| entry.orca = None)
+    /// Removes the way that this machine used, if `seen` has it as that of an earlier yard and it is
+    /// still the same. Everything else about that yard stays, and so do its other generations.
+    /// The way of the yard itself stays too: a new yard without an ID of its own has it.
+    pub fn forget_earlier_route(&self, seen: &Route, machine: &Machine) -> Result<(), NativeError> {
+        let mut earlier = seen.earlier.iter();
+        match earlier.find(|way| way.via == machine.target) {
+            Some(way) => self.forget_way(&way.directory, &way.alias, &way.fingerprint),
+            None => Ok(()),
+        }
     }
-    /// Removes the way that this machine used, if it is that of an earlier yard of this name.
-    /// Everything else about that yard stays, and so do its other generations.
-    pub fn forget_earlier_route(
+    fn forget_way(
         &self,
-        yard: &YardRef,
-        machine: &Machine,
+        directory: &Path,
+        alias: &str,
+        fingerprint: &str,
     ) -> Result<(), NativeError> {
-        let mut earlier = self.earlier(yard)?.into_iter();
-        let entry = earlier.find(|entry| self.target(entry).as_ref() == Some(&machine.target));
-        self.forget(entry, |entry| entry.ssh = None)
+        self.forget(
+            || Ok(vec![directory.into()]),
+            |entry| {
+                let same = |way: &mut Way| way.alias == alias && way.fingerprint == fingerprint;
+                entry.ssh.take_if(same).is_some()
+            },
+        )
     }
-    /// The same for a server of Orca.
+    /// Removes the note about this server of the yard, after [`super::orca::Orca::remove`].
+    pub fn forget_server(&self, yard: &YardRef, server: &Server) -> Result<(), NativeError> {
+        let directory = self.yard(&yard.host, &yard.yard)?;
+        self.forget(|| Ok(vec![directory]), |entry| take_server(entry, server))
+    }
+    /// The same for a server of an earlier yard of this name.
     pub fn forget_earlier_server(
         &self,
         yard: &YardRef,
         server: &Server,
     ) -> Result<(), NativeError> {
-        let mut earlier = self.earlier(yard)?.into_iter();
-        let is_it = |entry: &Entry| entry.orca.as_ref().is_some_and(|own| own.id == server.id);
-        self.forget(earlier.find(is_it), |entry| entry.orca = None)
+        self.forget(
+            || {
+                let (earlier, _) = self.earlier(yard)?;
+                Ok(earlier.into_iter().map(|(path, _)| path).collect())
+            },
+            |entry| take_server(entry, server),
+        )
     }
+    /// Takes one thing out of the first of these entries that has it. What the user confirmed is
+    /// looked for only here, under the lock, because another window can have replaced it.
     fn forget(
         &self,
-        entry: Option<Entry>,
-        change: impl FnOnce(&mut Entry),
+        among: impl FnOnce() -> Result<Vec<PathBuf>, NativeError>,
+        take: impl Fn(&mut Entry) -> bool,
     ) -> Result<(), NativeError> {
-        let Some(entry) = entry else {
-            return Ok(());
-        };
-        self.change(&entry.host, &entry.yard, |entry| {
-            change(entry);
-            Ok(())
-        })
+        if !self.directory.exists() {
+            return Err(changed());
+        }
+        let _lock = lock_private_root(&self.directory)?;
+        for directory in among()? {
+            let Some(mut entry) = self.read(&directory)? else {
+                continue;
+            };
+            let old = named(Some(&entry));
+            if take(&mut entry) {
+                return self.publish(&directory, &entry, &old);
+            }
+        }
+        Err(changed())
     }
 
     /// The server that Veranda added to Orca for this yard.
@@ -385,33 +500,32 @@ impl Routes {
         Ok(self.find(yard)?.and_then(|entry| entry.orca))
     }
     /// The same for the earlier yards of this name.
-    pub fn earlier_orca(&self, yard: &YardRef) -> Result<Vec<Server>, NativeError> {
-        let earlier = self.earlier(yard)?.into_iter();
-        Ok(earlier.filter_map(|entry| entry.orca).collect())
+    pub fn earlier_orca(&self, yard: &YardRef) -> Result<EarlierServers, NativeError> {
+        let (earlier, complete) = self.earlier(yard)?;
+        let servers = earlier.into_iter().filter_map(|(_, entry)| entry.orca);
+        Ok(EarlierServers {
+            servers: servers.collect(),
+            complete,
+        })
     }
     pub(crate) fn set_orca(&self, yard: &YardRef, server: Server) -> Result<(), NativeError> {
-        self.change(&yard.host, &yard.yard, |entry| {
-            entry.name = yard.name.clone();
+        self.change(yard, |entry| {
             entry.orca = Some(server);
             Ok(())
         })
     }
 
-    fn target(&self, entry: &Entry) -> Option<String> {
-        let directory = self.yard(&entry.host, &entry.yard).ok()?;
-        command(&directory, &entry.ssh.as_ref()?.alias).ok()
-    }
     fn via(&self, yard: &YardRef, alias: &str) -> Result<String, NativeError> {
         command(&self.yard(&yard.host, &yard.yard)?, alias)
     }
 }
 
-impl Entry {
-    fn yard_text(&self) -> &str {
-        match &self.yard {
-            YardKey::Id(text) | YardKey::Name(text) => text,
-        }
-    }
+fn named(entry: Option<&Entry>) -> Vec<String> {
+    let way = entry.and_then(|entry| entry.ssh.as_ref());
+    way.map(Way::named).unwrap_or_default()
+}
+fn take_server(entry: &mut Entry, server: &Server) -> bool {
+    entry.orca.take_if(|own| own.id == server.id).is_some()
 }
 
 /// Herdr splits or evaluates the command itself, and how it treats quotes was not tried, so a path
@@ -438,28 +552,24 @@ fn unsupported() -> NativeError {
         "The data directory of Veranda has a space or a special character in its path, which Herdr may not understand. Move it and try again.",
     )
 }
-/// Such a file never changes. Another content under its name is no work of Veranda.
-fn write_once(directory: &Path, name: &str, text: &str) -> Result<(), NativeError> {
+/// Writes a file that the new configuration names. While the published one names it too, it has the
+/// right content or is damaged. Otherwise it is what an interrupted change left, and is replaced.
+fn depend(directory: &Path, name: &str, text: &str, old: &[String]) -> Result<(), NativeError> {
     let found = read_private_store_file(directory, name, LIMIT as u64)?;
     if found == text.as_bytes() {
         Ok(())
-    } else if found.is_empty() {
+    } else if found.is_empty() || !old.iter().any(|named| named == name) {
         atomic_private_replace(&directory.join(name), text.as_bytes())
     } else {
         Err(damaged())
     }
 }
-/// Removes the files of earlier changes. One that stays does no harm.
+/// Removes what earlier changes made and the configuration does not name. One that stays does no harm.
 fn clean(directory: &Path, named: &[String]) {
     for file in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = file.file_name();
-        let ours = name.to_str().is_some_and(|name| {
-            (name.starts_with(KNOWN_HOSTS)
-                || name.starts_with(PUBLIC_KEY)
-                || name.ends_with(".editor.tmp"))
-                && !named.iter().any(|kept| kept == name)
-        });
-        if ours {
+        let left = |name: &str| generated(name) && !named.iter().any(|kept| kept == name);
+        if name.to_str().is_some_and(left) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -485,6 +595,12 @@ pub(super) fn random() -> Result<String, NativeError> {
     getrandom::fill(&mut bytes).map_err(|_| damaged())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
+fn changed() -> NativeError {
+    NativeError::new(
+        "app_entry_changed",
+        "This entry has changed since it was shown. Nothing was removed. Look at it again.",
+    )
+}
 fn damaged() -> NativeError {
     NativeError::new(
         "app_entries_invalid",
@@ -501,7 +617,13 @@ impl Route {
         &self.fingerprint
     }
     pub(super) fn is_earlier(&self, target: &str) -> bool {
-        self.earlier.iter().any(|via| via == target)
+        self.earlier.iter().any(|way| way.via == target)
+    }
+
+    /// Whether every entry that Veranda has for the host could be read. If not, there can be more
+    /// earlier yards.
+    pub(super) fn knows_all_earlier(&self) -> bool {
+        self.complete
     }
 
     /// Logs in once and asks for the Herdr service of the yard, which changes nothing.

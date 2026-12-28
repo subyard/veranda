@@ -405,7 +405,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_long_command_reaches_a_terminal_whole() {
-        let root = std::env::temp_dir().join(format!("veranda-session-{}", std::process::id()));
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = root.join(format!("veranda-session-{}", std::process::id()));
         let store = ConnectionStore::new(root.clone());
         let long = "a 'quoted' $word ".repeat(400);
         let mut command = Command::new("/bin/sh");

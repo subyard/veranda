@@ -239,20 +239,30 @@ fn a_new_key_replaces_nothing_that_is_there() {
 #[test]
 fn an_incomplete_key_is_named_and_left_as_it_is() {
     type Damage = fn(&Path);
-    let damages: [(&str, Damage); 7] = [
+    fn private_mode(key: &Path, mode: u32) {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(key.join("id_ed25519"), mode).unwrap()
+    }
+    let damages: [(&str, Damage); 10] = [
         ("no private half", |key| {
             fs::remove_file(key.join("id_ed25519")).unwrap()
         }),
         ("no public half", |key| {
             fs::remove_file(key.join("id_ed25519.pub")).unwrap()
         }),
+        ("no permission to read the private half", |key| {
+            private_mode(key, 0o000)
+        }),
+        ("only a permission to write it", |key| {
+            private_mode(key, 0o200)
+        }),
+        ("a private half that can be run", |key| {
+            private_mode(key, 0o700)
+        }),
         ("open directory", |key| {
             fs::set_permissions(key, fs::Permissions::from_mode(0o755)).unwrap()
         }),
-        ("open private half", |key| {
-            let mode = fs::Permissions::from_mode(0o640);
-            fs::set_permissions(key.join("id_ed25519"), mode).unwrap()
-        }),
+        ("open private half", |key| private_mode(key, 0o640)),
         ("private half with two names", |key| {
             fs::hard_link(key.join("id_ed25519"), key.join("second")).unwrap()
         }),
@@ -289,6 +299,13 @@ fn an_incomplete_key_is_named_and_left_as_it_is() {
         assert_eq!(state(), before, "{name}");
         let offered = Keys::from(&own, None, Command::new("false"));
         assert_eq!(offered.keys, [], "{name}");
+    }
+    let place = Place::new();
+    let own = place.path("apps");
+    let made = keys::create(&own).unwrap();
+    for mode in [0o600, 0o400] {
+        private_mode(&own.join("key"), mode);
+        assert_eq!(keys::create(&own).unwrap(), made);
     }
 }
 
@@ -440,7 +457,7 @@ fn a_yard_has_a_private_directory_that_ssh_resolves_with_its_pinned_key() {
     let read = |name: &str| place.read(&format!("{}/{name}", folder("one")));
     assert_eq!(read(&files[0]), format!("{KEY}\n"));
     assert_eq!(read(&files[1]), format!("{alias}-key {HOST_KEY}\n"));
-    routes.forget_route(&renamed, &again).unwrap();
+    routes.forget(&again).unwrap();
     assert!(!place.path(&folder("one")).exists());
     assert_eq!(routes.route(&renamed).unwrap(), None);
     assert_eq!(routes.route(&two).unwrap(), Some(second));
@@ -534,7 +551,7 @@ fn files_that_veranda_did_not_make_stay() {
     assert_eq!(first.via(), second.via());
     assert!(!place.path(&ours).exists());
     assert_eq!(names(&place, &folder("one")).len(), foreign.len() + 3);
-    routes.forget_route(&own, &second).unwrap();
+    routes.forget(&second).unwrap();
     foreign.sort();
     assert_eq!(names(&place, &folder("one")), foreign);
 }
@@ -564,7 +581,7 @@ fn only_what_was_shown_is_forgotten() {
     routes.set_orca(&own, server("y", "work")).unwrap();
     let x = server("x", "work");
     for result in [
-        routes.forget_route(&own, &seen),
+        routes.forget(&seen),
         routes.forget_server(&own, &x),
         routes.forget_earlier_route(&new, &machine),
         routes.forget_earlier_server(&instead, &x),
@@ -575,9 +592,54 @@ fn only_what_was_shown_is_forgotten() {
     let y = server("y", "work");
     assert_eq!(routes.orca(&own).unwrap().as_ref(), Some(&y));
     routes.forget_server(&own, &y).unwrap();
-    routes.forget_route(&own, &newer).unwrap();
-    assert_eq!(code(routes.forget_route(&own, &newer)), "app_entry_changed");
+    routes.forget(&newer).unwrap();
+    assert_eq!(code(routes.forget(&newer)), "app_entry_changed");
     assert!(!place.path(&folder("one")).exists());
+}
+
+#[test]
+fn an_old_confirmation_does_not_reach_the_way_to_a_yard_made_anew() {
+    let place = Place::new();
+    let routes = place.routes();
+    let seen = route(&place);
+    // The yard is created anew with the same ID. Only its own key differs.
+    let own = yard("work", "one", &["one"]);
+    let mut anew = endpoint(2222);
+    (anew.host_key, anew.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
+    let new = routes.put(&own, &anew, &key(Holder::Agent), None).unwrap();
+    assert_eq!(new.via(), seen.via());
+    let files = || names(&place, &folder("one"));
+    let before = files();
+    assert_eq!(routes.forget(&seen).unwrap_err().code, "app_entry_changed");
+    assert_eq!(files(), before);
+    assert_eq!(routes.route(&own).unwrap().as_ref(), Some(&new));
+    routes.forget(&new).unwrap();
+    assert_eq!(routes.route(&own).unwrap(), None);
+}
+
+#[test]
+fn an_empty_file_is_damaged_and_only_an_absent_one_is_none() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    assert_eq!(routes.route(&own).unwrap(), None);
+    route(&place);
+    for name in names(&place, &folder("one")) {
+        let file = place.path(&folder("one")).join(&name);
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, "").unwrap();
+        let put = routes.put(&own, &endpoint(2222), &key(Holder::Agent), None);
+        assert_eq!(put.unwrap_err().code, "app_entries_invalid", "{name}");
+        assert_eq!(fs::read(&file).unwrap(), b"", "{name}");
+        if name == "ssh_config" {
+            let read = routes.route(&own);
+            assert_eq!(read.unwrap_err().code, "app_entries_invalid");
+            // Seen as an earlier yard, it leaves open what was there.
+            let instead = yard("work", "two", &["two"]);
+            assert!(!routes.earlier_orca(&instead).unwrap().complete);
+        }
+        fs::write(&file, good).unwrap();
+    }
 }
 
 #[test]
@@ -756,7 +818,7 @@ fn a_file_that_cannot_be_published_or_read_harms_no_other_yard() {
     fs::write(place.path(&file), &damaged).unwrap();
     for error in [
         routes.put(&own, &endpoint(1), &agent, None).unwrap_err(),
-        routes.forget_route(&own, &seen).unwrap_err(),
+        routes.forget(&seen).unwrap_err(),
     ] {
         assert_eq!(error.code, "app_entries_invalid");
     }

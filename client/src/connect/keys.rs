@@ -194,7 +194,7 @@ fn read(file: &Path) -> Option<String> {
     let metadata = file.metadata().ok()?;
     // Through a symbolic link of Windows this is the link itself. A second name could be that of a
     // private key, so nothing is read then.
-    if !own_file(&metadata, 0) || !single(&file) {
+    if !own_file(&metadata, 0, 0) || !single(&file) {
         return None;
     }
     let mut text = Secret::new(vec![0; 16 * 1024]);
@@ -261,8 +261,8 @@ fn made_before(place: &Path) -> Result<ComputerKey, NativeError> {
     let private = place.join(OWN);
     let public = private.with_extension("pub");
     let complete = check_private_dir(place).is_ok()
-        && std::fs::symlink_metadata(&private).is_ok_and(|file| own_file(&file, 0o177))
-        && std::fs::symlink_metadata(&public).is_ok_and(|file| own_file(&file, 0o022));
+        && std::fs::symlink_metadata(&private).is_ok_and(|file| own_file(&file, 0o400, 0o177))
+        && std::fs::symlink_metadata(&public).is_ok_and(|file| own_file(&file, 0o400, 0o022));
     complete
         .then(|| read(&public))
         .flatten()
@@ -278,8 +278,9 @@ fn made_before(place: &Path) -> Result<ComputerKey, NativeError> {
             )
         })
 }
-/// A regular file of this user under one name only and without these permissions.
-fn own_file(file: &std::fs::Metadata, forbidden: u32) -> bool {
+/// A regular file of this user under one name only, with all of the required permissions and none of
+/// the forbidden ones.
+fn own_file(file: &std::fs::Metadata, required: u32, forbidden: u32) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -288,11 +289,11 @@ fn own_file(file: &std::fs::Metadata, forbidden: u32) -> bool {
         file.is_file()
             && file.uid() == user
             && file.nlink() == 1
-            && file.mode() & (forbidden | 0o7000) == 0
+            && file.mode() & (required | forbidden | 0o7000) == required
     }
     #[cfg(not(unix))]
     {
-        let _ = forbidden;
+        let _ = (required, forbidden);
         file.is_file()
     }
 }

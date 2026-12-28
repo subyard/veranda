@@ -48,7 +48,7 @@ struct Entry {
     ssh: Option<Way>,
     orca: Option<Server>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Way {
     /// Stays the same for as long as the entry lives, because Herdr keeps it.
@@ -155,27 +155,18 @@ pub enum Login {
     Unknown,
 }
 
-/// The prepared way to one yard.
+/// The prepared way to one yard, as its record was when it was read. Two of them are the same only if
+/// their records are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
-    config: PathBuf,
-    alias: String,
-    user: String,
-    fingerprint: String,
+    directory: PathBuf,
+    way: Way,
     /// What Herdr runs and shows as the target of the machine.
     via: String,
-    /// The ways to the earlier yards of this name, which are gone.
-    earlier: Vec<EarlierWay>,
+    /// The ways to the earlier yards of this name, which are gone. They have no earlier ones.
+    earlier: Vec<Route>,
     /// Whether every entry of an earlier yard could be read.
     complete: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct EarlierWay {
-    directory: PathBuf,
-    alias: String,
-    fingerprint: String,
-    via: String,
 }
 
 /// The servers that Veranda added to Orca for the earlier yards of a name.
@@ -212,10 +203,9 @@ impl Routes {
     }
 
     fn read(&self, directory: &Path) -> Result<Option<Entry>, NativeError> {
-        let bytes = read_private_store_file(directory, CONFIG, LIMIT as u64)?;
-        if bytes.is_empty() {
+        let Some(bytes) = stored(directory, CONFIG)? else {
             return Ok(None);
-        }
+        };
         let text = std::str::from_utf8(&bytes).map_err(|_| damaged())?;
         let record: String = text
             .lines()
@@ -370,7 +360,7 @@ impl Routes {
         key: &ComputerKey,
         through: Option<Through>,
     ) -> Result<Route, NativeError> {
-        self.via(yard, "")?;
+        command(&self.yard(&yard.host, &yard.yard)?, "")?;
         // The names of the files rest on these two.
         if ssh::fingerprint(&endpoint.host_key)? != endpoint.fingerprint
             || ssh::fingerprint(&key.public)? != key.fingerprint
@@ -407,60 +397,37 @@ impl Routes {
             return Ok(None);
         };
         let (earlier, complete) = self.earlier(yard)?;
-        let earlier = earlier.into_iter().filter_map(|(directory, entry)| {
-            let way = entry.ssh?;
-            Some(EarlierWay {
-                via: command(&directory, &way.alias).ok()?,
-                directory,
-                alias: way.alias,
-                fingerprint: way.fingerprint,
-            })
-        });
+        let earlier = earlier
+            .into_iter()
+            .filter_map(|(directory, entry)| Route::new(directory, entry.ssh?).ok());
+        let route = Route::new(self.yard(&yard.host, &yard.yard)?, way)?;
         Ok(Some(Route {
-            config: self.yard(&yard.host, &yard.yard)?.join(CONFIG),
-            via: self.via(yard, &way.alias)?,
-            alias: way.alias,
-            user: way.user,
-            fingerprint: way.fingerprint,
             earlier: earlier.collect(),
             complete,
+            ..route
         }))
     }
 
-    /// Removes the way to this yard if it is still `seen`, the one that the user was shown. A machine
-    /// that Herdr still has for it stops working.
-    pub fn forget_route(&self, yard: &YardRef, seen: &Route) -> Result<(), NativeError> {
-        let directory = self.yard(&yard.host, &yard.yard)?;
-        self.forget_way(&directory, &seen.alias, &seen.fingerprint)
+    /// Removes this way if its record is still the one that the user was shown. The record is the only
+    /// proof that a machine of Herdr is Veranda's, so [`super::herdr::Herdr::remove`] comes first.
+    pub fn forget(&self, seen: &Route) -> Result<(), NativeError> {
+        self.take(
+            || Ok(vec![seen.directory.clone()]),
+            |entry| entry.ssh.take_if(|way| *way == seen.way).is_some(),
+        )
     }
-    /// Removes the way that this machine used, if `seen` has it as that of an earlier yard and it is
-    /// still the same. Everything else about that yard stays, and so do its other generations.
-    /// The way of the yard itself stays too: a new yard without an ID of its own has it.
+    /// The same for the earlier yard that this machine was for. The way of the yard itself stays.
     pub fn forget_earlier_route(&self, seen: &Route, machine: &Machine) -> Result<(), NativeError> {
         let mut earlier = seen.earlier.iter();
         match earlier.find(|way| way.via == machine.target) {
-            Some(way) => self.forget_way(&way.directory, &way.alias, &way.fingerprint),
+            Some(way) => self.forget(way),
             None => Ok(()),
         }
-    }
-    fn forget_way(
-        &self,
-        directory: &Path,
-        alias: &str,
-        fingerprint: &str,
-    ) -> Result<(), NativeError> {
-        self.forget(
-            || Ok(vec![directory.into()]),
-            |entry| {
-                let same = |way: &mut Way| way.alias == alias && way.fingerprint == fingerprint;
-                entry.ssh.take_if(same).is_some()
-            },
-        )
     }
     /// Removes the note about this server of the yard, after [`super::orca::Orca::remove`].
     pub fn forget_server(&self, yard: &YardRef, server: &Server) -> Result<(), NativeError> {
         let directory = self.yard(&yard.host, &yard.yard)?;
-        self.forget(|| Ok(vec![directory]), |entry| take_server(entry, server))
+        self.take(|| Ok(vec![directory]), |entry| take_server(entry, server))
     }
     /// The same for a server of an earlier yard of this name.
     pub fn forget_earlier_server(
@@ -468,7 +435,7 @@ impl Routes {
         yard: &YardRef,
         server: &Server,
     ) -> Result<(), NativeError> {
-        self.forget(
+        self.take(
             || {
                 let (earlier, _) = self.earlier(yard)?;
                 Ok(earlier.into_iter().map(|(path, _)| path).collect())
@@ -478,7 +445,7 @@ impl Routes {
     }
     /// Takes one thing out of the first of these entries that has it. What the user confirmed is
     /// looked for only here, under the lock, because another window can have replaced it.
-    fn forget(
+    fn take(
         &self,
         among: impl FnOnce() -> Result<Vec<PathBuf>, NativeError>,
         take: impl Fn(&mut Entry) -> bool,
@@ -518,10 +485,6 @@ impl Routes {
             Ok(())
         })
     }
-
-    fn via(&self, yard: &YardRef, alias: &str) -> Result<String, NativeError> {
-        command(&self.yard(&yard.host, &yard.yard)?, alias)
-    }
 }
 
 fn named(entry: Option<&Entry>) -> Vec<String> {
@@ -556,16 +519,30 @@ fn unsupported() -> NativeError {
         "The data directory of Veranda has a space or a special character in its path, which Herdr may not understand. Move it and try again.",
     )
 }
+/// A file of Veranda. None only if nothing has this name; an empty file is content like any other.
+fn stored(directory: &Path, name: &str) -> Result<Option<Vec<u8>>, NativeError> {
+    let absent = || {
+        let found = std::fs::symlink_metadata(directory.join(name));
+        found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    if absent() {
+        return Ok(None);
+    }
+    let bytes = read_private_store_file(directory, name, LIMIT as u64).map_err(|_| damaged())?;
+    // Another window can have removed it meanwhile.
+    Ok(if bytes.is_empty() && absent() {
+        None
+    } else {
+        Some(bytes)
+    })
+}
 /// Writes a file that the new configuration names. While the published one names it too, it has the
 /// right content or is damaged. Otherwise it is what an interrupted change left, and is replaced.
 fn depend(directory: &Path, name: &str, text: &str, old: &[String]) -> Result<(), NativeError> {
-    let found = read_private_store_file(directory, name, LIMIT as u64)?;
-    if found == text.as_bytes() {
-        Ok(())
-    } else if found.is_empty() || !old.iter().any(|named| named == name) {
-        atomic_private_replace(&directory.join(name), text.as_bytes())
-    } else {
-        Err(damaged())
+    match stored(directory, name)? {
+        Some(found) if found == text.as_bytes() => Ok(()),
+        Some(_) if old.iter().any(|named| named == name) => Err(damaged()),
+        _ => atomic_private_replace(&directory.join(name), text.as_bytes()),
     }
 }
 /// Removes what earlier changes made and the configuration does not name. One that stays does no harm.
@@ -613,12 +590,21 @@ fn damaged() -> NativeError {
 }
 
 impl Route {
+    fn new(directory: PathBuf, way: Way) -> Result<Self, NativeError> {
+        Ok(Self {
+            via: command(&directory, &way.alias)?,
+            directory,
+            way,
+            earlier: vec![],
+            complete: true,
+        })
+    }
     pub fn via(&self) -> &str {
         &self.via
     }
     /// The fingerprint of the key that it offers.
     pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
+        &self.way.fingerprint
     }
     pub(super) fn is_earlier(&self, target: &str) -> bool {
         self.earlier.iter().any(|way| way.via == target)
@@ -633,7 +619,7 @@ impl Route {
     /// Whether a machine of Herdr goes to this yard over a file of Veranda, maybe under the alias of
     /// an entry that is gone.
     pub(super) fn owns(&self, target: &str) -> bool {
-        let alias = self.via.strip_suffix(&self.alias);
+        let alias = self.via.strip_suffix(&self.way.alias);
         alias
             .and_then(|start| target.strip_prefix(start))
             .is_some_and(generated_alias)
@@ -650,8 +636,8 @@ impl Route {
             id: String,
         }
         ssh.arg("-F")
-            .arg(&self.config)
-            .args(["-T", &self.alias])
+            .arg(self.directory.join(CONFIG))
+            .args(["-T", &self.way.alias])
             .arg(CORE)
             .env("LC_ALL", "C")
             .env("SSH_ASKPASS_REQUIRE", "never");
@@ -674,7 +660,7 @@ impl Route {
     /// Reads the fixed phrases of OpenSSH. The messages of the hop through the server are among them.
     fn failure(&self, text: &str) -> Login {
         let says = |phrase: &str| text.contains(phrase);
-        let host = host_alias(&self.alias);
+        let host = host_alias(&self.way.alias);
         if says(&format!("host key is known for {host} "))
             || says(&format!("Host key for {host} has changed"))
         {
@@ -685,7 +671,7 @@ impl Route {
             Login::Unreachable
         } else if says("UNKNOWN port") {
             Login::ServerRefused
-        } else if says(&format!("{}@127.0.0.1: Permission denied", self.user)) {
+        } else if says(&format!("{}@127.0.0.1: Permission denied", self.way.user)) {
             Login::KeyRefused
         } else {
             Login::Unknown

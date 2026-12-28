@@ -1,7 +1,7 @@
 //! Editor lifetime follows deliberate selection, never background inventory freshness.
 use crate::state::Scope;
 use veranda_lib::client::{HostSyncStatus, Provenance, Setting};
-use veranda_lib::functions::{Function, Subyard, UNKNOWN};
+use veranda_lib::functions::{Subyard, UNKNOWN};
 #[derive(Default)]
 pub struct FormLifetime {
     key: Option<(u64, Scope)>,
@@ -19,21 +19,6 @@ impl FormLifetime {
         }
         self.key = Some((generation, scope.clone()));
         true
-    }
-}
-/// Whether the controls for reviewed changes work, and the text for the disabled ones if the
-/// host does not offer such changes.
-pub struct Gate {
-    pub open: bool,
-    pub reason: Option<String>,
-}
-impl Gate {
-    pub fn new(subyard: &Subyard, function: Function, ready: bool) -> Self {
-        let reason = subyard.offers(function).err().map(|answer| answer.text);
-        Self {
-            open: ready && reason.is_none(),
-            reason,
-        }
     }
 }
 /// Whether a setting can be changed at one level. Every editor of settings asks this.
@@ -308,23 +293,6 @@ mod version_tests {
 
     fn subyard(revision: u32) -> Subyard {
         Subyard::new("0.44.0", revision, vec![])
-    }
-
-    #[test]
-    fn a_disabled_control_has_a_text_only_if_the_host_does_not_offer_its_function() {
-        let needs = Function::Changes.needs().iter();
-        let all: Vec<_> = needs.map(|need| need.as_str().to_owned()).collect();
-        let complete = Subyard::new("0.43.0", CONTRACT_REVISION, all);
-        for ready in [true, false] {
-            let gate = Gate::new(&complete, Function::Changes, ready);
-            assert_eq!((gate.open, gate.reason), (ready, None));
-            let gate = Gate::new(&subyard(CONTRACT_REVISION), Function::Changes, ready);
-            assert!(!gate.open);
-            assert_eq!(
-                gate.reason.as_deref(),
-                Some("This server does not offer this.")
-            );
-        }
     }
 
     #[test]

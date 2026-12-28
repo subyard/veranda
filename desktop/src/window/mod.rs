@@ -19,19 +19,18 @@ use rows::{icon_button, set_name, set_row, set_text};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use subyard_veranda::model::{Model, ReadAction};
+use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
-use subyard_veranda::presentation::Gate;
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
-use subyard_veranda::sections::Section;
+use subyard_veranda::sections::{Gates, Moment, Section};
 use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::status::{failure, yard_state, HostState, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
-use subyard_veranda::worker::{Details, OwnerCommand, PageRead};
+use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
 use veranda_lib::client::{product_version, SlowParts};
 use veranda_lib::functions::Function;
@@ -41,14 +40,13 @@ struct Window {
     probe: Probe,
     pages: crate::pages::Pages,
     weak: RefCell<Weak<Window>>,
-    details: RefCell<Option<(PageRead, Details)>>,
-    /// The number of the last read of a page. The answers to earlier ones are dropped.
-    page_read: Cell<u64>,
+    /// The last answers for a page, with what they stand on. Only `known` reads them.
+    details: RefCell<Option<(Basis, Details)>>,
     state: RefCell<AppState>,
     state_writable: Cell<bool>,
     state_revision: Cell<u64>,
     /// The slow parts of a page, which arrive after its details.
-    slow: RefCell<Option<(PageRead, SlowParts)>>,
+    slow: RefCell<Option<(Basis, SlowParts)>>,
     operation: RefCell<Option<Operation>>,
     bar: OperationBar,
     plan: PlanDialog,
@@ -165,13 +163,30 @@ impl Menu {
     }
 }
 
+/// What a stored answer says about the open object, and whether it is about now.
+fn known<'a, T>(model: &Model, stored: &'a Option<(Basis, T)>) -> Option<(bool, &'a T)> {
+    let (basis, answer) = stored.as_ref()?;
+    match model.standing(basis) {
+        Standing::Current => Some((true, answer)),
+        Standing::Earlier => Some((false, answer)),
+        Standing::Other => None,
+    }
+}
+
 impl Window {
     fn scope(&self) -> Scope {
-        let model = self.model.borrow();
-        Scope {
-            connection: model.selection.connection_id.clone(),
-            yard: model.selection.yard_name.clone(),
-        }
+        self.model.borrow().scope()
+    }
+
+    /// What the user can do on the open host now.
+    fn gates(&self, model: &Model) -> Gates {
+        let snapshot = model.host().snapshot.as_ref();
+        let now = Moment {
+            fresh: model.basis().is_some(),
+            taken: self.flow.borrow().is_some() || self.closing.get(),
+            writable: self.state_writable.get(),
+        };
+        Gates::new(snapshot.map(|read| &read.subyard), now)
     }
 
     fn current(&self, generation: u64, scope: &Scope) -> bool {
@@ -180,38 +195,9 @@ impl Window {
             && self.scope() == *scope
     }
 
-    /// Whether nothing changed since these answers for the open page. A page shows other ones as
-    /// they were, but they conclude nothing and nothing can be changed with them.
-    fn details_are_current(&self, read: &PageRead) -> bool {
-        self.current(read.generation, &read.scope)
-            && self.model.borrow().host().fresh
-            && self
-                .worker
-                .borrow()
-                .read_is_current(&read.scope.connection, read.invalidation)
-    }
-
-    /// Whether an answer belongs to the last read of the open page.
-    fn awaited(&self, read: &PageRead) -> bool {
-        self.page_read.get() == read.number && self.current(read.generation, &read.scope)
-    }
-
-    /// The slow answers for the page do not count any more, and neither does what is on its way.
-    fn outdate_page(&self) {
-        let number = self.page_read.get();
-        self.page_read
-            .set(number.checked_add(1).expect("page read exhausted"));
-    }
-
     fn request_details(&self) {
-        self.outdate_page();
-        if self.model.borrow().initialized && self.model.borrow().host().fresh {
-            self.worker.borrow().details(PageRead {
-                number: self.page_read.get(),
-                generation: self.model.borrow().generation,
-                scope: self.scope(),
-                invalidation: 0,
-            });
+        if let Some(basis) = self.model.borrow().basis() {
+            self.worker.borrow().details(basis);
         }
     }
 
@@ -314,11 +300,8 @@ impl Window {
         let generation = self.model.borrow().generation;
         let key = self.model.borrow().state_key();
         let details = self.details.borrow();
-        let current = details
-            .as_ref()
-            .filter(|(read, _)| self.details_are_current(read));
+        let current = known(&self.model.borrow(), &details).filter(|(current, _)| *current);
         if let (Some((_, details)), Some(key)) = (current, &key) {
-            let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
                 crate::pages::PageContext {
                     generation,
@@ -327,7 +310,7 @@ impl Window {
                     state: &self.state.borrow(),
                 },
                 details,
-                enabled,
+                &self.gates(&self.model.borrow()).changes,
                 self.state_writable.get(),
                 self.callback(),
             );
@@ -490,15 +473,14 @@ impl Window {
                 .err()
                 .map(|answer| answer.text)
         };
-        let ready = host.fresh && self.flow.borrow().is_none() && !self.closing.get();
+        let gates = self.gates(model);
         let menu = Menu {
             yard: model.yard().is_some(),
             remote: host.connection.is_some(),
             changes: reason(Function::Changes),
             sessions: reason(Function::Sessions),
         };
-        let sessions = ready && menu.sessions.is_none();
-        let changes = ready && menu.changes.is_none() && self.state_writable.get();
+        let (sessions, changes) = (gates.sessions.open, gates.changes.open);
         self.enable("apply", changes && menu.yard);
         self.enable("terminal", sessions);
         self.enable("copy", sessions);
@@ -724,7 +706,7 @@ impl Window {
             }
         }
         self.withdraw_close_question();
-        if self.withdraw_review() {
+        if self.settle_operation() {
             self.render_operation();
         }
         let mut changed = false;
@@ -806,8 +788,6 @@ impl Window {
                         .read_complete(generation, &connection, current, result);
                 match action {
                     ReadAction::Applied => {
-                        // They were asked for before this inventory.
-                        self.outdate_page();
                         self.render();
                         self.probe.read_finished(&connection, request, || {
                             success
@@ -818,7 +798,6 @@ impl Window {
                                     .read_is_current(&connection, invalidation)
                         });
                         self.request_details();
-                        self.renew_after(&connection);
                     }
                     ReadAction::Retry => self.read(false),
                     ReadAction::Ignored => {}
@@ -831,47 +810,40 @@ impl Window {
                     }
                 }
             }
-            Update::Details { read, result } => {
-                if self.awaited(&read) {
-                    match result {
-                        Ok(details)
-                            if self
-                                .worker
-                                .borrow()
-                                .read_is_current(&read.scope.connection, read.invalidation) =>
-                        {
-                            let notice = self.settle_profiles(&details);
-                            *self.details.borrow_mut() = Some((read, details));
-                            self.details_error.take();
-                            self.render();
-                            if let Some(notice) = notice {
-                                self.trouble(notice);
-                            }
+            Update::Details { basis, result } => {
+                if self.model.borrow().standing(&basis) != Standing::Current {
+                    return;
+                }
+                match result {
+                    Ok(details) => {
+                        let notice = self.settle_profiles(&details);
+                        *self.details.borrow_mut() = Some((basis, details));
+                        self.details_error.take();
+                        self.render();
+                        if let Some(notice) = notice {
+                            self.trouble(notice);
                         }
-                        Ok(_) => {
-                            self.request_details();
-                        }
-                        Err(error) => {
-                            *self.details.borrow_mut() = None;
-                            *self.details_error.borrow_mut() = Some(error.summary());
-                            self.render_details();
-                        }
+                    }
+                    Err(error) => {
+                        *self.details.borrow_mut() = None;
+                        *self.details_error.borrow_mut() = Some(error.summary());
+                        self.render_details();
                     }
                 }
             }
-            Update::Slow { read, parts } => {
-                // Otherwise the page is read again and asks for them once more.
-                if self.awaited(&read) && self.details_are_current(&read) {
-                    let scope = &read.scope;
-                    if let (Some(yard), Some(part)) = (&scope.yard, &parts.readiness) {
-                        if let Ok(answer) = part.value() {
-                            let mut model = self.model.borrow_mut();
-                            model.readiness(&scope.connection, yard, answer);
-                        }
-                    }
-                    *self.slow.borrow_mut() = Some((read, *parts));
-                    self.render();
+            Update::Slow { basis, parts } => {
+                if self.model.borrow().standing(&basis) != Standing::Current {
+                    return;
                 }
+                let scope = basis.scope();
+                if let (Some(yard), Some(part)) = (&scope.yard, &parts.readiness) {
+                    if let Ok(answer) = part.value() {
+                        let mut model = self.model.borrow_mut();
+                        model.readiness(&scope.connection, yard, answer);
+                    }
+                }
+                *self.slow.borrow_mut() = Some((basis, *parts));
+                self.render();
             }
             Update::StateSaved {
                 revision: _,
@@ -1145,7 +1117,6 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         state_writable: Cell::new(false),
         state_revision: Cell::new(0),
         slow: RefCell::new(None),
-        page_read: Cell::new(0),
         operation: RefCell::new(None),
         bar: operations,
         plan: PlanDialog::new(),

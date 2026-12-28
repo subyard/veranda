@@ -145,8 +145,9 @@ for check in \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
   a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
   a_plan_ends_with_its_time_and_can_be_asked_for_again \
-  a_slow_answer_counts_only_for_the_read_it_was_started_for \
-  a_renewed_plan_follows_the_yard_and_waits_for_its_host \
+  an_answer_counts_only_for_the_inventory_it_was_asked_with \
+  review_again_asks_for_the_same_yard_at_the_press_and_never_later \
+  a_plan_without_anything_to_weigh_shows_no_warning_and_keeps_the_focus \
   a_confirmed_plan_that_was_not_started_stays_under_review_when_its_dialog_is_gone \
   an_unknown_outcome_is_looked_up_where_it_belongs \
   a_page_does_not_wait_for_its_slow_checks \

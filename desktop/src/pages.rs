@@ -6,11 +6,9 @@ use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use subyard_veranda::presentation::{
-    setting_access, sync_notes, FormLifetime, Gate, SettingAccess,
-};
+use subyard_veranda::presentation::{setting_access, sync_notes, FormLifetime, SettingAccess};
 use subyard_veranda::profiles::{hidden_choices, is_profile_setting, ProfileForm};
-use subyard_veranda::sections::Section;
+use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
 use veranda_lib::client::{HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
@@ -74,7 +72,7 @@ struct Synchronization {
 }
 /// Reviewed changes of a rendered page.
 struct Changes<'a> {
-    gate: Gate,
+    gate: &'a Gate,
     /// Drafts can be saved.
     mutable: bool,
     subyard: &'a Subyard,
@@ -304,7 +302,7 @@ impl Pages {
         &self,
         context: PageContext<'_>,
         details: &Details,
-        enabled: bool,
+        gate: &Gate,
         mutable: bool,
         callback: Callback,
     ) {
@@ -314,7 +312,7 @@ impl Pages {
         self.context(generation, scope);
         let subyard = details.subyard();
         let changes = Changes {
-            gate: Gate::new(subyard, Function::Changes, enabled && mutable),
+            gate,
             mutable,
             subyard,
         };
@@ -463,7 +461,7 @@ impl Pages {
                 .set_sensitive(changes.mutable && !blocked && profile.eligible());
             row.provision.set_visible(profile.provisionable());
             let usable = profile.provisionable() && profile.eligible();
-            allow(&row.provision, &changes.gate, usable);
+            allow(&row.provision, changes.gate, usable);
             if !row.check.has_focus() {
                 row.check
                     .set_active(forms.selected.borrow().selected(profile.name()));
@@ -488,7 +486,7 @@ impl Pages {
         }
         allow(
             forms.apply_profiles.as_ref().unwrap(),
-            &changes.gate,
+            changes.gate,
             !blocked,
         );
     }
@@ -613,7 +611,7 @@ impl Pages {
             row.editor.set_sensitive(changes.mutable);
             for button in [&row.set, &row.unset] {
                 button.set_visible(editable);
-                allow(button, &changes.gate, editable);
+                allow(button, changes.gate, editable);
             }
         }
     }
@@ -797,9 +795,9 @@ impl Pages {
         form.repository
             .set_sensitive(changes.mutable && notes.git.is_none());
         for button in &form.git_actions {
-            allow(button, &changes.gate, notes.git.is_none());
+            allow(button, changes.gate, notes.git.is_none());
         }
-        allow(&form.keys, &changes.gate, notes.credentials.is_none());
+        allow(&form.keys, changes.gate, notes.credentials.is_none());
         form.fact.set_text(&format!("Configuration Git\nRegistration: {}\nAutomation: {} · Offline: {}\nHost ID: {}\nPending ID: {} · Recovery required: {}\nGeneration: {}\nApplied commit: {}", sync.registration(), sync.automation(), sync.offline(), sync.host_id(), sync.host_id_pending(), sync.recovery_required(), sync.generation(), sync.applied_commit()));
         if let Some(note) = notes.git {
             form.fact.set_text(&format!("{}\n{note}", form.fact.text()));
@@ -870,7 +868,7 @@ mod tests {
                 }
                 let subyard = Subyard::new("test", revision, vec![]);
                 let changes = Changes {
-                    gate: Gate {
+                    gate: &Gate {
                         open: true,
                         reason: None,
                     },

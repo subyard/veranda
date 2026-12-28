@@ -3,7 +3,7 @@
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::RefCell;
-use subyard_veranda::presentation::Gate;
+use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
 
 pub trait Parent {

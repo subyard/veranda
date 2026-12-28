@@ -6,7 +6,7 @@ use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use subyard_veranda::operation::{Bar, Button, Closed, Review, Showing, Step};
-use subyard_veranda::presentation::Gate;
+use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
 
 type Press = Rc<dyn Fn(Button)>;
@@ -285,7 +285,8 @@ impl PlanDialog {
         if self.request.replace(request) != request {
             set_text(&self.title, &review.heading);
             for (row, (name, value)) in self.facts.iter().zip(&review.facts) {
-                set_row(row, name, value);
+                row.set_visible(value.is_some());
+                set_row(row, name, value.as_deref().unwrap_or_default());
             }
             set_text(&self.warning, &review.warnings.join("\n"));
             self.warning.set_visible(!review.warnings.is_empty());
@@ -342,12 +343,17 @@ impl PlanDialog {
         if guarded {
             self.discard.clone().upcast()
         } else {
-            self.facts[0].clone().upcast()
+            self.fact().clone().upcast()
         }
     }
     /// The focus was on a button that cannot be used now.
     pub fn keep_focus(&self) {
-        self.facts[0].grab_focus();
+        self.fact().grab_focus();
+    }
+    /// The first one that this plan has.
+    fn fact(&self) -> &adw::ActionRow {
+        let mut facts = self.facts.iter();
+        facts.find(|fact| fact.get_visible()).expect("what changes")
     }
 }
 

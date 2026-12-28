@@ -184,8 +184,8 @@ impl Task {
     }
 
     /// Whether it can be undone, as the host says it, with the way that Veranda has for it. The
-    /// second text warns: what the host does not say, or what Veranda does not know, counts as
-    /// the worst.
+    /// second text warns: about what is final, and about what the host does not say or Veranda
+    /// does not know. The latter is never told as a fact.
     pub fn undo(&self, recovery: Option<&PlanRecovery>) -> (String, Option<&'static str>) {
         let undo = match recovery {
             Some(PlanRecovery::NotNeeded) => return ("There is nothing to undo.".into(), None),
@@ -197,7 +197,7 @@ impl Task {
             Some(PlanRecovery::Unknown(_)) | None => {
                 return (
                     "Subyard does not say.".into(),
-                    Some("Expect that this cannot be undone."),
+                    Some("Subyard does not say whether this can be undone."),
                 )
             }
         };
@@ -377,7 +377,7 @@ mod tests {
             ("No.".into(), Some("This cannot be undone."))
         );
         for unknown in [None, Some("later")] {
-            let worst = "Expect that this cannot be undone.";
+            let worst = "Subyard does not say whether this can be undone.";
             assert_eq!(undo(unknown), ("Subyard does not say.".into(), Some(worst)));
         }
     }

@@ -120,7 +120,7 @@ impl Power {
             });
         }
     }
-    fn set(&self, can: Can, gate: &Gate) {
+    fn set(&self, can: Can, gate: &subyard_veranda::sections::Gate) {
         for (button, shown) in [
             (&self.start, can.start),
             (&self.stop, can.stop),
@@ -417,22 +417,12 @@ impl Window {
         *page.sender.0.borrow_mut() = Some(self.callback());
         // A page keeps the last answers for its object while they are read again.
         let details = self.details.borrow();
-        let known = details
-            .as_ref()
-            .filter(|(read, _)| read.generation == model.generation && read.scope == scope)
-            .map(|(read, details)| (self.details_are_current(read), details));
-        let (current, known) = known.unzip();
+        let (current, known) = known(&model, &details).unzip();
         let current = current.unwrap_or(false);
         let slow = self.slow.borrow();
-        let slow = slow
-            .as_ref()
-            .filter(|(read, _)| read.generation == model.generation && read.scope == scope)
-            .map(|(read, parts)| {
-                // They are as old as the inventory before them, not as the one that is shown.
-                (self.awaited(read) && self.details_are_current(read), parts)
-            });
-        let (slow_current, slow) = slow.unzip();
+        let (slow_current, slow) = super::known(&model, &slow).unzip();
         let slow_current = slow_current.unwrap_or(false);
+        let fresh = model.basis().is_some();
         let asked = !failed && self.details_error.borrow().is_none();
         fn part<T>(part: Option<&Part<T>>, current: bool, asked: bool) -> Known<'_, T> {
             Known {
@@ -441,17 +431,8 @@ impl Window {
                 asked,
             }
         }
-        let free = host.fresh && self.flow.borrow().is_none();
-        let gate = |function, ready| {
-            host.snapshot.as_ref().map_or(
-                Gate {
-                    open: false,
-                    reason: None,
-                },
-                |snapshot| Gate::new(&snapshot.subyard, function, ready),
-            )
-        };
-        let changes = gate(Function::Changes, free && self.state_writable.get());
+        let gates = self.gates(&model);
+        let (changes, sessions) = (&gates.changes, &gates.sessions);
         let mut checks = vec![];
         if let Some(yard) = model.yard().filter(|_| !hidden) {
             let key = (scope.connection.clone(), Some(yard.key()));
@@ -466,12 +447,11 @@ impl Window {
             );
             *page.yard.borrow_mut() = Some(yard.key());
             let power = if failed { Can::default() } else { now.power() };
-            page.power.set(power, &changes);
+            page.power.set(power, changes);
             page.projects
                 .update(yard.projects.iter().map(|p| p.id.clone()).collect(), |id| {
                     ProjectLine::new(id, &page.sender)
                 });
-            let sessions = gate(Function::Sessions, free);
             for ((_, line), project) in page.projects.rows.borrow().iter().zip(&yard.projects) {
                 let origin = wording::origin(project.mode.as_ref()).unwrap_or_default();
                 set_row(&line.row, &project.name, origin);
@@ -480,8 +460,8 @@ impl Window {
                     &line.terminal,
                     &format!("Open a terminal in {}", project.name),
                 );
-                allow(&line.code, &sessions, true);
-                allow(&line.terminal, &sessions, true);
+                allow(&line.code, sessions, true);
+                allow(&line.terminal, sessions, true);
             }
             page.projects.set_count(yard.projects.len());
             page.projects.list.set_visible(!yard.projects.is_empty());
@@ -502,7 +482,7 @@ impl Window {
             page.set_details(facts);
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
             checks = yard_checks(&YardFacts {
-                fresh: host.fresh,
+                fresh,
                 host: &host.label,
                 yard,
                 yards: snapshot.owner.yards.len(),
@@ -529,7 +509,7 @@ impl Window {
                 },
             );
             page.yard.take();
-            page.power.set(Can::default(), &changes);
+            page.power.set(Can::default(), changes);
             let snapshot = host.snapshot.as_ref().filter(|_| !hidden);
             let yards = snapshot.map_or(&[][..], |snapshot| &snapshot.owner.yards);
             page.yards
@@ -548,7 +528,7 @@ impl Window {
                 line.problems.set_visible(problems > 0);
                 // The number keeps its place while the host is read again.
                 let mut said = plural(problems, "problem");
-                if !host.fresh && !failed {
+                if !fresh && !failed {
                     said = "being checked".into();
                 }
                 set_text(&line.problems, &said);
@@ -556,14 +536,14 @@ impl Window {
                 set_name(&line.power.stop, &format!("Stop {}", yard.name));
                 set_name(&line.power.create, &format!("Create {}", yard.name));
                 let power = if failed { Can::default() } else { now.power() };
-                line.power.set(power, &changes);
+                line.power.set(power, changes);
             }
             page.yards.set_count(yards.len());
             let known = match known {
                 Some(Details::Host(details)) => Some(details),
                 _ => None,
             };
-            let creation = gate(Function::YardCreation, changes.open);
+            let creation = &gates.creation;
             set_row(
                 &page.create,
                 "Create yard…",
@@ -583,7 +563,7 @@ impl Window {
                     facts.push(("Live updates".into(), answer.text));
                 }
                 checks = host_checks(&HostFacts {
-                    fresh: host.fresh,
+                    fresh,
                     local,
                     subyard: &snapshot.subyard,
                     yards,

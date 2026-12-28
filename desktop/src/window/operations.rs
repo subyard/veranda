@@ -11,9 +11,9 @@ const GONE: &str = "This yard is gone, or another one has its name now. Nothing 
 const REMOVED: &str = "This server was removed from Veranda.";
 const LOST: &str =
     "The server was removed from Veranda, so its state cannot be read from here any more.";
-const WAITING: &str = "The server is being read. After that the plan is asked for again.";
-const NOT_READ: &str = "The server does not answer now, so no new plan was asked for.";
-const LEFT: &str = "Another server was opened, so no new plan was asked for.";
+const OPENED: &str = "Opened. Ask again when it is read.";
+const READING: &str = "It is being read. Ask again in a moment.";
+const SILENT: &str = "The server does not answer now, so nothing was asked.";
 
 /// An operation that nobody knows the outcome of.
 struct Unresolved {
@@ -77,7 +77,7 @@ impl Window {
             crate::pages::Action::Create => self.creation.present(&self.window),
             crate::pages::Action::Error(message) => self.notice(&message),
             crate::pages::Action::Session(project, kind, copy) => {
-                if !self.model.borrow().host().fresh {
+                if !self.gates(&self.model.borrow()).sessions.open {
                     return;
                 }
                 if !self.worker.borrow().owner(OwnerCommand::Launch {
@@ -99,14 +99,14 @@ impl Window {
     }
 
     fn request_plan(&self, scope: Scope, command: String, arguments: Vec<String>) {
-        if !self.state_writable.get() || !self.model.borrow().host().fresh {
+        if !self.gates(&self.model.borrow()).changes.open {
             return;
         }
         let busy = self
             .operation
             .borrow()
             .as_ref()
-            .is_some_and(|operation| operation.busy() && !operation.expired());
+            .is_some_and(Operation::busy);
         if busy {
             self.notice("Finish or discard the current operation first.");
             return;
@@ -169,76 +169,45 @@ impl Window {
         self.render_operation();
     }
 
-    /// Asks for the same plan once more, for the same object. Its host is read before that if it
-    /// is not open now.
+    /// Asks for the same plan once more, for the same object. That is decided now and never later:
+    /// if its host has to be read first, the user asks again after that.
     pub(super) fn replan(&self) {
-        let key = self.operation.borrow().as_ref().and_then(|operation| {
-            let key = operation.renewable().then(|| operation.key.clone());
-            key.filter(|_| self.flow.borrow().is_none())
-        });
-        let Some(key) = key else {
-            return;
-        };
-        if !self.model.borrow().knows(&key.connection) {
-            self.say(REMOVED);
-            return;
-        }
-        let read = {
-            let model = self.model.borrow();
-            model.selection.connection_id == key.connection && model.host().fresh
-        };
-        if read {
-            self.renew();
-            return;
-        }
-        self.go_to(&key);
-        if let Some(operation) = self.operation.borrow_mut().as_mut() {
-            operation.renewing = true;
-        }
-        self.say(WAITING);
-        if self.model.borrow().host().phase != subyard_veranda::model::Phase::Reading {
-            self.read(true);
-        }
-    }
-
-    /// The host of a plan was read: a renewal that waits for it goes on once, or says why not.
-    pub(super) fn renew_after(&self, connection: &Option<String>) {
-        let waits = {
-            let mut operation = self.operation.borrow_mut();
-            operation.as_mut().is_some_and(|operation| {
-                operation.key.connection == *connection && std::mem::take(&mut operation.renewing)
+        let again = self.operation.borrow().as_ref().and_then(|operation| {
+            (!operation.busy()).then(|| {
+                (
+                    operation.key.clone(),
+                    operation.command.clone(),
+                    operation.arguments.clone(),
+                )
             })
-        };
-        if !waits {
-            return;
-        }
-        if self.model.borrow().host().fresh {
-            self.renew();
-        } else {
-            self.say(NOT_READ);
-        }
-    }
-
-    fn renew(&self) {
-        let again = self.operation.borrow_mut().as_mut().map(|operation| {
-            operation.note = None;
-            (
-                operation.key.clone(),
-                operation.command.clone(),
-                operation.arguments.clone(),
-            )
         });
-        let Some((key, command, arguments)) = again else {
+        let Some((key, command, arguments)) = again.filter(|_| self.flow.borrow().is_none()) else {
             return;
         };
-        let scope = self.model.borrow().find(&key);
-        if let Some(scope) = scope {
-            self.go_to(&key);
-            self.request_plan(scope, command, arguments);
-        } else {
-            self.say(GONE);
+        let (known, open, read, silent, scope) = {
+            let model = self.model.borrow();
+            (
+                model.knows(&key.connection),
+                model.selection.connection_id == key.connection,
+                model.basis().is_some(),
+                failure(model.host()).is_some(),
+                model.find(&key),
+            )
+        };
+        match scope {
+            _ if !known => self.say(REMOVED),
+            _ if !open => {
+                self.go_to(&key);
+                self.say(OPENED);
+            }
+            _ if silent => self.say(SILENT),
+            _ if !read => self.say(READING),
+            None => self.say(GONE),
+            Some(scope) => {
+                self.go_to(&key);
+                self.request_plan(scope, command, arguments);
+            }
         }
-        self.render_operation();
     }
 
     /// Says something at the operation, in the bar and in its dialog.
@@ -327,9 +296,11 @@ impl Window {
     pub(super) fn plan_closed(&self) {
         match self.plan.closed() {
             Closed::ByUser(request) => {
-                let shown = self.operation.borrow().as_ref().is_some_and(|operation| {
-                    operation.request == request && operation.phase == OperationPhase::Review
-                });
+                let shown = self
+                    .operation
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|operation| operation.reviews(request));
                 if shown {
                     self.discard_operation();
                 }
@@ -353,7 +324,7 @@ impl Window {
                 Some("This yard has another name now. Discard this plan and ask for a new one.")
             } else if failure(model.host()).is_some() {
                 Some("The host does not answer now.")
-            } else if !model.host().fresh {
+            } else if model.basis().is_none() {
                 Some("The host is being read again. One moment.")
             } else {
                 None
@@ -414,53 +385,44 @@ impl Window {
             self.about_operation.dialog.close();
         }
         // Opening another host reads it already.
-        if self.model.borrow().generation == generation || self.model.borrow().host().fresh {
+        if self.model.borrow().generation == generation || self.model.borrow().basis().is_some() {
             self.read(true);
         }
     }
 
-    /// Shows the end of the time for the plan of this request when it comes. Whether it is over
-    /// is always asked of the plan itself.
+    /// Shows the end of the time for the plan of this request when it comes. It only draws:
+    /// whether the time is over is decided in `settle`.
     fn expire_later(&self, request: u64, deadline: Instant) {
         let weak = self.weak.borrow().clone();
         // The timer counts whole milliseconds and may be early by a part of one.
         let time = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
         glib::timeout_add_local_once(time, move || {
-            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
-                return;
-            };
-            let over = {
-                let mut operation = view.operation.borrow_mut();
-                let operation = operation.as_mut().filter(|op| op.request == request);
-                operation.is_some_and(|operation| {
-                    let over = operation.expired();
-                    if over {
-                        operation.note = None;
-                    }
-                    over
-                })
-            };
-            if over {
-                view.render_operation();
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                let operation = view.operation.borrow();
+                let waits = operation.as_ref().is_some_and(|op| op.request == request);
+                drop(operation);
+                if waits {
+                    view.render_operation();
+                }
             }
         });
     }
 
-    /// Drops a review whose session was lost or renewed.
-    pub(super) fn withdraw_review(&self) -> bool {
+    /// Ends a review whose time is over or whose session was lost or renewed.
+    pub(super) fn settle_operation(&self) -> bool {
         self.operation
             .borrow_mut()
             .as_mut()
             .is_some_and(|operation| {
-                operation.withdraw_review(veranda_lib::client::OperationPlan::session_ended)
+                let ended = veranda_lib::client::OperationPlan::session_ended;
+                operation.settle(Instant::now(), ended)
             })
     }
 
     /// The bar, the plan under review and the unknown outcomes.
     pub(super) fn render_operation(&self) {
-        self.withdraw_review();
+        self.settle_operation();
         let focus = self.focus();
-        self.leave_renewal();
         let unknown = self.render_outcomes();
         let running;
         {
@@ -486,7 +448,7 @@ impl Window {
             .operation
             .borrow()
             .as_ref()
-            .is_some_and(|operation| operation.phase == OperationPhase::Review);
+            .is_some_and(Operation::reviewing);
         if self.plan.open() && !reviewing {
             self.plan.close();
         }
@@ -499,17 +461,6 @@ impl Window {
             .set_revealed(self.model.borrow().initialized && !self.state_writable.get());
         if self.plan.open() && reviewing && focus.is_some() && self.focus().is_none() {
             self.plan.keep_focus();
-        }
-    }
-
-    /// The user opened another host before the one of a renewal was read.
-    fn leave_renewal(&self) {
-        let connection = self.model.borrow().selection.connection_id.clone();
-        if let Some(operation) = self.operation.borrow_mut().as_mut() {
-            if operation.renewing && operation.key.connection != connection {
-                operation.renewing = false;
-                operation.note = Some(LEFT.into());
-            }
         }
     }
 
@@ -603,24 +554,20 @@ impl Window {
         if !self.state_writable.get() || self.closing.get() {
             return;
         }
-        // What was true when the button was drawn may not be any more.
-        let ready = self.operation.borrow().as_ref().is_some_and(|operation| {
-            self.obstacle(operation).is_none() && operation.executable_review().is_some()
-        });
-        if !ready {
-            self.render_operation();
-            return;
-        }
         let mut operations = self.operation.borrow_mut();
         let Some(operation) = operations.as_mut() else {
             return;
         };
-        let Some(plan) = operation.executable_review() else {
+        // What was true when the button was drawn may not be any more.
+        let obstacle = self.obstacle(operation).is_some();
+        let plan = operation.executable(Instant::now()).cloned();
+        let Some(plan) = plan.filter(|_| !obstacle) else {
+            drop(operations);
+            self.render_operation();
             return;
         };
-        let key = operation.key.clone();
         let note = OperationNote {
-            scope: key,
+            scope: operation.key.clone(),
             operation_id: plan.operation_id.clone(),
             command: operation.command.clone(),
             outcome: "unknown".into(),
@@ -630,19 +577,14 @@ impl Window {
             self.trouble(&error.summary());
             return;
         }
-        // The review was decided executable above; main-thread callbacks cannot
-        // interleave with this synchronous bounded queue operation, so an
-        // admitted execute always leaves Review. Keep a copy until submission
-        // succeeds so a retryable nonstart can restore the same review.
-        let plan = plan.clone();
+        // The operation keeps its plan until it is submitted, so that a retryable nonstart comes
+        // back to the same review.
         if self.worker.borrow().owner(OwnerCommand::Execute {
             request: operation.request,
             plan: Box::new(plan),
             state: state.clone(),
         }) {
-            operation.confirmed = rows::clock(Duration::ZERO);
-            let consumed = operation.take_review().is_some();
-            debug_assert!(consumed, "admitted execute must leave Review");
+            operation.admitted(rows::clock(Duration::ZERO));
             *self.state.borrow_mut() = state;
         } else {
             operation.note = Some(BUSY_EXECUTE.into());
@@ -656,7 +598,7 @@ impl Window {
         let Some(operation) = operations.as_mut() else {
             return;
         };
-        if operation.expired() {
+        if operation.phase == OperationPhase::Expired {
             operations.take();
             drop(operations);
             self.render_operation();
@@ -710,9 +652,10 @@ impl Window {
         match update {
             Update::Planned { request, result } => {
                 let mut operations = self.operation.borrow_mut();
-                if let Some(operation) = operations.as_mut().filter(|operation| {
-                    operation.request == request && operation.phase == OperationPhase::Planning
-                }) {
+                if let Some(operation) = operations
+                    .as_mut()
+                    .filter(|operation| operation.awaits(request, OperationPhase::Planning))
+                {
                     match result {
                         Ok(plan) => {
                             let deadline = plan.deadline();
@@ -732,8 +675,7 @@ impl Window {
                 // The plan opens only if the user stayed at the object and at the control where it
                 // was requested; otherwise the bar offers it.
                 let reviewing = self.operation.borrow().as_ref().is_some_and(|op| {
-                    op.phase == OperationPhase::Review
-                        && op.request == request
+                    op.awaits(request, OperationPhase::Review)
                         && op.from == self.model.borrow().opened()
                 });
                 let focus = self.focus();
@@ -750,7 +692,7 @@ impl Window {
                 let mut operations = self.operation.borrow_mut();
                 if let Some(operation) = operations
                     .as_mut()
-                    .filter(|op| op.request == request && op.phase == OperationPhase::Starting)
+                    .filter(|op| op.awaits(request, OperationPhase::Starting))
                 {
                     match result {
                         Ok(id) => {
@@ -772,19 +714,22 @@ impl Window {
             Update::Discarded { request, result } => {
                 // A plan that the host did not discard ends by itself.
                 let _ = result;
-                let discarded = self.operation.borrow().as_ref().is_some_and(|op| {
-                    op.request == request && op.phase == OperationPhase::Discarding
-                });
+                let discarded = self
+                    .operation
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|op| op.awaits(request, OperationPhase::Discarding));
                 if discarded {
                     self.operation.borrow_mut().take();
                     self.render_operation();
                 }
             }
             Update::OperationCancelled { request, result } => {
-                if let Some(operation) =
-                    self.operation.borrow_mut().as_mut().filter(|op| {
-                        op.request == request && op.phase == OperationPhase::Cancelling
-                    })
+                if let Some(operation) = self
+                    .operation
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|op| op.awaits(request, OperationPhase::Cancelling))
                 {
                     operation.cancel_answered(result);
                 }

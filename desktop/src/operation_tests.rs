@@ -1,8 +1,14 @@
 use super::*;
 use crate::task::Place;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use std::time::Duration;
 
+/// The clock of these tests stands still: a plan arrives at 0 and is valid until 60.
+fn at(second: u64) -> Instant {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *START + Duration::from_secs(second)
+}
 fn key() -> StateKey {
     StateKey {
         connection: None,
@@ -36,8 +42,14 @@ fn reviewing() -> Operation<&'static str> {
     op.phase = Phase::Review;
     op.plan = Some("plan-1");
     op.operation_id = Some("operation-1".into());
-    op.deadline = Some(Instant::now() + Duration::from_secs(60));
+    op.deadline = Some(at(60));
     op
+}
+/// Confirms the plan in time, as the window does when the worker takes it.
+fn confirm(op: &mut Operation<&'static str>) -> Option<&'static str> {
+    let plan = op.executable(at(1)).copied()?;
+    op.admitted("10:00".into());
+    Some(plan)
 }
 fn buttons<P>(op: &Operation<P>) -> Vec<Button> {
     let bar = op.bar().expect("the bar is there");
@@ -59,48 +71,88 @@ fn late_results_and_interrupted_operations_never_become_success() {
     assert_eq!(op.bar(), None, "the saved note has its own line");
     assert!(!op.terminal("operation-1", "completed", None));
     assert_eq!(op.outcome, Some(Outcome::Unknown));
-    assert!(op.take_review().is_none());
+    assert!(op.executable(at(1)).is_none());
 }
 
 #[test]
-fn execute_is_decided_before_admission_and_consumes_the_review() {
+fn execute_is_decided_once_and_consumes_the_review() {
     let mut op = reviewing();
-    assert_eq!(op.executable_review(), Some(&"plan-1"));
-    assert_eq!(op.take_review(), Some("plan-1"));
-    assert_eq!(op.phase, Phase::Starting);
-    assert!(op.executable_review().is_none());
+    assert_eq!(confirm(&mut op), Some("plan-1"));
+    assert_eq!((op.phase, &*op.confirmed), (Phase::Starting, "10:00"));
+    assert_eq!(confirm(&mut op), None);
 
     let mut op = reviewing();
     op.phase = Phase::Planning;
     assert!(op.request_discard().is_none());
     op.phase = Phase::Review;
     assert!(op.pending_discard());
-    assert!(op.executable_review().is_none() && op.take_review().is_none());
+    assert_eq!(confirm(&mut op), None);
     assert_eq!(op.phase, Phase::Review);
 }
 
 #[test]
-fn a_plan_whose_time_is_over_is_never_executed_in_whatever_phase_it_ends() {
-    let over = |op: &mut Operation<&'static str>| op.deadline = Some(Instant::now());
+fn the_time_of_a_plan_ends_its_review_and_nothing_else() {
+    let refused = NativeError::new("connection_store_busy", "Try again.");
     let mut op = reviewing();
-    assert!(!op.expired() && !op.renewable());
-    over(&mut op);
-    assert!(op.expired() && op.renewable());
-    assert!(op.executable_review().is_none() && op.take_review().is_none());
-    assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Discard]);
-
-    // It ends while the confirmed plan is on its way, which then turns out not to be sent.
-    let mut op = reviewing();
-    assert!(op.take_review().is_some());
-    over(&mut op);
-    assert!(!op.expired() && !op.renewable(), "it may run");
-    op.execution_not_submitted(&NativeError::new("connection_store_busy", "Try again."));
+    assert!(!op.settle(at(59), |_| false));
+    assert_eq!(op.executable(at(59)), Some(&"plan-1"));
+    // Admission asks no clock again, and what was sent has no time of its own.
+    op.admitted("10:00".into());
+    assert!(!op.settle(at(61), |_| true));
+    assert_eq!(op.phase, Phase::Starting);
+    // It turns out not to be sent: in time the same review goes on, later it is over.
+    op.execution_not_submitted(&refused);
     assert_eq!(op.phase, Phase::Review);
-    assert!(op.executable_review().is_none() && op.note.is_none());
+    assert!(op.note.is_some());
+    assert_eq!(op.executable(at(59)), Some(&"plan-1"));
+    op.admitted("10:01".into());
+    op.execution_not_submitted(&refused);
+    assert!(op.executable(at(60)).is_none());
+    assert_eq!((op.phase, &op.note), (Phase::Expired, &None));
+
+    // It stays on the screen, but nothing brings it back.
     assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Discard]);
-    // It is asked for again once, however often the button is pressed meanwhile.
-    op.renewing = true;
-    assert!(!op.renewable());
+    assert!(op.reviewing() && !op.busy() && op.plan.is_some());
+    assert!(op.executable(at(1)).is_none());
+    assert!(!op.settle(at(1), |_| true) && op.phase == Phase::Expired);
+}
+
+#[test]
+fn an_event_moves_only_the_request_and_the_phase_that_it_is_about() {
+    let phases = [
+        Phase::Planning,
+        Phase::Review,
+        Phase::Expired,
+        Phase::Starting,
+        Phase::Running,
+        Phase::Cancelling,
+        Phase::Discarding,
+        Phase::Finished,
+    ];
+    let in_phase = |phase| {
+        let mut op = reviewing();
+        op.phase = phase;
+        op
+    };
+    for phase in phases {
+        for asked in phases {
+            assert_eq!(in_phase(phase).awaits(1, asked), phase == asked);
+            assert!(!in_phase(phase).awaits(2, asked), "another request");
+        }
+        let review = phase == Phase::Review;
+        let mut op = in_phase(phase);
+        assert_eq!(op.executable(at(1)).is_some(), review, "{phase:?}");
+        assert_eq!(op.phase, phase);
+        assert_eq!(op.settle(at(60), |_| false), review, "{phase:?}");
+        assert_eq!(op.phase, if review { Phase::Expired } else { phase });
+
+        // The user closed the dialog: a plan under review is discarded at the host, one whose
+        // time is over is only dropped, and the dialog of another request never counts.
+        let mut op = in_phase(phase);
+        assert_eq!(op.reviews(1), review || phase == Phase::Expired);
+        assert!(!op.reviews(2));
+        assert_eq!(op.request_discard().is_some(), review, "{phase:?}");
+    }
 }
 
 #[test]
@@ -208,7 +260,8 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
             "Sessions are closed."
         ]
     );
-    assert_eq!(shown.undo, "Yes. To go back, start it again.");
+    let yes = "Yes. To go back, start it again.";
+    assert_eq!(shown.undo.as_deref(), Some(yes));
     assert!(!shown.guarded && shown.warnings.is_empty());
     let said: Vec<_> = shown.said.iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(
@@ -222,7 +275,7 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
         ]
     );
 
-    // Either place can ask for a deliberate decision, and what is not known counts as the worst.
+    // Either place can ask for a deliberate decision, and what is not known gets a warning.
     let changed = |path: &str, value: &str| {
         let mut plan = plan.clone();
         *plan.pointer_mut(path).unwrap() = value.into();
@@ -241,23 +294,50 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
         assert!(shown.guarded && shown.warnings.len() == 1);
     }
     let silent = json!({"steps": [step("apply", "Stops it.")]});
-    let shown = judged("prompt-default-yes", silent);
-    assert!(shown.guarded && shown.undo == "Subyard does not say.");
-    assert_eq!(shown.warnings, ["Expect that this cannot be undone."]);
+    let unsure = ["Subyard does not say whether this can be undone."];
+    for policy in ["prompt-default-yes", "unknown"] {
+        let shown = judged(policy, silent.clone());
+        assert!(shown.guarded && shown.undo.as_deref() == Some("Subyard does not say."));
+        assert_eq!(shown.warnings, unsure);
+    }
+    // A policy does not stand in for the rest of an assessment that is there.
+    let mut unknown = plan.clone();
+    unknown["assessment"]["recovery"] = "later".into();
+    assert_eq!(judged("never", unknown).warnings, unsure);
+}
+
+/// Shaped like the plan of a host for the start of a yard: nothing to confirm, no assessment.
+#[test]
+fn a_plan_that_needs_no_confirmation_gets_no_warning() {
+    let consequences = [
+        "The yard uses memory and processor time",
+        "Its services start",
+        "Its ports open on this host",
+    ];
+    let plan = json!({
+        "steps": [step("apply", "The yard runs")],
+        "consequences": consequences,
+    });
+    let shown = judged("never", plan);
+    assert_eq!(shown.undo, None);
+    assert!(shown.warnings.is_empty() && !shown.guarded);
+    assert_eq!(shown.consequences, consequences);
+    assert_eq!(shown.changes, "this yard");
 }
 
 #[test]
 fn only_a_review_ends_with_its_session() {
     let mut op = reviewing();
-    assert!(!op.withdraw_review(|_| false));
-    assert_eq!(op.executable_review(), Some(&"plan-1"));
-    assert!(op.withdraw_review(|_| true));
+    assert!(!op.settle(at(1), |_| false));
+    assert_eq!(op.executable(at(1)), Some(&"plan-1"));
+    assert!(op.settle(at(1), |_| true));
     assert_eq!(op.outcome, Some(Outcome::ReviewEnded));
     assert!(op.plan.is_none() && !op.busy());
     assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Dismiss]);
 
     for phase in [
         Phase::Planning,
+        Phase::Expired,
         Phase::Starting,
         Phase::Running,
         Phase::Cancelling,
@@ -266,7 +346,7 @@ fn only_a_review_ends_with_its_session() {
     ] {
         let mut op = reviewing();
         op.phase = phase;
-        assert!(!op.withdraw_review(|_| true));
+        assert!(!op.settle(at(1), |_| true));
         assert_eq!(
             (op.phase, op.plan, op.outcome),
             (phase, Some("plan-1"), None)
@@ -278,22 +358,22 @@ fn only_a_review_ends_with_its_session() {
 fn retryable_nonstart_restores_the_same_review_and_admits_only_one_retry() {
     for code in ["connection_store_busy", "connection_store_io"] {
         let mut op = reviewing();
-        assert_eq!(op.take_review(), Some("plan-1"));
-        assert!(op.take_review().is_none());
+        assert_eq!(confirm(&mut op), Some("plan-1"));
+        assert!(confirm(&mut op).is_none());
         for _ in 0..2 {
             op.execution_not_submitted(&NativeError::new(code, "Try again."));
             assert_eq!(op.phase, Phase::Review);
             assert_eq!(op.operation_id.as_deref(), Some("operation-1"));
-            assert_eq!(op.executable_review(), Some(&"plan-1"));
+            assert_eq!(op.executable(at(1)), Some(&"plan-1"));
             assert_eq!(op.request_discard(), Some(&"plan-1"));
             let bar = op.bar().unwrap();
             assert!(bar.detail.starts_with("Nothing was started") && bar.detail.contains(code));
             assert_eq!(buttons(&op), [Button::Review, Button::Discard]);
-            assert_eq!(op.take_review(), Some("plan-1"));
-            assert!(op.note.is_none() && op.take_review().is_none());
+            assert_eq!(confirm(&mut op), Some("plan-1"));
+            assert!(op.note.is_none() && confirm(&mut op).is_none());
         }
         op.execution_started("operation-1".into());
-        assert!(op.take_review().is_none() && op.plan.is_none());
+        assert!(confirm(&mut op).is_none() && op.plan.is_none());
         assert_eq!(op.phase, Phase::Running);
         assert_eq!(op.cancel_target(), Some("operation-1"));
     }
@@ -303,10 +383,10 @@ fn retryable_nonstart_restores_the_same_review_and_admits_only_one_retry() {
 fn nonretryable_nonstart_finishes_and_drops_the_review() {
     for code in ["plan_stale", "connection_changed", "desktop_state_changed"] {
         let mut op = reviewing();
-        assert!(op.take_review().is_some());
+        assert!(confirm(&mut op).is_some());
         op.execution_not_submitted(&NativeError::new(code, "Prepare a new plan."));
         assert_eq!(op.phase, Phase::Finished);
-        assert!(op.plan.is_none() && op.take_review().is_none());
+        assert!(op.plan.is_none() && confirm(&mut op).is_none());
         assert_eq!(op.failure().unwrap().code, code);
         assert_eq!(op.bar().unwrap().detail, "Nothing was sent to the host.");
     }
@@ -323,19 +403,19 @@ fn refused_deferred_discard_returns_to_an_ordinary_review() {
     op.discard_refused();
     assert_eq!(op.bar().unwrap().detail, BUSY_DISCARD);
     assert!(!op.pending_discard());
-    assert_eq!(op.executable_review(), Some(&"plan-1"));
+    assert_eq!(op.executable(at(1)), Some(&"plan-1"));
     assert_eq!(op.request_discard(), Some(&"plan-1"));
     op.discard_admitted();
     assert_eq!((op.phase, op.bar()), (Phase::Discarding, None));
     assert!(op.plan.is_none() && !op.discard_requested);
-    assert!(op.executable_review().is_none());
+    assert!(op.executable(at(1)).is_none());
 }
 
 #[test]
 fn cancellation_targets_only_a_running_operation_and_reports_refusal() {
     let mut op = reviewing();
     assert!(op.cancel_target().is_none() && !op.submitted());
-    assert!(op.take_review().is_some());
+    assert!(confirm(&mut op).is_some());
     assert!(op.cancel_target().is_none() && op.submitted());
     op.phase = Phase::Running;
     op.cancel_refused();

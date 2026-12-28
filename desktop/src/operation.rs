@@ -13,6 +13,8 @@ use veranda_lib::protocol::{RootAuthorization, RootUse};
 pub enum Phase {
     Planning,
     Review,
+    /// The time of the plan is over. It is shown until the user goes on.
+    Expired,
     Starting,
     Running,
     Cancelling,
@@ -76,8 +78,6 @@ pub struct Operation<P = OperationPlan> {
     pub cancellation: Option<String>,
     /// The plan can be confirmed before this moment, in whatever phase it passes.
     pub deadline: Option<Instant>,
-    /// The same plan is asked for again as soon as its host was read.
-    pub renewing: bool,
     /// What was refused last, while the operation stays where it is.
     pub note: Option<String>,
     pub outcome: Option<Outcome>,
@@ -111,7 +111,6 @@ impl<P> Operation<P> {
             discard_requested: false,
             cancellation: None,
             deadline: None,
-            renewing: false,
             note: None,
             outcome: None,
             valid_until: String::new(),
@@ -129,39 +128,46 @@ impl<P> Operation<P> {
     pub fn not_planned(&mut self, error: NativeError) {
         self.finish(Outcome::NotPlanned(error));
     }
-    /// The reviewed plan Execute may submit. Decide this before admitting the
-    /// execute request, so an admitted request always leaves the Review phase.
-    pub fn executable_review(&self) -> Option<&P> {
-        if self.phase != Phase::Review || self.discard_requested || self.expired() {
-            return None;
-        }
-        self.plan.as_ref()
+    /// Whether a reply or a click is about this operation in this phase.
+    pub fn awaits(&self, request: u64, phase: Phase) -> bool {
+        self.request == request && self.phase == phase
     }
-    pub fn take_review(&mut self) -> Option<P>
-    where
-        P: Clone,
-    {
-        let plan = self.executable_review()?.clone();
-        self.note = None;
-        self.phase = Phase::Starting;
-        Some(plan)
+    /// The plan is on the screen, or can be.
+    pub fn reviewing(&self) -> bool {
+        matches!(self.phase, Phase::Review | Phase::Expired)
     }
-    /// A review whose time is over, whenever and however it came to be shown.
-    pub fn expired(&self) -> bool {
-        self.phase == Phase::Review && self.deadline.is_some_and(|end| Instant::now() >= end)
+    /// The dialog of this request shows its plan.
+    pub fn reviews(&self, request: u64) -> bool {
+        self.request == request && self.reviewing()
     }
-    /// Whether the same plan can be asked for again.
-    pub fn renewable(&self) -> bool {
-        !self.renewing && (self.expired() || !self.busy())
-    }
-    /// Drops a review whose plan can no longer be executed. Returns whether it did; an
-    /// operation in any other phase stays as it is.
-    pub fn withdraw_review(&mut self, ended: impl FnOnce(&P) -> bool) -> bool {
-        if self.phase != Phase::Review || !self.plan.as_ref().is_some_and(ended) {
+    /// The only place where time ends a review; the loss of its session does as well. Returns
+    /// whether it ended now. Nothing else depends on the clock.
+    pub fn settle(&mut self, now: Instant, ended: impl FnOnce(&P) -> bool) -> bool {
+        if self.phase != Phase::Review {
             return false;
         }
-        self.finish(Outcome::ReviewEnded);
+        if self.plan.as_ref().is_some_and(ended) {
+            self.finish(Outcome::ReviewEnded);
+        } else if self.deadline.is_some_and(|end| now >= end) {
+            self.phase = Phase::Expired;
+            self.note = None;
+        } else {
+            return false;
+        }
         true
+    }
+    /// The reviewed plan that can be submitted now.
+    pub fn executable(&mut self, now: Instant) -> Option<&P> {
+        self.settle(now, |_| false);
+        let open = self.phase == Phase::Review && !self.discard_requested;
+        self.plan.as_ref().filter(|_| open)
+    }
+    /// The worker took the plan that was executable. From here only the reply to it, or the final
+    /// word of the owner, moves the operation.
+    pub fn admitted(&mut self, confirmed: String) {
+        self.confirmed = confirmed;
+        self.note = None;
+        self.phase = Phase::Starting;
     }
     pub fn execution_started(&mut self, id: String) {
         self.plan = None;
@@ -171,12 +177,10 @@ impl<P> Operation<P> {
     pub fn execution_not_submitted(&mut self, error: &NativeError) {
         if retryable_not_submitted(error) && self.plan.is_some() {
             self.phase = Phase::Review;
-            self.note = (!self.expired()).then(|| {
-                format!(
-                    "Nothing was started: Veranda could not save on this computer. Try again. ({})",
-                    error.code
-                )
-            });
+            self.note = Some(format!(
+                "Nothing was started: Veranda could not save on this computer. Try again. ({})",
+                error.code
+            ));
         } else {
             self.finish(Outcome::NotSubmitted(error.clone()));
         }
@@ -238,8 +242,9 @@ impl<P> Operation<P> {
             Phase::Starting | Phase::Running | Phase::Cancelling
         )
     }
+    /// Another one has to wait for it.
     pub fn busy(&self) -> bool {
-        self.phase != Phase::Finished
+        !matches!(self.phase, Phase::Expired | Phase::Finished)
     }
     /// Takes the final word of the owner. Returns whether it was one for this operation.
     pub fn terminal(&mut self, id: &str, outcome: &str, error: Option<&NativeError>) -> bool {
@@ -304,8 +309,8 @@ impl Operation<OperationPlan> {
 
     /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
     pub fn review(&self, obstacle: Option<&str>) -> Option<Review> {
-        let plan = self.plan.as_ref().filter(|_| self.phase == Phase::Review)?;
-        let expired = self.expired();
+        let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
+        let expired = self.phase == Phase::Expired;
         let judgement = judge(
             &self.task,
             &Told {
@@ -326,10 +331,10 @@ impl Operation<OperationPlan> {
             ),
             facts: [
                 ("Can be undone", judgement.undo),
-                ("Changes", judgement.changes),
+                ("Changes", Some(judgement.changes)),
                 (
                     "Administrator password",
-                    password(plan.privilege(), &self.task.host),
+                    Some(password(plan.privilege(), &self.task.host)),
                 ),
             ],
             warnings: judgement.warnings,
@@ -343,7 +348,7 @@ impl Operation<OperationPlan> {
             } else {
                 obstacle.map(str::to_owned).or_else(|| self.note.clone())
             },
-            executable: obstacle.is_none() && self.executable_review().is_some(),
+            executable: !expired && obstacle.is_none() && !self.discard_requested,
             again: expired,
         })
     }
@@ -361,7 +366,8 @@ struct Told<'a> {
 }
 /// The same for the user.
 struct Judgement {
-    undo: String,
+    /// None where the host has nothing to say about it.
+    undo: Option<String>,
     changes: String,
     warnings: Vec<&'static str>,
     consequences: Vec<String>,
@@ -370,7 +376,15 @@ struct Judgement {
 }
 
 fn judge(task: &Task, told: &Told) -> Judgement {
-    let (undo, lasting) = task.undo(told.assessment.map(|assessment| &assessment.recovery));
+    // The host assesses what a user has to weigh. It asks for no confirmation of the rest, such
+    // as the start of a yard, and says nothing about it.
+    let harmless = told.assessment.is_none() && told.confirmation == "never";
+    let (undo, lasting) = if harmless {
+        (None, None)
+    } else {
+        let (undo, lasting) = task.undo(told.assessment.map(|said| &said.recovery));
+        (Some(undo), lasting)
+    };
     let deliberate = told.confirmation == "prompt-default-no"
         || told.request.is_some_and(|request| request.default == "no");
     let destroys = told
@@ -479,7 +493,8 @@ fn password(privilege: Option<&Privilege>, host: &str) -> String {
 pub struct Review {
     pub heading: String,
     pub origin: String,
-    pub facts: [(&'static str, String); 3],
+    /// A fact without a text is not shown.
+    pub facts: [(&'static str, Option<String>); 3],
     pub warnings: Vec<&'static str>,
     /// In the words of the host.
     pub consequences: Vec<String>,
@@ -622,7 +637,7 @@ impl<P> Operation<P> {
                 "The host is preparing the plan. Nothing is changed yet.",
                 free(&[Button::Discard]),
             ),
-            Phase::Review if self.expired() => bar(
+            Phase::Expired => bar(
                 Icon::Attention,
                 task.title.clone(),
                 "The plan is no longer valid. Nothing was changed.",

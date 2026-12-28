@@ -32,13 +32,14 @@ One row per check: state, sentence, detail, and the section it opens.
 - Three facts on top of every plan: can it be undone, what does it change, is the administrator password
   needed ("may be asked" when the plan does not say).
 - The host says whether it can be undone. Veranda's own way back is a second sentence. A missing or
-  unknown answer counts as "cannot be undone", with a warning.
+  unknown answer is a warning: "Subyard does not say whether this can be undone". A plan that needs no
+  confirmation and has no assessment, such as a start, has neither the fact nor a warning.
 - Consequences come from the host. A skipped step promises nothing, and a plan without changes says so.
   Steps, target, confirmation policy, classes and digest are under Details.
 - The button names the action. Destructive style and focus on the safe button for what cannot be undone,
   what destroys, and where the host asks to decide deliberately.
 - A plan opens by itself only on the object where it was asked for. "Review again" follows the yard by its
-  ID, never by its name, and reads another host first.
+  ID, never by its name. If another server is open, it opens the one of the plan and says to ask again.
 - A running operation lives in a bar at the bottom and survives navigation.
 - Failure: what happened, what Veranda did or did not do, what to press. One button from `repair`, or none.
 - Unknown outcome: the only main action is "Refresh state". Nothing is repeated.

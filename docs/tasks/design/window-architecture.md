@@ -65,7 +65,9 @@ enum HostState { NotLoaded, Connecting, Connected, Refreshing, Changed, Reconnec
                  KeyChanged, SignIn, Incompatible }
 enum YardState { Running, Stopped, NotCreated, Waiting, Working(&'static str), Unknown(String) }
 enum Section { Overview, Apps, Settings, Environments, Repository, Keys, Network }
-struct Gates { plans: Gate, sessions: Gate, creation: Gate, sync: Gate }
+struct Gates { changes: Gate, sessions: Gate, creation: Gate }
+struct Basis { generation, scope, inventory }
+enum Standing { Current, Earlier, Other }
 enum CheckState { Ok, Attention, Problem, Unknown }
 struct Check { id, state, sentence, detail, target: Option<Section> }
 struct Bar { title, detail, buttons, unknown }
@@ -85,8 +87,8 @@ struct Review { heading, facts: [Fact; 3], consequences, steps, digest, valid_un
   A snapshot that is fresh means `Connected`, one that is not means `Changed`.
 - **Yard.** The engine's `state` is free text, compared without case; an unknown word becomes the label.
   `startState` and `waitingForAddresses` give `Waiting`. `Working` comes from Veranda's own operation.
-- **Gates.** One function decides from the offered functions, freshness, writable storage, a running operation
-  and the trust flow. A closed gate has the reason as text.
+- **Gates.** One function decides from the offered functions, freshness, writable storage and the trust flow. A
+  gate that is closed because the host lacks the function has the reason as text.
 - **Sections.** They follow from the object, the offered functions and whether there is something in them. While
   details are not available the last list of the same object stays, so a refresh never removes the open
   section. A saved name that no longer exists falls back to Overview.
@@ -94,6 +96,31 @@ struct Review { heading, facts: [Fact; 3], consequences, steps, digest, valid_un
   `current` give `Unknown`, never `Ok`. A check whose function the host lacks says what to update.
 - **Flow.** `Update`, then `Window::apply` changes the model, then `render` builds row models and passes them on:
   navigator, header, sections, visible page, bar, open dialog.
+
+## Is an answer about now
+
+`Basis` names what an answer stands on: the open object and the number of the inventory that was shown when it
+was asked for. `Model::basis()` gives it, and nothing while the host is not fresh. Every stored and every arriving
+answer is `(Basis, T)`, and every place asks `Model::standing(&Basis)`:
+
+| Place | `Current` | `Earlier` | `Other` |
+| --- | --- | --- | --- |
+| a reply | store | drop | drop |
+| a page | rows, conclusions, changes | rows stay, "being checked", no changes | not shown |
+
+- Everything that sends something or draws a conclusion needs an open gate and a `Current` part.
+- A draft needs only storage that can be written, so typing survives every refresh. It stays bound to its yard
+  and never moves to another one. When a new answer changes the value below it, the review is made from the new
+  value.
+- What needs the inventory alone, such as its checks, Start and Stop, sessions and a request for a plan, asks `Gates`.
+
+Three rules hold this together:
+
+1. `events()` runs before every `apply(update)`. A hint older than a reply has made the host not fresh before the
+   reply is judged, so a reply needs no stamp of the worker. Only the inventory itself has one, as a hint during its
+   read means to read again.
+2. One part is read by one serial queue, so answers with the same basis arrive in the order asked.
+3. The number of the inventory belongs to its host: an answer for another host never moves the open page.
 
 ## Revision 7
 
@@ -132,6 +159,14 @@ row, and a refresh keeps both; a list view offers none of this, and the number o
   "Review", which first selects the object of the plan.
 - A confirming button never takes the focus by itself and there is no default button: for plans and for keys.
 - Closing the dialog discards the plan. A refused discard leaves "Review" and "Discard" in the bar.
+- Time enters at one function. `settle(now, ended)` turns a review into `Expired`, or ends it with its session;
+  it runs first in `render_operation` and `events()`. Everything else asks the phase. `Expired` keeps the plan on
+  the screen and does not block another operation.
+- Admission is one step: `executable(now)`, no obstacle, the worker takes the plan, `admitted()`. After that only
+  the reply to this request or the final word of the owner moves the operation.
+- "Review again" is decided at the press and never later. Nothing waits for a read.
+- The clock of the desktop stands still while the computer sleeps, so the button can outlive the plan; the owner
+  then refuses it and changes nothing. This is an accepted limit.
 - Execution is single-use. The button is sensitive only while the plan is current; otherwise the dialog says why.
 - A definite "not submitted" returns to the review with the same plan. Lost transport after that is unknown.
 - 32 unknown outcomes block new operations; their list stays reachable then.

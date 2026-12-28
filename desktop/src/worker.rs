@@ -1,4 +1,4 @@
-use crate::model::Link;
+use crate::model::{Basis, Link};
 use crate::probe::{Probe, Request};
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
@@ -16,17 +16,6 @@ use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 
 /// The connection of an owner and its first read.
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
-
-/// The exact read of a page that an answer belongs to. A later read of the same page has another
-/// number, so an answer that was slow on its way is never taken for an answer to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageRead {
-    pub number: u64,
-    pub generation: u64,
-    pub scope: Scope,
-    /// What was known of changes on the host when it started; the worker sets it.
-    pub invalidation: u64,
-}
 
 pub enum Update {
     Initialized {
@@ -70,12 +59,12 @@ pub enum Update {
         result: Result<(), NativeError>,
     },
     Details {
-        read: PageRead,
+        basis: Basis,
         result: Result<Details, NativeError>,
     },
     /// The parts that take longer, some time after the details that they belong to.
     Slow {
-        read: PageRead,
+        basis: Basis,
         parts: Box<SlowParts>,
     },
     StateSaved {
@@ -288,7 +277,7 @@ struct Pending {
     read: Option<(u64, Option<String>, Option<String>, bool)>,
     /// Belongs to `read` if that is explicit.
     request: Request,
-    details: Option<PageRead>,
+    details: Option<Basis>,
     state: Option<(u64, AppState)>,
     owner: Option<OwnerCommand>,
     save: Option<NavigationSelection>,
@@ -306,12 +295,12 @@ struct SlowQueue {
 }
 #[derive(Default)]
 struct Wanted {
-    page: Option<PageRead>,
+    page: Option<Basis>,
     stopped: bool,
 }
 impl SlowQueue {
-    fn ask(&self, read: PageRead) {
-        self.wanted.lock().unwrap().page = Some(read);
+    fn ask(&self, basis: Basis) {
+        self.wanted.lock().unwrap().page = Some(basis);
         self.wake.notify_one();
     }
     fn stop(&self) {
@@ -320,7 +309,7 @@ impl SlowQueue {
     }
     fn run(&self, native: &Client, replies: &Sender<Update>) {
         loop {
-            let read = {
+            let basis = {
                 let mut wanted = self.wanted.lock().unwrap();
                 loop {
                     if wanted.stopped {
@@ -332,11 +321,13 @@ impl SlowQueue {
                     wanted = self.wake.wait(wanted).unwrap();
                 }
             };
+            let Scope { connection, yard } = basis.scope().clone();
+            let of_yard = yard.is_some();
             let parts = native
-                .slow_parts(read.scope.connection.clone(), read.scope.yard.clone())
-                .unwrap_or_else(|error| SlowParts::failed(read.scope.yard.is_some(), &error));
+                .slow_parts(connection, yard)
+                .unwrap_or_else(|error| SlowParts::failed(of_yard, &error));
             let update = Update::Slow {
-                read,
+                basis,
                 parts: Box::new(parts),
             };
             if replies.send_blocking(update).is_err() {
@@ -799,9 +790,8 @@ impl Worker {
                         break;
                     }
                 }
-                if let Some(mut read) = details {
-                    let (connection, yard) = (&read.scope.connection, &read.scope.yard);
-                    read.invalidation = invalidations.lock().unwrap().version(connection);
+                if let Some(basis) = details {
+                    let Scope { connection, yard } = basis.scope();
                     let result = native
                         .retain_read_scope(connection.clone(), yard.clone())
                         .and_then(|()| match yard {
@@ -816,15 +806,15 @@ impl Worker {
                         .lock()
                         .unwrap()
                         .finished(connection, result.is_err());
-                    let slow = result.is_ok().then(|| read.clone());
+                    let slow = result.is_ok().then(|| basis.clone());
                     if replies
-                        .send_blocking(Update::Details { read, result })
+                        .send_blocking(Update::Details { basis, result })
                         .is_err()
                     {
                         break;
                     }
-                    if let Some(read) = slow {
-                        slow_parts.ask(read);
+                    if let Some(basis) = slow {
+                        slow_parts.ask(basis);
                     }
                 }
                 if let Some(selection) = save {
@@ -949,11 +939,11 @@ impl Worker {
         false
     }
 
-    pub fn details(&self, read: PageRead) {
+    pub fn details(&self, basis: Basis) {
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if !pending.stopped {
-            pending.details = Some(read);
+            pending.details = Some(basis);
             wake.notify_one();
         }
     }

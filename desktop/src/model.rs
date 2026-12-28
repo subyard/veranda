@@ -1,6 +1,6 @@
 use crate::checks::count_problems;
 use crate::sections::Section;
-use crate::state::StateKey;
+use crate::state::{Scope, StateKey};
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
@@ -26,9 +26,37 @@ pub struct Host {
     pub label: String,
     pub snapshot: Option<LocalFleetSnapshot>,
     pub phase: Phase,
-    pub fresh: bool,
+    /// Nothing changed since the inventory that is shown. The window asks for a `Basis` instead.
+    pub(crate) fresh: bool,
+    /// The number of inventories that were applied to this host.
+    inventory: u64,
     /// The last failure, kept until a read succeeds.
     error: Option<NativeError>,
+}
+
+/// What an answer stands on: the open object, and the inventory of its host that was shown when it
+/// was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basis {
+    generation: u64,
+    scope: Scope,
+    inventory: u64,
+}
+impl Basis {
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+}
+
+/// How an answer stands to what is open now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// It is about now: it can conclude something, and a change can be made with it.
+    Current,
+    /// About this object, but something may have changed since.
+    Earlier,
+    /// About something else.
+    Other,
 }
 
 /// What the native monitor does with a lost connection.
@@ -88,6 +116,7 @@ impl Model {
             snapshot: None,
             phase: Phase::Reading,
             fresh: false,
+            inventory: 0,
             error: None,
         }];
         hosts.extend(connections.into_iter().map(|connection| Host {
@@ -97,6 +126,7 @@ impl Model {
             snapshot: None,
             phase: Phase::Idle,
             fresh: false,
+            inventory: 0,
             error: None,
         }));
         Self {
@@ -113,6 +143,40 @@ impl Model {
             .iter()
             .find(|host| host.connection == self.selection.connection_id)
             .unwrap_or(&self.hosts[0])
+    }
+
+    /// How the open object is addressed.
+    pub fn scope(&self) -> Scope {
+        Scope {
+            connection: self.selection.connection_id.clone(),
+            yard: self.selection.yard_name.clone(),
+        }
+    }
+
+    fn shown(&self) -> Basis {
+        Basis {
+            generation: self.generation,
+            scope: self.scope(),
+            inventory: self.host().inventory,
+        }
+    }
+
+    /// What a question about the open object stands on now. None until its host was read, and
+    /// after something changed there.
+    pub fn basis(&self) -> Option<Basis> {
+        (self.initialized && self.host().fresh).then(|| self.shown())
+    }
+
+    /// The one question about every stored and every arriving answer.
+    pub fn standing(&self, basis: &Basis) -> Standing {
+        let shown = self.shown();
+        if self.basis().as_ref() == Some(basis) {
+            Standing::Current
+        } else if (basis.generation, &basis.scope) == (shown.generation, &shown.scope) {
+            Standing::Earlier
+        } else {
+            Standing::Other
+        }
     }
 
     pub fn yard(&self) -> Option<&LocalYard> {
@@ -162,14 +226,14 @@ impl Model {
 
     /// How the object of this key is addressed now. A yard keeps its ID when it is renamed; a yard
     /// that took over a name is another object.
-    pub fn find(&self, key: &StateKey) -> Option<crate::state::Scope> {
+    pub fn find(&self, key: &StateKey) -> Option<Scope> {
         let yard = match &key.yard {
             None => None,
             Some(YardKey::Name(name)) => Some(name.clone()),
             Some(id) => Some(self.yard_name(&key.connection, id)?),
         };
         let found = self.state_key_for(&key.connection, yard.as_deref());
-        (found.as_ref() == Some(key)).then(|| crate::state::Scope {
+        (found.as_ref() == Some(key)).then(|| Scope {
             connection: key.connection.clone(),
             yard,
         })
@@ -225,6 +289,7 @@ impl Model {
                 host.host_id = Some(snapshot.owner.id.clone());
                 host.snapshot = Some(snapshot);
                 host.fresh = true;
+                host.inventory += 1;
                 host.error = None;
             }
             Err(error) => {
@@ -451,6 +516,7 @@ impl Model {
                 snapshot: None,
                 phase: Phase::Reading,
                 fresh: false,
+                inventory: 0,
                 error: None,
             });
         }
@@ -546,6 +612,71 @@ pub(crate) mod tests {
             ..host
         };
         assert!(!model.knows(&elsewhere.connection) && model.find(&elsewhere).is_none());
+    }
+    #[test]
+    fn an_answer_counts_only_for_the_object_and_the_inventory_it_was_asked_with() {
+        use Standing::{Current, Earlier, Other};
+        let yards = |work: &str| {
+            let mut read = fleet_with(&[("work", Some(work)), ("lab", Some("c"))]);
+            read.owner.yards[0].id = Some("d".into());
+            read
+        };
+        let far = Some("remote".to_owned());
+        type Change = fn(&mut Model, &dyn Fn(&str) -> LocalFleetSnapshot, &Option<String>);
+        let table: [(&str, Standing, Change); 12] = [
+            ("nothing", Current, |_, _, _| {}),
+            ("an inventory without a hint", Earlier, |model, read, _| {
+                model.update(&None, Ok(read("a")));
+            }),
+            ("a hint", Earlier, |model, _, _| {
+                model.invalidate(&None, true);
+            }),
+            ("a hint and its read", Earlier, |model, read, _| {
+                model.invalidate(&None, true);
+                model.update(&None, Ok(read("a")));
+            }),
+            ("a failed read", Earlier, |model, _, _| {
+                let error = NativeError::new("disconnected", "Lost.");
+                model.update(&None, Err(error));
+            }),
+            ("another yard", Other, |model, _, _| {
+                model.select(None, Some("lab".into()));
+            }),
+            ("another yard and back", Other, |model, _, _| {
+                model.select(None, Some("lab".into()));
+                model.select(None, Some("work".into()));
+            }),
+            ("another host", Other, |model, _, far| {
+                model.select(far.clone(), None);
+            }),
+            ("a namesake", Other, |model, read, _| {
+                model.update(&None, Ok(read("b")));
+            }),
+            ("an inventory of another host", Current, |model, _, far| {
+                model.update(far, Ok(fleet(far.clone())));
+            }),
+            ("a hint of another host", Current, |model, _, far| {
+                model.invalidate(far, true);
+            }),
+            ("the problems of the yard", Current, |model, _, _| {
+                let answer = serde_json::from_value(serde_json::json!({
+                    "schemaVersion": 1, "running": true, "freshness": "current", "records": []
+                }));
+                model.readiness(&None, "work", &answer.unwrap());
+            }),
+        ];
+        for (what, standing, change) in table {
+            let mut model = Model::new(vec![remote()]);
+            model.update(&None, Ok(yards("a")));
+            assert_eq!(model.basis(), None, "nothing is open yet");
+            model.initialize(None);
+            model.select(None, Some("work".into()));
+            let basis = model.basis().unwrap();
+            change(&mut model, &yards, &far);
+            assert_eq!(model.standing(&basis), standing, "{what}");
+            // Only a host that was read, and did not change since, can be asked.
+            assert_eq!(model.basis().is_some(), model.host().fresh, "{what}");
+        }
     }
     #[test]
     fn a_refused_subyard_answers_for_the_whole_host_until_a_read_succeeds() {

@@ -15,7 +15,7 @@ use crate::ssh;
 use serde::Deserialize;
 
 /// Which yard an entry is for, whoever connects to its host. A yard that was created anew has the
-/// same name and another key.
+/// same name. It can have the same key too, so only the ID of its Herdr tells it from the old one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct YardRef {
     host: String,
@@ -31,6 +31,28 @@ impl YardRef {
             yard: yard.key(),
             name: yard.name.clone(),
             present: host.yards.iter().map(LocalYard::key).collect(),
+        }
+    }
+}
+
+/// Whether an app can be reached at all, from the inventory and `resource.list`. Without it neither
+/// a check nor a connection makes sense, and connecting would start what the user turned off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Running {
+    Yes,
+    YardStopped,
+    AppOff,
+    #[default]
+    Unknown,
+}
+impl Running {
+    /// `app` is the state of its resource, None if it was not read.
+    pub fn of(yard: &LocalYard, app: Option<&str>) -> Self {
+        match (yard.state.as_str(), app) {
+            ("stopped", _) => Self::YardStopped,
+            ("running", Some("up")) => Self::Yes,
+            ("running", Some("down" | "absent")) => Self::AppOff,
+            _ => Self::Unknown,
         }
     }
 }

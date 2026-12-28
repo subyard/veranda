@@ -2,7 +2,7 @@
 //! count, never its texts.
 use super::route::{Login, Route};
 use super::tool::{self, After, Failure, Ran};
-use super::valid_name;
+use super::{valid_name, Running};
 use crate::local_fleet::NativeError;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -57,6 +57,19 @@ struct Fault {
     kind: String,
 }
 
+/// For [`Failed::NeedsLogin`].
+pub const OTHER_AGENT: &str = "The yard lets this computer in, but Herdr on this computer still uses an SSH agent of an earlier login. Close Herdr, end its service and open it again.";
+/// For [`Herdr::end_service`].
+pub const SERVICE_ENDS: &str = "All terminals that Herdr runs on this computer end.";
+
+/// The answer of [`Herdr::here`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Here {
+    Connected(Machine),
+    NotConnected,
+    Unknown,
+}
+
 /// Why Herdr was not asked, or did not do it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failed {
@@ -68,7 +81,7 @@ pub enum Failed {
     NotRunning,
     /// Its answer is not one that Veranda knows.
     Unclear,
-    /// The key of this computer is not usable without a question.
+    /// Herdr cannot log in, although Veranda just did. Say [`OTHER_AGENT`].
     NeedsLogin,
     /// Herdr did not reach the yard.
     Unreachable,
@@ -98,6 +111,9 @@ pub enum Connected {
     /// away once the user agrees.
     Earlier(Machine),
     NameInvalid,
+    /// The yard or its Herdr does not run, or nobody knows. Herdr was not asked, because connecting
+    /// would start it in the yard.
+    NotRunning(Running),
     /// The yard did not let this computer in, so Herdr was not asked.
     NoLogin(Login),
     Failed(Failed),
@@ -153,8 +169,11 @@ impl Herdr {
         Ok(listed.machines.into_iter().map(machine).collect())
     }
 
-    /// Adds the yard as `name`, if Herdr does not have it. Only while the app of the yard is up.
-    pub fn connect(&self, route: &Route, name: &str) -> Connected {
+    /// Adds the yard as `name`, if Herdr does not have it and the app of the yard is up.
+    pub fn connect(&self, route: &Route, name: &str, running: Running) -> Connected {
+        if running != Running::Yes {
+            return Connected::NotRunning(running);
+        }
         self.connect_as(route, name, route.login())
     }
     pub(super) fn connect_as(&self, route: &Route, name: &str, login: Login) -> Connected {
@@ -209,6 +228,52 @@ impl Herdr {
         }
     }
 
+    /// Whether this computer keeps the yard from being stopped or deleted, and its Herdr from being
+    /// turned off. If it does, offer [`Self::remove`] first. Another computer can do so as well,
+    /// which only the refusal of the owner tells. Like [`Self::machines`], this starts a stopped
+    /// Herdr on this computer.
+    pub fn here(&self, route: &Route, login: Option<&Login>) -> Here {
+        let Ok(machines) = self.machines() else {
+            return Here::Unknown;
+        };
+        let core = match login {
+            Some(Login::Accepted { core }) => core.as_deref(),
+            _ => None,
+        };
+        let open = |machine: &&Machine| {
+            use MachineState::{Connected, Connecting, Unknown};
+            matches!(machine.state, Connected | Connecting | Unknown)
+        };
+        let mut open = machines.iter().filter(open).peekable();
+        let ours = |machine: &&Machine| {
+            route.owns(&machine.target) || core.is_some() && machine.id.as_deref() == core
+        };
+        if open.peek().is_none() {
+            return Here::NotConnected;
+        }
+        match open.find(ours) {
+            Some(machine) if machine.state == MachineState::Unknown => Here::Unknown,
+            Some(machine) => Here::Connected(machine.clone()),
+            // One of the others can be this yard under a target that the user made.
+            None if core.is_none() => Here::Unknown,
+            None => Here::NotConnected,
+        }
+    }
+
+    /// Ends the Herdr service of this computer, so that the next start takes the SSH agent of this
+    /// login. The user has to close Herdr first. Only on a click, with [`SERVICE_ENDS`] beside it.
+    pub fn end_service(&self) -> Result<(), Failed> {
+        #[derive(Deserialize)]
+        struct Stopped {
+            stopped: bool,
+        }
+        let ran = self.run(&["server", "stop"], LIST)?;
+        match ran.json::<Stopped>() {
+            Some(Stopped { stopped: true }) if ran.code == Some(0) => Ok(()),
+            _ => Err(failed(&ran)),
+        }
+    }
+
     /// Removes one machine from Herdr on this computer, if it is still the one that was shown. Its
     /// terminals in the yard keep running.
     pub fn remove(&self, machine: &Machine) -> Result<(), Failed> {
@@ -257,11 +322,13 @@ pub(super) fn nameless<'a>(
         .filter(move |machine| machine.id.is_none() && ours(machine, route))
 }
 fn ours(machine: &Machine, route: &Route) -> bool {
-    machine.target == route.via() || route.is_earlier(&machine.target)
+    route.owns(&machine.target) || route.is_earlier(&machine.target)
 }
 
 fn kind(ran: &Ran) -> Option<String> {
-    ran.json::<Refused>().map(|refused| refused.error.kind)
+    // `hc` writes it to the error output.
+    let refused = ran.error_json::<Refused>().or_else(|| ran.json());
+    refused.map(|refused| refused.error.kind)
 }
 fn failed(ran: &Ran) -> Failed {
     match kind(ran).as_deref() {

@@ -347,6 +347,7 @@ replaces or removes an entry that it was not asked to.
   have everything that varies in them, so an interrupted change leaves the old way whole. Only files of
   exactly these forms are cleaned up. Forgetting compares what the user was shown under the lock. The hop through the server is made from saved data and
   uses the pin of the saved connection, so it ends when that connection is removed.
+  The login of a check only reads the ID of Herdr in the yard; it starts nothing there.
 - `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
   change their list decides whether it happened. What has no ID is unknown, never an earlier yard. A server of
   Orca is known by its ID; a new one by the name that Veranda made for it alone.
@@ -354,7 +355,8 @@ replaces or removes an entry that it was not asked to.
   `std::process::Command` does not overwrite its arguments. This constant script is the only exception from the
   rule against shells. Other users of the computer see the link for the length of the call. The process group
   of the call ends with it.
-- `checks.rs` turns what was read into the checks of the page, without asking anything itself.
+- `checks.rs` turns what was read into the checks of the page, without asking anything itself. A yard or app
+  that does not run comes first, and `Herdr::connect` refuses it.
 
 Only Linux was tried. On macOS and Windows the search for the apps answers `app_connect_unsupported`.
 

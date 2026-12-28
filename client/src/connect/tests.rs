@@ -1,6 +1,6 @@
 //! Every program is a stub and every directory is invented. All secrets are invented.
 use super::checks::{self, Answer, HerdrFacts, Id, OrcaFacts, Repair};
-use super::herdr::{Connected, Failed, Herdr, Machine, MachineState};
+use super::herdr::{self, Connected, Failed, Herdr, Here, Machine, MachineState};
 use super::keys::{self, Access, Agent, ComputerKey, Holder, Keys, Listed};
 use super::orca::{self, Orca, Paired, Reach};
 use super::route::{EarlierServers, Login, Route, Routes, Server};
@@ -257,7 +257,14 @@ fn an_incomplete_key_is_named_and_left_as_it_is() {
             fs::hard_link(key.join("id_ed25519"), key.join("second")).unwrap()
         }),
         ("another kind of key", |key| {
-            fs::write(key.join("id_ed25519.pub"), "ssh-rsa AAAA x\n").unwrap()
+            // A good one, so only its kind is wrong.
+            let other = key.with_file_name("other");
+            let made = Command::new("ssh-keygen")
+                .args(["-q", "-t", "ecdsa", "-N", "", "-C", "x", "-f"])
+                .arg(&other)
+                .status();
+            assert!(made.unwrap().success());
+            fs::copy(other.with_extension("pub"), key.join("id_ed25519.pub")).unwrap();
         }),
         ("directory elsewhere", |key| {
             let moved = key.with_file_name("moved");
@@ -626,7 +633,7 @@ fn an_unreadable_earlier_entry_leaves_the_check_unknown() {
             servers: Some(&servers),
             ..Default::default()
         });
-        (herdr[4].answer, orca[3].answer)
+        (herdr[5].answer, orca[4].answer)
     };
     assert_eq!(last(), (Answer::Passed, Answer::Passed));
     let file = place.path(&(folder("one") + "/ssh_config"));
@@ -769,7 +776,10 @@ fn a_login_tells_the_yard_from_the_server_before_it() {
         let ssh = place.program("ssh-stub", &ssh);
         route.login_by(Command::new(ssh), Duration::from_secs(5))
     };
-    assert_eq!(answer(r#"{"core":{"id":"abc1"}}"#, "", 0), accepted("abc1"));
+    assert_eq!(
+        answer(r#"{"id":"abc1","name":"yard","machine_id":"m1"}"#, "", 0),
+        accepted("abc1")
+    );
     let nameless = Login::Accepted { core: None };
     assert_eq!(answer("not json", "", 0), nameless);
     assert_eq!(answer("", "", 1), nameless);
@@ -807,6 +817,32 @@ fn a_login_tells_the_yard_from_the_server_before_it() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+#[test]
+fn the_login_reads_the_id_of_herdr_and_starts_nothing() {
+    let place = Place::new();
+    let route = route(&place);
+    // Runs what it is told to, with an invented home.
+    let home = place.path("yard");
+    let ssh = place.program(
+        "ssh-stub",
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\nHOME='{}' exec sh -c \"$last\"\n",
+            home.display()
+        ),
+    );
+    let login = || route.login_by(Command::new(&ssh), Duration::from_secs(5));
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    assert_eq!(login(), Login::NoHerdr);
+    place.program("yard/.local/bin/herdr-core", "#!/bin/sh\ntouch ~/started\n");
+    assert_eq!(login(), Login::Accepted { core: None });
+    place.write(
+        "yard/.local/state/herdr-core/default/core.json",
+        "{\n  \"id\": \"abc1\",\n  \"name\": \"yard\",\n  \"machine_id\": \"m1\"\n}",
+    );
+    assert_eq!(login(), accepted("abc1"));
+    assert!(!home.join("started").exists());
+}
+
 /// Keeps its machines in a file beside it and notes every call. `mode` changes one behavior.
 const HC: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys, time
@@ -820,8 +856,15 @@ with open(os.path.join(root, 'calls'), 'a') as calls: calls.write(' '.join(argum
 def save():
     json.dump(machines, open(os.path.join(root, 'machines'), 'w'))
 def fail(kind, code=1):
-    print(json.dumps({'error': {'kind': kind, 'message': 'PRIVATE text', 'hint': 'PRIVATE'}})); sys.exit(code)
-assert arguments[-1] == '--json' and arguments[0] == 'machine'
+    print('a line before', file=sys.stderr)
+    print(json.dumps({'error': {'hint': 'PRIVATE', 'kind': kind, 'message': 'PRIVATE text'}},
+                     separators=(',', ':')), file=sys.stderr)
+    sys.exit(code)
+assert arguments[-1] == '--json'
+if arguments[:2] == ['server', 'stop']:
+    if mode == 'stopped': fail('unavailable', 5)
+    print(json.dumps({'stopped': True})); sys.exit()
+assert arguments[0] == 'machine'
 if arguments[1] == 'ls':
     if mode == 'core':
         # Like the Herdr that a query starts: it outlives the command and holds its output.
@@ -951,6 +994,119 @@ fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
 }
 
 #[test]
+fn a_yard_that_kept_its_id_is_found_by_the_target_of_its_old_machine() {
+    // Its entry was made anew, so the old machine has another alias.
+    let stub = Stub::new(json!([]), "");
+    let (start, alias) = stub.route.via().rsplit_once(' ').unwrap();
+    let old = format!("{start} veranda-00112233445566ff");
+    assert_ne!(old, stub.route.via());
+    for (target, earlier) in [
+        (old.clone(), true),
+        (format!("{old} -v"), false),
+        (format!("{start} box"), false),
+        (format!("ssh -F /elsewhere/ssh_config -T {alias}"), false),
+    ] {
+        let machines = json!([machine("before", "old", &target)]);
+        stub.place.write("machines", &machines.to_string());
+        let found = matches!(stub.connect(), Connected::Earlier(_));
+        assert_eq!(found, earlier, "{target}");
+    }
+}
+
+#[test]
+fn herdr_that_uses_an_old_agent_is_told_from_a_yard_that_refuses() {
+    let stub = Stub::new(json!([]), "needs_login");
+    assert_eq!(stub.connect(), Connected::Failed(Failed::NeedsLogin));
+    let login = accepted("new");
+    let known = |machines: &Result<Vec<Machine>, Failed>, refused: Option<&Failed>| {
+        checks::herdr(&HerdrFacts {
+            running: Running::Yes,
+            route: Some(&stub.route),
+            login: Some(&login),
+            machines: Some(machines),
+            refused,
+            ..Default::default()
+        })
+        .remove(3)
+    };
+    let mut entry = Machine {
+        name: "work".into(),
+        id: Some("new".into()),
+        target: stub.route.via().into(),
+        state: MachineState::NeedsLogin,
+    };
+    for check in [
+        known(&Ok(vec![]), Some(&Failed::NeedsLogin)),
+        known(&Ok(vec![entry.clone()]), None),
+    ] {
+        assert_eq!(check.answer, Answer::Failed);
+        assert_eq!(check.cause, Some(herdr::OTHER_AGENT));
+        assert_eq!(check.repair, Some(Repair::EndHerdrService));
+    }
+    // It is connected now, so the old refusal is over.
+    entry.state = MachineState::Connected;
+    let check = known(&Ok(vec![entry]), Some(&Failed::NeedsLogin));
+    assert_eq!(check.answer, Answer::Passed);
+    assert_eq!(stub.herdr.end_service(), Ok(()));
+    let stopped = Stub::new(json!([]), "stopped");
+    assert_eq!(stopped.herdr.end_service(), Err(Failed::NotRunning));
+    // Nothing else ends it.
+    let calls = stub.calls();
+    let ends = calls.iter().filter(|call| *call == "server stop");
+    assert_eq!(ends.count(), 1);
+}
+
+#[test]
+fn a_connected_herdr_is_named_before_the_yard_is_stopped() {
+    let login = accepted("new");
+    let state = |name: &str, id: &str, target: &str, state: &str| json!([{"name":name,"id":id,"target":target,"state":state}]);
+    for (machines, login, expected) in [
+        (state("work", "new", "OWN", "connected"), None, Some(true)),
+        (state("work", "new", "OWN", "connecting"), None, Some(true)),
+        (
+            state("mine", "new", "box", "connected"),
+            Some(&login),
+            Some(true),
+        ),
+        (
+            state("work", "new", "OWN", "unreachable"),
+            None,
+            Some(false),
+        ),
+        (
+            state("mine", "x", "box", "connected"),
+            Some(&login),
+            Some(false),
+        ),
+        (json!([]), None, Some(false)),
+        // The user could have added the yard as this one.
+        (state("mine", "x", "box", "connected"), None, None),
+        (state("work", "new", "OWN", "later"), None, None),
+    ] {
+        let stub = Stub::new(machines, "");
+        let here = stub.herdr.here(&stub.route, login);
+        let answer = match &here {
+            Here::Connected(_) => Some(true),
+            Here::NotConnected => Some(false),
+            Here::Unknown => None,
+        };
+        assert_eq!(answer, expected, "{here:?}");
+    }
+    let silent = Stub::new(json!([]), "stopped");
+    assert_eq!(silent.herdr.here(&silent.route, None), Here::Unknown);
+}
+
+#[test]
+fn a_yard_or_app_that_does_not_run_is_not_started_by_connecting() {
+    let stub = Stub::new(json!([]), "");
+    for running in [Running::YardStopped, Running::AppOff, Running::Unknown] {
+        let answer = stub.herdr.connect(&stub.route, "work", running);
+        assert_eq!(answer, Connected::NotRunning(running));
+    }
+    assert!(stub.calls().is_empty());
+}
+
+#[test]
 fn a_machine_without_an_id_is_neither_this_yard_nor_an_earlier_one() {
     for id in [json!(null), json!("")] {
         let entry = json!({"name":"work","id":id,"target":"OWN","state":"connecting"});
@@ -965,8 +1121,8 @@ fn a_machine_without_an_id_is_neither_this_yard_nor_an_earlier_one() {
             machines: Some(&machines),
             ..Default::default()
         });
-        assert_eq!(checks[4].answer, Answer::Unknown);
-        assert_eq!(checks[4].repair, None);
+        assert_eq!(checks[5].answer, Answer::Unknown);
+        assert_eq!(checks[5].repair, None);
     }
 }
 
@@ -1313,6 +1469,7 @@ fn without_evidence_no_check_passes() {
     assert_eq!(
         answers(&nothing),
         [
+            (Id::Running, Unknown),
             (Id::KeyAccepted, Failed),
             (Id::AddressReachable, Unknown),
             (Id::YardKnown, Unknown),
@@ -1320,7 +1477,7 @@ fn without_evidence_no_check_passes() {
             (Id::NoOldEntry, Unknown),
         ]
     );
-    assert_eq!(nothing[0].repair, Some(Repair::CreateKey));
+    assert_eq!(nothing[1].repair, Some(Repair::CreateKey));
     let nothing = checks::orca(&OrcaFacts::default());
     assert!(nothing.iter().all(|check| check.answer == Unknown));
     // The list alone proves no login, and a machine without its ID no yard.
@@ -1341,18 +1498,19 @@ fn without_evidence_no_check_passes() {
         route: Some(&route),
         machines: Some(&machines),
         projects: Some(true),
+        running: Running::Yes,
         ..Default::default()
     };
     let checks = checks::herdr(&facts);
-    assert!(checks.iter().all(|check| check.answer == Unknown));
+    assert!(checks[1..].iter().all(|check| check.answer == Unknown));
     let login = accepted("new");
     facts.login = Some(&login);
     let checks = checks::herdr(&facts);
     assert!(checks.iter().all(|check| check.answer == Passed));
     facts.projects = None;
-    assert_eq!(checks::herdr(&facts)[3].answer, Unknown);
+    assert_eq!(checks::herdr(&facts)[4].answer, Unknown);
     facts.projects = Some(false);
-    let projects = checks::herdr(&facts).remove(3);
+    let projects = checks::herdr(&facts).remove(4);
     assert_eq!(projects.repair, Some(Repair::RefreshProjects));
 }
 
@@ -1362,14 +1520,14 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
     let route = route(&place);
     let machines = Ok(vec![]);
     for (status, login, at, repair) in [
-        ("stale", Login::KeyRefused, 0, Some(Repair::Reconcile)),
-        ("changed", Login::KeyRefused, 0, Some(Repair::AllowComputer)),
-        ("active", Login::KeyRefused, 0, None),
-        ("", Login::KeyRefused, 0, Some(Repair::AllowComputer)),
-        ("active", Login::Unreachable, 1, Some(Repair::Connect)),
-        ("active", Login::OtherHostKey, 1, Some(Repair::Connect)),
-        ("active", Login::ServerRefused, 1, Some(Repair::Reconnect)),
-        ("active", accepted("new"), 2, Some(Repair::Connect)),
+        ("stale", Login::KeyRefused, 1, Some(Repair::Reconcile)),
+        ("changed", Login::KeyRefused, 1, Some(Repair::AllowComputer)),
+        ("active", Login::KeyRefused, 1, None),
+        ("", Login::KeyRefused, 1, Some(Repair::AllowComputer)),
+        ("active", Login::Unreachable, 2, Some(Repair::Connect)),
+        ("active", Login::OtherHostKey, 2, Some(Repair::Connect)),
+        ("active", Login::ServerRefused, 2, Some(Repair::Reconnect)),
+        ("active", accepted("new"), 3, Some(Repair::Connect)),
     ] {
         let computers = vec![(PRINT.to_owned(), status.to_owned())];
         let listed = Listed {
@@ -1386,6 +1544,9 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
         assert_eq!(checks[at].answer, Answer::Failed, "{status} {login:?}");
         assert_eq!(checks[at].repair, repair, "{status} {login:?}");
         assert!(checks[at].cause.is_some());
+        // Nothing tells the server from the yard then.
+        let second = (login == Login::ServerRefused).then_some(Repair::Reconcile);
+        assert_eq!(checks[at].other, second);
     }
 }
 
@@ -1407,7 +1568,7 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
         machines: Some(&machines),
         ..Default::default()
     });
-    assert_eq!(checks[4].repair, Some(Repair::RemoveMachine(old)));
+    assert_eq!(checks[5].repair, Some(Repair::RemoveMachine(old)));
     let server = |id: &str| Server {
         id: id.into(),
         name: "work".into(),
@@ -1422,6 +1583,7 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
         complete: true,
     };
     let mut facts = OrcaFacts {
+        running: Running::Yes,
         port: Some(true),
         own: Some(&own),
         earlier: Some(&earlier),
@@ -1430,8 +1592,8 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
         projects: Some(true),
     };
     let checks = checks::orca(&facts);
-    assert_eq!(checks[3].repair, Some(Repair::RemoveServer(server("e1"))));
-    assert!(checks[..3]
+    assert_eq!(checks[4].repair, Some(Repair::RemoveServer(server("e1"))));
+    assert!(checks[..4]
         .iter()
         .all(|check| check.answer == Answer::Passed));
     // Saved is not connected.
@@ -1442,7 +1604,7 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
         (Reach::Unknown, Some(true), Answer::Unknown),
     ] {
         (facts.reach, facts.port) = (Some(reach), port);
-        assert_eq!(checks::orca(&facts)[1].answer, answer, "{reach:?}");
+        assert_eq!(checks::orca(&facts)[2].answer, answer, "{reach:?}");
     }
 }
 
@@ -1495,32 +1657,91 @@ fn an_endpoint_must_be_the_yard_that_was_asked_for_with_the_key_it_names() {
 }
 
 #[test]
-fn a_key_that_is_not_listed_can_be_that_of_the_host_itself() {
+fn a_key_that_is_not_listed_is_offered_also_on_the_own_host() {
     let key = key(Holder::Agent);
     let listed = Listed {
         computers: vec![],
         complete: true,
     };
-    for (local, login, answer, repair) in [
-        (false, None, Answer::Failed, Repair::AllowComputer),
-        (true, None, Answer::Unknown, Repair::Connect),
-        (
-            true,
-            Some(&Login::KeyRefused),
-            Answer::Failed,
-            Repair::AllowComputer,
-        ),
+    let check = checks::herdr(&HerdrFacts {
+        key: Some(&key),
+        listed: Some(&listed),
+        ..Default::default()
+    })
+    .remove(1);
+    assert_eq!(check.answer, Answer::Failed);
+    assert_eq!(check.repair, Some(Repair::AllowComputer));
+}
+
+#[test]
+fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
+    let state = |yard: &str, app| {
+        let yard = LocalYard {
+            id: None,
+            name: "work".into(),
+            kind: YardKind::Container,
+            role: None,
+            state: yard.into(),
+            projects: vec![],
+            readiness: None,
+        };
+        Running::of(&yard, app)
+    };
+    assert_eq!(state("running", Some("up")), Running::Yes);
+    assert_eq!(state("running", Some("down")), Running::AppOff);
+    assert_eq!(state("running", Some("absent")), Running::AppOff);
+    assert_eq!(state("stopped", Some("up")), Running::YardStopped);
+    for unknown in [
+        state("running", None),
+        state("running", Some("unknown")),
+        state("later", Some("up")),
     ] {
-        let check = checks::herdr(&HerdrFacts {
-            key: Some(&key),
-            listed: Some(&listed),
-            local,
-            login,
-            ..Default::default()
-        })
-        .remove(0);
-        assert_eq!((check.answer, check.repair), (answer, Some(repair)));
+        assert_eq!(unknown, Running::Unknown);
     }
+    let place = Place::new();
+    let route = route(&place);
+    let machines = Ok(vec![]);
+    let servers = Ok(vec![]);
+    let accepted = accepted("new");
+    for (running, login, start) in [
+        (Running::YardStopped, &Login::Unreachable, Repair::StartYard),
+        (
+            Running::YardStopped,
+            &Login::ServerRefused,
+            Repair::StartYard,
+        ),
+        (Running::AppOff, &accepted, Repair::StartApp),
+    ] {
+        let herdr = checks::herdr(&HerdrFacts {
+            running,
+            route: Some(&route),
+            login: Some(login),
+            machines: Some(&machines),
+            ..Default::default()
+        });
+        let orca = checks::orca(&OrcaFacts {
+            running,
+            port: Some(false),
+            servers: Some(&servers),
+            ..Default::default()
+        });
+        for checks in [herdr, orca] {
+            assert_eq!(checks[0].answer, Answer::Failed);
+            assert_eq!(checks[0].repair, Some(start.clone()));
+            for check in &checks[1..] {
+                assert_ne!(check.answer, Answer::Failed, "{running:?} {check:?}");
+                assert_eq!((&check.repair, &check.other), (&None, &None));
+            }
+        }
+    }
+    // A refused key is one also while the app is off.
+    let off = checks::herdr(&HerdrFacts {
+        running: Running::AppOff,
+        route: Some(&route),
+        login: Some(&Login::KeyRefused),
+        ..Default::default()
+    });
+    assert_eq!(off[1].repair, Some(Repair::AllowComputer));
 }
 
 /// Nothing of this module names a file of the user's SSH configuration.

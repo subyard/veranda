@@ -1,12 +1,16 @@
-//! Why an app does not show the yard: always the same checks in the same order, each with at most
-//! one repair. A check passes only if something proves it; what could not be asked is unknown.
-use super::herdr::{self, Machine};
+//! Why an app does not show the yard: always the same checks in the same order, each with one repair
+//! at most, or two if nothing tells which place it is. A check passes only if something proves it;
+//! what could not be asked is unknown. While the yard or the app does not run, that comes first and
+//! no other check offers what cannot work then.
+use super::herdr::{self, Machine, MachineState};
 use super::keys::{Access, ComputerKey, Listed};
 use super::orca::{self, Reach};
 use super::route::{EarlierServers, Login, Route, Server};
+use super::Running;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Id {
+    Running,
     KeyAccepted,
     AddressReachable,
     YardKnown,
@@ -24,6 +28,10 @@ pub enum Answer {
 /// What the button of a check does. Each is a call of its own that the user starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Repair {
+    /// The plan of `start`.
+    StartYard,
+    /// The plan of the resource's `bring_up`.
+    StartApp,
     /// `Client::create_computer_key`
     CreateKey,
     /// `Client::plan_access_add`
@@ -34,6 +42,8 @@ pub enum Repair {
     Reconnect,
     /// Prepares the way again and connects, or issues a new link.
     Connect,
+    /// `Herdr::end_service`, after the user has closed Herdr. Show `herdr::SERVICE_ENDS`.
+    EndHerdrService,
     /// The plan of the verb `sync`.
     RefreshProjects,
     /// `Herdr::remove`, then `Routes::forget_earlier_route` with the route of these facts.
@@ -49,6 +59,8 @@ pub struct Check {
     /// Why it did not pass.
     pub cause: Option<&'static str>,
     pub repair: Option<Repair>,
+    /// The repair of the second place that it can be.
+    pub other: Option<Repair>,
 }
 fn passed(id: Id) -> Check {
     Check {
@@ -56,6 +68,7 @@ fn passed(id: Id) -> Check {
         answer: Answer::Passed,
         cause: None,
         repair: None,
+        other: None,
     }
 }
 fn failed(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Check {
@@ -64,6 +77,7 @@ fn failed(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Che
         answer: Answer::Failed,
         cause: Some(cause),
         repair: repair.into(),
+        other: None,
     }
 }
 fn unknown(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Check {
@@ -76,15 +90,16 @@ fn unknown(id: Id, cause: &'static str, repair: impl Into<Option<Repair>>) -> Ch
 /// What was read for Herdr. None is a question that nobody asked, or that had no answer.
 #[derive(Default)]
 pub struct HerdrFacts<'a> {
+    pub running: Running,
     /// The key to offer while there is no route.
     pub key: Option<&'a ComputerKey>,
     pub listed: Option<&'a Listed>,
-    /// The yard is on this computer. Its list leaves out the key of its own host.
-    pub local: bool,
     pub route: Option<&'a Route>,
     /// The answer of `Route::login` for this route.
     pub login: Option<&'a Login>,
     pub machines: Option<&'a Result<Vec<Machine>, herdr::Failed>>,
+    /// Why the last `Herdr::connect` failed, if it did.
+    pub refused: Option<&'a herdr::Failed>,
     /// Whether the last current check of the yard found its projects in the app.
     pub projects: Option<bool>,
 }
@@ -94,13 +109,61 @@ const NOT_ASKED: &str = "Herdr on this computer was not asked.";
 
 pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
     let known = machine_known(facts);
-    vec![
+    let checks = vec![
+        running(facts.running),
         key_accepted(facts),
         address_reachable(facts.login, facts.route),
         known.clone(),
         projects_visible(&known, facts.projects),
         no_old_machine(facts),
-    ]
+    ];
+    waiting(facts.running, checks)
+}
+
+fn running(running: Running) -> Check {
+    let id = Id::Running;
+    match running {
+        Running::Yes => passed(id),
+        Running::YardStopped => failed(id, "The yard is stopped.", Repair::StartYard),
+        Running::AppOff => failed(id, "The app is turned off in the yard.", Repair::StartApp),
+        Running::Unknown => unknown(id, "Veranda does not know whether the app runs.", None),
+    }
+}
+/// What cannot succeed now is no failure of its own.
+fn waiting(running: Running, checks: Vec<Check>) -> Vec<Check> {
+    let waits = |check: &Check| {
+        if check.id == Id::Running || check.answer == Answer::Passed {
+            return false;
+        }
+        let local = matches!(
+            check.repair,
+            Some(Repair::CreateKey | Repair::RemoveMachine(_) | Repair::RemoveServer(_))
+        );
+        let access = matches!(
+            check.repair,
+            Some(Repair::AllowComputer | Repair::Reconcile)
+        );
+        match running {
+            Running::YardStopped => !local,
+            // The login does not need the app.
+            Running::AppOff => {
+                let login = check.repair == Some(Repair::Reconnect)
+                    || check.id == Id::KeyAccepted && check.repair.is_none();
+                !local && !access && !login
+            }
+            Running::Yes | Running::Unknown => false,
+        }
+    };
+    let checks = checks.into_iter();
+    checks
+        .map(|check| {
+            if waits(&check) {
+                unknown(check.id, "This can be checked once the app runs.", None)
+            } else {
+                check
+            }
+        })
+        .collect()
 }
 
 fn key_accepted(facts: &HerdrFacts) -> Check {
@@ -133,11 +196,6 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
             id,
             "Someone changed the entry of this computer in the yard.",
             Repair::AllowComputer,
-        ),
-        Access::NotListed if facts.local && !refused => unknown(
-            id,
-            "The yard does not list the key of this computer. It can still accept it as the key of its own host.",
-            facts.route.is_none().then_some(Repair::Connect),
         ),
         Access::NotListed => failed(
             id,
@@ -182,11 +240,14 @@ fn address_reachable(login: Option<&Login>, route: Option<&Route>) -> Check {
             "The yard has another SSH key than before. It was probably created anew.",
             Repair::Connect,
         ),
-        Some(Login::ServerRefused) => failed(
-            id,
-            "The connection ends at the server, before the yard.",
-            Repair::Reconnect,
-        ),
+        Some(Login::ServerRefused) => Check {
+            other: Some(Repair::Reconcile),
+            ..failed(
+                id,
+                "The connection ends before the yard. Either the server refuses this computer, or SSH in the yard does not answer.",
+                Repair::Reconnect,
+            )
+        },
         Some(Login::Unknown) => unknown(id, "The login gave no clear answer.", None),
         None => unknown(
             id,
@@ -218,8 +279,14 @@ fn machine_known(facts: &HerdrFacts) -> Check {
         None => return unknown(id, NOT_ASKED, None),
     };
     let missing = "Herdr on this computer does not list the yard.";
+    let machine = core(facts).and_then(|core| herdr::by_id(machines, core));
+    let state = machine.map(|machine| &machine.state);
+    let refused = machine.is_none() && facts.refused == Some(&herdr::Failed::NeedsLogin);
     match core(facts) {
-        Some(core) if herdr::by_id(machines, core).is_some() => passed(id),
+        Some(_) if refused || state == Some(&MachineState::NeedsLogin) => {
+            failed(id, herdr::OTHER_AGENT, Repair::EndHerdrService)
+        }
+        Some(_) if machine.is_some() => passed(id),
         Some(_) => failed(id, missing, Repair::Connect),
         None if machines.is_empty() => failed(id, missing, Repair::Connect),
         None => unknown(
@@ -283,6 +350,7 @@ fn no_old_machine(facts: &HerdrFacts) -> Check {
 /// What was read for Orca.
 #[derive(Default)]
 pub struct OrcaFacts<'a> {
+    pub running: Running,
     /// The answer of [`orca::port_answers`].
     pub port: Option<bool>,
     /// `Routes::orca`
@@ -298,12 +366,14 @@ pub struct OrcaFacts<'a> {
 /// Orca needs no SSH key, so that check is not among them.
 pub fn orca(facts: &OrcaFacts) -> Vec<Check> {
     let known = server_known(facts);
-    vec![
+    let checks = vec![
+        running(facts.running),
         port_reachable(facts),
         known.clone(),
         projects_visible(&known, facts.projects),
         no_old_server(facts),
-    ]
+    ];
+    waiting(facts.running, checks)
 }
 
 fn port_reachable(facts: &OrcaFacts) -> Check {

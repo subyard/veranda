@@ -40,10 +40,18 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 | This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda checks for each desktop app separately from its command line tools |
 | Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
-| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list` |
+| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list`, a login |
+| Route | Herdr, VS Code: the yard answers through its server | Reconnect; Repair, if SSH in the yard does not answer | a login |
 | Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
-| In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
+| In the app | Herdr lists the yard and can log in; Orca is paired | Connect; End the Herdr service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
+
+While the yard is stopped or the app is off, that check comes first with its Start, and no other check offers
+Connect: connecting would start the service that the user turned off.
+
+Herdr keeps the SSH agent of the login that first started its service. Its answer `needs_login`, while Veranda
+can log in, means an earlier agent: close Herdr, `hc server stop`, open it again. This ends the terminals that
+Herdr runs on this computer, so say it and do it only on a click.
 
 ## Create yard
 
@@ -58,6 +66,8 @@ Only the user opens a review, through the ordinary button or switch.
 - On: a plan for the `bringUp` verb. It normally needs no administrator password in a ready container yard.
 - Off: a plan for `shutdown`. It ends the sessions inside Herdr or the agents of Orca; the plan says so and
   the safe button has the focus.
+- A connected Herdr, of any computer, blocks turning Herdr off and stopping or deleting the yard. If it is the
+  one of this computer, offer to disconnect it before the plan. For others show the text of the refusal.
 - Offer only verbs in `plannable`.
 - Keep Herdr and Orca under Environments if the host lacks the resource list. When the yard
   lists them as apps, their switches are on Apps alone.
@@ -88,8 +98,10 @@ Read `hc machine ls --json` first; `hc` starts a stopped Herdr on this computer.
 - An entry of an earlier yard with the same address: show it and replace it only after confirmation
   (`hc machine rm`). Veranda recognizes only entries that it added itself, by their target.
 
-Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls --json` against `core.id` of
-`~/.local/bin/herdr-core server status --json`, run over the alias. The texts in `why` are not a contract.
+Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls --json` against `id` in
+`~/.local/state/herdr-core/default/core.json` of the yard, read over the alias. `herdr-core server status` is not
+asked, because it starts a stopped service. `hc` writes its errors as JSON to the error output; the texts in
+`why` are not a contract. A yard that was created anew can keep its own ID and gets a new one for Herdr.
 
 **`pairing-link` (Orca)**
 

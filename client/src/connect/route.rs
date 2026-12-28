@@ -32,6 +32,9 @@ const PUBLIC_KEY: &str = "key-";
 /// Before a line of the record. `ssh` takes it as a comment.
 const RECORD: &str = "#: ";
 const LIMIT: usize = 64 * 1024;
+/// Reads only. 127 stands for a yard without Herdr.
+const CORE: &str =
+    "test -x ~/.local/bin/herdr-core || exit 127; cat ~/.local/state/herdr-core/default/core.json";
 /// Two hops, each with its own limit in the configuration.
 const LOGIN: Duration = Duration::from_secs(25);
 
@@ -135,7 +138,8 @@ pub struct Server {
 /// What a yard accepted or refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Login {
-    /// The key was accepted. `core` is the ID of the Herdr service, if it told one.
+    /// The key was accepted. `core` is the ID of the Herdr service, if it ever ran. It says nothing
+    /// about whether it runs now.
     Accepted {
         core: Option<String>,
     },
@@ -626,15 +630,21 @@ impl Route {
         self.complete
     }
 
-    /// Logs in once and asks for the Herdr service of the yard, which changes nothing.
+    /// Whether a machine of Herdr goes to this yard over a file of Veranda, maybe under the alias of
+    /// an entry that is gone.
+    pub(super) fn owns(&self, target: &str) -> bool {
+        let alias = self.via.strip_suffix(&self.alias);
+        alias
+            .and_then(|start| target.strip_prefix(start))
+            .is_some_and(generated_alias)
+    }
+
+    /// Logs in once and reads the ID of the Herdr service from its file. To ask the service itself
+    /// would start it, also after the user has turned it off.
     pub fn login(&self) -> Login {
         self.login_by(Command::new("ssh"), LOGIN)
     }
     pub(super) fn login_by(&self, mut ssh: Command, limit: Duration) -> Login {
-        #[derive(Deserialize)]
-        struct Status {
-            core: Core,
-        }
         #[derive(Deserialize)]
         struct Core {
             id: String,
@@ -642,7 +652,7 @@ impl Route {
         ssh.arg("-F")
             .arg(&self.config)
             .args(["-T", &self.alias])
-            .arg("~/.local/bin/herdr-core server status --json")
+            .arg(CORE)
             .env("LC_ALL", "C")
             .env("SSH_ASKPASS_REQUIRE", "never");
         let ran = match tool::run(&mut ssh, None, limit, After::Leave) {
@@ -655,8 +665,8 @@ impl Route {
             Some(127) => Login::NoHerdr,
             _ => Login::Accepted {
                 core: ran
-                    .json::<Status>()
-                    .map(|status| status.core.id)
+                    .json::<Core>()
+                    .map(|core| core.id)
                     .filter(|id| crate::transport::identity(id)),
             },
         }

@@ -116,6 +116,13 @@ impl Ran {
     pub fn json<T: DeserializeOwned>(&self) -> Option<T> {
         serde_json::from_slice(self.output.get()).ok()
     }
+    /// The same from the error output, where other lines can come before it.
+    pub fn error_json<T: DeserializeOwned>(&self) -> Option<T> {
+        let lines = self.errors().lines().rev();
+        lines
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .next()
+    }
 }
 
 /// Waits for the program at most until the limit, which holds for the input too.

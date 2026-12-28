@@ -96,7 +96,9 @@ while True:
         continue
     names = {'rpc.negotiate': 'negotiate', 'owner.inventory': 'owner-inventory', 'context.get': 'context',
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
-             'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status'}
+             'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
+             'yard.readiness': 'yard-readiness',
+             'network.status': 'network-status'}
     result = fixture(names[method]) if method in names else {'pong': True}
     if method == 'owner.inventory':
         while os.path.exists(path('hold-reads')):
@@ -114,6 +116,7 @@ while True:
     # The golden negotiation keeps an older revision.
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
+        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),

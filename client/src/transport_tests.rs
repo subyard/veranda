@@ -65,6 +65,7 @@ if mode == 'negotiation-blocked':
 result = fixture('negotiate')['result']
 # The published golden is illustrative and keeps an older revision.
 result['contractRevision'] = CONTRACT_REVISION
+result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1']
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
@@ -336,16 +337,20 @@ while True:
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact',
-             'yard.status':'yard-status'}
+             'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status'}
     if mode.startswith('manager-answers-') and method == answer_method:
         result = fixture(names[method])['result']
         if answer_fault == 'schema': result['schemaVersion'] = 2
         elif answer_fault == 'shape':
             result.pop({'profile.list':'selection', 'settings.list':'settings',
-                        'host.sync.status':'credentials', 'yard.status':'facts'}[method])
+                        'host.sync.status':'credentials', 'yard.status':'facts',
+                        'yard.readiness':'records',
+                        'network.status':'links'}[method])
         elif method == 'profile.list': result['profiles'][0]['name'] = '../escape'
         elif method == 'settings.list': result['settings'][0]['valueAvailable'] = False
         elif method == 'host.sync.status': result['offline'] = False
+        elif method == 'yard.readiness': result['records'][1]['findings'][0]['id'] = ''
+        elif method == 'network.status': result['ports'][0]['port'] = 0
         else: result['state'] = ''
         reply(request, result)
         continue

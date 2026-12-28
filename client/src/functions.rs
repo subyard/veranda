@@ -74,6 +74,8 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    YardChecks: "yardChecks", "Problems of a yard", [YardReadinessDetailV1];
+    Network: "network", "Network", [NetworkStatusV1];
     /// Of a running operation or request. Closing a session needs nothing: the end of input
     /// cancels what it runs.
     Cancellation: "cancellation", "Cancellation", [Cancellation];

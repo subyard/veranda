@@ -447,9 +447,12 @@ mod tests {
                     kind: "local".into(),
                     role: None,
                     state: "RUNNING".into(),
+                    start_state: None,
+                    waiting_for_addresses: vec![],
                     projects: vec![LocalProject {
                         id: "p".into(),
                         name: "Project α".into(),
+                        mode: None,
                     }],
                     readiness: None,
                 }],
@@ -511,10 +514,12 @@ mod tests {
             LocalProject {
                 id: "project-a".into(),
                 name: "project-b".into(),
+                mode: None,
             },
             LocalProject {
                 id: "project-b".into(),
                 name: "庭院 Project α with spaces".into(),
+                mode: None,
             },
         ];
         assert_eq!(super::session_project(&projects[0]), "project-a");

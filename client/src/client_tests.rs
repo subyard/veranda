@@ -2902,7 +2902,7 @@ fn a_gapped_operation_event_retires_held_plans_and_leads_to_a_monitor_read() {
 }
 
 /// The parts of a yard page and of a host page in reading order: empty if read, or the text shown.
-fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 6] {
+fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 9] {
     fn shown<T>(part: &Part<T>) -> String {
         part.value().err().unwrap_or_default()
     }
@@ -2912,9 +2912,12 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 6] {
         ("yard profiles", shown(&yard.profiles)),
         ("yard settings", shown(&yard.settings)),
         ("yard status", shown(&yard.diagnostics)),
+        ("yard problems", shown(&yard.readiness)),
+        ("yard network", shown(&yard.network)),
         ("host settings", shown(&host.settings)),
         ("host sync", shown(&host.sync)),
         ("host presets", shown(&host.profiles)),
+        ("host network", shown(&host.network)),
     ]
 }
 
@@ -2936,6 +2939,8 @@ fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
             ("settings-list-v1", &["yard settings", "host settings"]),
             ("yard-status", &["yard status"]),
             ("host-sync-status-v1", &["host sync"]),
+            ("yard-readiness-detail-v1", &["yard problems"]),
+            ("network-status-v1", &["yard network", "host network"]),
             ("complete", &[]),
         ] {
             let manager = ManagerFixture::new(&format!("manager-revision-{revision}-{capability}"));
@@ -2948,6 +2953,14 @@ fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
     }
 }
 
+/// Reads whose answer names the yard or host that it is about.
+const NAMED: [&str; 4] = [
+    "profile.list",
+    "settings.list",
+    "yard.status",
+    "host.sync.status",
+];
+
 #[test]
 fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
     for (method, affected) in [
@@ -2955,6 +2968,8 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
         ("settings.list", &["yard settings", "host settings"]),
         ("yard.status", &["yard status"]),
         ("host.sync.status", &["host sync"]),
+        ("yard.readiness", &["yard problems"]),
+        ("network.status", &["yard network", "host network"]),
     ] {
         let manager = ManagerFixture::new(&format!("manager-fails-{method}"));
         for (part, shown) in page_parts(&manager.client) {
@@ -2966,6 +2981,9 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
             ("foreign", "invalid_response"),
             ("unreadable-foreign", "invalid_response"),
         ] {
+            if cause != "exits" && !NAMED.contains(&method) {
+                continue; // Its answer names no yard and no host.
+            }
             let manager = ManagerFixture::new(&format!("manager-{cause}-{method}"));
             without_reopening(&manager);
             let error = if method == "host.sync.status" {
@@ -2986,6 +3004,8 @@ fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
         ("settings.list", &["yard settings", "host settings"]),
         ("yard.status", &["yard status"]),
         ("host.sync.status", &["host sync"]),
+        ("yard.readiness", &["yard problems"]),
+        ("network.status", &["yard network", "host network"]),
     ] {
         for (answer, unreadable) in [("schema", true), ("shape", true), ("value", false)] {
             if (answer, method) == ("schema", "yard.status") {

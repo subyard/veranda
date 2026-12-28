@@ -8,7 +8,9 @@ use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
+use crate::network::Network;
 use crate::protocol::*;
+use crate::readiness::Readiness;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::transport::{self, Processes, RpcClient};
 use crate::vocabulary::ErrorCode;
@@ -1098,6 +1100,10 @@ impl Client {
             },
         )
     }
+    fn network_part(&self, session: &Session) -> Result<Part<Network>, NativeError> {
+        let (function, method) = (Function::Network, "network.status");
+        self.part(session, function, method, ("", ""), Network::accept)
+    }
     pub fn yard(
         &self,
         connection: Option<String>,
@@ -1117,6 +1123,14 @@ impl Client {
                 ("/context/yardName", &session.current_yard),
                 |status: YardStatus| status.facts(),
             )?,
+            readiness: self.part(
+                &session,
+                Function::YardChecks,
+                "yard.readiness",
+                ("", ""),
+                Readiness::accept,
+            )?,
+            network: self.network_part(&session)?,
             subyard: session.rpc.subyard.clone(),
         })
     }
@@ -1164,6 +1178,7 @@ impl Client {
             settings,
             diagnostics,
             sync,
+            network: self.network_part(&session)?,
             subyard,
         })
     }
@@ -1821,7 +1836,7 @@ fn random_id() -> Result<String, NativeError> {
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
-fn text(value: &str, limit: usize) -> bool {
+pub(crate) fn text(value: &str, limit: usize) -> bool {
     value.len() <= limit && !value.chars().any(|character| character.is_control())
 }
 fn value_text(value: &str, limit: usize, multiline: bool) -> bool {
@@ -2110,6 +2125,7 @@ pub struct Setting {
     merge: String,
     application: SettingApplication,
     owner: String,
+    summary: Option<String>,
     #[serde(rename = "enum")]
     choices: Vec<String>,
     minimum: i64,
@@ -2132,6 +2148,10 @@ impl SettingsList {
             || self.settings.len() > MAX_ARRAY_ITEMS
             || self.settings.iter().any(|setting| {
                 !transport::identity(&setting.name)
+                    || setting
+                        .summary
+                        .as_ref()
+                        .is_some_and(|line| !text(line, 8192))
                     || !required(setting.kind.as_str(), 64)
                     || !required(setting.value_type.as_str(), 64)
                     || setting
@@ -2368,6 +2388,8 @@ pub struct YardDetails {
     profiles: Part<Profiles>,
     settings: Part<Vec<Setting>>,
     diagnostics: Part<Vec<Fact>>,
+    readiness: Part<Readiness>,
+    network: Part<Network>,
     subyard: Subyard,
 }
 pub struct HostDetails {
@@ -2375,6 +2397,7 @@ pub struct HostDetails {
     settings: Part<Vec<Setting>>,
     diagnostics: Vec<Fact>,
     sync: Part<HostSyncStatus>,
+    network: Part<Network>,
     subyard: Subyard,
 }
 
@@ -2863,6 +2886,10 @@ impl Setting {
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// What it does, in the words of the owner.
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
     pub fn kind(&self) -> &str {
         self.kind.label()
     }
@@ -2924,6 +2951,12 @@ impl YardDetails {
     pub fn diagnostics(&self) -> &Part<Vec<Fact>> {
         &self.diagnostics
     }
+    pub fn readiness(&self) -> &Part<Readiness> {
+        &self.readiness
+    }
+    pub fn network(&self) -> &Part<Network> {
+        &self.network
+    }
     pub fn subyard(&self) -> &Subyard {
         &self.subyard
     }
@@ -2941,6 +2974,9 @@ impl HostDetails {
     }
     pub fn sync(&self) -> &Part<HostSyncStatus> {
         &self.sync
+    }
+    pub fn network(&self) -> &Part<Network> {
+        &self.network
     }
     pub fn subyard(&self) -> &Subyard {
         &self.subyard

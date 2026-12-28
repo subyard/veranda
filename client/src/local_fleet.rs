@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::functions::Function;
 use crate::functions::{Subyard, Unavailable};
-use crate::protocol::{ReadinessFreshness, YardKind, YardRole, MAX_ARRAY_ITEMS};
+use crate::protocol::{ProjectMode, ReadinessFreshness, YardKind, YardRole, MAX_ARRAY_ITEMS};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Value;
@@ -30,6 +30,9 @@ const EXIT_GRACE: Duration = Duration::from_millis(500);
 pub struct LocalProject {
     pub id: String,
     pub name: String,
+    /// Where its files come from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ProjectMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -42,6 +45,11 @@ pub struct LocalYard {
     pub kind: YardKind,
     pub role: Option<YardRole>,
     pub state: String,
+    /// It runs, but its owner has not finished the start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_state: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting_for_addresses: Vec<String>,
     pub projects: Vec<LocalProject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<YardReadiness>,
@@ -237,6 +245,9 @@ struct OwnerYard {
     kind: YardKind,
     role: Option<YardRole>,
     state: String,
+    start_state: Option<String>,
+    #[serde(default)]
+    waiting_for_addresses: Vec<String>,
     projects: Vec<OwnerProject>,
     readiness: Option<YardReadiness>,
 }
@@ -246,6 +257,7 @@ struct OwnerYard {
 struct OwnerProject {
     project_id: String,
     name: String,
+    mode: Option<ProjectMode>,
 }
 
 #[cfg(test)]
@@ -475,6 +487,15 @@ impl OwnerInventory {
             {
                 return Err(invalid_response("Yard returned an invalid yard state."));
             }
+            if yard.waiting_for_addresses.len() > MAX_ARRAY_ITEMS
+                || yard
+                    .waiting_for_addresses
+                    .iter()
+                    .chain(&yard.start_state)
+                    .any(|text| text.len() > 255 || text.chars().any(char::is_control))
+            {
+                return Err(invalid_response("Yard returned an invalid start state."));
+            }
             if yard.projects.len() > MAX_ARRAY_ITEMS {
                 return Err(invalid_response("Yard returned too many projects."));
             }
@@ -484,6 +505,10 @@ impl OwnerInventory {
             for project in yard.projects {
                 if !safe_id(&project.project_id, 128)
                     || !safe_id(&project.name, 50)
+                    || project
+                        .mode
+                        .as_ref()
+                        .is_some_and(|mode| !safe_id(mode.as_str(), 128))
                     || !project_ids.insert(project.project_id.clone())
                 {
                     return Err(invalid_response(
@@ -493,6 +518,7 @@ impl OwnerInventory {
                 projects.push(LocalProject {
                     id: project.project_id,
                     name: project.name,
+                    mode: project.mode,
                 });
             }
             yards.push(LocalYard {
@@ -501,6 +527,8 @@ impl OwnerInventory {
                 kind: yard.kind,
                 role: yard.role,
                 state: yard.state,
+                start_state: yard.start_state,
+                waiting_for_addresses: yard.waiting_for_addresses,
                 projects,
                 readiness: yard.readiness,
             });
@@ -700,14 +728,7 @@ mod tests {
         assert_eq!(snapshot.owner.yards[0].projects[0].name, "Demo");
 
         let encoded = serde_json::to_string(&snapshot).expect("serialize fleet");
-        for forbidden in [
-            "hostBase",
-            "sourceKey",
-            "sshPort",
-            "devUser",
-            "mode",
-            "target",
-        ] {
+        for forbidden in ["hostBase", "sourceKey", "sshPort", "devUser", "target"] {
             assert!(
                 !encoded.contains(forbidden),
                 "leaked {forbidden}: {encoded}"

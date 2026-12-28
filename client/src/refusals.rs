@@ -11,7 +11,10 @@ const MAX_NAME: usize = 128;
 /// shown, because their text may be a command.
 const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
 /// Stands for every other next step of a host refusal.
-const HOST_STEP: &str = "this needs a step on the owner host that Veranda does not offer yet";
+const HOST_STEP: &str = "this needs a step on the host that Veranda does not offer yet";
+
+/// The same for users.
+const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -178,7 +181,51 @@ fn optional(value: &Option<String>, limit: usize) -> bool {
     value.as_deref().is_none_or(|value| text(value, limit))
 }
 
+impl Refusal {
+    /// What helps, if it is no command. For a host only the steps that are known to be none count.
+    pub fn help(&self) -> Option<&str> {
+        let known = self.source != RefusalSource::Host || HOST_CODES.contains(&&*self.code);
+        self.next.as_deref().filter(|_| known)
+    }
+    /// Something has to be done outside Veranda.
+    pub fn asks(&self) -> bool {
+        self.source == RefusalSource::Host || self.next.is_some() || self.command.is_some()
+    }
+}
+
 impl Refusals {
+    /// The refusals for users: the words of Subyard, marked as such, without names of settings and
+    /// without commands. A step that only a command describes is one that Veranda does not offer.
+    pub fn plain(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for refusal in &self.items {
+            let said = crate::words::plain(&refusal.text);
+            lines.push(format!("Subyard says: “{said}”"));
+            match refusal.help() {
+                Some(next) => {
+                    let next = crate::words::plain(next);
+                    lines.push(format!("What helps: “{next}”"));
+                }
+                None if refusal.asks() => lines.push(NO_STEP.into()),
+                None => {}
+            }
+        }
+        lines.extend(self.left_out());
+        lines
+    }
+    fn left_out(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.omitted != 0 {
+            lines.push(format!(
+                "{} more causes that the host did not name.",
+                self.omitted
+            ));
+        }
+        if self.incomplete {
+            lines.push("There are other causes that the host did not name.".into());
+        }
+        lines
+    }
     /// One line per refusal with its next step, then what was left out.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -206,15 +253,7 @@ impl Refusals {
                 lines.push(format!("  Next: {next}"));
             }
         }
-        if self.omitted != 0 {
-            lines.push(format!(
-                "{} more refusals; review the owner's diagnostics.",
-                self.omitted
-            ));
-        }
-        if self.incomplete {
-            lines.push("Other causes are reported only in the owner's diagnostics.".into());
-        }
+        lines.extend(self.left_out());
         lines
     }
 }

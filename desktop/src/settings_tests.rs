@@ -54,8 +54,17 @@ const IN_FORCE: (&str, &str, &str, &str) = ("default", "shipped", "effective", "
 #[test]
 fn a_setting_that_is_not_understood_is_read_only_and_names_the_update_of_veranda() {
     let access = |change: Value, revision| {
-        let view = view(&setting(change), &yard(), "atlas", &subyard(revision));
-        assert_eq!(view.editor.is_none(), view.locked.is_some());
+        let view = view(
+            &setting(change),
+            &yard(),
+            "atlas",
+            &subyard(revision),
+            false,
+        );
+        assert_eq!(
+            view.editor.is_none(),
+            view.locked.is_some() || view.missing.is_some()
+        );
         (
             view.editor.is_some(),
             view.locked.as_deref() == Some(UNKNOWN),
@@ -128,18 +137,23 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
         ]
     );
     assert_eq!(shown[0].title, "Host port for SSH connections to the yard");
-    assert_eq!(shown[0].detail, "SSH_PORT · takes effect at once");
+    assert_eq!(shown[0].detail, "Takes effect at once");
     for row in &shown {
         let own = all.iter().find(|setting| setting.name() == row.name);
-        assert_eq!(row.title, title(own.unwrap()));
+        assert_eq!(row.title, wording::setting(own.unwrap()));
     }
     assert!(environments(&[setting(
         json!({"name": "ENVIRONMENT_PROFILES"})
     )]));
     assert!(!environments(&all));
-    // Without a description the name is the title, and is not said twice.
-    assert_eq!(shown[1].title, "LIMITS_CPU");
-    assert_eq!(shown[1].detail, "takes effect after “Apply settings”");
+    // Without a description the name is the title, in words.
+    assert_eq!(shown[1].title, "Limits CPU");
+    let mut known = AppState::default();
+    known.advanced = true;
+    let named = rows(&all, &yard(), &known, &key());
+    assert_eq!(named[0].title, shown[0].title);
+    assert_eq!(named[0].detail, "SSH_PORT · takes effect at once");
+    assert_eq!(shown[1].detail, "Takes effect after “Apply settings”");
     assert!(shown[2].detail.contains("does not know when"));
     let changed: Vec<_> = shown
         .iter()
@@ -192,7 +206,7 @@ fn the_levels_stand_from_the_winning_one_down_and_only_the_own_one_can_be_reset(
         ("host", "Git scalar settings", "overridden", "2230"),
         ("yard", LOCAL_ROLE, "effective", "2231"),
     ]));
-    let shown = view(&port, &yard(), "atlas", &subyard(CONTRACT_REVISION));
+    let shown = view(&port, &yard(), "atlas", &subyard(CONTRACT_REVISION), false);
     let places: Vec<_> = shown
         .layers
         .iter()
@@ -211,21 +225,41 @@ fn the_levels_stand_from_the_winning_one_down_and_only_the_own_one_can_be_reset(
     assert_eq!(resets, [Some(back), None, None]);
     assert_eq!(shown.range.as_deref(), Some("1 to 65535"));
     assert_eq!(shown.effect, "Takes effect at once.");
+    assert_eq!(shown.origin, "Now for yard web on atlas: 2222");
+    // Advanced details stand beside the same words.
+    let named = view(&port, &yard(), "atlas", &subyard(CONTRACT_REVISION), true);
+    assert_eq!(named.title, shown.title);
+    assert_eq!(named.origin, "SSH_PORT · now for yard web on atlas: 2222");
+    let places: Vec<_> = named.layers.iter().map(|layer| &*layer.place).collect();
+    assert_eq!(
+        places,
+        [
+            "Yard web · saved on this host · yard (scalar settings)",
+            "atlas · shared settings · host (Git scalar settings)",
+            "Built-in default · default (shipped)",
+        ]
+    );
     // On the page of the host nothing here is its own.
-    let shown = view(&port, &host(), "atlas", &subyard(CONTRACT_REVISION));
+    let shown = view(&port, &host(), "atlas", &subyard(CONTRACT_REVISION), false);
     assert!(shown.layers.iter().all(|layer| layer.reset.is_none()));
 }
 
 #[test]
 fn a_value_from_elsewhere_can_be_saved_for_the_yard_but_its_own_one_is_no_change() {
     let elsewhere = setting(levels(&[IN_FORCE]));
-    let shown = view(&elsewhere, &yard(), "atlas", &subyard(CONTRACT_REVISION));
+    let shown = view(
+        &elsewhere,
+        &yard(),
+        "atlas",
+        &subyard(CONTRACT_REVISION),
+        false,
+    );
     assert!(shown.changes("2222") && shown.changes("2231"));
     let own = setting(levels(&[
         SHIPPED,
         ("yard", LOCAL_ROLE, "effective", "2231"),
     ]));
-    let shown = view(&own, &yard(), "atlas", &subyard(CONTRACT_REVISION));
+    let shown = view(&own, &yard(), "atlas", &subyard(CONTRACT_REVISION), false);
     assert!(!shown.changes("2231") && shown.changes("2222"));
 
     // The draft ends once the yard has it, and not when the same value comes from elsewhere.
@@ -246,6 +280,7 @@ fn an_editor_fits_the_type_and_a_yes_or_no_reads_as_words() {
             &yard(),
             "atlas",
             &subyard(CONTRACT_REVISION),
+            false,
         );
         view.editor.unwrap()
     };

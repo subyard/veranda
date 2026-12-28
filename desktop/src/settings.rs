@@ -5,6 +5,7 @@ use crate::state::{AppState, Scope, StateKey};
 use crate::wording::{self, plural};
 use veranda_lib::client::{Provenance, Setting};
 use veranda_lib::functions::{Subyard, UNKNOWN};
+use veranda_lib::words::capital;
 
 /// The role of the settings that `config set --local` writes. A level also has Git settings,
 /// which are kept in the repository.
@@ -173,13 +174,6 @@ pub struct SettingRow {
     text: String,
 }
 
-pub fn title(setting: &Setting) -> &str {
-    let summary = setting.summary().map(str::trim);
-    summary
-        .filter(|line| !line.is_empty())
-        .unwrap_or(setting.name())
-}
-
 /// The settings of an object in the order of the page.
 pub fn rows(
     settings: &[Setting],
@@ -191,22 +185,24 @@ pub fn rows(
     let listed = settings.iter().filter(|setting| belongs(setting, level));
     let mut rows: Vec<_> = listed
         .map(|setting| {
-            let (name, title, value) = (setting.name(), title(setting), now(setting));
+            let (name, value) = (setting.name(), now(setting));
+            let title = wording::setting(setting);
             let field = format!("{DRAFT}{name}");
             let raw = setting.value().unwrap_or_default();
             SettingRow {
                 name: name.into(),
-                title: title.into(),
-                detail: if title == name {
-                    effect(setting).into()
-                } else {
+                detail: if state.advanced {
                     format!("{name} · {}", effect(setting))
+                } else {
+                    capital(effect(setting))
                 },
                 changed: changed(setting) == Some(true),
                 draft: change(setting, level) == Change::Allowed
                     && state.value(key, &field).is_some(),
                 topic: Topic::of(setting.owner()),
+                // The name is found although it is not shown.
                 text: format!("{name}\n{title}\n{value}\n{raw}").to_lowercase(),
+                title,
                 value,
             }
         })
@@ -274,6 +270,8 @@ pub struct SettingView {
     pub editor: Option<Editor>,
     /// Why there is no editor.
     pub locked: Option<String>,
+    /// It is locked because Veranda has no editor for it.
+    pub missing: Option<String>,
     pub range: Option<String>,
     /// The value in force, as an editor starts with it.
     pub value: String,
@@ -307,6 +305,15 @@ fn place(level: &Provenance, scope: &Scope, host: &str) -> String {
         _ => who,
     }
 }
+/// The same, and with advanced details how Subyard names it.
+fn source(level: &Provenance, scope: &Scope, host: &str, advanced: bool) -> String {
+    let place = place(level, scope, host);
+    match level.role() {
+        _ if !advanced => place,
+        "" => format!("{place} · {}", level.scope()),
+        role => format!("{place} · {} ({role})", level.scope()),
+    }
+}
 
 /// Settings of these types can hold several lines.
 fn multiline(setting: &Setting) -> bool {
@@ -316,7 +323,13 @@ fn multiline(setting: &Setting) -> bool {
     )
 }
 
-pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> SettingView {
+pub fn view(
+    setting: &Setting,
+    scope: &Scope,
+    host: &str,
+    subyard: &Subyard,
+    advanced: bool,
+) -> SettingView {
     let level = level(scope);
     let allowed = change(setting, level);
     let yes_no = [("1", "yes"), ("0", "no")].map(|(value, text)| (value.into(), text.into()));
@@ -326,13 +339,15 @@ pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> 
         [] => Editor::Line,
         choices => Editor::Choice(choices.iter().map(|v| (v.clone(), v.clone())).collect()),
     });
+    let file = setting.kind() == "file" || setting.value_type() == "regular-file";
+    let missing = (allowed == Change::Refused && file).then(|| {
+        "This setting is a file, and Subyard does not offer its contents to Veranda.".to_owned()
+    });
     let locked = match allowed {
         Change::Allowed => None,
         Change::Unknown if subyard.newer() => Some(UNKNOWN.into()),
         Change::Unknown => Some("This server describes the setting in a way that this Veranda does not know, so it cannot be changed here.".into()),
-        Change::Refused if setting.kind() == "file" || setting.value_type() == "regular-file" => {
-            Some("Veranda cannot show or change the contents of a file setting yet.".into())
-        }
+        Change::Refused if missing.is_some() => None,
         Change::Refused if setting.editable() && !setting.scopes().contains(&level) => {
             Some(if scope.yard.is_some() {
                 "It holds for the whole host and cannot be set for one yard.".into()
@@ -364,7 +379,7 @@ pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> 
             None => "Without it the setting is not set.".to_owned(),
         });
         Layer {
-            place: place(layer, scope, host),
+            place: source(layer, scope, host, advanced),
             value: shown(setting, layer.value()),
             used: layer.status() == "effective",
             reset,
@@ -377,23 +392,21 @@ pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> 
     let numbers = matches!(setting.value_type(), "integer" | "port");
     let limited = numbers && (setting.minimum(), setting.maximum()) != (0, 0);
     SettingView {
-        title: title(setting).into(),
-        origin: format!("{} · now for {object}: {}", setting.name(), now(setting)),
+        title: wording::setting(setting),
+        origin: if advanced {
+            format!("{} · now for {object}: {}", setting.name(), now(setting))
+        } else {
+            format!("Now for {object}: {}", now(setting))
+        },
         layers: layers.collect(),
-        effect: capital(effect(setting)),
+        effect: format!("{}.", capital(effect(setting))),
         editor,
         locked,
+        missing,
         range: limited.then(|| format!("{} to {}", setting.minimum(), setting.maximum())),
         value: setting.value().unwrap_or_default().into(),
         own: own(setting, level).map(str::to_owned),
     }
-}
-fn capital(text: &str) -> String {
-    let mut letters = text.chars();
-    let first = letters.next().map(|letter| letter.to_uppercase().collect());
-    first.map_or_else(String::new, |first: String| {
-        format!("{first}{}.", letters.as_str())
-    })
 }
 
 pub fn set_arguments(name: &str, value: &str, scope: &Scope) -> Vec<String> {

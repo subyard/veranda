@@ -206,8 +206,16 @@ A held plan is dropped, and no plan or execution is repeated. A review of such a
 whose connection was lost, ends in the window.
 
 A refusal with source `host` shows the owner's next step only for the codes in `HOST_CODES`
-(`client/src/refusals.rs`), whose published text has no command. For every other code Veranda says
-that the step is not offered yet. The owner's description of the refusal is always shown.
+(`client/src/refusals.rs`), whose published text has no command. For every other code the block "Veranda
+cannot do this yet" stands in its place. The owner's description of the refusal is always shown.
+
+A text of the engine reaches a page only through `NativeError::plain()` and
+[`words::plain()`](../client/src/words.rs), which put setting names and commands into words, or through
+`wording::consequence()`, which has a sentence for each known text of a plan. The table is matched as a whole:
+an addition of a newer engine makes the text unknown, so it is shown and nothing of it is lost. The raw
+text, the code and the command go to the advanced details. `Fixture::wait` in
+[`desktop/src/window_tests.rs`](../desktop/src/window_tests.rs) reads every text on the screen, under the
+pointer and in the menus each time a window test waits for a state, and fails on a raw one.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.

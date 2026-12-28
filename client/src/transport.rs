@@ -779,7 +779,7 @@ impl RpcClient {
                 let _ = self.cancel(operation_id);
                 Err(NativeError::new(
                     "rpc_timeout",
-                    "The Yard request timed out. Its final result is unavailable; refresh the owner before trying again.",
+                    "The host did not answer in time, so the result is not known. Refresh before you try again.",
                 ))
             }
         }
@@ -821,9 +821,19 @@ impl RpcClient {
             return Err(invalid());
         }
         let id = self.engine.request_id();
-        self.engine.outgoing.lock().map_err(|_| disconnected())?.as_ref().ok_or_else(disconnected)?
+        self.engine
+            .outgoing
+            .lock()
+            .map_err(|_| disconnected())?
+            .as_ref()
+            .ok_or_else(disconnected)?
             .try_send(cancellation(&id, operation_id))
-            .map_err(|_| NativeError::new("request_capacity", "The Yard cancellation queue is busy. Retry cancellation or disconnect the owner."))
+            .map_err(|_| {
+                NativeError::new(
+                    "request_capacity",
+                    "Too many requests are waiting. Try to cancel again in a moment.",
+                )
+            })
     }
 
     fn send(
@@ -887,8 +897,12 @@ impl RpcClient {
         let result = (|| {
             let outgoing = self.engine.outgoing.lock().map_err(|_| disconnected())?;
             let outgoing = outgoing.as_ref().ok_or_else(disconnected)?;
-            outgoing.try_send(request).map_err(|_| NativeError::new(
-                "request_capacity", "The bounded Yard request queue is busy. Finish an existing request and try again."))
+            outgoing.try_send(request).map_err(|_| {
+                NativeError::new(
+                    "request_capacity",
+                    "Too many requests are waiting. Try again in a moment.",
+                )
+            })
         })();
         match result {
             Ok(()) => Ok((id, receiver)),
@@ -1072,13 +1086,13 @@ fn version(value: &str) -> bool {
 pub(crate) fn invalid() -> NativeError {
     NativeError::new(
         "invalid_response",
-        "Subyard returned an unsupported response. Install a supported Subyard release on the owner.",
+        "This Veranda does not understand the answer of Subyard. Update both, then try again.",
     )
 }
 fn disconnected() -> NativeError {
     NativeError::new(
         "disconnected",
-        "The Yard connection closed. Reconnect and refresh; an interrupted operation has no confirmed final result.",
+        "The connection to Subyard ended. The outcome of an operation that was running is not known until the host answers again.",
     )
 }
 
@@ -1093,12 +1107,12 @@ fn not_started(program: &std::ffi::OsStr, error: &std::io::Error) -> NativeError
     let (code, message) = if missing && tool == "ssh" {
         (
             "ssh_tool_unavailable",
-            "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
+            "Install the OpenSSH client on this computer, then try again.",
         )
     } else {
         (
             "transport_unavailable",
-            "Veranda could not start Yard or SSH. Check the installed tools and authentication reference.",
+            "Veranda could not start Subyard or the SSH client on this computer. Check that both are installed completely.",
         )
     };
     NativeError::new(code, message)
@@ -1114,11 +1128,11 @@ fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
     let (code, message) = match code {
         127 if stderr.lines().any(absent) => (
             "yard_not_installed",
-            "SSH connected, but the owner has no yard command. Install Subyard there, then try again.",
+            "The sign-in worked, but Subyard is not on this server. Install it there, then try again.",
         ),
         126 | 127 => (
             "transport_unavailable",
-            "SSH connected, but the owner could not start its yard command. Repair the Subyard installation there, then try again.",
+            "The sign-in worked, but Subyard does not start on this server. Install it there again, then try again.",
         ),
         255 => {
             // The last matching line decides: a server banner comes earlier.
@@ -1142,17 +1156,17 @@ fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {
     if host_key {
         Some((
             "ssh_host_key_changed",
-            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Review server key.",
+            "The key of this server is not the saved one. Check the new one with somebody who runs the server, then choose “Review server key…”.",
         ))
     } else if refused {
         Some((
             "ssh_authentication_failed",
-            "SSH reached the owner, but it accepted no key from the system SSH agent. Check the user name and load an authorized key with ssh-add, then try again.",
+            "The server answered but accepted no key of this computer. Check the user name and that the server knows a key of yours, then try again.",
         ))
     } else if unreachable {
         Some((
             "ssh_unreachable",
-            "SSH could not reach the owner. Check the address, port and network, then try again.",
+            "The server cannot be reached. Check the address, the port and your network, then try again.",
         ))
     } else {
         None
@@ -1183,35 +1197,35 @@ fn public_fault(code: &str) -> NativeError {
     let (code, message) = match ErrorCode::parse(code) {
         Some(ErrorCode::PlanStale) | Some(ErrorCode::PlanBindingInvalid) => (
             "plan_stale",
-            "The owner state or plan changed. Refresh and request a new plan before applying.",
+            "Something changed on the host since the plan was made. Refresh, then review a new one.",
         ),
         Some(ErrorCode::PlanNotFound) => (
             "plan_not_found",
-            "The plan expired or was already used. Request a new plan.",
+            "The plan is no longer valid. Review a new one.",
         ),
         Some(ErrorCode::Cancelled) => (
             "cancelled",
-            "The operation was cancelled. Refresh to observe the owner state.",
+            "The operation was cancelled. Refresh to see the state of the host.",
         ),
         Some(ErrorCode::ConfirmationRequired) => (
             "confirmation_required",
-            "Review and confirm the exact owner plan before applying.",
+            "Review and confirm the plan before it is carried out.",
         ),
         Some(ErrorCode::OperationStepsUnsupported) | Some(ErrorCode::MethodNotFound) | Some(ErrorCode::IncompatibleVersion) => (
             "incompatible_engine",
-            "This Subyard release does not support the requested schema or operation. Install a supported Subyard release on the owner.",
+            "Subyard on the host is too old for this. Update it there.",
         ),
         Some(ErrorCode::SecretForbidden) | Some(ErrorCode::InteractiveOrPayloadCommand) => (
             "protected_operation",
-            "This operation requires the owner's protected terminal transport.",
+            "Subyard does not offer this to Veranda yet.",
         ),
         Some(ErrorCode::SessionToolUnavailable) => (
             "session_tool_unavailable",
-            "Install htop on the selected owner for CPU / RAM, or open its host shell.",
+            "The program that shows processor and memory use is missing on the host. A shell of the host works without it.",
         ),
         Some(ErrorCode::SessionYardUnavailable) => (
             "session_yard_unavailable",
-            "This yard is stopped or unavailable. Start it explicitly before opening a session.",
+            "This yard is not running. Start it, then try again.",
         ),
         Some(ErrorCode::SessionSshUnavailable) | Some(ErrorCode::SessionHostKeyUnavailable) => (
             "session_ssh_unavailable",
@@ -1219,15 +1233,15 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(ErrorCode::SessionProjectUnavailable) => (
             "session_project_unavailable",
-            "The selected project is no longer registered. Refresh the yard and select it again.",
+            "The host does not list this project any more. Refresh and choose it again.",
         ),
         Some(ErrorCode::SessionProjectForbidden) => (
             "session_project_forbidden",
-            "This yard role does not permit project sessions.",
+            "A yard of this kind does not open projects.",
         ),
         Some(ErrorCode::ProfileCatalogInvalid) => (
             "incompatible_engine",
-            "The owner profile catalog is incompatible or invalid. Install a supported Subyard release on the owner.",
+            "The environments of the host cannot be read. Update Subyard there.",
         ),
         Some(ErrorCode::OwnerInventoryFailed) => (
             "owner_inventory_failed",
@@ -1235,7 +1249,7 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(ErrorCode::OwnerConfigurationInvalid) => (
             "owner_configuration_invalid",
-            "The owner configuration or profile catalog is invalid. Review owner diagnostics and install a supported Subyard release on the owner.",
+            "The settings or environments of the host have an error. Correct them there, then try again.",
         ),
         Some(ErrorCode::OwnerContextChanged) => (
             "owner_context_changed",
@@ -1243,11 +1257,11 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(code) if code.is_release_gate() => (
             "owner_repair_required",
-            "The owner requires release or configuration repair before this operation.",
+            "Subyard on the host has to be repaired or updated before it can do this.",
         ),
         _ => (
             "owner_request_failed",
-            "Subyard could not complete the request. Review owner diagnostics and refresh its state.",
+            "Subyard could not do this. Refresh to see the state of the host.",
         ),
     };
     NativeError::new(code, message)

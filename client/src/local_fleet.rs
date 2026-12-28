@@ -165,6 +165,18 @@ impl NativeError {
         lines.join("\n")
     }
 
+    /// What a user reads: no code, no name of a setting and no command.
+    pub fn plain(&self) -> String {
+        // The answer for the whole host names the side to update; the message has the versions.
+        let message = match &self.unavailable {
+            Some(answer) => answer.text.clone(),
+            None => self.message.clone(),
+        };
+        let mut lines = vec![message];
+        lines.extend(self.refusals.iter().flat_map(|refusals| refusals.plain()));
+        lines.join("\n")
+    }
+
     /// `code: detail`, for status lines and banners.
     pub fn summary(&self) -> String {
         format!("{}: {}", self.code, self.detail())
@@ -178,7 +190,7 @@ impl NativeError {
         };
         Self::new(
             code,
-            format!("{context}. Check that Yard is installed and try again."),
+            format!("{context}. Check that Subyard is installed, then try again."),
         )
     }
 }
@@ -277,18 +289,18 @@ pub fn load_from_yard() -> Result<LocalFleetSnapshot, NativeError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| NativeError::io("Veranda could not start `yard rpc --stdio`", error))?;
+        .map_err(|error| NativeError::io("Veranda could not start Subyard", error))?;
 
     let mut input = child.stdin.take().ok_or_else(|| {
         NativeError::new(
             "yard_io_failed",
-            "Veranda could not open the Yard request stream. Try again.",
+            "Veranda could not talk to Subyard. Try again.",
         )
     })?;
     let mut output = child.stdout.take().ok_or_else(|| {
         NativeError::new(
             "yard_io_failed",
-            "Veranda could not open the Yard response stream. Try again.",
+            "Veranda could not listen to Subyard. Try again.",
         )
     })?;
 
@@ -309,12 +321,11 @@ pub fn load_from_yard() -> Result<LocalFleetSnapshot, NativeError> {
                 .map_err(|error| match error {
                     mpsc::RecvTimeoutError::Timeout => NativeError::new(
                         "yard_timeout",
-                        "Yard did not return the local fleet in time. Try again.",
+                        "Subyard did not answer in time. Try again.",
                     ),
-                    mpsc::RecvTimeoutError::Disconnected => NativeError::new(
-                        "yard_disconnected",
-                        "Yard closed the local RPC session. Run `yard status` for details.",
-                    ),
+                    mpsc::RecvTimeoutError::Disconnected => {
+                        NativeError::new("yard_disconnected", "Subyard ended the connection.")
+                    }
                 })?
         },
     );
@@ -353,7 +364,7 @@ fn exchange(
     {
         return Err(NativeError::new(
             "incompatible_engine",
-            "This Veranda build requires Yard RPC v1. Install a supported Subyard release.",
+            "Subyard and Veranda do not fit together. Update both.",
         ));
     }
     if !negotiation
@@ -363,17 +374,17 @@ fn exchange(
     {
         return Err(NativeError::new(
             "capability_missing",
-            "This Yard build cannot provide a local fleet. Install a supported Subyard release.",
+            "Subyard cannot list its yards. Update it.",
         ));
     }
     if negotiation.engine_version.is_empty() || negotiation.engine_version.len() > 128 {
-        return Err(invalid_response("Yard returned an invalid engine version."));
+        return Err(invalid_response("Subyard sent an invalid engine version."));
     }
 
     send(&request("context", "context.get"))?;
     let context: CurrentContext = response_result(receive()?, "context")?;
     if !safe_name(&context.yard_name) {
-        return Err(invalid_response("Yard returned an invalid current yard."));
+        return Err(invalid_response("Subyard sent an invalid current yard."));
     }
 
     send(&request("inventory", "owner.inventory"))?;
@@ -399,17 +410,15 @@ fn response_result<T: DeserializeOwned>(
     if response.version != PROTOCOL_VERSION {
         return Err(NativeError::new(
             "incompatible_engine",
-            "Yard returned an incompatible RPC response. Install a supported Subyard release.",
+            "Subyard sent an answer of another version. Update both.",
         ));
     }
     if response.kind != "response" || response.id != expected_id {
-        return Err(invalid_response(
-            "Yard returned an unexpected RPC response.",
-        ));
+        return Err(invalid_response("Subyard sent an unexpected answer."));
     }
     if !response.operation_id.is_empty() && response.operation_id != expected_id {
         return Err(invalid_response(
-            "Yard returned an uncorrelated RPC response.",
+            "Subyard sent an answer to another request.",
         ));
     }
     if let Some(fault) = response.error {
@@ -419,20 +428,18 @@ fn response_result<T: DeserializeOwned>(
             "yard_rpc_failed".to_string()
         };
         let message = match expected_id {
-            "negotiate" => "Yard RPC negotiation failed. Install a supported Subyard release.",
-            "context" => "Yard could not report the current local yard. Run `yard status` for details.",
-            "inventory" => {
-                "Yard could not provide the local fleet. Run `yard status` for details and try again."
-            }
-            _ => "Yard could not complete the local request. Try again.",
+            "negotiate" => "Subyard and Veranda could not agree on a version. Update both.",
+            "context" => "Subyard could not name the current yard.",
+            "inventory" => "Subyard could not list the yards. Try again.",
+            _ => "Subyard could not answer. Try again.",
         };
         return Err(NativeError::new(code, message));
     }
     let result = response
         .result
-        .ok_or_else(|| invalid_response("Yard returned an empty RPC result."))?;
+        .ok_or_else(|| invalid_response("Subyard sent an empty answer."))?;
     serde_json::from_value(result)
-        .map_err(|_| invalid_response("Yard returned an invalid typed RPC result."))
+        .map_err(|_| invalid_response("Subyard sent a result that Veranda cannot read."))
 }
 
 impl OwnerInventory {
@@ -446,15 +453,17 @@ impl OwnerInventory {
             || self.host_id.contains('/')
             || self.host_id.contains('\\')
         {
-            return Err(invalid_response("Yard returned an invalid owner identity."));
+            return Err(invalid_response(
+                "Subyard sent an invalid name of the host.",
+            ));
         }
         if !observation_time(&self.observed_at) {
             return Err(invalid_response(
-                "Yard returned an invalid observation time.",
+                "Subyard sent an invalid observation time.",
             ));
         }
         if self.yards.len() > MAX_ARRAY_ITEMS {
-            return Err(invalid_response("Yard returned too many local yards."));
+            return Err(invalid_response("Subyard sent too many local yards."));
         }
 
         let mut yard_names = HashSet::with_capacity(self.yards.len());
@@ -462,7 +471,7 @@ impl OwnerInventory {
         let mut yards = Vec::with_capacity(self.yards.len());
         for yard in self.yards {
             if !safe_name(&yard.name) || !yard_names.insert(yard.name.clone()) {
-                return Err(invalid_response("Yard returned an invalid local yard."));
+                return Err(invalid_response("Subyard sent an invalid local yard."));
             }
             // A shared ID would let one yard's saved state reach another.
             if yard
@@ -470,7 +479,7 @@ impl OwnerInventory {
                 .as_ref()
                 .is_some_and(|id| !yard_id(id) || !yard_ids.insert(id.clone()))
             {
-                return Err(invalid_response("Yard returned an invalid yard identity."));
+                return Err(invalid_response("Subyard sent an invalid yard identity."));
             }
             if yard.readiness.as_ref().is_some_and(|readiness| {
                 readiness.findings > MAX_READINESS_COUNT
@@ -480,7 +489,9 @@ impl OwnerInventory {
                         .as_ref()
                         .is_some_and(|time| !observation_time(time))
             }) {
-                return Err(invalid_response("Yard returned invalid yard readiness."));
+                return Err(invalid_response(
+                    "Subyard sent invalid results of yard checks.",
+                ));
             }
             if !safe_id(yard.kind.as_str(), 128)
                 || yard
@@ -488,13 +499,13 @@ impl OwnerInventory {
                     .as_ref()
                     .is_some_and(|role| !safe_id(role.as_str(), 128))
             {
-                return Err(invalid_response("Yard returned an invalid yard kind."));
+                return Err(invalid_response("Subyard sent an invalid yard kind."));
             }
             if yard.state.is_empty()
                 || yard.state.len() > 64
                 || yard.state.chars().any(char::is_control)
             {
-                return Err(invalid_response("Yard returned an invalid yard state."));
+                return Err(invalid_response("Subyard sent an invalid yard state."));
             }
             if yard.waiting_for_addresses.len() > MAX_ARRAY_ITEMS
                 || yard
@@ -503,10 +514,10 @@ impl OwnerInventory {
                     .chain(&yard.start_state)
                     .any(|text| text.len() > 255 || text.chars().any(char::is_control))
             {
-                return Err(invalid_response("Yard returned an invalid start state."));
+                return Err(invalid_response("Subyard sent an invalid start state."));
             }
             if yard.projects.len() > MAX_ARRAY_ITEMS {
-                return Err(invalid_response("Yard returned too many projects."));
+                return Err(invalid_response("Subyard sent too many projects."));
             }
 
             let mut project_ids = HashSet::with_capacity(yard.projects.len());
@@ -521,7 +532,7 @@ impl OwnerInventory {
                     || !project_ids.insert(project.project_id.clone())
                 {
                     return Err(invalid_response(
-                        "Yard returned an invalid project identity.",
+                        "Subyard sent an invalid project identity.",
                     ));
                 }
                 projects.push(LocalProject {
@@ -563,42 +574,43 @@ pub(crate) fn write_frame<T: Serialize>(
     value: &T,
 ) -> Result<(), NativeError> {
     let payload = serde_json::to_vec(value).map_err(|_| {
-        NativeError::new(
-            "native_encode_failed",
-            "Veranda could not encode a Yard request.",
-        )
+        NativeError::new("native_encode_failed", "Veranda could not write a request.")
     })?;
     if payload.is_empty() || payload.len() > MAX_FRAME_SIZE {
         return Err(NativeError::new(
             "invalid_frame",
-            "Veranda refused an invalid Yard RPC frame.",
+            "Veranda refused to send an invalid request.",
         ));
     }
     writer
         .write_all(&(payload.len() as u32).to_be_bytes())
         .and_then(|_| writer.write_all(&payload))
         .and_then(|_| writer.flush())
-        .map_err(|error| NativeError::io("Veranda could not write to Yard", error))
+        .map_err(|error| NativeError::io("Veranda could not write to Subyard", error))
 }
 
 pub(crate) fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, NativeError> {
     let mut header = [0_u8; 4];
     reader
         .read_exact(&mut header)
-        .map_err(|error| NativeError::io("Veranda could not read from Yard", error))?;
+        .map_err(|error| NativeError::io("Veranda could not read from Subyard", error))?;
     let size = u32::from_be_bytes(header) as usize;
     if size == 0 || size > MAX_FRAME_SIZE {
         return Err(NativeError::new(
             "invalid_frame",
-            "Yard returned an RPC frame outside the allowed size.",
+            "Subyard sent an answer of a size that is not allowed.",
         ));
     }
     let mut payload = vec![0; size];
     reader.read_exact(&mut payload).map_err(|error| {
-        NativeError::io("Veranda could not read a complete Yard response", error)
+        NativeError::io("Veranda could not read a whole answer of Subyard", error)
     })?;
-    serde_json::from_slice(&payload)
-        .map_err(|_| NativeError::new("invalid_frame", "Yard returned a malformed RPC response."))
+    serde_json::from_slice(&payload).map_err(|_| {
+        NativeError::new(
+            "invalid_frame",
+            "Subyard sent an answer that Veranda cannot read.",
+        )
+    })
 }
 
 fn invalid_response(message: &'static str) -> NativeError {

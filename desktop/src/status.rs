@@ -183,7 +183,7 @@ impl YardState {
             Self::Waiting => "Waiting for an address".into(),
             Self::Working(what) => (*what).into(),
             Self::Unknown(word) if word.eq_ignore_ascii_case("unknown") => "Unknown".into(),
-            Self::Unknown(word) => format!("Unknown: {word}"),
+            Self::Unknown(word) => format!("Unknown: Subyard says “{word}”"),
         }
     }
     pub fn icon(&self) -> Icon {
@@ -317,7 +317,10 @@ mod tests {
             yard.state = word.into();
             assert_eq!(yard_state(&yard, None), state);
         }
-        assert_eq!(yard_state(&yard, None).label(), "Unknown: Frozen");
+        assert_eq!(
+            yard_state(&yard, None).label(),
+            "Unknown: Subyard says “Frozen”"
+        );
         let power = yard_state(&yard, None).power();
         assert!(power.start && power.stop && !power.create);
         let create = Power {

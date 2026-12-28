@@ -295,6 +295,7 @@ pub fn change_row(
     host: &str,
     titles: &[Setting],
     clock: &dyn Fn(&str) -> String,
+    advanced: bool,
 ) -> ChangeRow {
     let mut said = vec![clock(&commit.time)];
     // It is what the change says of itself, not proof.
@@ -306,7 +307,7 @@ pub fn change_row(
     let mut settings: Vec<_> = commit
         .settings
         .iter()
-        .map(|setting| change_line(setting, host, titles))
+        .map(|setting| change_line(setting, host, titles, advanced))
         .collect();
     if commit.settings_omitted > 0 {
         settings.push(ChangeLine {
@@ -321,6 +322,9 @@ pub fn change_row(
         let files = commit.paths.len() + commit.paths_omitted as usize;
         said.push(format!("changes {}, no setting", plural(files, "file")));
     }
+    if advanced {
+        said.push(commit.id.clone());
+    }
     let title = commit.subject.trim();
     ChangeRow {
         id: commit.id.clone(),
@@ -334,7 +338,12 @@ pub fn change_row(
     }
 }
 
-fn change_line(setting: &ChangedSetting, host: &str, titles: &[Setting]) -> ChangeLine {
+fn change_line(
+    setting: &ChangedSetting,
+    host: &str,
+    titles: &[Setting],
+    advanced: bool,
+) -> ChangeLine {
     let known = titles.iter().find(|known| known.name() == setting.name);
     let elsewhere = setting.host_id.as_deref().filter(|id| *id != host);
     let place = match (&*setting.scope, &setting.yard) {
@@ -362,8 +371,14 @@ fn change_line(setting: &ChangedSetting, host: &str, titles: &[Setting]) -> Chan
         },
     };
     ChangeLine {
-        name: known.map_or(&*setting.name, crate::settings::title).into(),
-        text: format!("{place} · {change}"),
+        name: match known {
+            Some(known) => crate::wording::setting(known),
+            None => crate::wording::named(&setting.name),
+        },
+        text: match advanced {
+            true => format!("{} · {place} · {change}", setting.name),
+            false => format!("{place} · {change}"),
+        },
     }
 }
 

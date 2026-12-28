@@ -320,7 +320,7 @@ impl ConnectionAttempt {
 fn connection_cancelled() -> NativeError {
     NativeError::new(
         "cancelled",
-        "The connection was cancelled. No host was registered.",
+        "The connection was cancelled. No server was added.",
     )
 }
 
@@ -546,7 +546,7 @@ impl Client {
             None => {
                 return Err(NativeError::new(
                     "remote_only",
-                    "This platform supports remote owner hosts. Add an SSH connection.",
+                    "Yards cannot run on this computer. Connect a server.",
                 ));
             }
         };
@@ -632,7 +632,7 @@ impl Client {
                             }
                             .into(),
                             message: Some(if disconnected {
-                                "Connection lost; an interrupted operation has no confirmed final result.".into()
+                                "The connection ended. The outcome of an operation that was running is not known.".into()
                             } else {
                                 event.event
                             }),
@@ -679,7 +679,7 @@ impl Client {
             if snapshot.owner.id != expected {
                 return Err(NativeError::new(
                     "host_identity_changed",
-                    "The owner HostID changed. Review and repair this connection before continuing.",
+                    "Another Subyard answers at this address. Remove the server and connect it again.",
                 ));
             }
         }
@@ -1685,7 +1685,7 @@ impl Client {
         if !confirmed {
             return Err(NativeError::new(
                 "confirmation_required",
-                "Review and confirm the exact owner plan before execution.",
+                "Review and confirm the plan before it is carried out.",
             ));
         }
         // Validate before consuming the review, so a retryable store failure
@@ -1754,7 +1754,7 @@ impl Client {
             let failure = result.as_ref().err().cloned();
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
-                    Ok(()) => ("completed", "The owner verified the operation.".to_string()),
+                    Ok(()) => ("completed", "The host confirmed the result.".to_string()),
                     Err(error) => ("unknown", error.message),
                 },
                 Err(error) if error.code == "cancelled" => ("cancelled", error.message),
@@ -2106,7 +2106,7 @@ fn editor_profile(session: &Session, kind: &str) -> Result<Option<String>, Nativ
     let yard = session.yard_key.as_ref().ok_or_else(|| {
         NativeError::new(
             "yard_unavailable",
-            "This yard is not in the owner inventory. Refresh and try again.",
+            "The host does not list this yard. Refresh and try again.",
         )
     })?;
     Ok(Some(editor_id(session.key.connection.as_deref(), yard)))
@@ -2277,7 +2277,7 @@ fn close_session(session: Arc<Session>) {
 fn unavailable() -> NativeError {
     NativeError::new(
         "native_unavailable",
-        "Veranda could not use its native connection state. Reopen the application and try again.",
+        "Veranda lost track of its connections. Close it and open it again.",
     )
 }
 fn capacity() -> NativeError {
@@ -2289,7 +2289,7 @@ fn capacity() -> NativeError {
 pub(crate) fn expired() -> NativeError {
     NativeError::new(
         "plan_stale",
-        "The reviewed plan is no longer valid. Refresh the owner and prepare a new plan.",
+        "The plan is no longer valid. Refresh, then review a new one.",
     )
 }
 
@@ -2374,7 +2374,7 @@ impl CurrentContext {
         if !safe_name(&self.yard_name) || requested.is_some_and(|yard| yard != self.yard_name) {
             return Err(NativeError::new(
                 "invalid_response",
-                "The owner returned a context for a different or invalid yard.",
+                "The host answered for another yard. Refresh and try again.",
             ));
         }
         Ok(())
@@ -2761,7 +2761,7 @@ impl<T> Part<T> {
         match self {
             Self::Read(value) => Ok(value),
             Self::Unavailable(unavailable) => Err(unavailable.text.clone()),
-            Self::Failed(error) => Err(error.summary()),
+            Self::Failed(error) => Err(error.plain()),
         }
     }
 }

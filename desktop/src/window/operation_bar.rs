@@ -7,7 +7,8 @@ use gtk::glib;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::operation::{Bar, Button, Closed, Review, Showing, Step};
+use subyard_veranda::checks::Missing;
+use subyard_veranda::operation::{steps, Bar, Button, Closed, Review, Showing, Step};
 use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
 
@@ -215,8 +216,8 @@ pub struct PlanDialog {
     pub discard: gtk::Button,
     pub confirm: gtk::Button,
     pub again: gtk::Button,
-    /// The request whose plan the lists were made for.
-    request: Cell<u64>,
+    /// The request whose plan the lists were made for, and whether with advanced details.
+    request: Cell<(u64, bool)>,
     showing: RefCell<Showing>,
 }
 impl PlanDialog {
@@ -276,7 +277,7 @@ impl PlanDialog {
             discard,
             confirm,
             again,
-            request: Cell::new(0),
+            request: Cell::new((0, false)),
             showing: RefCell::default(),
         }
     }
@@ -296,7 +297,7 @@ impl PlanDialog {
         self.showing.borrow_mut().closed()
     }
     /// `old` tells that the host has to be read again, and that nothing does it by itself.
-    pub fn set(&self, request: u64, review: &Review, steps: &[Step], old: bool) {
+    pub fn set(&self, request: (u64, bool), review: &Review, plan: &[Step], old: bool) {
         if self.request.replace(request) != request {
             set_text(&self.title, &review.heading);
             for (row, (name, value)) in self.facts.iter().zip(&review.facts) {
@@ -313,10 +314,8 @@ impl PlanDialog {
             for old in self.inside.take() {
                 self.details.remove(&old);
             }
-            let steps = steps
-                .iter()
-                .map(|step| (step.title.clone(), step.text.clone()));
-            let rows = steps
+            let rows = steps(plan, request.1)
+                .into_iter()
                 .chain(review.said.iter().cloned())
                 .map(|(title, text)| {
                     let row = row();
@@ -407,7 +406,8 @@ pub struct DetailsDialog {
     pub outcomes: Group<String, OutcomeRow>,
     support: adw::ExpanderRow,
     support_list: gtk::ListBox,
-    code: adw::ActionRow,
+    facts: RefCell<Vec<adw::ActionRow>>,
+    placeholder: crate::placeholder::Placeholder,
     pub refresh: gtk::Button,
     pub close: gtk::Button,
 }
@@ -417,17 +417,16 @@ impl DetailsDialog {
         let title = heading("title-2");
         let body = text("body");
         let rows = boxed();
+        let placeholder = crate::placeholder::Placeholder::new();
         let outcomes = Group::new("Outcomes");
         let support_list = boxed();
         let support = expander("Details for support");
-        let code = row();
-        code.set_subtitle_selectable(true);
-        support.add_row(&code);
         support_list.append(&support);
         for part in [
             title.upcast_ref::<gtk::Widget>(),
             body.upcast_ref(),
             rows.upcast_ref(),
+            placeholder.root.upcast_ref(),
             outcomes.root.upcast_ref(),
             support_list.upcast_ref(),
         ] {
@@ -451,7 +450,8 @@ impl DetailsDialog {
             outcomes,
             support,
             support_list,
-            code,
+            facts: RefCell::default(),
+            placeholder,
             refresh,
             close,
         }
@@ -459,13 +459,15 @@ impl DetailsDialog {
     pub fn open(&self) -> bool {
         self.dialog.parent().is_some()
     }
-    /// Rows have a title and a text of their own; `code` is for support only.
+    /// Rows have a title and a text of their own. `missing` is what Veranda cannot do yet, and
+    /// `support` has the advanced details.
     pub fn show(
         &self,
         parent: &impl IsA<gtk::Widget>,
         (title, text): (&str, &str),
         rows: Vec<(String, String)>,
-        code: Option<(&str, &str)>,
+        missing: Option<&str>,
+        support: Vec<(String, String)>,
     ) {
         set_text(&self.title, title);
         set_text(&self.text, text);
@@ -473,11 +475,21 @@ impl DetailsDialog {
         fill(&self.rows, rows.into_iter());
         self.outcomes.root.set_visible(false);
         self.refresh.set_visible(false);
-        self.support_list.set_visible(code.is_some());
+        let missing = missing.map(|text| Missing::NotYet(text.into()));
+        self.placeholder.show(missing.as_ref());
+        self.support_list.set_visible(!support.is_empty());
         self.support.set_expanded(false);
-        if let Some((code, text)) = code {
-            set_row(&self.code, code, text);
+        for old in self.facts.take() {
+            self.support.remove(&old);
         }
+        let facts = support.into_iter().map(|(title, text)| {
+            let row = row();
+            row.set_subtitle_selectable(true);
+            set_row(&row, &title, &text);
+            self.support.add_row(&row);
+            row
+        });
+        *self.facts.borrow_mut() = facts.collect();
         self.present(parent);
     }
     pub fn show_unknown(&self, parent: &impl IsA<gtk::Widget>) {
@@ -488,6 +500,7 @@ impl DetailsDialog {
         );
         self.rows.set_visible(false);
         self.support_list.set_visible(false);
+        self.placeholder.show(None);
         self.outcomes.root.set_visible(true);
         self.refresh.set_visible(true);
         self.present(parent);

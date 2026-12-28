@@ -14,9 +14,9 @@ instead of engine developers.
 ## Steps
 1. [x] Find the engine: `~/.local/bin/yard` locally; a fixed command without a login shell on a
    remote host.
-2. [ ] Plain wording. Raw setting names, identifiers, plan tags and commands move under "Show
+2. [x] Plain wording. Raw setting names, identifiers, plan tags and commands move under "Show
    advanced details", off by default.
-3. [ ] One "cannot do this yet" block for functions that Subyard does not offer to clients; it names
+3. [x] One "cannot do this yet" block for functions that Subyard does not offer to clients; it names
    the reason and shows no command.
 
 ## Acceptance

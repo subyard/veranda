@@ -77,7 +77,10 @@ fn each_problem_has_its_row_and_a_security_problem_has_no_details() {
         rows[0].time,
         Some(("Checked", When::Text("2026-01-02T03:04:05Z".into())))
     );
-    assert!(rows[1].nested && !format!("{rows:?}").contains("The service is not running"));
+    // What the yard says of itself is only for the advanced details.
+    let raw = rows[1].raw.as_deref().unwrap();
+    assert!(raw.ends_with("the yard says: “The service is not running”"));
+    assert!(rows[1].nested && !rows[1].detail.as_ref().unwrap().contains("The service"));
 
     value["records"][0]["state"] = json!("drift");
     value["records"][0]["findings"] = json!([{"id": "open-port", "reason": "secret detail"}]);

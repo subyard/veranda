@@ -1001,7 +1001,10 @@ impl Worker {
                                     &attempt,
                                 )
                             } else {
-                                Err(NativeError::new("stale_assessment", "The connection review is no longer current. Review the host key again."))
+                                Err(NativeError::new(
+                                    "stale_assessment",
+                                    "This review of a connection is over. Start again.",
+                                ))
                             };
                             let result = if result.is_err() && attempt.is_cancelled() {
                                 Err(cancelled())
@@ -1337,7 +1340,7 @@ fn closed() -> NativeError {
 fn cancelled() -> NativeError {
     NativeError::new(
         "cancelled",
-        "The connection was cancelled. No host was registered.",
+        "The connection was cancelled. No server was added.",
     )
 }
 

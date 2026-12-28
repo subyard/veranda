@@ -104,11 +104,40 @@ fn unknown_fields_are_ignored_and_markers_are_rendered() {
     let refusals = parse(&data).unwrap();
     assert_eq!(refusals.items.len(), 1);
     let lines = refusals.lines();
-    assert_eq!(lines[1], "3 more refusals; review the owner's diagnostics.");
+    assert_eq!(lines[1], "3 more causes that the host did not name.");
     assert_eq!(
         lines[2],
-        "Other causes are reported only in the owner's diagnostics."
+        "There are other causes that the host did not name."
     );
+}
+
+#[test]
+fn a_user_reads_neither_setting_names_nor_commands() {
+    let mut data = valid();
+    data["refusals"] = json!([
+        {"source": "config", "code": "a", "text": "the role forbids HOST_LINKS", "next": "change SSH_PORT",
+         "action": {"verb": "migrate", "command": "yard migrate"}},
+        {"source": "config", "code": "b", "text": "t",
+         "action": {"verb": "migrate", "command": "yard migrate"}},
+        {"source": "host", "code": "other", "text": "u", "next": "do it by hand"},
+        {"source": "config", "code": "c", "text": "v"},
+    ]);
+    data["omitted"] = json!(2);
+    let refusals = parse(&data).unwrap();
+    assert_eq!(
+        refusals.plain(),
+        [
+            "Subyard says: “the role forbids ‘host links’”",
+            "What helps: “change ‘SSH port’”",
+            "Subyard says: “t”",
+            NO_STEP,
+            "Subyard says: “u”",
+            NO_STEP,
+            "Subyard says: “v”",
+            "2 more causes that the host did not name.",
+        ]
+    );
+    assert!(refusals.lines().join("\n").contains("yard migrate"));
 }
 
 #[test]

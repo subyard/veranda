@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::checks::Known;
+use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::sections::Gate;
 use subyard_veranda::state::{Scope, CREATE_NAME, CREATE_PRESET};
 use veranda_lib::client::Profile;
@@ -157,7 +157,7 @@ impl CreateDialog {
         if self.name.text() != name {
             self.name.set_text(name);
         }
-        let (profiles, missing) = known.split();
+        let (profiles, missing) = known.split(object.state.advanced);
         // Nothing of another host is offered while the list of this one is still to come.
         let offered = profiles.into_iter().flatten();
         let mut presets: Vec<_> = offered
@@ -189,7 +189,7 @@ impl CreateDialog {
         self.usable
             .set(gate.open && known.current && profiles.is_some());
         let empty = profiles.is_some() && self.presets.borrow().is_empty();
-        if let Some(reason) = gate.reason.clone().or(missing) {
+        if let Some(reason) = gate.reason.clone().or(missing.map(Missing::text)) {
             self.note.say(&reason);
         } else if !known.current || profiles.is_none() {
             self.note.old(object.reading);

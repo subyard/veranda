@@ -69,8 +69,10 @@ One row per check: state, sentence, detail, and the section it opens.
 - The local host is "This computer"; others have their address or the name that the user gave.
 - **Cannot do this yet:** one sentence, "Needs a newer Subyard" when that is the reason, "Save report".
   With advanced details on, a third line can show the command.
+- **Texts of Subyard** without a text of ours stay visible and marked: `Subyard says: “…”`.
 - No button pretends to solve what Veranda cannot solve (Tailscale rules, a one-time code).
-- An error code stands under "Details for support".
+- An error code stands under "Details for support" with advanced details on; without them the line says how to
+  show it.
 
 ## Look
 

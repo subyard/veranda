@@ -123,6 +123,7 @@ jobs:
             all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \
             the_search_opens_places_and_starts_nothing \
             chosen_colours_are_kept \
+            raw_names_and_codes_stand_beside_the_words_only_with_advanced_details \
             a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
             storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
             review_again_asks_for_the_same_yard_at_the_press_and_never_later \

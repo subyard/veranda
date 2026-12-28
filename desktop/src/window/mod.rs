@@ -130,6 +130,7 @@ struct Window {
     search: gtk::Button,
     /// The choice of colours in the main menu.
     appearance: RefCell<Option<gio::SimpleAction>>,
+    details_shown: RefCell<Option<gio::SimpleAction>>,
     stack: adw::ViewStack,
     overview: Overview,
     creation: Rc<CreateDialog>,
@@ -168,6 +169,7 @@ struct Menu {
     /// The side to update, where the host does not offer what the entries need.
     changes: Option<String>,
     sessions: Option<String>,
+    details: bool,
 }
 impl Menu {
     fn model(&self) -> gio::Menu {
@@ -185,10 +187,7 @@ impl Menu {
                 self.changes.as_deref(),
                 &section(&[("_Apply settings…", "apply")]),
             );
-            section(&[
-                ("Open a _terminal…", "terminal"),
-                ("_Copy shell command", "copy"),
-            ])
+            section(&[("Open a _terminal…", "terminal")])
         } else {
             if self.remote {
                 menu.append_section(
@@ -202,9 +201,11 @@ impl Menu {
             section(&[
                 ("Open a _terminal on this host", "terminal"),
                 ("Open the system _monitor", "monitor"),
-                ("_Copy shell command", "copy"),
             ])
         };
+        if self.details {
+            sessions.append(Some("_Copy shell command"), Some("object.copy"));
+        }
         advanced.append_section(self.sessions.as_deref(), &sessions);
         let more = gio::Menu::new();
         more.append_submenu(Some("A_dvanced"), &advanced);
@@ -392,7 +393,7 @@ impl Window {
         if converted.is_some() || settled {
             self.save_state();
         }
-        (converted == Some(false)).then_some("There are too many unsaved drafts to keep the earlier profile selection. Select the profiles again.")
+        (converted == Some(false)).then_some("There are too many changes that you did not apply to keep the earlier choice of environments. Choose them again.")
     }
 
     /// What the controls of a page call. `made_from` is what the page shows; None while nothing
@@ -675,8 +676,12 @@ impl Window {
             let seen = host.snapshot.as_ref();
             let seen = seen.map(|read| rows::moment(&read.observed_at));
             let can = (model.basis().is_some(), self.trusts(model));
-            self.failure
-                .render(page, host, &failures::support(host, seen), can);
+            self.failure.render(
+                page,
+                host,
+                &failures::support(host, seen, self.advanced()),
+                can,
+            );
         }
         self.failure.root.set_visible(page.is_some());
         if page.is_some() {
@@ -784,6 +789,7 @@ impl Window {
             remote: host.connection.is_some(),
             changes: reason(Function::Changes),
             sessions: reason(Function::Sessions),
+            details: self.advanced(),
         };
         let (sessions, changes) = (gates.sessions.open, gates.changes.open);
         self.enable("apply", changes && menu.yard);
@@ -828,7 +834,7 @@ impl Window {
         let details = self.details.borrow();
         let cause = match (host.error(), known(&model, &details)) {
             _ if self.everything.get() => None,
-            (None, Some((true, Err(error)))) => Some(error.summary()),
+            (None, Some((true, Err(error)))) => Some(wording::trouble(error, self.advanced())),
             _ => None,
         };
         set_text(&self.cause, cause.as_deref().unwrap_or_default());
@@ -838,6 +844,14 @@ impl Window {
     /// A short message. What the user has to know for longer stands in the page.
     fn notice(&self, text: &str) {
         self.show_toast(text, 5);
+    }
+
+    fn advanced(&self) -> bool {
+        self.state.borrow().advanced
+    }
+
+    fn report(&self, error: &NativeError) {
+        self.trouble(&wording::trouble(error, self.advanced()));
     }
 
     /// A failure stays until the user closes it or something else is said.
@@ -959,6 +973,7 @@ impl Window {
             settings.unwrap_or_default(),
             query,
             &rows::seen_at,
+            self.advanced(),
         )
     }
 
@@ -1104,7 +1119,7 @@ impl Window {
             self.cancel_remote();
         }
         self.trouble(if self.executing() {
-            "Cancelling the operation. The window closes when the owner reports the outcome…"
+            "Cancelling the operation. The window closes when the host reports the outcome…"
         } else {
             "Closing connections…"
         });
@@ -1196,11 +1211,12 @@ impl Window {
                 match state {
                     Ok(state) => {
                         self.wear(state.appearance);
+                        self.detail(state.advanced);
                         *self.state.borrow_mut() = state;
                         self.state_writable.set(true);
                     }
                     Err(error) => {
-                        self.trouble(&error.summary());
+                        self.report(&error);
                     }
                 }
                 let mut model = Model::new(connections);
@@ -1219,7 +1235,7 @@ impl Window {
                 self.render();
                 self.request_details();
                 if let Some(error) = preference_error {
-                    self.trouble(&error.summary());
+                    self.report(&error);
                 }
             }
             Update::Fleet {
@@ -1272,7 +1288,7 @@ impl Window {
             Update::Saved { selection, result } => {
                 if selection == self.model.borrow().selection {
                     if let Err(error) = result {
-                        self.trouble(&error.summary());
+                        self.report(&error);
                     }
                 }
             }
@@ -1320,7 +1336,7 @@ impl Window {
                     if !veranda_lib::client::retryable_not_submitted(&error) {
                         self.state_writable.set(false);
                     }
-                    self.trouble(&error.summary());
+                    self.report(&error);
                     self.render();
                 }
             }
@@ -1585,6 +1601,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         finder: SearchDialog::new(),
         search,
         appearance: RefCell::new(None),
+        details_shown: RefCell::new(None),
         stack,
         overview,
         creation: CreateDialog::new(),
@@ -1866,6 +1883,20 @@ impl Window {
             }
         });
         global.add_action(&action);
+        let details = gio::SimpleAction::new_stateful("advanced", None, &false.to_variant());
+        let weak = self.weak.borrow().clone();
+        details.connect_activate(move |action, _| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                let on = action.state().and_then(|state| state.get()) == Some(false);
+                view.detail(on);
+                // If nothing can be saved, a banner says so already.
+                view.state.borrow_mut().advanced = on;
+                view.save_state();
+                view.render();
+            }
+        });
+        global.add_action(&details);
+        *self.details_shown.borrow_mut() = Some(details);
         self.window.insert_action_group("window", Some(&global));
         *self.appearance.borrow_mut() = Some(action);
     }
@@ -1874,6 +1905,13 @@ impl Window {
         menu::wear(choice);
         if let Some(action) = &*self.appearance.borrow() {
             action.set_state(&Appearance::name(choice).to_variant());
+        }
+    }
+
+    /// The mark in the main menu.
+    fn detail(&self, on: bool) {
+        if let Some(action) = &*self.details_shown.borrow() {
+            action.set_state(&on.to_variant());
         }
     }
 

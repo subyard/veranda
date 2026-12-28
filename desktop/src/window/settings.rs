@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{glib, Orientation};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::checks::Known;
+use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::settings::{
     environments, nothing, rows, set_arguments, unset_arguments, view, Editor, Filter, Layer,
@@ -16,7 +16,7 @@ use subyard_veranda::settings::{
 use subyard_veranda::state::{AppState, Scope, StateKey};
 use subyard_veranda::status::Icon;
 use subyard_veranda::wording;
-use veranda_lib::client::{Part, Setting};
+use veranda_lib::client::Setting;
 use veranda_lib::functions::Subyard;
 
 /// The open object, for a page and its dialog.
@@ -135,7 +135,7 @@ impl SettingsPage {
         let page = gtk::Box::new(Orientation::Vertical, 18);
         let about = page_head(&page, "Settings");
         let placeholder = crate::placeholder::Placeholder::new();
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         let content = gtk::Box::new(Orientation::Vertical, 18);
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search by name or value")
@@ -234,13 +234,8 @@ impl SettingsPage {
             ),
         };
         set_text(&self.about, &about);
-        let (settings, missing) = match known.part {
-            Some(Part::Read(settings)) => (Some(settings), None),
-            Some(Part::Unavailable(answer)) => (None, Some(answer.text.clone())),
-            Some(Part::Failed(error)) => (None, Some(error.summary())),
-            None => (None, None),
-        };
-        self.placeholder.show(missing.as_deref());
+        let (settings, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         self.content.set_visible(missing.is_none());
         self.checking.set_visible(!known.current && known.asked);
         for filter in &self.filters {
@@ -385,6 +380,7 @@ pub struct SettingDialog {
     text_box: gtk::Box,
     text_label: gtk::Label,
     locked: gtk::Label,
+    placeholder: crate::placeholder::Placeholder,
     effect: gtk::Label,
     note: Note,
     discard: gtk::Button,
@@ -437,6 +433,8 @@ impl SettingDialog {
         content.append(&editors);
         let locked = quiet_text("");
         content.append(&locked);
+        let placeholder = crate::placeholder::Placeholder::new();
+        content.append(&placeholder.root);
         let effect = quiet_text("");
         content.append(&effect);
         let (dialog, note, buttons) = super::operation_bar::noted("Setting", &content, "dim-label");
@@ -461,6 +459,7 @@ impl SettingDialog {
             text_box,
             text_label,
             locked,
+            placeholder,
             effect,
             note,
             discard,
@@ -603,7 +602,7 @@ impl SettingDialog {
             self.allow(object, false, false);
             return;
         };
-        let shown = view(setting, &scope, object.host, subyard);
+        let shown = view(setting, &scope, object.host, subyard, object.state.advanced);
         let field = format!("{DRAFT}{name}");
         let draft = object.state.value(key, &field);
         self.show(&shown, draft);
@@ -628,6 +627,8 @@ impl SettingDialog {
         set_text(&self.effect, &shown.effect);
         set_text(&self.locked, shown.locked.as_deref().unwrap_or_default());
         self.locked.set_visible(shown.locked.is_some());
+        let missing = shown.missing.clone().map(Missing::NotYet);
+        self.placeholder.show(missing.as_ref());
         self.editors.set_visible(shown.editor.is_some());
         let label = match &shown.range {
             Some(range) => format!("New value · {range}"),

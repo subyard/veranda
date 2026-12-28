@@ -50,7 +50,7 @@ impl Descriptor {
         if matches!(self.kind, SessionKind::Unknown(_))
             || matches!(self.scope, SessionScope::Unknown(_))
         {
-            return Err(NativeError::new("session_unsupported", "The owner returned an unknown session kind or scope. Install a supported Subyard release."));
+            return Err(NativeError::new("session_unsupported", "This Veranda does not know the kind of session that the host offers. Update Veranda."));
         }
         if self.kind.as_str() != kind
             || self.yard_name != yard
@@ -91,7 +91,7 @@ impl Descriptor {
                 target.remote_authentication,
                 DesktopAuthentication::Unknown(_)
             ) {
-                return Err(NativeError::new("session_unsupported", "The owner returned an unknown desktop authentication policy. Install a supported Subyard release."));
+                return Err(NativeError::new("session_unsupported", "This Veranda does not know the way to sign in that the host asks for. Update Veranda."));
             }
             if host_scope
                 || self.local_arguments.as_ref() != Some(&expected)
@@ -171,7 +171,7 @@ pub fn launch(
         count.fetch_sub(1, Ordering::AcqRel);
         return Err(NativeError::new(
             "session_capacity",
-            "Close an existing Veranda terminal or editor window before opening another.",
+            "Close a terminal or editor window that Veranda opened before you open another one.",
         ));
     }
     let result = (|| {
@@ -239,7 +239,7 @@ pub fn launch(
                 .stderr(Stdio::null());
         }
         let mut child = command.spawn().map_err(|_| NativeError::new(
-            "session_tool_missing", "Install a terminal or VS Code with Remote SSH on this client. For CPU / RAM, install htop on the selected owner or open its shell."))?;
+            "session_tool_missing", "The program for this did not start. A shell needs a terminal on this computer, and a project in the editor needs VS Code with its Remote - SSH extension."))?;
         let count = count.clone();
         thread::spawn(move || {
             let _ = child.wait();
@@ -279,7 +279,7 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
     let extensions = ssh::bounded_output(&mut command, None).map_err(|_| {
         NativeError::new(
             "editor_unavailable",
-            "Veranda could not check VS Code. Install its code command and try again.",
+            "Veranda could not find VS Code with its command-line tool on this computer. Install both, then try again.",
         )
     })?;
     let installed = std::str::from_utf8(&extensions).is_ok_and(|output| {
@@ -322,7 +322,7 @@ fn terminal(
         }
         Err(NativeError::new(
             "terminal_missing",
-            "Install xterm, GNOME Terminal, Konsole or XFCE Terminal on this client, then open the session again.",
+            "Install xterm, GNOME Terminal, Konsole or XFCE Terminal on this computer, then try again.",
         ))
     }
     #[cfg(target_os = "macos")]
@@ -462,7 +462,7 @@ mod tests {
                 .validate("shell", "default", false, Some("Demo"))
                 .unwrap_err();
             assert_eq!(error.code, "session_unsupported");
-            assert!(error.message.contains("unknown session"));
+            assert!(error.message.contains("kind of session"));
         }
         let mut value = fixture["result"].clone();
         value["schemaVersion"] = serde_json::json!(2);
@@ -494,7 +494,7 @@ mod tests {
             .validate("vscode", "default", false, Some("Demo"))
             .unwrap_err();
         assert_eq!(error.code, "session_unsupported");
-        assert!(error.message.contains("unknown desktop authentication"));
+        assert!(error.message.contains("way to sign in"));
     }
     #[test]
     fn owner_arguments_cannot_request_arbitrary_execution() {

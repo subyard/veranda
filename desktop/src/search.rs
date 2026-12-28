@@ -3,9 +3,9 @@
 use crate::model::Model;
 use crate::navigator::NavKey;
 use crate::sections::Section;
-use crate::settings::{belongs, title};
+use crate::settings::belongs;
 use crate::status::{failure, hides_yards, said, shown, yard_state, Clock};
-use crate::wording::{names, on};
+use crate::wording::{self, names, on};
 use veranda_lib::client::Setting;
 
 /// More of one kind are not listed: another letter finds them sooner.
@@ -26,6 +26,8 @@ pub struct Hit {
     pub icon: &'static str,
     pub title: String,
     pub detail: String,
+    /// What finds it although it is not shown.
+    pub also: String,
     pub place: Place,
 }
 
@@ -36,6 +38,7 @@ pub fn results(
     settings: &[Setting],
     query: &str,
     clock: Clock,
+    advanced: bool,
 ) -> Vec<Hit> {
     let query = query.trim().to_lowercase();
     let selected: NavKey = (
@@ -55,6 +58,7 @@ pub fn results(
             },
             title: host.label.clone(),
             detail: said(host, clock),
+            also: String::new(),
             place: Place::Object(key.clone()),
         });
         let Some(read) = host.snapshot.as_ref().filter(|_| !hides_yards(host)) else {
@@ -67,6 +71,7 @@ pub fn results(
                 icon: "veranda-yard-symbolic",
                 title: yard.name.clone(),
                 detail: format!("{state} · {}", host.label),
+                also: String::new(),
                 place: Place::Object((host.connection.clone(), Some(yard.key()))),
             });
         }
@@ -84,6 +89,7 @@ pub fn results(
                 icon: section.icon(key.1.is_some()),
                 title: section.title().into(),
                 detail: name.clone(),
+                also: String::new(),
                 place: Place::Section(key.clone(), *section),
             }));
         };
@@ -110,12 +116,12 @@ pub fn results(
     let settings = settings.map(|setting| Hit {
         group: object.clone(),
         icon: Section::Settings.icon(true),
-        title: title(setting).into(),
-        detail: if title(setting) == setting.name() {
-            String::new()
-        } else {
-            setting.name().into()
+        title: wording::setting(setting),
+        detail: match advanced {
+            true => setting.name().into(),
+            false => String::new(),
         },
+        also: setting.name().into(),
         place: Place::Setting(setting.name().into()),
     });
     let go = [
@@ -127,6 +133,7 @@ pub fn results(
         icon,
         title: title.into(),
         detail: String::new(),
+        also: String::new(),
         place,
     });
     if query.is_empty() {
@@ -153,7 +160,7 @@ fn rank(hit: &Hit, query: &str) -> Option<u8> {
     } else if title.contains(query) {
         Some(1)
     } else {
-        let all = format!("{title} {}", hit.detail.to_lowercase());
+        let all = format!("{title} {} {}", hit.detail, hit.also).to_lowercase();
         query
             .split_whitespace()
             .all(|word| all.contains(word))
@@ -195,7 +202,7 @@ mod tests {
     fn it_finds_places_by_their_words_and_settings_by_both_names() {
         let model = model();
         let open = Section::of(true, false);
-        let find = |query: &str| results(&model, open, &settings(), query, &AT);
+        let find = |query: &str| results(&model, open, &settings(), query, &AT, false);
         assert_eq!(
             titles(&find("")),
             ["This computer", "Connect a server", "Hosts and yards"]
@@ -203,6 +210,12 @@ mod tests {
         for query in ["ssh_po", "CONNECTING to", "port"] {
             let place = &find(query)[0].place;
             assert_eq!(place, &Place::Setting("SSH_PORT".into()), "{query}");
+        }
+        // The name is shown only among the advanced details.
+        for advanced in [false, true] {
+            let hits = results(&model, open, &settings(), "ssh_po", &AT, advanced);
+            let shown = if advanced { "SSH_PORT" } else { "" };
+            assert_eq!(hits[0].detail, shown);
         }
         let found = find("lab");
         assert_eq!(found[0].group, "Yards");
@@ -219,7 +232,7 @@ mod tests {
         let mut model = model();
         model.update(&None, Err(NativeError::new("ssh_host_key_changed", "")));
         let open = Section::of(true, false);
-        assert!(results(&model, open, &[], "lab", &AT).is_empty());
-        assert!(results(&model, open, &[], "repository", &AT).is_empty());
+        assert!(results(&model, open, &[], "lab", &AT, false).is_empty());
+        assert!(results(&model, open, &[], "repository", &AT, false).is_empty());
     }
 }

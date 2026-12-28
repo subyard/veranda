@@ -12,6 +12,11 @@ once at the start. `Hosts and yards` shows all hosts on one page. Ctrl+K searche
 settings of the open object, Alt+1 to Alt+5 open a section, and the main menu has the other shortcuts and the
 choice of colours.
 
+`Show advanced details` in the main menu is off at first and is remembered. It adds setting names, identifiers,
+sources, error codes, the texts of Subyard as they are, plan digests and the command of a terminal. Without it a
+text of Subyard is told in the words of [`wording.rs`](src/wording.rs). One that is not known there stays
+visible as `Subyard says: “…”`, with setting names and commands put into words.
+
 `Connect a server` opens a page in the window. Enter a host or `user@host`, optionally `:port`
 (brackets for IPv6), and review the public SSH fingerprint and the consequences. Accepting it
 precedes SSH agent authentication, product, RPC and capability negotiation, the discovery of the
@@ -32,7 +37,7 @@ The sections of a host are Overview, Settings, Repository, Keys and secrets, and
 are Overview, Settings and Environments. Network is there while the host has several yards or something
 to say about their network. Overview has the checks, the yards with Start and Stop, the projects
 with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
-settings, a terminal, its command and the monitor of the host. They use native typed session
+settings, a terminal, its command with advanced details, and the monitor of the host. They use native typed session
 descriptors; a missing htop returns an error of the host, and its terminal remains available.
 Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
 Creation targets a connected host; selecting an unknown yard never creates it.
@@ -165,6 +170,7 @@ for check in \
   all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \
   the_search_opens_places_and_starts_nothing \
   chosen_colours_are_kept \
+  raw_names_and_codes_stand_beside_the_words_only_with_advanced_details \
   a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
   storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
   review_again_asks_for_the_same_yard_at_the_press_and_never_later \

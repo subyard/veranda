@@ -19,6 +19,7 @@ pub mod ssh;
 pub mod transport;
 pub mod validation;
 pub mod vocabulary;
+pub mod words;
 
 pub use transport::protected;
 

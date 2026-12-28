@@ -50,7 +50,7 @@ fn executable(file: &std::path::Path) -> bool {
 pub(crate) fn absent() -> NativeError {
     NativeError::new(
         "yard_not_found",
-        "Veranda could not find the yard command on this computer. Install Subyard, then choose Refresh.",
+        "Subyard was not found on this computer. Install it, then choose Refresh.",
     )
 }
 

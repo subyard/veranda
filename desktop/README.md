@@ -534,6 +534,10 @@ parents, and actual Cargo dep-info must refer to inventoried public inputs or
 generated outputs inside the selected target cache. Ignored source inputs cannot
 silently escape the provenance inventory.
 
+A crate that contains no license text stops the build. `dev/crate-licenses/` holds the original texts for
+such crates, and `sources.json` records where each one is from. An entry serves only its exact crate and
+version: for a new version, look for the text at the new revision before changing the entry.
+
 The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/askpass`
 (mode 0755, linked to the C runtime only), `org.subyard.Veranda` desktop/icon/AppStream assets,
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.

@@ -581,7 +581,8 @@ fn capture_with_timeout(
     let _ = child.kill();
     let status = child.wait();
     if captured.is_none() && error.is_none() {
-        captured = match receiver.recv_timeout(Duration::from_millis(100)) {
+        // The pipe is closed by now. On a busy computer the reader may still wait for its turn.
+        captured = match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(bytes)) if bytes.len() <= MAX_CAPTURE => Some(bytes),
             Ok(Ok(_)) => {
                 error = Some(NativeError::new(

@@ -1,7 +1,7 @@
 //! The rows of the navigator: each host, then its yards.
 use crate::checks::problem_count;
 use crate::model::Model;
-use crate::status::{failure, hides_yards, host_state, shown, yard_state, Icon};
+use crate::status::{failure, hides_yards, host_state, said, shown, yard_state, Clock, Icon};
 use crate::wording::{plural, yard_name};
 use std::collections::HashSet;
 use veranda_lib::local_fleet::YardKey;
@@ -40,7 +40,13 @@ pub fn yards(model: &Model) -> usize {
 
 /// A filter hides yards only, and it looks into folded hosts too. The selected yard stays, so
 /// that the page never belongs to a row that is not there.
-pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> Vec<NavRow> {
+pub fn rows(
+    model: &Model,
+    folded: &Folded,
+    filter: &str,
+    working: Working,
+    clock: Clock,
+) -> Vec<NavRow> {
     let filter = filter.trim().to_lowercase();
     let selected = (
         model.selection.connection_id.clone(),
@@ -58,7 +64,7 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
             key: (host.connection.clone(), None),
             label: host.label.clone(),
             name: host.label.clone(),
-            state: state.label().into(),
+            state: said(host, clock),
             icon: state.icon(),
             problems: None,
             open: (!yards.is_empty()).then_some(open || !filter.is_empty()),
@@ -73,7 +79,7 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
             if !listed && key != selected {
                 continue;
             }
-            let (icon, mut text) = shown(host, &yard_state(yard, working(&key)));
+            let (icon, mut text) = shown(host, &yard_state(yard, working(&key)), clock);
             let problems = problem_count(yard);
             if problems > 0 {
                 text = format!("{text}, {}", plural(problems, "problem"));
@@ -106,6 +112,7 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    const AT: fn(&str) -> String = |time| format!("at {time}");
     use crate::model::tests::fleet;
     use veranda_lib::local_fleet::NativeError;
 
@@ -132,7 +139,7 @@ mod tests {
     fn a_row_says_its_state_and_no_two_rows_have_the_same_name() {
         let mut model = model(&[("web", "Running"), ("docs", "Stopped")]);
         let working = |_: &NavKey| None;
-        let shown = rows(&model, &Folded::new(), "", &working);
+        let shown = rows(&model, &Folded::new(), "", &working, &AT);
         assert_eq!(names(&shown), ["This computer", "web", "docs"]);
         assert_eq!(shown[1].name, "This computer / web");
         assert_eq!(shown[0].state, "Connected");
@@ -145,20 +152,20 @@ mod tests {
             .unwrap(),
         );
         let stopping = |key: &NavKey| key.1.is_some().then_some("Stopping…");
-        let shown = rows(&model, &Folded::new(), "", &stopping);
+        let shown = rows(&model, &Folded::new(), "", &stopping, &AT);
         assert_eq!(shown[1].state, "Stopping…, 2 problems");
         assert_eq!(shown[1].problems, Some(Icon::Attention));
         model.invalidate(&None, true);
-        let shown = rows(&model, &Folded::new(), "", &working);
+        let shown = rows(&model, &Folded::new(), "", &working, &AT);
         assert_eq!(shown[1].state, "Running, 2 problems, being checked");
         assert_eq!(shown[1].problems, Some(Icon::Busy));
 
         model.update(&None, Err(NativeError::new("disconnected", "x")));
-        let shown = rows(&model, &Folded::new(), "", &working);
+        let shown = rows(&model, &Folded::new(), "", &working, &AT);
         assert_eq!(shown[1].state, "Last seen running, 2 problems");
         assert_eq!(shown[1].icon, Icon::Unknown);
         model.update(&None, Err(NativeError::new("ssh_host_key_changed", "x")));
-        let shown = rows(&model, &Folded::new(), "", &working);
+        let shown = rows(&model, &Folded::new(), "", &working, &AT);
         assert_eq!(names(&shown), ["This computer"]);
     }
 
@@ -167,17 +174,17 @@ mod tests {
         let mut model = model(&[("web", "Running"), ("docs", "Stopped"), ("lab", "Stopped")]);
         let working = |_: &NavKey| None;
         let folded = Folded::from([None]);
-        let shown = rows(&model, &folded, "", &working);
+        let shown = rows(&model, &folded, "", &working, &AT);
         assert_eq!(names(&shown), ["This computer", "web"]);
         assert_eq!(shown[0].open, Some(false));
-        let shown = rows(&model, &folded, " DOC", &working);
+        let shown = rows(&model, &folded, " DOC", &working, &AT);
         assert_eq!(names(&shown), ["This computer", "web", "docs"]);
         model.select(None, None);
         assert_eq!(
-            names(&rows(&model, &folded, "", &working)),
+            names(&rows(&model, &folded, "", &working, &AT)),
             ["This computer"]
         );
-        let shown = rows(&model, &Folded::new(), "lab", &working);
+        let shown = rows(&model, &Folded::new(), "lab", &working, &AT);
         assert_eq!(names(&shown), ["This computer", "lab"]);
         assert_eq!(yards(&model), 3);
     }

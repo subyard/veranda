@@ -1,8 +1,10 @@
 //! Rows that keep their widgets, and so their focus and accessible objects, while
 //! the data behind them changes.
+use super::action::{Action, Sender};
 use adw::prelude::*;
 use gtk::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
 
@@ -106,6 +108,51 @@ pub fn set_text(label: &gtk::Label, text: &str) {
     }
 }
 
+/// The same for a label that may be cut: the tooltip has all of it, as assistive tools do.
+pub fn set_cut_text(label: &gtk::Label, text: &str) {
+    if label.text() != text {
+        label.set_text(text);
+        label.set_tooltip_text(Some(text));
+    }
+}
+
+/// Parts of rows, which come and go, that lie differently in a narrow window.
+#[derive(Clone, Default)]
+pub struct Folds(Rc<(Cell<bool>, RefCell<Vec<Part>>)>);
+/// Places a part for a narrow window or a wide one; false once the part is gone.
+type Part = Box<dyn Fn(bool) -> bool>;
+impl Folds {
+    pub fn follow(&self, point: &adw::Breakpoint) {
+        let turn = |narrow| {
+            let folds = self.clone();
+            move |_: &adw::Breakpoint| {
+                folds.0 .0.set(narrow);
+                folds.0 .1.borrow_mut().retain(|place| place(narrow));
+            }
+        };
+        point.connect_apply(turn(true));
+        point.connect_unapply(turn(false));
+    }
+    pub fn add(&self, place: impl Fn(bool) -> bool + 'static) {
+        place(self.0 .0.get());
+        self.0 .1.borrow_mut().push(Box::new(place));
+    }
+    /// The children of this box are below each other in a narrow window.
+    pub fn stack(&self, part: &gtk::Box) {
+        let part = part.downgrade();
+        self.add(move |narrow| {
+            let part = part.upgrade();
+            if let Some(part) = &part {
+                part.set_orientation(match narrow {
+                    true => gtk::Orientation::Vertical,
+                    false => gtk::Orientation::Horizontal,
+                });
+            }
+            part.is_some()
+        });
+    }
+}
+
 /// An icon button with its name as accessible name and tooltip.
 pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
@@ -171,17 +218,20 @@ pub fn combo_row() -> adw::ComboRow {
         .title("New value")
         .build()
 }
-/// Runs `act` for each choice in a row, after the row is done with it: what follows can replace
-/// the items, and the row does not survive that in the middle of its own work. `user` tells whether
-/// it is the user who chooses.
+/// Sends the action of each choice in a row after the row is done with it: what follows can replace
+/// the items, and the row does not survive that in the middle of its own work. The action is made
+/// at once, because the page can be written again before it is sent. It is none when it is not the
+/// user who chooses.
 pub fn on_choice(
     row: &adw::ComboRow,
-    user: impl Fn() -> bool + 'static,
-    act: impl Fn() + Clone + 'static,
+    sender: &Sender,
+    action: impl Fn() -> Option<Action> + 'static,
 ) {
+    let sender = sender.clone();
     row.connect_selected_notify(move |_| {
-        if user() {
-            glib::idle_add_local_once(act.clone());
+        if let Some(action) = action() {
+            let sender = sender.clone();
+            glib::idle_add_local_once(move || sender.send(action));
         }
     });
 }
@@ -198,6 +248,11 @@ pub fn find(root: &gtk::Widget, wanted: &impl Fn(&gtk::Widget) -> bool) -> Optio
         child = part.next_sibling();
     }
     None
+}
+/// The text of a row is a box of its own, in which the title comes first.
+pub fn title_box(row: &adw::ActionRow) -> Option<gtk::Box> {
+    let titles = |part: &gtk::Widget| part.is::<gtk::Box>() && part.has_css_class("title");
+    find(row.upcast_ref(), &titles).and_downcast()
 }
 pub fn boxed() -> gtk::ListBox {
     gtk::ListBox::builder()
@@ -294,17 +349,23 @@ pub fn exact_moment(raw: &str) -> String {
     on_this_clock(raw, "%H:%M:%S")
 }
 fn on_this_clock(raw: &str, clock: &str) -> String {
+    on_this_day(raw, &format!("today {clock}"), &format!("%Y-%m-%d {clock}"))
+}
+/// "at 10:42", for the state of what was read then.
+pub fn seen_at(raw: &str) -> String {
+    on_this_day(raw, "at %H:%M", "on %Y-%m-%d at %H:%M")
+}
+fn on_this_day(raw: &str, today: &str, earlier: &str) -> String {
     let local = glib::DateTime::from_iso8601(raw, Some(&glib::TimeZone::utc()))
         .and_then(|time| time.to_local());
     let (Ok(time), Ok(now)) = (local, glib::DateTime::now_local()) else {
         return raw.into();
     };
-    let day = if time.ymd() == now.ymd() {
-        "today"
+    let text = time.format(if time.ymd() == now.ymd() {
+        today
     } else {
-        "%Y-%m-%d"
-    };
-    let text = time.format(&format!("{day} {clock}"));
+        earlier
+    });
     text.map_or_else(|_| raw.into(), Into::into)
 }
 

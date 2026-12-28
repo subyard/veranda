@@ -337,6 +337,8 @@ impl Operation<OperationPlan> {
                 self.task.host, self.valid_until
             ),
             facts: [
+                // Told from the request: the plan of the host may not name it.
+                ("Starts from", self.task.preset.clone()),
                 ("Can be undone", judgement.undo),
                 ("Changes", Some(judgement.changes)),
                 (
@@ -501,7 +503,7 @@ pub struct Review {
     pub heading: String,
     pub origin: String,
     /// A fact without a text is not shown.
-    pub facts: [(&'static str, Option<String>); 3],
+    pub facts: [(&'static str, Option<String>); 4],
     pub warnings: Vec<&'static str>,
     /// In the words of the host.
     pub consequences: Vec<String>,

@@ -159,6 +159,8 @@ while True:
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
                           capabilities=[has for has in result['capabilities'] if has not in lacks])
+    if method == 'profile.list':
+        while os.path.exists(path('hold-profiles')): time.sleep(0.01)
     if method == 'settings.list':
         while os.path.exists(path('hold-details')): time.sleep(0.01)
     if method == 'settings.list' and os.path.exists(path('persist')):
@@ -255,7 +257,7 @@ impl Fixture {
         fixture.yards("yards", yards);
         fixture.yards("remote-yards", &["default"]);
         build_ui(&fixture.app, fixture.root.join("state"), probe);
-        fixture.fits();
+        fixture.fits("the page");
         fixture.wait("the local owner", || fixture.connected());
         fixture.wait("the details", || {
             fixture.shows("Environments: ")
@@ -338,10 +340,46 @@ impl Fixture {
         all
     }
     /// Nothing that is shown needs more than a window that still has both sides.
-    fn fits(&self) {
+    fn fits(&self, what: &str) {
         let split = self.find::<adw::NavigationSplitView>();
         let needed = split.measure(gtk::Orientation::Horizontal, -1).0;
-        assert!(needed <= 640, "{needed}");
+        // What asks for the room, from the outside.
+        let widest = || {
+            let widgets = self.widgets().into_iter().rev();
+            let widths = widgets.map(|part| {
+                let needed = part.measure(gtk::Orientation::Horizontal, -1).0;
+                (needed, part.type_().name(), part.widget_name())
+            });
+            let wide = widths.filter(|(needed, ..)| *needed > 300);
+            wide.collect::<Vec<_>>()
+        };
+        assert!(needed <= 640, "{what}: {needed}: {:?}", widest());
+    }
+    /// The same for the narrowest windows, with the dialog that is open.
+    fn fits_folded(&self, what: &str) {
+        let window = self.window();
+        let size = window.default_size();
+        window.set_default_size(360, 640);
+        let split = self.find::<adw::NavigationSplitView>();
+        self.wait("the folded window", || split.is_collapsed());
+        self.pump(Duration::from_millis(300));
+        let mut parts = vec![split.clone().upcast::<gtk::Widget>()];
+        parts.extend(split.content().and_upcast());
+        let dialogs = self.widgets().into_iter();
+        let dialogs = dialogs.filter(|part| part.is::<adw::Dialog>());
+        parts.extend(dialogs.filter_map(|dialog| dialog.first_child()));
+        for part in parts {
+            let needed = part.measure(gtk::Orientation::Horizontal, -1).0;
+            let kind = part.type_();
+            assert!(needed <= 360, "{what}: {kind} needs {needed}");
+        }
+        // The narrowest one with both sides.
+        window.set_default_size(660, 640);
+        self.wait("both sides", || !split.is_collapsed());
+        self.pump(Duration::from_millis(300));
+        self.fits(what);
+        window.set_default_size(size.0, size.1);
+        self.pump(Duration::from_millis(300));
     }
     fn labels(&self) -> Vec<gtk::Label> {
         self.widgets()
@@ -563,13 +601,16 @@ impl Fixture {
         requests.lines().filter(|line| *line == method).count()
     }
     fn connect(&self) {
+        self.connect_to("user@owner.test");
+    }
+    fn connect_to(&self, address: &str) {
         self.click("Connect a server");
-        self.find::<adw::EntryRow>().set_text("user@owner.test");
+        self.find::<adw::EntryRow>().set_text(address);
         self.click("Continue");
         self.click("Accept and connect");
         self.click("Open server");
         self.wait("the remote owner", || {
-            self.page() == "user@owner.test" && self.connected()
+            self.page() == address && self.connected()
         });
     }
     /// Another Subyard, by version, contract revision and missing capabilities, answers after the
@@ -901,7 +942,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     tab("Overview");
 
     // Older: the settings, sessions and live updates wait for Subyard, the rest works.
-    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
     install("0.42.1 6 settings-list-v1 session-prepare-v1 ordered-events");
     settled("Stop…");
     assert_eq!(tabs(), 3);
@@ -924,7 +965,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     // Newer: only the reviewed changes wait for Veranda. The draft is still there, and an editor
     // without one has the value of now.
     fixture.set("persist", "changed meanwhile");
-    let new = "This server has a newer Subyard that works differently. Update Veranda.";
+    let new = "This computer has a newer Subyard that works differently. Update Veranda.";
     install("0.44.0 8 operation-steps-v1");
     settled("Open default-one in VS Code");
     assert_eq!(reason("Stop…"), (false, Some(new.into())));
@@ -961,7 +1002,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
 
     // Refused: the host stays, and its page is the answer for all of it.
     install("0.38.0 5");
-    let refused = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
+    let refused = "Needs Subyard 0.42.1 or newer. This computer has 0.38.0.";
     fixture.wait("the refusal", || fixture.shows(refused));
     for row in 0..2 {
         assert_eq!(fixture.rows().len(), 2);
@@ -992,7 +1033,7 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
             .contains("operation.execute")
     });
     let cancel = fixture.button("Cancel").unwrap();
-    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
     assert_eq!(cancel.tooltip_text().as_deref(), Some(old));
     fixture.pump(Duration::from_millis(200));
     assert!(!cancel.is_sensitive());
@@ -1049,7 +1090,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     fixture.click("Stop yard");
     fixture.wait("the operation", || fixture.shows("Stopping yard lab"));
     replace_owner("0.43.0 7");
-    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
     assert_eq!(cancel(), (false, Some(old.into())));
     fixture.set("finish", "");
     fixture.wait("the outcome", || fixture.shows(DONE));
@@ -1194,8 +1235,7 @@ fn a_page_does_not_wait_for_its_slow_checks() {
         fixture.wait("the plan", || {
             fixture.shows("Create yard work on this computer?")
         });
-        fixture.click("Discard");
-        fixture.wait("the discard", || fixture.button("Create yard").is_none());
+        fixture.discard();
     };
     plan("Create…");
     fixture.select(0);
@@ -1768,7 +1808,7 @@ fn keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page() {
     fixture.yards("yards", &["default", "other"]);
     fixture.set("sync", IN_ORDER);
     fixture.install("0.42.1 6 network-status-v1 host-list-v1 host-sync-history-v1");
-    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
     for name in ["Repository", "Keys and secrets", "Network"] {
         fixture.wait(name, || page(name).is_visible() && fixture.connected());
         stack.set_visible_child_name(name);
@@ -2285,7 +2325,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     assert!(!fixture.shows("Yards as last seen"));
     fixture.act("remove");
     fixture.wait("the question", || fixture.shows("Remove user@owner.test?"));
-    assert!(fixture.shows("The remote host and its yards are unchanged."));
+    assert!(fixture.shows("Nothing changes on the server."));
     fixture.click("Keep server");
     fixture.wait("the kept connection", || {
         let add = fixture.button("Connect a server");
@@ -2408,7 +2448,7 @@ fn saved_servers_are_read_in_the_background_and_what_is_open_stays() {
     // Its connection is closed again, so nothing is lost when the server goes away.
     fixture.set("ssh-failure", "Connection refused\n");
     fixture.pump(Duration::from_millis(500));
-    assert_eq!(fixture.state(3), "Connected");
+    assert!(fixture.state(3).starts_with("Seen "));
 
     // A server that does not answer is asked once and says so in its row.
     fixture.set("ssh-starts", "");
@@ -2675,7 +2715,7 @@ fn text_of_a_host_is_never_markup() {
         assert!(found.all(|label| label.label().contains(text) || !label.uses_markup()));
     };
     literal(STATE);
-    fixture.fits();
+    fixture.fits("the page");
     fixture.select(0);
     fixture.wait("the host", || fixture.page() == "This computer");
     literal(STATE);
@@ -2775,4 +2815,431 @@ fn nothing_is_measured_for_a_view_that_was_hidden_or_replaced() {
     fixture.refresh();
     let (requests, unknown) = fixture.measured("local_request");
     assert_eq!((requests.len(), unknown), (1, 1));
+}
+
+/// Two presets for a new yard.
+const PRESETS: &str =
+    r#"[{"name": "small", "hasYardPreset": true}, {"name": "large", "hasYardPreset": true}]"#;
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn every_page_and_dialog_fits_the_narrowest_window() {
+    let fixture = Fixture::open(&["default", "a-yard-with-quite-a-long-name"]);
+    let fits = |what: &str| fixture.fits_folded(what);
+    let sections = |yard: bool, what: &str| {
+        for section in subyard_veranda::sections::Section::of(yard, true) {
+            fixture.stack().set_visible_child_name(section.title());
+            fits(&format!("{what} {}", section.title()));
+        }
+        fixture.stack().set_visible_child_name("Overview");
+    };
+    fixture.set("profiles", PRESETS);
+    fixture.set("sync", IN_ORDER);
+    fixture.environments();
+    sections(true, "the yard");
+    fixture.edit(LINKS);
+    fits("a setting");
+    fixture.leave();
+    fixture.stack().set_visible_child_name("Overview");
+    fixture.plan("Stop…");
+    fits("a plan");
+    fixture.discard();
+    fixture.execute();
+    fits("a running operation");
+    fixture.set("crash", "");
+    fixture.wait("an unknown outcome", || fixture.shows("Outcome unknown"));
+    fixture.unset("crash");
+    fixture.wait("the owner", || {
+        fixture.connected() && fixture.is_open("Stop…")
+    });
+    fits("an unknown outcome");
+    fixture.click("Details of unknown outcomes");
+    fixture.wait("the details", || fixture.button("Dismiss").is_some());
+    fits("the unknown outcomes");
+    fixture.click("Dismiss");
+    fixture.wait("the dismissal", || !fixture.shows("Outcome unknown"));
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    sections(false, "the host");
+    ActionRowExt::activate(&fixture.row("Create yard…"));
+    fixture.wait("the dialog", || fixture.shows("Yard name"));
+    fits("a new yard");
+    fixture.leave();
+    fixture.set("sync", r#"{"registration": "not-configured", "git": null}"#);
+    fixture.refresh();
+    fixture.stack().set_visible_child_name("Repository");
+    fixture.click("Connect a repository…");
+    fixture.wait("the dialog", || fixture.shows("Git address"));
+    fits("a repository");
+    fixture.leave();
+    fixture.click("Search");
+    fixture.wait("the hosts", || fixture.shows("Go to"));
+    fits("the search");
+    fixture.leave();
+
+    let server = "administrator@build-server-of-the-team.example";
+    fixture.click("Connect a server");
+    fits("the address");
+    fixture.find::<adw::EntryRow>().set_text(server);
+    fixture.click("Continue");
+    fixture.wait("the key", || fixture.is_open("Accept and connect"));
+    fits("the key");
+    fixture.click("Accept and connect");
+    fixture.wait("what was found", || fixture.shows("Found 1 yard"));
+    fits("the connected server");
+    fixture.click("Open server");
+    fixture.wait("the server", || fixture.connected());
+    sections(false, "the server");
+    let all = |what: &str| {
+        fixture.select(-1);
+        fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+        fits(what);
+    };
+    all("all hosts");
+    let state = || {
+        let page = fixture.find::<adw::NavigationSplitView>().content();
+        let texts = fixture.labels().into_iter().filter(|label| {
+            let page = page.as_ref().unwrap();
+            label.is_ancestor(page) && label.tooltip_text().is_some()
+        });
+        let texts = texts.map(|label| {
+            assert_eq!(label.tooltip_text(), Some(label.text()));
+            label.text().to_string()
+        });
+        texts.collect::<Vec<_>>()
+    };
+    assert!(state().contains(&server.to_owned()));
+    for (file, text, what) in [
+        ("unloaded", "", "Settings do not load"),
+        (
+            "ssh-failure",
+            "Host key verification failed.\n",
+            "Server key changed",
+        ),
+        ("ssh-failure", "Connection refused\n", "Can’t be reached"),
+    ] {
+        fixture.select(3);
+        fixture.click("Refresh");
+        fixture.wait("the server", || fixture.connected());
+        fixture.select(4);
+        fixture.wait("the yard", || {
+            fixture.connected() && !fixture.shows("being checked")
+        });
+        fixture.set(file, text);
+        fixture.click("Refresh");
+        fixture.wait("the failure", || {
+            fixture.state(3) == what && fixture.is_open("Refresh")
+        });
+        fits(&format!("a yard, {what}"));
+        fixture.select(3);
+        fixture.click("Refresh");
+        fixture.wait("the failure", || {
+            fixture.state(3) == what && fixture.is_open("Refresh")
+        });
+        fits(what);
+        all(what);
+        fixture.wait("the state in the list", || {
+            state().contains(&what.to_owned())
+        });
+        fixture.unset(file);
+    }
+    // Filters come with more yards than fit on a page.
+    let mut many = vec!["default".to_owned()];
+    many.extend((10..24).map(|number| format!("yard-{number}")));
+    fixture.yards(
+        "yards",
+        &many.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    fixture.click("Refresh");
+    fixture.wait("the filters", || fixture.shows("With problems "));
+    all("many yards");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_that_serves_every_host_never_mixes_what_was_written_for_them() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("profiles", PRESETS);
+    fixture.set("sync", r#"{"registration": "not-configured", "git": null}"#);
+    fixture.connect();
+    let open = |row, page: &str| {
+        fixture.select(row);
+        fixture.wait(page, || fixture.page() == page && fixture.connected());
+        fixture.wait("its details", || !fixture.shows("being checked"));
+    };
+    let here = || open(0, "This computer");
+    let there = || open(2, "user@owner.test");
+    let entry = || fixture.find::<adw::EntryRow>();
+
+    // A new yard: its name and what it starts from. "large" and "small" follow another one.
+    let create = || {
+        ActionRowExt::activate(&fixture.row("Create yard…"));
+        fixture.wait("the dialog", || fixture.shows("Yard name"));
+    };
+    let preset = || fixture.find::<adw::ComboRow>();
+    let chosen = || {
+        let item = preset().selected_item();
+        item.and_downcast::<gtk::StringObject>().unwrap().string()
+    };
+    let offered = || preset().model().map_or(0, |model| model.n_items());
+    // What one host offers is not shown for another one that did not answer yet.
+    here();
+    create();
+    fixture.wait("the choice", || offered() > 2);
+    fixture.leave();
+    fixture.set("hold-profiles", "");
+    fixture.select(2);
+    fixture.wait("the server", || fixture.page() == "user@owner.test");
+    create();
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!(offered(), 0);
+    fixture.leave();
+    fixture.unset("hold-profiles");
+    for (go, name, index) in [
+        (&here as &dyn Fn(), "here", 1),
+        (&there as &dyn Fn(), "there", 2),
+    ] {
+        go();
+        create();
+        fixture.wait("the choice", || offered() > 2);
+        // The name is saved at once and writes the page again, before the choice is saved.
+        preset().set_selected(index);
+        entry().set_text(name);
+        fixture.pump(Duration::from_millis(100));
+        fixture.leave();
+    }
+    for (go, name, preset) in [
+        (&here as &dyn Fn(), "here", "small"),
+        (&there as &dyn Fn(), "there", "large"),
+        (&here as &dyn Fn(), "here", "small"),
+    ] {
+        go();
+        create();
+        assert_eq!((entry().text().as_str(), chosen().as_str()), (name, preset));
+        fixture.leave();
+    }
+    create();
+    fixture.click("Review plan");
+    fixture.wait("the plan", || {
+        fixture.shows("Create yard here on this computer?")
+    });
+    // The plan of the host does not name it.
+    let start = fixture.row("Starts from");
+    assert_eq!(start.subtitle().as_deref(), Some("small"));
+    fixture.discard();
+
+    // The address of a repository.
+    let repository = || {
+        fixture.stack().set_visible_child_name("Repository");
+        fixture.click("Connect a repository…");
+        fixture.wait("the dialog", || fixture.shows("Git address"));
+    };
+    let addresses = ["git@git.example:here/a.git", "git@git.example:there/b.git"];
+    here();
+    repository();
+    entry().set_text(addresses[0]);
+    fixture.leave();
+    there();
+    repository();
+    assert_eq!(entry().text(), "");
+    entry().set_text(addresses[1]);
+    fixture.leave();
+    for (go, address) in [(&here as &dyn Fn(), addresses[0]), (&there, addresses[1])] {
+        go();
+        repository();
+        assert_eq!(entry().text(), address);
+        fixture.leave();
+    }
+
+    // A setting of two yards with the same name.
+    let yards = [
+        (1, "This computer / default", "2301"),
+        (3, "user@owner.test / default", "2302"),
+    ];
+    for (row, page, port) in yards {
+        open(row, page);
+        fixture.edit(PORT);
+        assert!(!entry().text().starts_with("230"));
+        entry().set_text(port);
+        fixture.leave();
+    }
+    for (row, page, port) in yards {
+        open(row, page);
+        fixture.edit(PORT);
+        assert_eq!(entry().text(), port);
+        fixture.leave();
+    }
+
+    // The address of a server: a repair has its own one, and a new one starts empty.
+    fixture.act("review-key");
+    fixture.wait("the address", || fixture.shows("Server address"));
+    assert_eq!(entry().text(), "user@owner.test");
+    fixture.click("Cancel");
+    fixture.wait("the server", || !fixture.shows("Server address"));
+    fixture.click("Connect a server");
+    assert_eq!(entry().text(), "");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_cancelled_connection_leads_back_to_where_it_was_opened() {
+    let fixture = Fixture::open(&["default"]);
+    let window = fixture.window();
+    let split = fixture.find::<adw::NavigationSplitView>();
+    let cancel = || {
+        fixture.wait("the page", || fixture.shows("Server address"));
+        fixture.pump(Duration::from_millis(400));
+        fixture.click("Cancel");
+        fixture.wait("the end", || !fixture.shows("Server address"));
+        fixture.pump(Duration::from_millis(600));
+    };
+    let name = || {
+        let focus = fixture.focus().expect("something has the focus");
+        assert!(focus.is_mapped() && focus.is_sensitive());
+        focus.downcast::<gtk::Button>().ok().map(|focus| {
+            let label = focus.label().map(|label| label.replace('_', ""));
+            label.unwrap_or_else(|| focus.widget_name().into())
+        })
+    };
+    fixture.click("Connect a server");
+    cancel();
+    assert_eq!(name().as_deref(), Some("Connect a server"));
+
+    window.set_default_size(400, 640);
+    fixture.wait("the folded window", || split.is_collapsed());
+    split.set_show_content(false);
+    fixture.pump(Duration::from_millis(500));
+    fixture.click("Connect a server");
+    cancel();
+    assert!(!split.shows_content(), "the list was open");
+    assert_eq!(name().as_deref(), Some("Connect a server"));
+
+    // From the search, which is gone by then: something on the page that is shown.
+    split.set_show_content(true);
+    fixture.pump(Duration::from_millis(500));
+    fixture.press("<Control>k");
+    fixture.wait("the hosts", || fixture.shows("Go to"));
+    let entry = fixture.find::<gtk::SearchEntry>();
+    entry.set_text("connect a server");
+    entry.emit_activate();
+    cancel();
+    assert!(split.shows_content());
+    let focus = fixture.focus().expect("something has the focus");
+    assert!(focus.is_mapped() && focus.is_ancestor(&split.content().unwrap()));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_says_that_its_host_is_read_only_while_it_is() {
+    const READ: &str = "The host is being read again. One moment.";
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("sync", r#"{"registration": "not-configured", "git": null}"#);
+    fixture.set("profiles", PRESETS);
+    fixture.connect();
+    let seen = || {
+        let labels = fixture.labels().into_iter();
+        let mut labels = labels.filter(|label| label.text() == "This is what was last seen.");
+        labels.any(|label| label.ancestor(adw::Dialog::static_type()).is_some())
+    };
+    let open: [(i32, &dyn Fn()); 3] = [
+        (2, &|| {
+            fixture.stack().set_visible_child_name("Overview");
+            ActionRowExt::activate(&fixture.row("Create yard…"));
+            fixture.wait("the dialog", || fixture.shows("Yard name"));
+        }),
+        (2, &|| {
+            fixture.stack().set_visible_child_name("Repository");
+            fixture.click("Connect a repository…");
+            fixture.wait("the dialog", || fixture.shows("Git address"));
+        }),
+        (3, &|| fixture.edit(PORT)),
+    ];
+    for (row, open) in open {
+        fixture.select(row);
+        fixture.wait("the server", || {
+            fixture.page().contains("user@owner.test") && fixture.connected()
+        });
+        open();
+        fixture.pump(Duration::from_millis(300));
+        assert!(!fixture.shows(READ) && !seen());
+        fixture.set("ssh-failure", "Connection refused\n");
+        fixture.wait("what was seen", seen);
+        assert!(!fixture.shows(READ));
+        fixture.unset("ssh-failure");
+        fixture.set("hold-reads", "");
+        let again = || {
+            let mut buttons = fixture.buttons("Try again").into_iter();
+            buttons.find(|again| again.ancestor(adw::Dialog::static_type()).is_some())
+        };
+        let button = again().expect("the way to a new answer");
+        button.grab_focus();
+        button.emit_clicked();
+        fixture.wait("the read", || fixture.shows(READ));
+        assert!(!seen() && again().is_none());
+        let focus = fixture.focus().expect("the keyboard stays");
+        assert!(focus.ancestor(adw::Dialog::static_type()).is_some());
+        fixture.unset("hold-reads");
+        fixture.wait("the answer", || {
+            fixture.connected() && !fixture.shows(READ) && !seen()
+        });
+        fixture.leave();
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_review_opens_its_object_from_the_page_of_all_hosts() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.set("hold-plan", "");
+    fixture.click("Stop…");
+    fixture.select(-1);
+    fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+    fixture.unset("hold-plan");
+    fixture.click("Review");
+    fixture.wait("the plan", || fixture.reviewing());
+    assert_eq!(fixture.page(), "This computer / default");
+    fixture.wait("the confirming button", || fixture.is_open("Stop yard"));
+    fixture.click("Stop yard");
+    fixture.wait("the operation", || fixture.shows("Stopping yard default"));
+    fixture.set("crash", "");
+    fixture.wait("an unknown outcome", || fixture.shows("Outcome unknown"));
+    fixture.unset("crash");
+    fixture.select(-1);
+    fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+    fixture.click("Refresh state");
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_without_a_session_says_when_it_was_seen() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    assert_eq!(fixture.state(2), "Connected", "its session stays open");
+    fixture.wait("the saved place", || {
+        fixture.stored("navigation").contains("\"default\"")
+    });
+    fixture.reopen();
+    fixture.wait("the server", || fixture.rows().len() == 4);
+    // Nothing would tell of a change there.
+    let state = fixture.state(2);
+    assert!(state.starts_with("Seen "), "{state}");
+    let time = state.strip_prefix("Seen ").unwrap();
+    assert_eq!(fixture.state(3), format!("Running, seen {time}"));
+    fixture.select(-1);
+    fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+    assert!(fixture.shows(&state) && fixture.shows(&format!("Running, seen {time} · ")));
+    fixture.select(2);
+    fixture.wait("the server", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+    assert_eq!(fixture.state(3), "Running");
 }

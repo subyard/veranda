@@ -1,5 +1,6 @@
 //! Naming a new yard and what it starts from. The plan of the host shows the rest.
 use super::action::{Action, Callback, Sender};
+use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
 use super::settings::Object;
@@ -20,7 +21,7 @@ pub struct CreateDialog {
     fields: gtk::ListBox,
     name: adw::EntryRow,
     preset: adw::ComboRow,
-    note: gtk::Label,
+    note: Note,
     review: gtk::Button,
     /// The items of the choice; without a name nothing is chosen yet.
     presets: RefCell<Vec<Option<String>>>,
@@ -45,12 +46,14 @@ impl CreateDialog {
         preset.set_title("Start from");
         fields.append(&name);
         fields.append(&preset);
-        let note = quiet_text("");
-        note.set_accessible_role(gtk::AccessibleRole::Status);
+        let sender = Sender::default();
+        let send = sender.clone();
+        let note = Note::new("dim-label");
+        note.again.connect_clicked(move |_| send.send(Action::Read));
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
-        content.append(&note);
+        content.append(&note.root);
         let (dialog, buttons) = super::operation_bar::dialog("Create yard", &content);
         let review = gtk::Button::with_mnemonic("_Review plan");
         review.add_css_class("suggested-action");
@@ -68,7 +71,7 @@ impl CreateDialog {
             connection: RefCell::default(),
             usable: Cell::new(false),
             writing: Cell::new(false),
-            sender: Sender::default(),
+            sender,
         });
         let act = |act: fn(&Self)| {
             let weak = Rc::downgrade(&view);
@@ -84,16 +87,12 @@ impl CreateDialog {
             view.check();
         });
         view.name.connect_changed(move |_| named());
-        let chosen = act(|view| {
-            if let Some(preset) = view.chosen() {
-                view.sender
-                    .send(Action::Draft(CREATE_PRESET.into(), preset));
-            }
-            view.check();
-        });
         let weak = Rc::downgrade(&view);
-        let user = move || weak.upgrade().is_some_and(|view| !view.writing.get());
-        on_choice(&view.preset, user, chosen);
+        on_choice(&view.preset, &view.sender, move || {
+            let view = weak.upgrade().filter(|view| !view.writing.get())?;
+            view.check();
+            Some(Action::Draft(CREATE_PRESET.into(), view.chosen()?))
+        });
         let ask = act(Self::ask);
         view.review.connect_clicked(move |_| ask());
         let ask = act(|view| {
@@ -129,12 +128,11 @@ impl CreateDialog {
         let name = name.trim();
         let taken = self.taken.borrow().iter().any(|yard| yard == name);
         if taken {
-            set_text(&self.note, "This host has a yard with that name already.");
+            self.note
+                .say("This host has a yard with that name already.");
         } else if self.usable.get() {
-            set_text(
-                &self.note,
-                "The plan shows what is created before anything happens.",
-            );
+            self.note
+                .say("The plan shows what is created before anything happens.");
         }
         let ready = self.usable.get() && !taken && !name.is_empty() && self.chosen().is_some();
         self.review.set_sensitive(ready);
@@ -161,42 +159,48 @@ impl CreateDialog {
             self.name.set_text(name);
         }
         let (profiles, missing) = known.split();
-        if let Some(profiles) = profiles {
-            let offered = profiles.iter().filter(|profile| profile.has_yard_preset());
-            let mut presets: Vec<_> = offered
-                .map(|profile| Some(profile.name().to_owned()))
-                .collect();
-            let before = self
-                .chosen()
-                .or_else(|| draft(CREATE_PRESET).map(str::to_owned));
-            let gone = before.is_some() && !presets.contains(&before);
-            // A choice that the host does not offer any more is not replaced in silence, and a row
-            // always has one of its items selected.
-            if gone && !presets.is_empty() {
-                presets.insert(0, None);
-            }
-            if *self.presets.borrow() != presets {
-                let names = presets.iter().map(|name| name.as_deref().unwrap_or(CHOOSE));
-                let names: Vec<_> = names.collect();
-                self.preset.set_model(Some(&gtk::StringList::new(&names)));
-                let index = presets.iter().position(|name| *name == before);
-                self.preset.set_selected(index.unwrap_or(0) as u32);
-                *self.presets.borrow_mut() = presets;
-            }
+        // Nothing of another host is offered while the list of this one is still to come.
+        let offered = profiles.into_iter().flatten();
+        let mut presets: Vec<_> = offered
+            .filter(|profile| profile.has_yard_preset())
+            .map(|profile| Some(profile.name().to_owned()))
+            .collect();
+        // The dialog serves every host, so the choice is the one saved for this host and never
+        // what the row happens to show.
+        let before = draft(CREATE_PRESET).map(str::to_owned);
+        let gone = before.is_some() && !presets.contains(&before);
+        // A choice that the host does not offer any more is not replaced in silence, and a row
+        // always has one of its items selected.
+        if gone && !presets.is_empty() {
+            presets.insert(0, None);
+        }
+        let index = presets.iter().position(|name| *name == before);
+        let index = index.unwrap_or(0) as u32;
+        if *self.presets.borrow() != presets {
+            let names = presets.iter().map(|name| name.as_deref().unwrap_or(CHOOSE));
+            let names: Vec<_> = names.collect();
+            self.preset.set_model(Some(&gtk::StringList::new(&names)));
+            *self.presets.borrow_mut() = presets;
+        }
+        if self.preset.selected() != index {
+            self.preset.set_selected(index);
         }
         self.writing.set(false);
         self.fields.set_sensitive(object.writable);
         self.usable
             .set(gate.open && known.current && profiles.is_some());
-        let note = gate.reason.clone().or(missing).unwrap_or_else(|| {
-            if profiles.is_some_and(|_| self.presets.borrow().is_empty()) {
-                "This host offers nothing that a yard can start from."
-            } else {
-                "The host is being read again. One moment."
-            }
-            .into()
-        });
-        set_text(&self.note, &note);
+        let empty = profiles.is_some() && self.presets.borrow().is_empty();
+        if let Some(reason) = gate.reason.clone().or(missing) {
+            self.note.say(&reason);
+        } else if !known.current || profiles.is_none() {
+            self.note.old(object.reading);
+        } else if empty {
+            self.note
+                .say("This host offers nothing that a yard can start from.");
+        } else {
+            // The banner of the window says why nothing can be created now.
+            self.note.say("");
+        }
         self.check();
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {

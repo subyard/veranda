@@ -817,17 +817,17 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
         assert result['failedCase'] is not None or set(result['passed']) == expected
 
 
-def refusal_text(root, engine, revision=None):
+def refusal_text(root, engine, revision=None, place='This computer'):
     """What the page of a host below the minimum revision says, or None when it is admitted."""
     contract = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']
     if revision is not None and revision >= contract['minimumRevision']: return None
-    return f"Needs Subyard {contract['minimumRelease']} or newer. This server has {engine}."
+    return f"Needs Subyard {contract['minimumRelease']} or newer. {place} has {engine}."
 
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
     for revision in [None, 3, 5]:
-        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This server has test.'
+        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This computer has test.'
     for revision in [6, 7]:
         assert refusal_text(root, 'test', revision) is None
 
@@ -1893,7 +1893,8 @@ def main():
             wait(lambda: reconcile_ready(lambda: find('Reconcile yard', buttons), Atspi.StateType.ENABLED, reconcile_checkpoint))
 
     def mismatch(version, engine):
-        expected = refusal_text(root, engine)
+        place = 'This server' if context == 'remote' else 'This computer'
+        expected = refusal_text(root, engine, place=place)
         assert expected is not None, engine
         boundary('mismatch.message')
         wait(lambda: expected in text())

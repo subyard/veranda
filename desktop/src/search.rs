@@ -4,7 +4,7 @@ use crate::model::Model;
 use crate::navigator::NavKey;
 use crate::sections::Section;
 use crate::settings::{belongs, title};
-use crate::status::{failure, hides_yards, host_state, shown, yard_state};
+use crate::status::{failure, hides_yards, said, shown, yard_state, Clock};
 use crate::wording::{names, on};
 use veranda_lib::client::Setting;
 
@@ -30,7 +30,13 @@ pub struct Hit {
 }
 
 /// `settings` are those of the open object, if they are known; `open` are its sections.
-pub fn results(model: &Model, open: &[Section], settings: &[Setting], query: &str) -> Vec<Hit> {
+pub fn results(
+    model: &Model,
+    open: &[Section],
+    settings: &[Setting],
+    query: &str,
+    clock: Clock,
+) -> Vec<Hit> {
     let query = query.trim().to_lowercase();
     let selected: NavKey = (
         model.selection.connection_id.clone(),
@@ -48,14 +54,14 @@ pub fn results(model: &Model, open: &[Section], settings: &[Setting], query: &st
                 Some(_) => "veranda-server-symbolic",
             },
             title: host.label.clone(),
-            detail: host_state(host).label().into(),
+            detail: said(host, clock),
             place: Place::Object(key.clone()),
         });
         let Some(read) = host.snapshot.as_ref().filter(|_| !hides_yards(host)) else {
             continue;
         };
         for yard in &read.owner.yards {
-            let state = shown(host, &yard_state(yard, None)).1;
+            let state = shown(host, &yard_state(yard, None), clock).1;
             yards.push(Hit {
                 group: "Yards".into(),
                 icon: "veranda-yard-symbolic",
@@ -158,6 +164,7 @@ fn rank(hit: &Hit, query: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const AT: fn(&str) -> String = |time| format!("at {time}");
     use crate::model::tests::fleet;
     use veranda_lib::local_fleet::NativeError;
 
@@ -188,7 +195,7 @@ mod tests {
     fn it_finds_places_by_their_words_and_settings_by_both_names() {
         let model = model();
         let open = Section::of(true, false);
-        let find = |query: &str| results(&model, open, &settings(), query);
+        let find = |query: &str| results(&model, open, &settings(), query, &AT);
         assert_eq!(
             titles(&find("")),
             ["This computer", "Connect a server", "Hosts and yards"]
@@ -212,7 +219,7 @@ mod tests {
         let mut model = model();
         model.update(&None, Err(NativeError::new("ssh_host_key_changed", "")));
         let open = Section::of(true, false);
-        assert!(results(&model, open, &[], "lab").is_empty());
-        assert!(results(&model, open, &[], "repository").is_empty());
+        assert!(results(&model, open, &[], "lab", &AT).is_empty());
+        assert!(results(&model, open, &[], "repository", &AT).is_empty());
     }
 }

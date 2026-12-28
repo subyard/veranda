@@ -1,5 +1,6 @@
 //! The settings of a host or a yard, and the dialog of one of them.
 use super::action::{Action, Sender};
+use super::note::Note;
 use super::rows::*;
 use super::Popup;
 use adw::prelude::*;
@@ -30,6 +31,8 @@ pub struct Object<'a> {
     /// Drafts can be saved.
     pub writable: bool,
     pub changes: &'a Gate,
+    /// The host or this object is being read now.
+    pub reading: bool,
     pub subyard: Option<&'a Subyard>,
 }
 
@@ -64,10 +67,7 @@ impl SettingLine {
         };
         let (value, below) = (value(VALUE_CHARS), value(-1));
         below.set_visible(false);
-        // The text of a row is a box of its own, in which the title comes first.
-        if let Some(text) = find(row.upcast_ref(), &|part| {
-            part.is::<gtk::Box>() && part.has_css_class("title")
-        }) {
+        if let Some(text) = title_box(&row) {
             below.insert_after(&text, text.first_child().as_ref());
         }
         let badge = |text| {
@@ -386,7 +386,7 @@ pub struct SettingDialog {
     text_label: gtk::Label,
     locked: gtk::Label,
     effect: gtk::Label,
-    note: gtk::Label,
+    note: Note,
     discard: gtk::Button,
     review: gtk::Button,
     /// The setting that is shown, for the object that it was opened on.
@@ -440,12 +440,13 @@ impl SettingDialog {
         let effect = quiet_text("");
         content.append(&effect);
         let (dialog, buttons) = super::operation_bar::dialog("Setting", &content);
-        let note = quiet_text("");
-        note.set_accessible_role(gtk::AccessibleRole::Status);
+        let send = sender.clone();
+        let note = Note::new("dim-label");
+        note.again.connect_clicked(move |_| send.send(Action::Read));
         let discard = gtk::Button::with_mnemonic("_Discard draft");
         let review = gtk::Button::with_mnemonic("_Review change");
         review.add_css_class("suggested-action");
-        content.append(&note);
+        content.append(&note.root);
         for button in [&discard, &review] {
             button.set_valign(gtk::Align::Center);
             buttons.append(button);
@@ -486,10 +487,8 @@ impl SettingDialog {
         };
         let written = act(Self::written);
         self.line.connect_changed(move |_| written());
-        let written = act(Self::written);
         let weak = Rc::downgrade(self);
-        let user = move || weak.upgrade().is_some_and(|view| !view.writing.get());
-        on_choice(&self.choice, user, written);
+        on_choice(&self.choice, &self.sender, move || weak.upgrade()?.draft());
         let written = act(Self::written);
         self.text.buffer().connect_changed(move |_| written());
         let review = act(Self::ask);
@@ -540,24 +539,31 @@ impl SettingDialog {
     }
     /// The user wrote something. It is saved as a draft until the host has it.
     fn written(&self) {
-        if self.writing.get() {
-            return;
+        if let Some(action) = self.draft() {
+            self.sender.send(action);
         }
-        let name = self.open.borrow().as_ref().map(|(_, _, name)| name.clone());
-        let (Some(name), Some(text)) = (name, self.written_text()) else {
-            return;
-        };
+    }
+    fn draft(&self) -> Option<Action> {
+        if self.writing.get() {
+            return None;
+        }
+        let name = self
+            .open
+            .borrow()
+            .as_ref()
+            .map(|(_, _, name)| name.clone())?;
+        let text = self.written_text()?;
         let field = format!("{DRAFT}{name}");
         let same = self
             .view
             .borrow()
             .as_ref()
             .is_some_and(|view| view.value == text);
-        self.sender.send(if same {
+        Some(if same {
             Action::Forget(vec![field])
         } else {
             Action::Draft(field, text)
-        });
+        })
     }
     fn ask(&self) {
         let open = self.open.borrow().clone();
@@ -693,15 +699,14 @@ impl SettingDialog {
         for button in [&self.review, &self.discard] {
             button.set_visible(view.editor.is_some());
         }
-        let note = if !current {
-            "The host is being read again. One moment."
+        if !current {
+            self.note.old(object.reading);
         } else if draft {
-            "Your text is kept here until it is saved on the host."
+            self.note
+                .say("Your text is kept here until it is saved on the host.");
         } else {
-            ""
-        };
-        set_text(&self.note, note);
-        self.note.set_visible(!note.is_empty());
+            self.note.say("");
+        }
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
         let first: gtk::Widget = match self.editor() {

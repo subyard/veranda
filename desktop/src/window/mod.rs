@@ -9,6 +9,7 @@ mod keys;
 mod menu;
 mod navigator;
 mod network;
+mod note;
 mod operation_bar;
 mod operations;
 mod overview;
@@ -139,6 +140,8 @@ struct Window {
     /// The controls that last had the focus in the navigator and in the content.
     used: [glib::WeakRef<gtk::Widget>; 2],
     /// The control that lost focus because a refresh disabled it.
+    /// What opened the page for a server, and whether the list was before it in a narrow window.
+    connect_from: (glib::WeakRef<gtk::Widget>, Cell<bool>),
     lost_focus: glib::WeakRef<gtk::Widget>,
     /// What had focus when the user requested a plan.
     plan_focus: glib::WeakRef<gtk::Widget>,
@@ -466,6 +469,11 @@ impl Window {
             state: &state,
             writable: self.state_writable.get(),
             changes: &gates.changes,
+            // The details follow the host.
+            reading: match model.host().phase {
+                subyard_veranda::model::Phase::Idle => asked && model.basis().is_some(),
+                _ => true,
+            },
             subyard: answer.map(Details::subyard),
         };
         let settings = Known {
@@ -595,6 +603,7 @@ impl Window {
             &self.folded.borrow(),
             if many { &filter } else { "" },
             &|key| self.working(key),
+            &rows::seen_at,
         );
         let weak = self.weak.borrow().clone();
         let fold: Rc<dyn Fn(Option<String>)> = Rc::new(move |connection| {
@@ -676,7 +685,7 @@ impl Window {
         }
         if everything {
             let filter = self.fleet.filter();
-            let page = fleet::page(model, filter, &|key| self.working(key));
+            let page = fleet::page(model, filter, &|key| self.working(key), &rows::seen_at);
             self.fleet.render(&page, self.trusts(model));
         }
         self.fleet.root.set_visible(everything);
@@ -944,7 +953,13 @@ impl Window {
         let settings = settings.filter(|_| !self.everything.get());
         let sections = Section::of(model.yard().is_some(), self.networked(&model));
         let settings = settings.map(|settings| &settings[..]);
-        places::results(&model, sections, settings.unwrap_or_default(), query)
+        places::results(
+            &model,
+            sections,
+            settings.unwrap_or_default(),
+            query,
+            &rows::seen_at,
+        )
     }
 
     fn go(&self, place: Found) {
@@ -1242,10 +1257,15 @@ impl Window {
             }
             Update::Loaded {
                 load,
+                session,
                 current,
                 result,
             } => {
-                if self.model.borrow_mut().loaded(&load, current, result) {
+                if self
+                    .model
+                    .borrow_mut()
+                    .loaded(&load, (session, current), result)
+                {
                     self.render();
                 }
             }
@@ -1504,12 +1524,14 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         let point = adw::Breakpoint::new(condition);
         point.add_setter(&wide, "visible", Some(&false.to_value()));
         point.add_setter(&narrow, "reveal", Some(&true.to_value()));
+        failure.fold(&point);
+        fleet.fold_filters(&point);
+        environments.fold(&point);
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
             operations.fold(&point);
-            environments.fold(&point);
+            overview.fold(&point);
             settings.fold(&point);
-            failure.fold(&point);
             fleet.fold(&point);
         }
         window.add_breakpoint(point);
@@ -1571,6 +1593,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         flow: RefCell::new(None),
         next_flow: Cell::new(0),
         used: Default::default(),
+        connect_from: Default::default(),
         lost_focus: glib::WeakRef::new(),
         plan_focus: glib::WeakRef::new(),
         plan_from: glib::WeakRef::new(),
@@ -1622,6 +1645,7 @@ impl Window {
         self.on_click(&self.plan.confirm, Self::execute_operation);
         self.on_click(&self.plan.discard, Self::discard_operation);
         self.on_click(&self.plan.again, Self::replan);
+        self.on_click(&self.plan.obstacle.again, |view| view.read(true));
         self.on_click(&self.about_operation.refresh, Self::refresh_unknown);
         let weak = self.weak.borrow().clone();
         self.plan.dialog.connect_closed(move |_| {
@@ -1940,7 +1964,12 @@ impl Window {
             if split.is_collapsed() && !split.shows_content() {
                 if let Some(view) = weak.upgrade() {
                     glib::idle_add_local_once(move || {
-                        view.navigator.focus_selected();
+                        // What led here may have chosen another control of the list side.
+                        let side = view.split.sidebar();
+                        let there = view.focus().zip(side);
+                        if !there.is_some_and(|(focus, side)| focus.is_ancestor(&side)) {
+                            view.navigator.focus_selected();
+                        }
                     });
                 }
             }

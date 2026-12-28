@@ -63,6 +63,8 @@ pub enum HostState {
     NotLoaded,
     Connecting,
     Connected,
+    /// It was read, and no session is open since.
+    Seen,
     Refreshing,
     /// Something changed on the host after the last read.
     Changed,
@@ -75,11 +77,12 @@ pub enum HostState {
     Unloaded,
 }
 impl HostState {
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::NotLoaded => "Not connected",
             Self::Connecting => "Connecting…",
             Self::Connected => "Connected",
+            Self::Seen => "Seen",
             Self::Refreshing => "Refreshing…",
             Self::Changed => "Changed since the last read",
             Self::Reconnecting => "Reconnecting…",
@@ -95,6 +98,7 @@ impl HostState {
             Self::NotLoaded => Icon::Stopped,
             Self::Connecting | Self::Refreshing | Self::Changed | Self::Reconnecting => Icon::Busy,
             Self::Connected => Icon::Ok,
+            Self::Seen => Icon::Info,
             Self::Unreachable => Icon::Offline,
             Self::KeyChanged => Icon::Key,
             Self::SignIn | Self::Unloaded => Icon::Error,
@@ -133,9 +137,22 @@ pub fn host_state(host: &Host) -> HostState {
         Phase::Reading => HostState::Connecting,
         Phase::Idle => failure(host).unwrap_or(match &host.snapshot {
             None => HostState::NotLoaded,
+            Some(_) if host.seen().is_some() => HostState::Seen,
             Some(_) if host.fresh => HostState::Connected,
             Some(_) => HostState::Changed,
         }),
+    }
+}
+
+/// How a time of a host is told: "at 10:42".
+pub type Clock<'a> = &'a dyn Fn(&str) -> String;
+
+/// The state of a host in the words of every list and page.
+pub fn said(host: &Host, clock: Clock) -> String {
+    let state = host_state(host);
+    match host.seen() {
+        Some(time) if state == HostState::Seen => format!("{} {}", state.label(), clock(time)),
+        _ => state.label().into(),
     }
 }
 
@@ -204,10 +221,13 @@ pub fn yard_state(yard: &LocalYard, working: Option<&'static str>) -> YardState 
 }
 
 /// What a list says of a yard. What was seen before the connection failed is no state of today.
-pub fn shown(host: &Host, yard: &YardState) -> (Icon, String) {
+pub fn shown(host: &Host, yard: &YardState, clock: Clock) -> (Icon, String) {
     if failure(host).is_some() {
         let seen = yard.label().to_lowercase();
         (Icon::Unknown, format!("Last seen {seen}"))
+    } else if let Some(time) = host.seen() {
+        let text = format!("{}, seen {}", yard.label(), clock(time));
+        (yard.icon(), text)
     } else {
         (yard.icon(), yard.label())
     }
@@ -242,7 +262,16 @@ mod tests {
         host.snapshot = Some(fleet(None));
         assert_eq!(host_state(&host), HostState::Refreshing);
         host.phase = Phase::Idle;
+        let at = |time: &str| format!("at {time}");
+        for fresh in [true, false] {
+            host.fresh = fresh;
+            assert_eq!(said(&host, &at), "Seen at now");
+            let yard = shown(&host, &YardState::Running, &at);
+            assert_eq!(yard, (Icon::Running, "Running, seen at now".into()));
+        }
+        host.session = true;
         assert_eq!(host_state(&host), HostState::Changed);
+        assert_eq!(shown(&host, &YardState::Running, &at).1, "Running");
         host.fresh = true;
         assert_eq!(host_state(&host), HostState::Connected);
         host.fresh = false;

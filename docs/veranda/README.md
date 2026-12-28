@@ -89,6 +89,10 @@ A connected server is not trusted with secrets by that; Subyard decides about se
 A host that cannot be used says why in place of its sections, with the step that helps and the facts for
 support. What was read before stays below, marked as seen earlier and without actions.
 
+At the start Veranda reads every saved server once and closes the connection again. Such a server and its
+yards say when they were seen ("Seen at 10:42") until it is opened; "Connected" stands for an open
+connection, which also tells of changes.
+
 If the versions of Subyard and Veranda differ, everything that both know works. A section or block that the
 host does not offer stays in its place and says whether Subyard or Veranda needs an update; a single
 button is disabled with the same text. An engine that is not admitted keeps its host in the navigator, and

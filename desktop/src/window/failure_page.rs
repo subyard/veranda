@@ -86,7 +86,7 @@ impl FailurePage {
         }
     }
 
-    /// A narrow window has the buttons below each other.
+    /// A window without room for them has the buttons below each other.
     pub fn fold(&self, point: &adw::Breakpoint) {
         let vertical = Orientation::Vertical.to_value();
         point.add_setter(&self.buttons, "orientation", Some(&vertical));

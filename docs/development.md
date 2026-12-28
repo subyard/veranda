@@ -178,6 +178,8 @@ contract revision with the table. If a capability is missing, the answer is:
 | higher | "This server has a newer Subyard that works differently. Update Veranda." |
 | the same | "This server does not offer this." |
 
+The Subyard on this computer is told of as "This computer".
+
 X is the first release with the missing capability, found by its `since` in the contract. An
 engine whose revision should already have the capability is not helped by that release; X is then the
 first release of Veranda's own contract revision. The same release is named for an engine with an older

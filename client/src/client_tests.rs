@@ -2630,6 +2630,7 @@ fn a_peek_reads_a_host_without_keeping_a_session() {
     // The open session serves it.
     let read = peek(true).unwrap().unwrap();
     assert_eq!(read.connection_id, connection);
+    assert!(fixture.client.has_session(&connection));
 
     fixture.client.sessions.lock().unwrap().clear();
     assert!(peek(false).unwrap().is_none(), "an event opens nothing");
@@ -2650,6 +2651,7 @@ fn a_peek_reads_a_host_without_keeping_a_session() {
         .unwrap();
     assert_eq!(read.connection_id, connection);
     assert_eq!(cached(), 0);
+    assert!(!fixture.client.has_session(&connection));
     #[cfg(unix)]
     owner.assert_child_reaped();
     let lost = fixture

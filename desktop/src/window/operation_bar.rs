@@ -1,4 +1,5 @@
 //! What an operation looks like: the bar at the bottom, the plan under review and the details.
+use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
 use adw::prelude::*;
@@ -168,13 +169,13 @@ pub struct PlanDialog {
     pub dialog: Popup,
     title: gtk::Label,
     origin: gtk::Label,
-    facts: [adw::ActionRow; 3],
+    facts: [adw::ActionRow; 4],
     warning: gtk::Label,
     consequences: gtk::ListBox,
     happens: gtk::Label,
     details: adw::ExpanderRow,
     inside: RefCell<Vec<adw::ActionRow>>,
-    obstacle: gtk::Label,
+    pub obstacle: Note,
     pub discard: gtk::Button,
     pub confirm: gtk::Button,
     pub again: gtk::Button,
@@ -217,15 +218,18 @@ impl PlanDialog {
         ] {
             content.append(part);
         }
-        let (dialog, buttons) = dialog("Review the plan", &content);
-        let obstacle = text("warning");
-        obstacle.set_accessible_role(gtk::AccessibleRole::Status);
-        obstacle.set_hexpand(true);
+        let (dialog, bottom) = dialog("Review the plan", &content);
+        let obstacle = Note::new("warning");
         let discard = gtk::Button::with_mnemonic("_Discard");
         let again = gtk::Button::with_mnemonic("Review _again");
         let confirm = gtk::Button::new();
-        buttons.set_halign(gtk::Align::Fill);
-        buttons.append(&obstacle);
+        // The buttons keep their line, whatever is in the way.
+        bottom.set_halign(gtk::Align::Fill);
+        bottom.set_orientation(Orientation::Vertical);
+        let buttons = gtk::Box::new(Orientation::Horizontal, 12);
+        buttons.set_halign(gtk::Align::End);
+        bottom.append(&obstacle.root);
+        bottom.append(&buttons);
         for button in [&discard, &again, &confirm] {
             button.set_valign(gtk::Align::Center);
             buttons.append(button);
@@ -263,7 +267,8 @@ impl PlanDialog {
     pub fn closed(&self) -> Closed {
         self.showing.borrow_mut().closed()
     }
-    pub fn set(&self, request: u64, review: &Review, steps: &[Step]) {
+    /// `old` tells that the host has to be read again, and that nothing does it by itself.
+    pub fn set(&self, request: u64, review: &Review, steps: &[Step], old: bool) {
         if self.request.replace(request) != request {
             set_text(&self.title, &review.heading);
             for (row, (name, value)) in self.facts.iter().zip(&review.facts) {
@@ -305,8 +310,9 @@ impl PlanDialog {
         let known = !review.consequences.is_empty();
         self.happens.set_visible(known);
         self.consequences.set_visible(known);
-        let obstacle = review.obstacle.as_deref();
-        set_text(&self.obstacle, obstacle.unwrap_or_default());
+        let obstacle = review.obstacle.as_deref().unwrap_or_default();
+        self.obstacle
+            .set(obstacle, old && !review.again && !obstacle.is_empty());
         self.confirm.set_sensitive(review.executable);
         self.confirm.set_visible(!review.again);
         self.again.set_visible(review.again);

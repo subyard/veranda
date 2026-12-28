@@ -144,6 +144,13 @@ impl Unavailable {
             text: "This server does not offer this.".into(),
         }
     }
+    /// The same answer of the Subyard on this computer.
+    pub(crate) fn here(self) -> Self {
+        Self {
+            text: self.text.replacen("This server", "This computer", 1),
+            ..self
+        }
+    }
 }
 
 /// What the Subyard of a host reported about itself when the connection opened.
@@ -152,6 +159,9 @@ pub struct Subyard {
     version: String,
     revision: u32,
     capabilities: Vec<String>,
+    /// It runs on this computer, which no sentence calls a server.
+    #[serde(skip)]
+    local: bool,
 }
 
 impl Subyard {
@@ -160,6 +170,18 @@ impl Subyard {
             version: version.into(),
             revision,
             capabilities,
+            local: false,
+        }
+    }
+    pub(crate) fn set_local(&mut self) {
+        self.local = true;
+    }
+    /// An answer about this Subyard in the words for its place.
+    pub(crate) fn say(&self, answer: Unavailable) -> Unavailable {
+        if self.local {
+            answer.here()
+        } else {
+            answer
         }
     }
     pub fn version(&self) -> &str {
@@ -185,7 +207,7 @@ impl Subyard {
         let Some(since) = missing.iter().map(|need| need.since()).max() else {
             return Ok(());
         };
-        Err(match self.revision.cmp(&CONTRACT_REVISION) {
+        Err(self.say(match self.revision.cmp(&CONTRACT_REVISION) {
             std::cmp::Ordering::Less => {
                 // A host whose revision should already have the capability is not helped by the
                 // release that introduced it. The release of Veranda's own contract has it.
@@ -198,7 +220,7 @@ impl Subyard {
             }
             std::cmp::Ordering::Equal => Unavailable::not_offered(),
             std::cmp::Ordering::Greater => Unavailable::update_veranda(),
-        })
+        }))
     }
 }
 

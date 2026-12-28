@@ -37,6 +37,8 @@ pub enum Update {
     },
     /// The inventory of a host that was not open when it was asked for.
     Loaded {
+        /// The session that answered stays open, so that a change is heard of.
+        session: bool,
         load: Load,
         /// Nothing was reported from there since the read began.
         current: bool,
@@ -309,43 +311,68 @@ struct Pending {
 /// Reads the slow parts on a thread of its own, so that they hold up neither the page nor what
 /// the user does next. Only the last page that was asked for counts.
 #[derive(Default)]
-struct SlowQueue {
-    wanted: Mutex<Wanted>,
-    wake: Condvar,
-}
+struct SlowQueue(Mutex<Wanted>);
 #[derive(Default)]
 struct Wanted {
     page: Option<Basis>,
+    /// The objects that are being read. A slow answer of one that was left holds up no other.
+    reading: Vec<Scope>,
     stopped: bool,
 }
+/// How many objects are read at once by one queue. Each read ends after its time limit.
+const SLOW_LIMIT: usize = 4;
+impl Wanted {
+    /// The page that can be read now; an object is never read twice at a time.
+    fn next(&mut self) -> Option<Basis> {
+        let page = self.page.as_ref().filter(|_| !self.stopped)?;
+        if self.reading.len() >= SLOW_LIMIT || self.reading.contains(page.scope()) {
+            return None;
+        }
+        self.reading.push(page.scope().clone());
+        self.page.take()
+    }
+}
 impl SlowQueue {
-    fn ask(&self, basis: Basis) {
-        self.wanted.lock().unwrap().page = Some(basis);
-        self.wake.notify_one();
-    }
-    fn stop(&self) {
-        self.wanted.lock().unwrap().stopped = true;
-        self.wake.notify_one();
-    }
-    fn run(&self, replies: &Sender<Update>, read: impl Fn(Basis) -> Update) {
-        loop {
-            let basis = {
-                let mut wanted = self.wanted.lock().unwrap();
-                loop {
-                    if wanted.stopped {
-                        return;
-                    }
-                    if let Some(page) = wanted.page.take() {
-                        break page;
-                    }
-                    wanted = self.wake.wait(wanted).unwrap();
-                }
-            };
-            if replies.send_blocking(read(basis)).is_err() {
-                return;
-            }
+    fn ask(
+        self: &Arc<Self>,
+        basis: Basis,
+        read: impl Fn(Basis) -> Update + Send + 'static,
+        replies: &Sender<Update>,
+    ) {
+        let next = {
+            let mut wanted = self.0.lock().unwrap();
+            wanted.page = Some(basis);
+            wanted.next()
+        };
+        if let Some(basis) = next {
+            let (queue, replies) = (self.clone(), replies.clone());
+            thread::spawn(move || queue.run(basis, read, &replies));
         }
     }
+    fn stop(&self) {
+        self.0.lock().unwrap().stopped = true;
+    }
+    /// Reads until nothing is wanted that could be read here.
+    fn run(&self, first: Basis, read: impl Fn(Basis) -> Update, replies: &Sender<Update>) {
+        let mut next = Some(first);
+        while let Some(basis) = next {
+            let scope = basis.scope().clone();
+            // Nobody listens any more once the window is closed; the queue is stopped then.
+            let _ = replies.send_blocking(read(basis));
+            let mut wanted = self.0.lock().unwrap();
+            wanted.reading.retain(|other| *other != scope);
+            next = wanted.next();
+        }
+    }
+}
+fn read_slowly(
+    queue: &Arc<SlowQueue>,
+    native: &Arc<Client>,
+    basis: Basis,
+    replies: &Sender<Update>,
+) {
+    let native = native.clone();
+    queue.ask(basis, move |basis| slow_parts(&native, basis), replies);
 }
 fn slow_parts(native: &Client, basis: Basis) -> Update {
     let Scope { connection, yard } = basis.scope().clone();
@@ -412,10 +439,9 @@ impl Loads {
         self.reading.insert(load.connection.clone());
         Some(load)
     }
-    /// What cannot be opened without the keys of this computer.
-    fn without_agent(&mut self) -> Vec<Load> {
-        let remote = |load: &Load| load.open && load.connection.is_some();
-        let (refused, rest) = self.queue.drain(..).partition(remote);
+    /// Takes out what cannot be read without the keys of this computer.
+    fn without_agent(&mut self, needs: impl Fn(&Load) -> bool) -> Vec<Load> {
+        let (refused, rest) = self.queue.drain(..).partition(needs);
         self.queue = rest;
         refused.into()
     }
@@ -425,6 +451,7 @@ impl Loader {
         self: &Arc<Self>,
         loads: Vec<Load>,
         read: impl Fn(&Load) -> Option<Update> + Clone + Send + 'static,
+        needs_agent: impl Fn(&Load) -> bool + Clone + Send + 'static,
         replies: &Sender<Update>,
     ) {
         let mut state = self.0.lock().unwrap();
@@ -436,10 +463,16 @@ impl Loader {
         {
             state.threads += 1;
             let (loader, read, replies) = (self.clone(), read.clone(), replies.clone());
-            thread::spawn(move || loader.run(read, &replies));
+            let needs_agent = needs_agent.clone();
+            thread::spawn(move || loader.run(read, needs_agent, &replies));
         }
     }
-    fn run(&self, read: impl Fn(&Load) -> Option<Update>, replies: &Sender<Update>) {
+    fn run(
+        &self,
+        read: impl Fn(&Load) -> Option<Update>,
+        needs_agent: impl Fn(&Load) -> bool,
+        replies: &Sender<Update>,
+    ) {
         loop {
             let load = {
                 let mut state = self.0.lock().unwrap();
@@ -455,9 +488,10 @@ impl Loader {
                 let mut state = self.0.lock().unwrap();
                 state.reading.remove(&load.connection);
                 if let Some(error) = update.as_ref().and_then(no_agent) {
-                    let loads = state.without_agent().into_iter();
+                    let loads = state.without_agent(&needs_agent).into_iter();
                     refused.extend(loads.map(|load| Update::Loaded {
                         load,
+                        session: false,
                         current: true,
                         result: Err(error.clone()),
                     }));
@@ -475,7 +509,12 @@ impl Loader {
         state.queue.clear();
     }
 }
-/// Every other server fails for the same reason, and each attempt could ask the user something.
+/// Whether a session has to be opened for this read, which takes a key from the agent.
+fn needs_agent(native: &Client, load: &Load) -> bool {
+    load.open && load.connection.is_some() && !native.has_session(&load.connection)
+}
+/// Every other server without a session fails for the same reason, and each attempt could ask the
+/// user something.
 fn no_agent(update: &Update) -> Option<NativeError> {
     match update {
         Update::Loaded {
@@ -503,6 +542,7 @@ fn load(native: &Client, events: &Mutex<Invalidations>, load: &Load) -> Option<U
     events.finished(connection, result.is_err());
     Some(Update::Loaded {
         load: load.clone(),
+        session: native.has_session(connection),
         current: events.version(connection) == version,
         result,
     })
@@ -628,7 +668,9 @@ pub struct Worker {
     /// Ends with the last saved desktop document.
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
     /// For the slow parts of a page, and for a look at the Git server.
-    queues: [(Arc<SlowQueue>, Option<JoinHandle<()>>); 2],
+    slow: Arc<SlowQueue>,
+    /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
+    looks: Arc<SlowQueue>,
     loader: Arc<Loader>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
@@ -655,13 +697,6 @@ impl Worker {
         let replies = updates.clone();
         let invalidations = events.clone();
         let slow = Arc::new(SlowQueue::default());
-        let (queue, own, replies_of) = (slow.clone(), client.clone(), updates.clone());
-        let slow_thread =
-            thread::spawn(move || queue.run(&replies_of, |basis| slow_parts(&own, basis)));
-        // It waits for a server that is not one of the hosts, so nothing else waits behind it.
-        let looks = Arc::new(SlowQueue::default());
-        let (queue, own, replies_of) = (looks.clone(), client.clone(), updates.clone());
-        let look_thread = thread::spawn(move || queue.run(&replies_of, |basis| look(&own, basis)));
         let later = slow.clone();
         let thread = thread::spawn(move || {
             let mut document = native.desktop_document();
@@ -999,7 +1034,7 @@ impl Worker {
                         break;
                     }
                     if let Some(basis) = slow {
-                        later.ask(basis);
+                        read_slowly(&later, &native, basis, &replies);
                     }
                 }
                 if let Some(selection) = save {
@@ -1024,7 +1059,8 @@ impl Worker {
                 client,
                 updates,
                 thread: Some(thread),
-                queues: [(slow, Some(slow_thread)), (looks, Some(look_thread))],
+                slow,
+                looks: Arc::default(),
                 loader: Arc::default(),
                 cancellation: None,
                 operation_events,
@@ -1130,16 +1166,20 @@ impl Worker {
     pub fn load(&self, loads: Vec<Load>) {
         let (native, events) = (self.client.clone(), self.events.clone());
         let read = move |wanted: &Load| load(&native, &events, wanted);
-        self.loader.ask(loads, read, &self.updates);
+        let native = self.client.clone();
+        let needs = move |wanted: &Load| needs_agent(&native, wanted);
+        self.loader.ask(loads, read, needs, &self.updates);
     }
 
     /// Asks only for the slow parts of a page again.
     pub fn slow_parts(&self, basis: Basis) {
-        self.queues[0].0.ask(basis);
+        read_slowly(&self.slow, &self.client, basis, &self.updates);
     }
     /// Asks the Git server for the history of the settings of a host.
     pub fn look_at_repository(&self, basis: Basis) {
-        self.queues[1].0.ask(basis);
+        let native = self.client.clone();
+        let read = move |basis| look(&native, basis);
+        self.looks.ask(basis, read, &self.updates);
     }
     pub fn details(&self, basis: Basis) {
         let (lock, wake) = &*self.pending;
@@ -1226,17 +1266,12 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
-        // Its threads end with the shutdown of the client, and nobody has to wait for them.
+        // Their threads end with the shutdown of the client, and nobody has to wait for them.
         self.loader.stop();
-        let queues = self.queues.each_mut().map(|(queue, thread)| {
-            queue.stop();
-            thread.take()
-        });
+        self.slow.stop();
+        self.looks.stop();
         thread::spawn(move || {
             native.shutdown();
-            for thread in queues.into_iter().flatten() {
-                let _ = thread.join();
-            }
             if let Some(cancellation) = cancellation {
                 let _ = cancellation.join();
             }
@@ -1286,6 +1321,7 @@ mod tests {
     fn answer(load: &Load, code: &str) -> Option<Update> {
         Some(Update::Loaded {
             load: load.clone(),
+            session: false,
             current: true,
             result: Err(NativeError::new(code, "")),
         })
@@ -1321,7 +1357,7 @@ mod tests {
             answer(load, "ssh_timeout")
         };
         let hosts = (0..12).map(|id| wanted(&id.to_string(), true)).collect();
-        loader.ask(hosts, read, &replies);
+        loader.ask(hosts, read, |_| true, &replies);
         let read: HashSet<_> = (0..12).map(|_| next(&updates).0).collect();
         assert_eq!(read.len(), 12);
         assert_eq!(most.load(Ordering::SeqCst), LOAD_LIMIT);
@@ -1338,16 +1374,92 @@ mod tests {
         let read = move |load: &Load| {
             tries.lock().unwrap().push(load.connection.clone());
             thread::sleep(std::time::Duration::from_millis(20));
-            answer(load, "ssh_agent_unavailable")
+            let open = load.connection.as_deref() == Some("open");
+            answer(
+                load,
+                if open {
+                    "read"
+                } else {
+                    "ssh_agent_unavailable"
+                },
+            )
         };
-        let hosts = (0..12).map(|id| wanted(&id.to_string(), true)).collect();
-        loader.ask(hosts, read, &replies);
-        for _ in 0..12 {
-            assert_eq!(next(&updates).1, "ssh_agent_unavailable");
+        // The last one has a session already.
+        let hosts = (0..12).map(|id| wanted(&id.to_string(), true));
+        let hosts = hosts.chain([wanted("open", true)]).collect();
+        let needs = |load: &Load| load.connection.as_deref() != Some("open");
+        loader.ask(hosts, read, needs, &replies);
+        for _ in 0..13 {
+            let (host, code) = next(&updates);
+            let read = host == "open";
+            assert_eq!(code == "read", read, "{host}: {code}");
         }
         idle(&loader);
         assert!(updates.is_empty());
-        assert_eq!(tried.lock().unwrap().len(), LOAD_LIMIT);
+        assert_eq!(tried.lock().unwrap().len(), LOAD_LIMIT + 1);
+    }
+
+    #[test]
+    fn a_slow_answer_of_an_object_that_was_left_holds_up_no_other() {
+        use crate::model::{tests::fleet, Model};
+        let mut read = fleet(None);
+        for index in 0..6 {
+            let mut yard = read.owner.yards[0].clone();
+            (yard.name, yard.id) = (format!("yard-{index}"), None);
+            read.owner.yards.push(yard);
+        }
+        let mut model = Model::new(vec![]);
+        model.update(&None, Ok(read));
+        model.initialize(None);
+        let mut open = |yard: &str| {
+            model.select(None, Some(yard.into()));
+            model.basis().unwrap()
+        };
+        let queue = Arc::new(SlowQueue::default());
+        let (replies, updates) = async_channel::unbounded();
+        let (free, held) = async_channel::unbounded::<()>();
+        let slow = move |basis: Basis| {
+            held.recv_blocking().unwrap();
+            Update::Looked {
+                basis,
+                history: Part::Failed(cancelled()),
+            }
+        };
+        let quick = |basis| Update::Looked {
+            basis,
+            history: Part::Failed(cancelled()),
+        };
+        let answered = || match updates.recv_blocking().unwrap() {
+            Update::Looked { basis, .. } => basis.scope().yard.clone().unwrap(),
+            _ => panic!("another update"),
+        };
+        queue.ask(open("yard-0"), slow.clone(), &replies);
+        queue.ask(open("yard-1"), quick, &replies);
+        assert_eq!(answered(), "yard-1");
+        // The same object is asked again only after its answer.
+        queue.ask(open("yard-0"), quick, &replies);
+        assert_eq!(queue.0.lock().unwrap().reading.len(), 1);
+        // Not more than a few wait at a time, and of what is wanted then only the last counts.
+        for yard in ["yard-2", "yard-3", "yard-4"] {
+            queue.ask(open(yard), slow.clone(), &replies);
+        }
+        queue.ask(open("yard-1"), quick, &replies);
+        queue.ask(open("yard-5"), quick, &replies);
+        assert_eq!(queue.0.lock().unwrap().reading.len(), SLOW_LIMIT);
+        assert!(updates.is_empty());
+        for _ in 0..5 {
+            free.send_blocking(()).unwrap();
+        }
+        let mut read: Vec<_> = (0..5).map(|_| answered()).collect();
+        read.sort_unstable();
+        assert_eq!(read, ["yard-0", "yard-2", "yard-3", "yard-4", "yard-5"]);
+        while !queue.0.lock().unwrap().reading.is_empty() {
+            thread::yield_now();
+        }
+        assert!(updates.is_empty());
+        queue.stop();
+        queue.ask(open("yard-1"), quick, &replies);
+        assert!(queue.0.lock().unwrap().reading.is_empty());
     }
 
     #[test]

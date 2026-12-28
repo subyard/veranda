@@ -269,7 +269,7 @@ impl Window {
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
         let question = adw::AlertDialog::new(
             Some(&format!("Remove {}?", removal.connection().destination)),
-            Some(&removal.consequences().join("\n")),
+            Some("Veranda forgets this server, its confirmed key and what you typed for it. Nothing changes on the server."),
         );
         question.add_responses(&[("keep", "Keep server"), ("remove", "Remove server")]);
         question.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -321,6 +321,9 @@ impl Window {
             .expect("flow counter exhausted");
         self.next_flow.set(next);
         *self.flow.borrow_mut() = Some(Flow::new(next, id));
+        let (opener, list) = &self.connect_from;
+        opener.set(self.focus().as_ref());
+        list.set(!self.split.shows_content());
         self.connect.address.set_text(&destination);
         // The key of a saved server is reviewed at its own address.
         self.connect.address.set_editable(!repair);
@@ -416,6 +419,25 @@ impl Window {
         self.render();
     }
 
+    /// Leaves the page without a new server, back to where it was opened.
+    fn leave_remote(&self) {
+        self.finish_remote();
+        let (opener, list) = &self.connect_from;
+        if self.split.is_collapsed() && list.get() {
+            self.split.set_show_content(false);
+        }
+        let opener = opener.upgrade();
+        let opener = opener.filter(|widget| widget.is_mapped() && widget.is_sensitive());
+        if opener.is_some_and(|widget| widget.grab_focus()) {
+            return;
+        }
+        if self.split.is_collapsed() && list.get() {
+            self.navigator.focus_selected();
+        } else {
+            self.focus_content();
+        }
+    }
+
     /// The server is saved. A new one says what was found there; after a repair its page is back.
     fn connected(&self, id: u64) {
         let repaired = {
@@ -431,7 +453,8 @@ impl Window {
             flow.repair.is_some()
         };
         if repaired {
-            self.finish_remote();
+            self.connect_from.1.set(false);
+            self.leave_remote();
         } else {
             self.show_flow();
             self.connect.open.grab_focus();
@@ -515,7 +538,7 @@ impl Window {
                     .as_ref()
                     .is_some_and(|flow| flow.accepts(id, Phase::Cancelling))
                 {
-                    self.finish_remote();
+                    self.leave_remote();
                 }
             }
             Update::RemovalAssessed { connection, result } => match result {

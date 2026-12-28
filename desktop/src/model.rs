@@ -29,6 +29,9 @@ pub struct Host {
     pub phase: Phase,
     /// Nothing changed since the inventory that is shown. The window asks for a `Basis` instead.
     pub(crate) fresh: bool,
+    /// The session of the last read is open, so a change is heard of. Otherwise the inventory is
+    /// only what was seen then.
+    pub(crate) session: bool,
     /// The number of inventories that were applied to this host.
     inventory: u64,
     /// The last failure, kept until a read succeeds.
@@ -70,6 +73,11 @@ pub enum Link {
 }
 
 impl Host {
+    /// When it was read, if its state can have changed since without a word.
+    pub fn seen(&self) -> Option<&str> {
+        let read = self.snapshot.as_ref().filter(|_| !self.session)?;
+        Some(&read.observed_at)
+    }
     pub fn error(&self) -> Option<&NativeError> {
         self.error.as_ref()
     }
@@ -122,6 +130,7 @@ impl Model {
             snapshot: None,
             phase: Phase::Reading,
             fresh: false,
+            session: false,
             inventory: 0,
             error: None,
             visits: 0,
@@ -133,6 +142,7 @@ impl Model {
             snapshot: None,
             phase: Phase::Idle,
             fresh: false,
+            session: false,
             inventory: 0,
             error: None,
             visits: 0,
@@ -293,6 +303,7 @@ impl Model {
             return;
         };
         host.phase = Phase::Idle;
+        host.session = result.is_ok();
         match result {
             Ok(snapshot) => {
                 host.host_id = Some(snapshot.owner.id.clone());
@@ -405,7 +416,7 @@ impl Model {
     pub fn loaded(
         &mut self,
         load: &Load,
-        current: bool,
+        (session, current): (bool, bool),
         result: Result<LocalFleetSnapshot, NativeError>,
     ) -> bool {
         let open = self.selection.connection_id == load.connection;
@@ -418,6 +429,9 @@ impl Model {
             return false;
         }
         self.update(&load.connection, result);
+        if let Some(host) = self.hosts.iter_mut().find(find) {
+            host.session = session;
+        }
         if !current {
             self.invalidate(&load.connection, false);
         }
@@ -595,6 +609,7 @@ impl Model {
                 snapshot: None,
                 phase: Phase::Reading,
                 fresh: false,
+                session: false,
                 inventory: 0,
                 error: None,
                 visits: 0,
@@ -1301,11 +1316,14 @@ pub(crate) mod tests {
         assert_eq!(host_state(&model.hosts[1]), HostState::Connecting);
 
         let read = || Ok(fleet(Some("a".into())));
-        assert!(model.loaded(&loads[0], true, read()));
-        assert_eq!(host_state(&model.hosts[1]), HostState::Connected);
+        assert!(model.loaded(&loads[0], (false, true), read()));
+        assert_eq!(host_state(&model.hosts[1]), HostState::Seen);
+        let said =
+            |model: &Model| crate::status::said(&model.hosts[1], &|time| format!("at {time}"));
+        assert_eq!(said(&model), "Seen at now");
         assert!(model.scope().connection.is_none(), "nothing was opened");
         let failure = || Err(NativeError::new("ssh_timeout", ""));
-        assert!(model.loaded(&loads[1], true, failure()));
+        assert!(model.loaded(&loads[1], (false, true), failure()));
         assert_eq!(host_state(&model.hosts[2]), HostState::Unreachable);
         assert!(
             model.load_missing().is_empty(),
@@ -1316,19 +1334,22 @@ pub(crate) mod tests {
         model.invalidate(&a, true);
         let load = model.load_changed(&a).unwrap();
         assert!(!load.open, "an event opens no connection");
-        assert!(model.loaded(&load, false, read()));
+        assert!(model.loaded(&load, (true, true), read()));
+        assert_eq!(said(&model), "Connected");
+        assert!(model.loaded(&load, (true, false), read()));
         assert_eq!(host_state(&model.hosts[1]), HostState::Changed);
 
         // The user opens it, and its own read is newer than the one on its way.
         let load = model.load_changed(&a).unwrap();
         model.select(a.clone(), None);
         assert!(model.load_changed(&a).is_none());
-        assert!(!model.loaded(&load, true, failure()));
+        assert!(!model.loaded(&load, (true, true), failure()));
         model.update(&a, read());
         model.select(b, None);
-        assert!(!model.loaded(&load, true, failure()));
+        assert_eq!(said(&model), "Connected", "its session stays open");
+        assert!(!model.loaded(&load, (true, true), failure()));
         assert!(model.hosts[1].error().is_none());
         model.removed("a");
-        assert!(!model.loaded(&load, true, read()));
+        assert!(!model.loaded(&load, (true, true), read()));
     }
 }

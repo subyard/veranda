@@ -48,6 +48,7 @@ pub struct EnvironmentsPage {
     writing: Rc<Cell<bool>>,
     scope: Rc<RefCell<Option<subyard_veranda::state::Scope>>>,
     sender: Sender,
+    folds: Folds,
 }
 impl EnvironmentsPage {
     pub fn new() -> Self {
@@ -60,7 +61,7 @@ impl EnvironmentsPage {
         let environments = Group::new("Environments");
         let checking = quiet_text("being checked");
         let explanation = quiet_text("");
-        explanation.set_text("A tick turns an environment on for this yard. The state on the right is what the host found in the yard.");
+        explanation.set_text("A tick turns an environment on for this yard. The state is what the host found in the yard.");
         environments
             .root
             .insert_child_after(&explanation, environments.root.first_child().as_ref());
@@ -121,13 +122,16 @@ impl EnvironmentsPage {
             writing: Rc::default(),
             scope,
             sender,
+            folds: Folds::default(),
         }
     }
 
-    /// A narrow window has the buttons below the text.
+    /// A window without room for them has the buttons below the text, and the state and the
+    /// button of an environment below its name.
     pub fn fold(&self, point: &adw::Breakpoint) {
         let vertical = Orientation::Vertical.to_value();
         point.add_setter(&self.bar, "orientation", Some(&vertical));
+        self.folds.follow(point);
     }
 
     fn line(&self, name: &str) -> EnvironmentLine {
@@ -139,12 +143,32 @@ impl EnvironmentsPage {
         set_name(&check, name);
         row.add_prefix(&check);
         row.set_activatable_widget(Some(&check));
-        let state = gtk::Label::new(None);
+        // It is broken into lines only when there is no room beside the button.
+        let state = gtk::Label::builder()
+            .xalign(0.0)
+            .natural_wrap_mode(gtk::NaturalWrapMode::None)
+            .build();
         let icon = image(Icon::Info);
         let setup = gtk::Button::builder().valign(gtk::Align::Center).build();
-        row.add_suffix(&icon);
-        row.add_suffix(&state);
-        row.add_suffix(&setup);
+        let found = gtk::Box::new(Orientation::Horizontal, 8);
+        found.append(&icon);
+        found.append(&state);
+        found.append(&setup);
+        let (line, part, words) = (row.downgrade(), found.clone(), state.clone());
+        self.folds.add(move |narrow| {
+            let Some(row) = line.upgrade() else {
+                return false;
+            };
+            if let Some(place) = part.parent().and_downcast::<gtk::Box>() {
+                place.remove(&part);
+            }
+            words.set_wrap(narrow);
+            match title_box(&row).filter(|_| narrow) {
+                Some(place) => place.append(&part),
+                None => row.add_suffix(&part),
+            }
+            true
+        });
         let (sender, form, writing) =
             (self.sender.clone(), self.form.clone(), self.writing.clone());
         let own = name.to_owned();

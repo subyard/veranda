@@ -44,7 +44,7 @@ What the host keeps to itself, paths and executables are read-only, and so is a 
 application or level Veranda does not know.
 
 Environments turns the toolchains of a yard on and off together with one plan, which takes effect after
-Apply settings. The state on the right is what the host found in the running yard; `Set up…` is a plan of its
+Apply settings. The state is what the host found in the running yard; `Set up…` is a plan of its
 own. If the host offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan changes only
 the switched environments and saves no full list. The page names the choices for this host or all hosts that a
 saved full list hides, and says why nothing can be switched where the host leaves out what is needed for it.
@@ -146,6 +146,12 @@ for check in \
   a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
   settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
   environments_are_turned_on_together_and_set_up_one_by_one \
+  every_page_and_dialog_fits_the_narrowest_window \
+  a_dialog_that_serves_every_host_never_mixes_what_was_written_for_them \
+  a_dialog_says_that_its_host_is_read_only_while_it_is \
+  a_cancelled_connection_leads_back_to_where_it_was_opened \
+  a_review_opens_its_object_from_the_page_of_all_hosts \
+  a_server_without_a_session_says_when_it_was_seen \
   a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
   a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
   a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \

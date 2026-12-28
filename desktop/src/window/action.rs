@@ -27,6 +27,8 @@ pub enum Action {
     Repository,
     /// Ask the Git server for the history of the settings.
     Look,
+    /// Read the open host again.
+    Read,
 }
 pub type Callback = Rc<dyn Fn(Action)>;
 

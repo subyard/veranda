@@ -18,6 +18,8 @@ pub struct Task {
     pub confirm: &'static str,
     /// What a plan of this kind changes.
     pub changes: String,
+    /// What the user chose for a new yard to start from.
+    pub preset: Option<String>,
     /// How Veranda leads back, if the host says that there is a way.
     way_back: &'static str,
     /// The host that the plan comes from.
@@ -167,12 +169,17 @@ impl Task {
                 NO_WAY_BACK,
             ),
         };
+        let preset = match (command, &words[..]) {
+            ("init", ["--profile", name, ..]) => Some((*name).to_owned()),
+            _ => None,
+        };
         Self {
             title,
             doing,
             done,
             confirm,
             changes,
+            preset,
             way_back,
             host: place.host.into(),
         }

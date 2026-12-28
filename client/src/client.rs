@@ -580,7 +580,7 @@ impl Client {
         let event_key = key.clone();
         let wake = self.wake.clone();
         let last = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
-        let rpc = RpcClient::open_tracked_attempt(
+        let mut rpc = RpcClient::open_tracked_attempt(
             command,
             product_version(),
             Arc::new(move |event| {
@@ -634,7 +634,16 @@ impl Client {
             Some(&self.processes),
             None,
             Some(self.diagnostics.clone()),
-        )?;
+        )
+        .map_err(|mut error| {
+            if key.connection.is_none() {
+                error.unavailable = error.unavailable.map(Unavailable::here);
+            }
+            error
+        })?;
+        if key.connection.is_none() {
+            rpc.subyard.set_local();
+        }
         let context: CurrentContext = rpc.decode(
             "context.get",
             rpc.call("context.get", "", json!({}), QUERY_TIMEOUT)?,
@@ -1095,8 +1104,15 @@ impl Client {
         drop(retired);
         Ok(())
     }
-    /// A read the user asked for: it starts the automatic reconnects afresh and does
-    /// not settle for the failure of an attempt that was already under way.
+    /// Whether a session with the owner of this connection is open.
+    pub fn has_session(&self, connection: &Option<String>) -> bool {
+        let key = SessionKey {
+            connection: connection.clone(),
+            yard: None,
+        };
+        let sessions = self.sessions.lock();
+        sessions.is_ok_and(|open| open.get(&key).is_some_and(|open| !open.rpc.is_closed()))
+    }
     /// Reads the inventory of a host that nobody has open. An open session is used if there is
     /// one; otherwise, with `open`, a session is opened for this one read and closed. It never
     /// enters the cache, so it takes no place from the sessions that the user needs. None if there
@@ -1143,6 +1159,8 @@ impl Client {
         running()?;
         read.map(Some)
     }
+    /// A read the user asked for: it starts the automatic reconnects afresh and does
+    /// not settle for the failure of an attempt that was already under way.
     pub fn refresh(&self, connection: Option<String>) -> Result<LocalFleetSnapshot, NativeError> {
         self.reset_reconnect(&connection);
         let key = SessionKey {
@@ -1202,7 +1220,8 @@ impl Client {
         let decoded = session.rpc.decode::<T>(method, answer);
         // Another form is what a newer Subyard may send. A known form with a wrong value is not.
         if session.rpc.subyard.newer() && (!known || decoded.is_err()) {
-            return Ok(Part::Unavailable(Unavailable::update_veranda()));
+            let answer = Unavailable::update_veranda();
+            return Ok(Part::Unavailable(session.rpc.subyard.say(answer)));
         }
         Ok(decoded
             .and_then(accept)

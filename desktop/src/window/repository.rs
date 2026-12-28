@@ -1,5 +1,6 @@
 //! The shared settings of a host: how its copy stands, what changed, and a look at the Git server.
 use super::action::{Action, Callback, Sender};
+use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
 use super::settings::Object;
@@ -163,7 +164,7 @@ impl RepositoryPage {
             .set_visible(sync.is_none() && missing.is_none() && known.asked);
         self.content.set_visible(sync.is_some());
         let (Some(sync), Some(subyard)) = (sync, object.subyard) else {
-            self.dialog.render(object, false);
+            self.dialog.render(object, false, false);
             return;
         };
         let note = sync_notes(sync, subyard).git;
@@ -189,7 +190,8 @@ impl RepositoryPage {
         ] {
             allow(button, object.changes, usable && sensible);
         }
-        self.dialog.render(object, usable && overall.connect);
+        self.dialog
+            .render(object, known.current, usable && overall.connect);
 
         self.render_look(sync, history, look, connected);
         let (stored, missing) = history.split();
@@ -272,9 +274,11 @@ pub struct ConnectDialog {
     origin: gtk::Label,
     fields: gtk::ListBox,
     address: adw::EntryRow,
-    note: gtk::Label,
+    note: Note,
     review: gtk::Button,
     usable: Cell<bool>,
+    /// Whether the host is being read, while its answer is not the one of now.
+    old: Cell<Option<bool>>,
     writing: Cell<bool>,
     scope: Rc<RefCell<Option<Scope>>>,
     sender: Sender,
@@ -289,12 +293,13 @@ impl ConnectDialog {
         let address = entry_row();
         address.set_title("Git address of the repository");
         fields.append(&address);
-        let note = quiet_text("");
-        note.set_accessible_role(gtk::AccessibleRole::Status);
+        let send = sender.clone();
+        let note = Note::new("dim-label");
+        note.again.connect_clicked(move |_| send.send(Action::Read));
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
-        content.append(&note);
+        content.append(&note.root);
         let (dialog, buttons) =
             super::operation_bar::dialog("Connect a settings repository", &content);
         let review = gtk::Button::with_mnemonic("_Review plan");
@@ -308,6 +313,7 @@ impl ConnectDialog {
             note,
             review,
             usable: Cell::new(false),
+            old: Cell::new(None),
             writing: Cell::new(false),
             scope: scope.clone(),
             sender: sender.clone(),
@@ -356,21 +362,24 @@ impl ConnectDialog {
     }
     fn check(&self) {
         let valid = self.written_address().is_some();
-        let note = if !self.address.text().trim().is_empty() && !valid {
-            "Use an SSH or HTTPS address without a password or token, such as git@git.example:team/settings.git."
+        if !self.address.text().trim().is_empty() && !valid {
+            self.note.say("Use an SSH or HTTPS address without a password or token, such as git@git.example:team/settings.git.");
         } else if self.usable.get() {
-            "Git signs in with the keys of the host. Veranda keeps no password and no key for it."
+            self.note.say("Git signs in with the keys of the host. Veranda keeps no password and no key for it.");
+        } else if let Some(reading) = self.old.get() {
+            self.note.old(reading);
         } else {
-            "The host is being read again. One moment."
-        };
-        set_text(&self.note, note);
+            // The page behind the dialog says why.
+            self.note.say("No repository can be connected now.");
+        }
         self.review.set_sensitive(valid && self.usable.get());
     }
-    fn render(&self, object: &Object<'_>, usable: bool) {
+    fn render(&self, object: &Object<'_>, current: bool, usable: bool) {
         let origin = subyard_veranda::wording::on(object.host);
         set_text(&self.origin, &format!("It is connected {origin}."));
         self.fields.set_sensitive(object.writable);
         self.usable.set(usable && object.changes.open);
+        self.old.set((!current).then_some(object.reading));
         self.check();
     }
     /// The text of the field is that of the draft until the user writes.

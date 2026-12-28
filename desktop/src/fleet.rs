@@ -3,7 +3,9 @@ use crate::checks::problem_count;
 use crate::failure::reason;
 use crate::model::{Host, Model, Phase};
 use crate::navigator::{NavKey, Working, FILTER_ABOVE};
-use crate::status::{failure, hides_yards, host_state, shown, yard_state, Icon, YardState};
+use crate::status::{
+    failure, hides_yards, host_state, said, shown, yard_state, Clock, Icon, YardState,
+};
 use crate::wording::{kind, plural};
 use veranda_lib::local_fleet::{LocalYard, YardKey};
 
@@ -50,7 +52,7 @@ pub struct Group {
     pub connection: Option<String>,
     pub label: String,
     pub icon: Icon,
-    pub state: &'static str,
+    pub state: String,
     pub version: String,
     /// What there is to say in place of the yards, or above those of an earlier read.
     pub note: Option<(Icon, String, String)>,
@@ -92,7 +94,7 @@ fn note(host: &Host) -> Option<(Icon, String, String)> {
     }
 }
 
-pub fn page(model: &Model, filter: Filter, working: Working) -> Page {
+pub fn page(model: &Model, filter: Filter, working: Working, clock: Clock) -> Page {
     let all = || {
         let hosts = model.hosts.iter();
         hosts.flat_map(|host| yards(host).iter().map(move |yard| (host, yard)))
@@ -109,7 +111,7 @@ pub fn page(model: &Model, filter: Filter, working: Working) -> Page {
         let listed = yards(host).iter().filter(|yard| filter.passes(host, yard));
         let yard = |yard: &LocalYard| {
             let key: NavKey = (host.connection.clone(), Some(yard.key()));
-            let (icon, state) = shown(host, &yard_state(yard, working(&key)));
+            let (icon, state) = shown(host, &yard_state(yard, working(&key)), clock);
             let projects = plural(yard.projects.len(), "project");
             Yard {
                 key: yard.key(),
@@ -124,7 +126,7 @@ pub fn page(model: &Model, filter: Filter, working: Working) -> Page {
             connection: host.connection.clone(),
             label: host.label.clone(),
             icon: state.icon(),
-            state: state.label(),
+            state: said(host, clock),
             version: version.map_or(String::new(), |read| {
                 format!("Subyard {}", read.engine_version)
             }),
@@ -154,6 +156,7 @@ pub fn page(model: &Model, filter: Filter, working: Working) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const AT: fn(&str) -> String = |time| format!("at {time}");
     use crate::model::tests::fleet;
     use veranda_lib::connections::ConnectionSummary;
     use veranda_lib::local_fleet::NativeError;
@@ -183,7 +186,7 @@ mod tests {
     fn every_host_says_where_it_stands_and_a_changed_key_shows_no_yards() {
         let mut model = model(2);
         let nothing = |_: &NavKey| None;
-        let shown = page(&model, Filter::Stopped, &nothing);
+        let shown = page(&model, Filter::Stopped, &nothing, &AT);
         assert_eq!(shown.summary, "2 hosts · 2 yards · 1 running · 1 stopped");
         assert!(shown.counts.is_empty());
         assert_eq!(shown.groups[0].yards.len(), 2, "two yards need no filter");
@@ -192,13 +195,13 @@ mod tests {
 
         let server = Some("s".to_owned());
         model.update(&server, Ok(fleet(server.clone())));
-        let shown = page(&model, Filter::All, &nothing);
+        let shown = page(&model, Filter::All, &nothing, &AT);
         assert_eq!(
             (shown.groups[1].yards.len(), &shown.groups[1].note),
             (1, &None)
         );
         model.update(&server, Err(NativeError::new("ssh_timeout", "raw text")));
-        let shown = page(&model, Filter::All, &nothing);
+        let shown = page(&model, Filter::All, &nothing, &AT);
         assert!(shown.groups[1].yards[0].text.starts_with("Last seen "));
         assert_eq!(shown.summary, "2 hosts · 3 yards · 1 running · 1 stopped");
         assert!(shown.groups[1].version.is_empty());
@@ -206,7 +209,7 @@ mod tests {
             &server,
             Err(NativeError::new("ssh_host_key_changed", "raw text")),
         );
-        let shown = page(&model, Filter::All, &nothing);
+        let shown = page(&model, Filter::All, &nothing, &AT);
         assert!(shown.groups[1].yards.is_empty());
         assert!(shown.groups[1].note.as_ref().unwrap().2.contains("hidden"));
         assert!(!format!("{shown:?}").contains("raw text"));
@@ -215,10 +218,10 @@ mod tests {
     #[test]
     fn many_yards_can_be_filtered_and_hosts_without_a_match_leave() {
         let model = model(FILTER_ABOVE + 1);
-        let shown = page(&model, Filter::Stopped, &|_| None);
+        let shown = page(&model, Filter::Stopped, &|_| None, &AT);
         assert_eq!(shown.groups.len(), 1);
         assert_eq!(shown.groups[0].yards.len(), 1);
         assert_eq!(shown.counts[1], (Filter::Running, FILTER_ABOVE));
-        assert_eq!(page(&model, Filter::All, &|_| None).groups.len(), 2);
+        assert_eq!(page(&model, Filter::All, &|_| None, &AT).groups.len(), 2);
     }
 }

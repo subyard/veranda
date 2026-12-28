@@ -34,6 +34,17 @@ fn each_function_is_offered_or_names_the_side_to_update() {
             newer.text,
             "This server has a newer Subyard that works differently. Update Veranda."
         );
+        for (revision, text) in [
+            (
+                CONTRACT_REVISION - 1,
+                "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.",
+            ),
+            (CONTRACT_REVISION, "This computer does not offer this."),
+        ] {
+            let mut here = without(function, revision);
+            here.set_local();
+            assert_eq!(here.offers(function).unwrap_err().text, text);
+        }
         // The revision alone refuses nothing.
         for revision in [0, CONTRACT_REVISION, CONTRACT_REVISION + 1] {
             let all = Capability::ALL.iter().map(|has| has.as_str().into());

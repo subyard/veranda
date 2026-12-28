@@ -70,7 +70,7 @@ impl Row for HostPart {
     }
 }
 impl HostPart {
-    fn new(connection: &Option<String>, open: &Open) -> Self {
+    fn new(connection: &Option<String>, open: &Open, folds: &Folds) -> Self {
         let label = gtk::Label::new(None);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let kind = gtk::Image::from_icon_name(match connection {
@@ -84,19 +84,25 @@ impl HostPart {
         let host = gtk::Button::builder()
             .child(&name)
             .css_classes(["flat", "heading"])
+            .halign(gtk::Align::Start)
             .build();
         let (open, key) = (open.clone(), (connection.clone(), None));
         host.connect_clicked(move |_| open(key.clone()));
         let icon = image(Icon::Unknown);
         let state = gtk::Label::new(None);
+        state.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let version = gtk::Label::new(None);
         version.add_css_class("dim-label");
         version.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let head = gtk::Box::new(Orientation::Horizontal, 8);
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        line.set_margin_start(9);
+        line.append(&icon);
+        line.append(&state);
+        line.append(&version);
+        let head = gtk::Box::new(Orientation::Horizontal, 0);
         head.append(&host);
-        head.append(&icon);
-        head.append(&state);
-        head.append(&version);
+        head.append(&line);
+        folds.stack(&head);
         let list = boxed();
         let root = gtk::Box::new(Orientation::Vertical, 8);
         root.append(&head);
@@ -112,13 +118,17 @@ impl HostPart {
         }
     }
     fn set(&self, group: &Group, open: &Open) {
-        set_text(&self.label, &group.label);
-        // The version gives way before the name.
-        let most = group.label.chars().count().min(18);
-        self.label.set_width_chars(most as i32);
+        set_cut_text(&self.label, &group.label);
+        // The least that is seen of them; the version can give way completely.
+        for (label, text, most) in [
+            (&self.label, &group.label, 15),
+            (&self.state, &group.state, 10),
+        ] {
+            label.set_width_chars(text.chars().count().min(most) as i32);
+        }
         set_icon(&self.icon, group.icon);
-        set_text(&self.state, group.state);
-        set_text(&self.version, &group.version);
+        set_cut_text(&self.state, &group.state);
+        set_cut_text(&self.version, &group.version);
         let note = group.note.iter().map(|_| None);
         let keys = note.chain(group.yards.iter().map(|yard| Some(yard.key.clone())));
         let mut rows = self.rows.borrow_mut();
@@ -146,6 +156,7 @@ pub struct FleetPage {
     hosts: RefCell<Rows<Option<String>, HostPart>>,
     open: RefCell<Option<Open>>,
     connect: adw::ActionRow,
+    folds: Folds,
 }
 impl FleetPage {
     pub fn new() -> Self {
@@ -189,13 +200,18 @@ impl FleetPage {
             hosts: RefCell::default(),
             open: RefCell::new(None),
             connect,
+            folds: Folds::default(),
         }
     }
 
-    /// A narrow window has two filters in a line.
-    pub fn fold(&self, point: &adw::Breakpoint) {
+    /// A window without room for them has two filters in a line.
+    pub fn fold_filters(&self, point: &adw::Breakpoint) {
         let vertical = Orientation::Vertical.to_value();
         point.add_setter(&self.chips, "orientation", Some(&vertical));
+    }
+    /// A narrow window has the state of a host below its name.
+    pub fn fold(&self, point: &adw::Breakpoint) {
+        self.folds.follow(point);
     }
 
     pub fn connect(
@@ -237,7 +253,9 @@ impl FleetPage {
         }
         let mut hosts = self.hosts.borrow_mut();
         let keys = page.groups.iter().map(|group| group.connection.clone());
-        hosts.update(&self.list, keys.collect(), |key| HostPart::new(key, open));
+        hosts.update(&self.list, keys.collect(), |key| {
+            HostPart::new(key, open, &self.folds)
+        });
         for ((_, host), group) in hosts.iter().zip(&page.groups) {
             host.set(group, open);
         }

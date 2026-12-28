@@ -121,6 +121,7 @@ impl Window {
                 let dialog = &self.repository.dialog;
                 dialog.present(&self.window, draft.as_deref().unwrap_or_default());
             }
+            Action::Read => self.read(true),
             Action::Look => {
                 if let Some(reason) = self.refusal(made_from, Function::SettingsHistory) {
                     self.notice(&reason);
@@ -328,7 +329,8 @@ impl Window {
             let known = yard.filter(|yard| model.yard_name(&key.connection, yard).is_some());
             (known, here)
         };
-        if !here {
+        // The last object stays selected behind "Hosts and yards".
+        if !here || self.everything.get() {
             self.choose(key.connection.clone(), yard);
         }
         true
@@ -419,7 +421,13 @@ impl Window {
             } else if failure(model.host()).is_some() {
                 Some("The host does not answer now.")
             } else if model.basis().is_none() {
-                Some("The host is being read again. One moment.")
+                Some(
+                    if model.host().phase == subyard_veranda::model::Phase::Idle {
+                        "This is what was last seen."
+                    } else {
+                        "The host is being read again. One moment."
+                    },
+                )
             } else {
                 None
             }
@@ -535,7 +543,13 @@ impl Window {
             );
             if let Some(operation) = operation {
                 if let Some(review) = operation.review(self.obstacle(operation)) {
-                    self.plan.set(operation.request, &review, &operation.steps);
+                    let model = self.model.borrow();
+                    let host = model.host();
+                    let again = host.connection == operation.key.connection
+                        && host.phase == subyard_veranda::model::Phase::Idle
+                        && model.basis().is_none();
+                    self.plan
+                        .set(operation.request, &review, &operation.steps, again);
                 }
             }
         }

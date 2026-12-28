@@ -6,7 +6,7 @@ use subyard_veranda::checks::{
     host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, Known, When, YardFacts,
 };
 use subyard_veranda::status::{
-    failure, hides_yards, host_state, shown, yard_state, Icon, Power as Can,
+    failure, hides_yards, host_state, said, shown, yard_state, Icon, Power as Can,
 };
 use subyard_veranda::wording::{self, plural};
 use veranda_lib::client::Part;
@@ -202,6 +202,8 @@ pub struct Overview {
     icon: gtk::Image,
     state: gtk::Label,
     facts: gtk::Label,
+    /// The state and the facts.
+    line: gtk::Box,
     power: Power,
     checks: Group<String, CheckRow>,
     yards: Group<YardKey, YardLine>,
@@ -220,11 +222,12 @@ impl Overview {
         let title = heading("title-1");
         let icon = image(Icon::Unknown);
         let state = text("heading");
-        state.set_wrap(false);
         let facts = text("dim-label");
+        let now = gtk::Box::new(Orientation::Horizontal, 8);
+        now.append(&icon);
+        now.append(&state);
         let line = gtk::Box::new(Orientation::Horizontal, 8);
-        line.append(&icon);
-        line.append(&state);
+        line.append(&now);
         line.append(&facts);
         let names = gtk::Box::new(Orientation::Vertical, 6);
         names.set_hexpand(true);
@@ -281,6 +284,7 @@ impl Overview {
             icon,
             state,
             facts,
+            line,
             power,
             checks,
             yards,
@@ -292,6 +296,12 @@ impl Overview {
             yard,
             sender,
         }
+    }
+
+    /// A narrow window has the facts below the state.
+    pub fn fold(&self, point: &adw::Breakpoint) {
+        let vertical = Orientation::Vertical.to_value();
+        point.add_setter(&self.line, "orientation", Some(&vertical));
     }
 
     fn set_checks(&self, checks: &[Check]) {
@@ -371,15 +381,10 @@ impl Window {
         if let Some(yard) = model.yard().filter(|_| !hidden) {
             let key = (scope.connection.clone(), Some(yard.key()));
             let now = yard_state(yard, self.working(&key));
-            let (icon, text) = shown(host, &now);
+            let (icon, text) = shown(host, &now, &seen_at);
             set_text(&page.title, &yard.name);
             set_icon(&page.icon, icon);
             set_text(&page.state, &text);
-            // A word that only the host knows can be of any length.
-            page.state.set_ellipsize(match text.chars().count() {
-                0..=32 => gtk::pango::EllipsizeMode::None,
-                _ => gtk::pango::EllipsizeMode::End,
-            });
             set_text(
                 &page.facts,
                 &format!("{} · {}", wording::kind(yard), wording::on(&host.label)),
@@ -437,7 +442,7 @@ impl Window {
         } else {
             set_text(&page.title, &host.label);
             set_icon(&page.icon, state.icon());
-            set_text(&page.state, state.label());
+            set_text(&page.state, &said(host, &seen_at));
             let local = host.connection.is_none();
             set_text(
                 &page.facts,
@@ -458,7 +463,7 @@ impl Window {
             for ((_, line), yard) in page.yards.rows.borrow().iter().zip(yards) {
                 let key = (scope.connection.clone(), Some(yard.key()));
                 let now = yard_state(yard, self.working(&key));
-                let (icon, text) = shown(host, &now);
+                let (icon, text) = shown(host, &now, &seen_at);
                 set_icon(&line.icon, icon);
                 let projects = plural(yard.projects.len(), "project");
                 let facts = format!("{text} · {} · {projects}", wording::kind(yard));

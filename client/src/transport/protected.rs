@@ -15,7 +15,7 @@ use std::sync::atomic::compiler_fence;
 use std::sync::PoisonError;
 
 /// The most bytes a stream carries, in either direction: the contract's `inputBytes` maximum.
-const MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 
 /// Secret bytes on their way to or from an owner. They are overwritten when dropped and have
 /// no `Debug`, `Clone` or `Serialize`. The pipe, the kernel and ssh hold copies of their own.
@@ -25,6 +25,21 @@ impl Secret {
     /// Takes the bytes over without copying them. A password has no line end.
     pub fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
+    }
+    /// Reads at most `size` bytes into their final place, so that no copy of them is left behind.
+    pub(crate) fn read(mut source: impl Read, size: usize) -> std::io::Result<Self> {
+        let mut secret = Self::new(vec![0; size]);
+        let mut filled = 0;
+        while filled < size {
+            match source.read(&mut secret.0[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        secret.0.truncate(filled);
+        Ok(secret)
     }
     pub fn len(&self) -> usize {
         self.0.len()

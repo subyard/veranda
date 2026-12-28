@@ -870,16 +870,16 @@ invalid_context = selected_yard in ('wrong-scope', 'unsafe-scope') or os.path.ex
     }
 }
 
-struct ManagerFixture {
-    owner: OwnerFixture,
-    client: Arc<Client>,
-    session: Arc<Session>,
+pub(super) struct ManagerFixture {
+    pub owner: OwnerFixture,
+    pub client: Arc<Client>,
+    pub session: Arc<Session>,
     /// Whether a session was to end already when the end of an operation was told.
     ends_early: Arc<AtomicBool>,
-    events: mpsc::Receiver<VerandaEvent>,
+    pub events: mpsc::Receiver<VerandaEvent>,
 }
 impl ManagerFixture {
-    fn new(mode: &str) -> Self {
+    pub fn new(mode: &str) -> Self {
         Self::with_registration(mode, false)
     }
     fn with_registration(mode: &str, registered: bool) -> Self {

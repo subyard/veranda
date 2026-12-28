@@ -114,6 +114,13 @@
       "operation-exact-plan-v1",
       "operation-steps-v1"
     ],
+    "credentialList": [
+      "credential-status"
+    ],
+    "credentialTrust": [
+      "credential-status",
+      "credential-trust-v1"
+    ],
     "credentials": [
       "operation-input-v1",
       "operation-plan",

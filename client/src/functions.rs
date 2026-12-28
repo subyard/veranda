@@ -144,6 +144,11 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    CredentialList: "credentialList", "Credentials", [CredentialStatus];
+    CredentialTrust: "credentialTrust", "Fingerprints of the hosts", [
+        CredentialStatus,
+        CredentialTrustV1,
+    ];
     /// The value passes over a protected stream, as with the next three.
     Credentials: "credentials", "New credentials", [
         OperationInputV1,

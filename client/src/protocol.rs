@@ -136,6 +136,10 @@ open_enum!(YardRole { InfrastructureService => "infrastructure-service" });
 open_enum!(Automation { Manual => "manual" });
 open_enum!(SyncRegistration { Configured => "configured", NotConfigured => "not-configured", Broken => "broken" });
 open_enum!(CredentialState { Available => "available", Unavailable => "unavailable" });
+open_enum!(PostQuantum { Yes => "yes", No => "no", Pending => "pending", Conflict => "conflict" });
+open_enum!(SyncFailure {
+    Unreachable => "unreachable", Busy => "busy", UnverifiedHistory => "unverified-history", Other => "other"
+});
 open_enum!(PlanTarget { LocalController => "local-controller", LocalOwner => "local-owner", RemoteOwner => "remote-owner" });
 open_enum!(RootUse { None => "none", Required => "required", Conditional => "conditional" });
 open_enum!(RootAuthorization { Ready => "ready", Prompt => "prompt", Unavailable => "unavailable" });

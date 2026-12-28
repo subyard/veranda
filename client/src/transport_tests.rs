@@ -88,6 +88,10 @@ elif mode == 'future-vocabulary':
 elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
+elif mode == 'manager-offers-all':
+    # The published golden also keeps older capabilities.
+    with open(os.path.join(fixtures, '..', 'vocabulary.json'), encoding='utf8') as source:
+        result['capabilities'] = list(json.load(source)['capabilities'])
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
     result['capabilities'].remove('settings-review-v1')
@@ -278,6 +282,15 @@ while True:
     if mode == 'manager-refuses-' + method:
         reply(request, error='owner_context_changed')
         continue
+    # A test can put its own answer to a method beside the owner.
+    own = os.path.join(os.path.dirname(pid_file), 'answer-' + method)
+    own = json.load(open(own, encoding='utf8')) if os.path.exists(own) else None
+    if own is not None and 'error' in own:
+        reply(request, error=own['error'])
+        continue
+    if own is not None and method != 'operation.plan':
+        reply(request, own)
+        continue
     if mode.startswith('manager'):
         if method == 'operation.plan' and mode == 'manager-holds-plan':
             held_requests[operation] = request
@@ -295,6 +308,7 @@ while True:
             exact = fixture('operation-exact')['result']
             exact['plan']['operationId'] = operation
             exact['plan']['command'] = request['params']['command']
+            exact['plan'].update(own or {})
             expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=300)
             exact['expiresAt'] = expiry.isoformat(timespec='seconds').replace('+00:00', 'Z')
             if mode == 'manager-expired':
@@ -435,7 +449,7 @@ while True:
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
              'resource.list':'resource-list','access.list':'access-list',
              'host.list':'host-list', 'host.sync.history':'host-sync-history',
-             'settings.validate':'settings-validate'}
+             'settings.validate':'settings-validate', 'credential.status':'credential-status'}
     # The published contract has no fixture of this answer.
     tools = {'yard':'default', 'observed':'unknown', 'observed_scope':'yard',
              'selection':{'requested':['lathe'], 'effective':['lathe', 'plumb'],

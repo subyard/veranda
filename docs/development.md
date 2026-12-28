@@ -229,6 +229,22 @@ session, until its end was told. `Cancel` closes the owner's input at any time a
 The tests play a scripted owner for every error and loss, and the same order against the locked
 engines that offer the streams.
 
+### Changes that need a secret
+
+- [`secret_input.rs`](../client/src/secret_input.rs) makes a `Secret` of typed text or of a file. A file
+  is read once and only if it is a regular one. The bytes are not changed: the contract stores exactly
+  what is sent. `ends_with_line_break` is for a hint.
+- [`credentials.rs`](../client/src/credentials.rs) reads `credential.status` and plans `keys add` and
+  `keys rotate`. The list is read before every plan, so an addition shows the credentials that already
+  have its name. After an unknown outcome the list is read again and only described: another computer can
+  have made the change, and the host can still be storing the value.
+- [`profile_setup.rs`](../client/src/profile_setup.rs) builds the form from `setup` of `profile.list`.
+  Every field of the contract is required and none is secret; the secret is the value of the stream. A
+  form with an unknown field kind is not shown, and Veranda asks for its own update. `profile enable` is
+  a separate ordinary plan. `progress` tells which of the two steps is done; a plan of `profile setup`
+  without fields and without changes means connected.
+- A plan without consequences is refused, because they name who can read the secret. Show all of them.
+
 ## Administrator password
 
 [`client/src/askpass.rs`](../client/src/askpass.rs) and its modules carry the password of this

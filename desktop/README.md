@@ -152,6 +152,9 @@ for check in \
   a_cancelled_connection_leads_back_to_where_it_was_opened \
   a_review_opens_its_object_from_the_page_of_all_hosts \
   a_server_without_a_session_says_when_it_was_seen \
+  a_server_whose_session_made_room_for_another_is_not_called_connected \
+  a_plan_offers_to_try_again_only_when_an_answer_is_missing \
+  a_dialog_has_the_height_that_its_width_and_its_note_need \
   a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
   a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
   a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \

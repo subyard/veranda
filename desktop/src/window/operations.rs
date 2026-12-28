@@ -379,7 +379,7 @@ impl Window {
         self.render_operation();
         let shown = self.operation.borrow().as_ref().and_then(|operation| {
             let obstacle = self.obstacle(operation);
-            let review = operation.review(obstacle)?;
+            let review = operation.review(obstacle.map(|(text, _)| text))?;
             Some((operation.request, review.guarded))
         });
         if let Some((request, guarded)) = shown {
@@ -406,33 +406,34 @@ impl Window {
         }
     }
 
-    /// Why the plan under review cannot be confirmed now.
-    fn obstacle(&self, operation: &Operation) -> Option<&'static str> {
+    /// Why the plan under review cannot be confirmed now, and whether a new answer of the host is
+    /// what is missing.
+    fn obstacle(&self, operation: &Operation) -> Option<(&'static str, bool)> {
         let model = self.model.borrow();
+        let idle = model.host().phase == subyard_veranda::model::Phase::Idle;
+        let other = |text| Some((text, false));
         if !self.state_writable.get() {
-            Some(NOT_SAVED)
+            other(NOT_SAVED)
         } else if !model.knows(&operation.key.connection) {
-            Some("This server was removed from Veranda. Discard this plan.")
+            other("This server was removed from Veranda. Discard this plan.")
         } else if model.selection.connection_id != operation.key.connection {
-            Some("Another server is open now.")
+            other("Another server is open now.")
         } else if let Some(now) = model.find(&operation.key) {
             if now != operation.scope {
-                Some("This yard has another name now. Discard this plan and ask for a new one.")
+                other("This yard has another name now. Discard this plan and ask for a new one.")
             } else if failure(model.host()).is_some() {
-                Some("The host does not answer now.")
+                Some(("The host does not answer now.", idle))
             } else if model.basis().is_none() {
-                Some(
-                    if model.host().phase == subyard_veranda::model::Phase::Idle {
-                        "This is what was last seen."
-                    } else {
-                        "The host is being read again. One moment."
-                    },
-                )
+                Some(if idle {
+                    ("This is what was last seen.", true)
+                } else {
+                    ("The host is being read again. One moment.", false)
+                })
             } else {
                 None
             }
         } else {
-            Some("This yard is gone, or another one has its name now. Discard this plan.")
+            other("This yard is gone, or another one has its name now. Discard this plan.")
         }
     }
 
@@ -542,12 +543,9 @@ impl Window {
                 free,
             );
             if let Some(operation) = operation {
-                if let Some(review) = operation.review(self.obstacle(operation)) {
-                    let model = self.model.borrow();
-                    let host = model.host();
-                    let again = host.connection == operation.key.connection
-                        && host.phase == subyard_veranda::model::Phase::Idle
-                        && model.basis().is_none();
+                let (obstacle, again) = self.obstacle(operation).unzip();
+                if let Some(review) = operation.review(obstacle) {
+                    let again = again.unwrap_or_default();
                     self.plan
                         .set(operation.request, &review, &operation.steps, again);
                 }

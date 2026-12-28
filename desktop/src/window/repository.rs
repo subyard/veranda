@@ -293,15 +293,13 @@ impl ConnectDialog {
         let address = entry_row();
         address.set_title("Git address of the repository");
         fields.append(&address);
-        let send = sender.clone();
-        let note = Note::new("dim-label");
-        note.again.connect_clicked(move |_| send.send(Action::Read));
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
-        content.append(&note.root);
-        let (dialog, buttons) =
-            super::operation_bar::dialog("Connect a settings repository", &content);
+        let title = "Connect a settings repository";
+        let (dialog, note, buttons) = super::operation_bar::noted(title, &content, "dim-label");
+        let send = sender.clone();
+        note.again.connect_clicked(move |_| send.send(Action::Read));
         let review = gtk::Button::with_mnemonic("_Review plan");
         review.add_css_class("suggested-action");
         buttons.append(&review);

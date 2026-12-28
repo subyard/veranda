@@ -70,6 +70,8 @@ pub enum Standing {
 pub enum Link {
     Reconnecting,
     Failed(NativeError),
+    /// Its session made room for another one. What was read stays, but no change is heard of.
+    Dropped,
 }
 
 impl Host {
@@ -449,16 +451,23 @@ impl Model {
 
     /// Shows an automatic reconnect. The cause of the last failure stays visible.
     pub fn link(&mut self, connection: &Option<String>, link: Link) {
-        let Some(host) = self
-            .hosts
-            .iter_mut()
-            .find(|host| &host.connection == connection && !host.fresh)
-        else {
+        let mut hosts = self.hosts.iter_mut();
+        let Some(host) = hosts.find(|host| &host.connection == connection) else {
             return;
         };
+        if link == Link::Dropped {
+            host.session = false;
+            if host.phase == Phase::Reconnecting {
+                host.phase = Phase::Idle;
+            }
+            return;
+        }
+        if host.fresh {
+            return;
+        }
         host.phase = match link {
             Link::Reconnecting => Phase::Reconnecting,
-            Link::Failed(_) => Phase::Idle,
+            Link::Failed(_) | Link::Dropped => Phase::Idle,
         };
         if let Link::Failed(error) = link {
             host.error = Some(error);

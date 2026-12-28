@@ -19,6 +19,8 @@ if remote and os.path.exists(path('ssh-failure')):
     sys.exit(255)
 arguments = ' '.join(sys.argv).split()
 selected = arguments[arguments.index('-Y') + 1] if '-Y' in arguments else 'default'
+# Every user of a server has a Subyard of their own there.
+account = arguments[arguments.index('-l') + 1] if remote and '-l' in arguments else 'user'
 def active_release():
     try: return open(path('release')).read()
     except FileNotFoundError: return ''
@@ -182,7 +184,7 @@ while True:
     if method == 'settings.list' and os.path.exists(path('without')):
         with open(path('without')) as source: gone = source.read()
         result['settings'] = [has for has in result['settings'] if has['name'] != gone]
-    if remote and 'hostId' in result: result['hostId'] = 'remote-owner'
+    if remote and 'hostId' in result: result['hostId'] = 'remote-owner' + account.removeprefix('user')
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
     if method == 'settings.list' and os.path.exists(path('wrong-yard')): result['yardName'] = 'another'
     if method == 'yard.status': result['context']['yardName'] = selected
@@ -3242,4 +3244,167 @@ fn a_server_without_a_session_says_when_it_was_seen() {
         fixture.page() == "user@owner.test" && fixture.connected()
     });
     assert_eq!(fixture.state(3), "Running");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_whose_session_made_room_for_another_is_not_called_connected() {
+    let fixture = Fixture::open(&["default"]);
+    for server in 1..9 {
+        fixture.connect_to(&format!("user{server}@owner.test"));
+    }
+    // This computer and eight servers, each with one yard below it.
+    let hosts: Vec<usize> = (0..9).map(|host| host * 2).collect();
+    let seen = || {
+        let seen = hosts.iter().copied();
+        seen.filter(|row| fixture.state(*row).starts_with("Seen "))
+            .collect::<Vec<_>>()
+    };
+    let connected = || {
+        let hosts = hosts.iter();
+        hosts
+            .filter(|row| fixture.state(**row) == "Connected")
+            .count()
+    };
+    fixture.wait("the ninth session", || !seen().is_empty());
+    assert_eq!(connected() + seen().len(), 9);
+    let left = seen()[0];
+    fixture.select(left as i32);
+    fixture.wait("its session", || {
+        fixture.connected() && fixture.state(left) == "Connected"
+    });
+    fixture.wait("another one that left", || !seen().is_empty());
+    assert!(!seen().contains(&left));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_plan_offers_to_try_again_only_when_an_answer_is_missing() {
+    let fixture = Fixture::open(&["default", "work"]);
+    let again = || {
+        let mut buttons = fixture.buttons("Try again").into_iter();
+        buttons.find(|again| again.ancestor(adw::Dialog::static_type()).is_some())
+    };
+    let shows = |text: &str| {
+        let labels = fixture.labels().into_iter();
+        let mut labels = labels.filter(|label| label.text().contains(text));
+        labels.any(|label| label.ancestor(adw::Dialog::static_type()).is_some())
+    };
+    // The session goes on, but the host cannot tell what it has.
+    let fail = || {
+        fixture.set("unloaded", "");
+        fixture.click("Refresh");
+        fixture.wait("the failure", || {
+            fixture.state(0) == "Settings do not load" && fixture.is_open("Refresh")
+        });
+    };
+    let known = [("default", yard_id('d')), ("work", yard_id('e'))];
+    fixture.yards_with("yards", &known);
+    fixture.refresh();
+    fixture.select(2);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / work" && !fixture.shows("being checked")
+    });
+    fixture.plan("Stop…");
+    assert!(again().is_none());
+    fail();
+    assert!(shows("The host does not answer now."));
+    let button = again().expect("the way to an answer");
+    fixture.unset("unloaded");
+    button.emit_clicked();
+    fixture.wait("the answer", || fixture.connected() && again().is_none());
+    assert!(!shows("The host does not answer now."));
+
+    // An answer does not bring the yard back.
+    const GONE: &str = "This yard is gone, or another one has its name now.";
+    fixture.yards_with("yards", &known[..1]);
+    fixture.click("Refresh");
+    fixture.wait("the missing yard", || shows(GONE));
+    fail();
+    assert!(shows(GONE) && again().is_none());
+    fixture.unset("unloaded");
+    fixture.discard();
+
+    // Nor does it make the document of Veranda writable.
+    fixture.select(1);
+    fixture.click("Refresh");
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default"
+            && fixture.connected()
+            && !fixture.shows("being checked")
+    });
+    fixture.edit(PORT);
+    fixture.find::<adw::EntryRow>().set_text("2299");
+    fixture.wait("the draft", || fixture.stored("desktop").contains("2299"));
+    fixture.leave();
+    fixture.stack().set_visible_child_name("Overview");
+    fixture.plan("Stop…");
+    let file = fixture.root.join("state/desktop.json");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{text} ")).unwrap();
+    fixture.edit(PORT);
+    fixture.find::<adw::EntryRow>().set_text("2300");
+    const NOT_SAVED: &str = "Veranda cannot save on this computer";
+    fixture.wait("the reason", || shows(NOT_SAVED));
+    let entry = fixture.find::<adw::EntryRow>();
+    let setting = entry.ancestor(adw::Dialog::static_type()).unwrap();
+    setting.downcast::<adw::Dialog>().unwrap().force_close();
+    fixture.wait("the plan alone", || {
+        !fixture.is_open("Discard draft") && fixture.reviewing()
+    });
+    fail();
+    assert!(shows(NOT_SAVED) && again().is_none());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_has_the_height_that_its_width_and_its_note_need() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("sync", r#"{"registration": "not-configured", "git": null}"#);
+    fixture.set("profiles", PRESETS);
+    fixture.refresh();
+    let window = fixture.window();
+    let fits = || {
+        let entry = fixture.find::<adw::EntryRow>();
+        let content = entry.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+        let (_, needed, ..) = content.measure(gtk::Orientation::Vertical, content.width());
+        content.width() > 0 && content.height() == needed
+    };
+    let resize = |width: i32| {
+        window.set_default_size(width, 780);
+        fixture.wait("the width", || (window.width() - width).abs() < 20);
+        fixture.pump(Duration::from_millis(300));
+        fixture.wait("the height", fits);
+    };
+    let open: [&dyn Fn(); 3] = [
+        &|| {
+            fixture.stack().set_visible_child_name("Overview");
+            ActionRowExt::activate(&fixture.row("Create yard…"));
+            fixture.wait("the dialog", || fixture.shows("Yard name"));
+        },
+        &|| {
+            fixture.stack().set_visible_child_name("Repository");
+            fixture.click("Connect a repository…");
+            fixture.wait("the dialog", || fixture.shows("Git address"));
+        },
+        &|| {
+            fixture.edit(PORT);
+            fixture.find::<adw::EntryRow>().set_text("2300");
+            fixture.wait("the note", || fixture.shows("Your text is kept here"));
+        },
+    ];
+    for open in open {
+        fixture.select(0);
+        open();
+        for width in [1100, 400, 1100, 400] {
+            resize(width);
+        }
+        fixture.leave();
+        open();
+        fixture.pump(Duration::from_millis(300));
+        fixture.wait("the height in a narrow window", fits);
+        fixture.leave();
+        window.set_default_size(1100, 780);
+        fixture.wait("the wide window", || window.width() > 1000);
+    }
 }

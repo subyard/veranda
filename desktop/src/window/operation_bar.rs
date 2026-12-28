@@ -3,6 +3,7 @@ use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
 use adw::prelude::*;
+use gtk::glib;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -150,7 +151,42 @@ pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
         .content_width(560)
         .child(&page)
         .build();
+    // The dialog keeps the height of its first, wide measure: lines that wrap in a narrow window,
+    // and a note that comes later, would take their room from the content.
+    let (sheet, view, part) = (dialog.downgrade(), page.downgrade(), scroll.downgrade());
+    let fit = move || {
+        let (sheet, view, part) = (sheet.clone(), view.clone(), part.clone());
+        glib::idle_add_local_once(move || {
+            let (Some(sheet), Some(view), Some(part)) =
+                (sheet.upgrade(), view.upgrade(), part.upgrade())
+            else {
+                return;
+            };
+            if part.is_mapped() && part.width() > 0 {
+                let (_, needed, ..) = part.measure(Orientation::Vertical, part.width());
+                // The bars have what they need already.
+                sheet.set_content_height(view.height() - part.height() + needed);
+            }
+        });
+    };
+    for size in [scroll.hadjustment(), scroll.vadjustment()] {
+        let fit = fit.clone();
+        size.connect_changed(move |_| fit());
+    }
+    scroll.connect_map(move |_| fit());
     (Popup::new(dialog), buttons)
+}
+/// The same with a note above the buttons, which keep their line whatever is in the way.
+pub fn noted(title: &str, content: &gtk::Box, class: &str) -> (Popup, Note, gtk::Box) {
+    let (dialog, bottom) = dialog(title, content);
+    bottom.set_halign(gtk::Align::Fill);
+    bottom.set_orientation(Orientation::Vertical);
+    let note = Note::new(class);
+    let buttons = gtk::Box::new(Orientation::Horizontal, 12);
+    buttons.set_halign(gtk::Align::End);
+    bottom.append(&note.root);
+    bottom.append(&buttons);
+    (dialog, note, buttons)
 }
 fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
     while let Some(old) = list.first_child() {
@@ -218,18 +254,10 @@ impl PlanDialog {
         ] {
             content.append(part);
         }
-        let (dialog, bottom) = dialog("Review the plan", &content);
-        let obstacle = Note::new("warning");
+        let (dialog, obstacle, buttons) = noted("Review the plan", &content, "warning");
         let discard = gtk::Button::with_mnemonic("_Discard");
         let again = gtk::Button::with_mnemonic("Review _again");
         let confirm = gtk::Button::new();
-        // The buttons keep their line, whatever is in the way.
-        bottom.set_halign(gtk::Align::Fill);
-        bottom.set_orientation(Orientation::Vertical);
-        let buttons = gtk::Box::new(Orientation::Horizontal, 12);
-        buttons.set_halign(gtk::Align::End);
-        bottom.append(&obstacle.root);
-        bottom.append(&buttons);
         for button in [&discard, &again, &confirm] {
             button.set_valign(gtk::Align::Center);
             buttons.append(button);

@@ -506,12 +506,10 @@ fn production_monitor_resyncs_a_gap_and_resubscribes_after_transport_loss() {
         assert!(!client.sessions.lock().unwrap().contains_key(&retired_key));
         assert_eq!(client.sessions.lock().unwrap().len(), MAX_SESSIONS);
         assert!(retired_weak.upgrade().is_none());
-        assert!(
-            events
-                .try_iter()
-                .all(|event| event.yard.as_deref() != Some("retired")
-                    || event.state != "disconnected")
-        );
+        // It is told once, and not as a lost connection.
+        let told = events.try_iter();
+        let told = told.filter(|event| event.yard.as_deref() == Some("retired"));
+        assert_eq!(told.map(|event| event.state).collect::<Vec<_>>(), [EVICTED]);
         let identity = actor_read(&root.join("owner-3.identity")).unwrap();
         let pid: i32 = std::str::from_utf8(&identity)
             .unwrap()

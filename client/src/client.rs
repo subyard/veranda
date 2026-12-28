@@ -38,6 +38,8 @@ const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
 /// It asks another server first and waits for that one.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SESSIONS: usize = 8;
+/// The state of the event about a session that made room for another one.
+pub const EVICTED: &str = "evicted";
 const MAX_PLANS: usize = 16;
 /// The first wait after a failed reconnect. It doubles up to the maximum.
 const RECONNECT_BASE: Duration = Duration::from_secs(2);
@@ -983,8 +985,9 @@ impl Client {
         if let Some(session) = self.cached_session(key)? {
             return Ok(session);
         }
-        let trust_epoch = {
+        let (evicted, trust_epoch) = {
             let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+            let mut evicted = None;
             if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
                 let oldest = sessions
                     .iter()
@@ -998,10 +1001,13 @@ impl Client {
                     })
                     .map(|(key, _)| key.clone())
                     .ok_or_else(capacity)?;
-                sessions.remove(&oldest);
+                evicted = sessions.remove(&oldest);
             }
-            self.trust_epoch.load(Ordering::Acquire)
+            (evicted, self.trust_epoch.load(Ordering::Acquire))
         };
+        if let Some(evicted) = evicted {
+            (self.emit)(state_event(&evicted, EVICTED, None));
+        }
         let session = open(key)?;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         if self.stopped.load(Ordering::Acquire)

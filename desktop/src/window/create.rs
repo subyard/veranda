@@ -47,14 +47,13 @@ impl CreateDialog {
         fields.append(&name);
         fields.append(&preset);
         let sender = Sender::default();
-        let send = sender.clone();
-        let note = Note::new("dim-label");
-        note.again.connect_clicked(move |_| send.send(Action::Read));
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
-        content.append(&note.root);
-        let (dialog, buttons) = super::operation_bar::dialog("Create yard", &content);
+        let (dialog, note, buttons) =
+            super::operation_bar::noted("Create yard", &content, "dim-label");
+        let send = sender.clone();
+        note.again.connect_clicked(move |_| send.send(Action::Read));
         let review = gtk::Button::with_mnemonic("_Review plan");
         review.add_css_class("suggested-action");
         buttons.append(&review);

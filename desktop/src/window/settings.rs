@@ -439,14 +439,12 @@ impl SettingDialog {
         content.append(&locked);
         let effect = quiet_text("");
         content.append(&effect);
-        let (dialog, buttons) = super::operation_bar::dialog("Setting", &content);
+        let (dialog, note, buttons) = super::operation_bar::noted("Setting", &content, "dim-label");
         let send = sender.clone();
-        let note = Note::new("dim-label");
         note.again.connect_clicked(move |_| send.send(Action::Read));
         let discard = gtk::Button::with_mnemonic("_Discard draft");
         let review = gtk::Button::with_mnemonic("_Review change");
         review.add_css_class("suggested-action");
-        content.append(&note.root);
         for button in [&discard, &review] {
             button.set_valign(gtk::Align::Center);
             buttons.append(button);

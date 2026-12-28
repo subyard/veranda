@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Part, PlanCancel, Removal, Setting, SlowParts, VerandaEvent, YardDetails,
+    Part, PlanCancel, Removal, Setting, SlowParts, VerandaEvent, YardDetails, EVICTED,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
@@ -264,6 +264,15 @@ impl Invalidations {
 
     pub(crate) fn version(&self, connection: &Option<String>) -> u64 {
         self.hints.get(connection).map_or(0, |entry| entry.version)
+    }
+
+    /// A read begins. It says itself whether it left a session, so only one that is dropped from
+    /// now on counts.
+    fn started(&mut self, connection: &Option<String>) -> u64 {
+        if self.links.get(connection) == Some(&Link::Dropped) {
+            self.links.remove(connection);
+        }
+        self.version(connection)
     }
 
     pub(crate) fn finished(&mut self, connection: &Option<String>, failed: bool) {
@@ -523,7 +532,30 @@ fn no_agent(update: &Update) -> Option<NativeError> {
         _ => None,
     }
 }
-fn load(native: &Client, events: &Mutex<Invalidations>, load: &Load) -> Option<Update> {
+/// The part of the client that reads a host in the background.
+trait Peek {
+    fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError>;
+    fn has_session(&self, connection: &Option<String>) -> bool;
+}
+impl Peek for Client {
+    fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        Client::peek(self, connection, open)
+    }
+    fn has_session(&self, connection: &Option<String>) -> bool {
+        Client::has_session(self, connection)
+    }
+}
+/// The client is never asked under the lock of `events`: it closes sessions under its own lock and
+/// waits there until their last event was received.
+fn load(native: &impl Peek, events: &Mutex<Invalidations>, load: &Load) -> Option<Update> {
     let connection = &load.connection;
     let (version, permitted) = {
         let events = events.lock().unwrap();
@@ -538,11 +570,12 @@ fn load(native: &Client, events: &Mutex<Invalidations>, load: &Load) -> Option<U
         .peek(connection.clone(), load.open)
         // Without an open connection what was read last stays, marked as it is.
         .transpose()?;
+    let session = native.has_session(connection);
     let mut events = events.lock().unwrap();
     events.finished(connection, result.is_err());
     Some(Update::Loaded {
         load: load.clone(),
-        session: native.has_session(connection),
+        session,
         current: events.version(connection) == version,
         result,
     })
@@ -642,6 +675,13 @@ fn receive_event(
             record_operation(&mut operations, id.clone(), event);
         }
     } else if let Ok(mut pending) = events.lock() {
+        if event.state == EVICTED {
+            // What was read last is as old as before, so nothing is read again.
+            if event.yard.is_none() {
+                pending.links.insert(event.connection_id, Link::Dropped);
+            }
+            return;
+        }
         probe.event_received(&event);
         // Snapshot values are never authoritative Worker results.
         if event.yard.is_none() {
@@ -982,7 +1022,7 @@ impl Worker {
                         .permits_read(connection, *explicit)
                 });
                 if let Some(((generation, connection, yard, explicit), request)) = read {
-                    let invalidation = invalidations.lock().unwrap().version(&connection);
+                    let invalidation = invalidations.lock().unwrap().started(&connection);
                     let result =
                         native
                             .retain_read_scope(connection.clone(), yard)
@@ -1165,7 +1205,7 @@ impl Worker {
     /// an open connection may be used and there is none.
     pub fn load(&self, loads: Vec<Load>) {
         let (native, events) = (self.client.clone(), self.events.clone());
-        let read = move |wanted: &Load| load(&native, &events, wanted);
+        let read = move |wanted: &Load| load(&*native, &events, wanted);
         let native = self.client.clone();
         let needs = move |wanted: &Load| needs_agent(&native, wanted);
         self.loader.ask(loads, read, needs, &self.updates);
@@ -1438,7 +1478,10 @@ mod tests {
         assert_eq!(answered(), "yard-1");
         // The same object is asked again only after its answer.
         queue.ask(open("yard-0"), quick, &replies);
-        assert_eq!(queue.0.lock().unwrap().reading.len(), 1);
+        // An answer comes just before its place is free again.
+        while queue.0.lock().unwrap().reading.len() > 1 {
+            thread::yield_now();
+        }
         // Not more than a few wait at a time, and of what is wanted then only the last counts.
         for yard in ["yard-2", "yard-3", "yard-4"] {
             queue.ask(open(yard), slow.clone(), &replies);
@@ -1460,6 +1503,80 @@ mod tests {
         queue.stop();
         queue.ask(open("yard-1"), quick, &replies);
         assert!(queue.0.lock().unwrap().reading.is_empty());
+    }
+
+    /// A client that closes a session, under its own lock, exactly while it is asked for one.
+    struct Closing {
+        sessions: Arc<Mutex<()>>,
+        asked: Sender<()>,
+    }
+    impl Peek for Closing {
+        fn peek(
+            &self,
+            _: Option<String>,
+            _: bool,
+        ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+            Err(NativeError::new("disconnected", ""))
+        }
+        fn has_session(&self, _: &Option<String>) -> bool {
+            self.asked.send_blocking(()).unwrap();
+            drop(self.sessions.lock().unwrap());
+            false
+        }
+    }
+    #[test]
+    fn a_read_never_waits_for_a_client_that_waits_for_its_events() {
+        let sessions = Arc::new(Mutex::new(()));
+        let events = Arc::new(Mutex::new(Invalidations::default()));
+        let (asked, asks) = async_channel::unbounded();
+        let (closing, closes) = async_channel::bounded(1);
+        let (cache, received) = (sessions.clone(), events.clone());
+        thread::spawn(move || {
+            let _cache = cache.lock().unwrap();
+            closing.send_blocking(()).unwrap();
+            asks.recv_blocking().unwrap();
+            // The reader of the closed session tells its end, and the client waits for that.
+            received.lock().unwrap().hint(Some("a".into()), false);
+        });
+        closes.recv_blocking().unwrap();
+        let (done, end) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let native = Closing { sessions, asked };
+            let read = load(&native, &events, &wanted("a", true));
+            let _ = done.send(read.is_some());
+        });
+        let update = end.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(update.expect("both wait for each other"));
+    }
+
+    #[test]
+    fn a_dropped_session_is_told_without_a_new_read() {
+        let hints = Mutex::new(Invalidations::default());
+        let operations = Mutex::new(HashMap::new());
+        let event = |yard: Option<&str>| VerandaEvent {
+            connection_id: Some("a".into()),
+            yard: yard.map(str::to_owned),
+            operation_id: None,
+            state: EVICTED.into(),
+            message: None,
+            error: None,
+            snapshot: None,
+        };
+        let connection = Some("a".into());
+        let told = |event| {
+            receive_event(&hints, &operations, &Probe::default(), event);
+            let mut hints = hints.lock().unwrap();
+            assert!(hints.take().is_empty() && hints.version(&connection) == 0);
+            hints.links.get(&connection).cloned()
+        };
+        assert_eq!(told(event(Some("work"))), None);
+        assert_eq!(told(event(None)), Some(Link::Dropped));
+        // What was dropped during a read counts, and what was dropped before it does not.
+        let mut hints = hints.lock().unwrap();
+        hints.finished(&connection, false);
+        assert!(!hints.links.is_empty());
+        hints.started(&connection);
+        assert!(hints.links.is_empty());
     }
 
     #[test]

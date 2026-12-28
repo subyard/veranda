@@ -68,6 +68,19 @@ impl<P> Operation<P> {
         self.phase = Phase::Starting;
         Some(plan)
     }
+    /// Drops a review whose plan can no longer be executed. Returns whether it did; an
+    /// operation in any other phase stays as it is.
+    pub fn withdraw_review(&mut self, ended: impl FnOnce(&P) -> bool) -> bool {
+        if self.phase != Phase::Review || !self.plan.as_ref().is_some_and(ended) {
+            return false;
+        }
+        self.plan = None;
+        self.review_text = None;
+        self.discard_requested = false;
+        self.phase = Phase::Finished;
+        self.text = "Plan discarded. Prepare a fresh plan to continue.\nThe connection to the owner was lost or renewed during the review.".into();
+        true
+    }
     pub fn execution_started(&mut self, id: String) {
         self.plan = None;
         self.review_text = None;
@@ -235,6 +248,32 @@ mod tests {
         assert!(op.executable_review().is_none());
         assert!(op.take_review().is_none());
         assert_eq!(op.phase, Phase::Review);
+    }
+
+    #[test]
+    fn only_a_review_ends_with_its_session() {
+        let mut op = reviewing();
+        assert!(!op.withdraw_review(|_| false));
+        assert_eq!(op.executable_review(), Some(&"plan-1"));
+        assert!(op.withdraw_review(|_| true));
+        assert_eq!(op.phase, Phase::Finished);
+        assert!(op.plan.is_none() && !op.busy());
+        assert!(op.text.starts_with("Plan discarded.") && op.text.contains("renewed"));
+
+        for phase in [
+            Phase::Planning,
+            Phase::Starting,
+            Phase::Running,
+            Phase::Cancelling,
+            Phase::Discarding,
+            Phase::Finished,
+        ] {
+            let mut op = reviewing();
+            op.phase = phase;
+            assert!(!op.withdraw_review(|_| true));
+            assert_eq!(op.phase, phase);
+            assert!(op.plan.is_some() && op.text.starts_with("Preparing"));
+        }
     }
 
     #[test]

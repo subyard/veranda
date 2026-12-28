@@ -69,6 +69,9 @@ open_enum!(SettingApplication {
     NextCommand => "next command", YardInit => "yard init", ConfigApply => "config apply"
 });
 open_enum!(ProvenanceStatus { Effective => "effective", Overridden => "overridden", Unset => "unset" });
+open_enum!(SelectionAction {
+    Default => "default", List => "list", Excluded => "excluded", Add => "add", Remove => "remove"
+});
 open_enum!(ProvisionScope { Shared => "shared", Dedicated => "dedicated" });
 open_enum!(Eligibility {
     Allowed => "allowed", ExclusiveRole => "exclusive-role", DedicatedRoleRequired => "dedicated-role-required",
@@ -87,7 +90,7 @@ open_enum!(Automation { Manual => "manual" });
 open_enum!(SyncRegistration { Configured => "configured", NotConfigured => "not-configured", Broken => "broken" });
 open_enum!(CredentialState { Available => "available", Unavailable => "unavailable" });
 open_enum!(PlanTarget { LocalController => "local-controller", LocalOwner => "local-owner", RemoteOwner => "remote-owner" });
-open_enum!(RefusalSource { Config => "config", ReleaseGate => "release-gate" });
+open_enum!(RefusalSource { Config => "config", ReleaseGate => "release-gate", Host => "host" });
 open_enum!(SessionKind { Shell => "shell", Resources => "resources", Vscode => "vscode" });
 open_enum!(SessionScope { Yard => "yard", Host => "host" });
 

@@ -2,7 +2,7 @@
 
 **Goal:** a user sees which settings differ between hosts, makes a chosen setting the same on chosen
 hosts and sees that it is in force there.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/shared-settings.md](design/shared-settings.md), scenes in [design/README.md](design/README.md#mockup).
@@ -45,5 +45,4 @@ hosts and sees that it is in force there.
   a value saved on one host that hides the shared one.
 - When one host fails or is unreachable, the other one finishes and the result says so.
 - Veranda does not lend this computer's key to a host.
-- Depends on [p2-window-layout.md](p2-window-layout.md) and
-  [p2-contract-revision-7.md](p2-contract-revision-7.md).
+- Depends on [p2-window-layout.md](p2-window-layout.md).

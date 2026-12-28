@@ -41,6 +41,55 @@ fn golden_config_refusals_never_show_the_owner_message() {
     assert!(!summary.contains(frame["error"]["message"].as_str().unwrap()));
 }
 
+#[test]
+fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command() {
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../contract/yard-rpc/v1/fixtures"
+    );
+    let mut steps = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(fixtures).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let Some(name) = name
+            .strip_suffix(".json")
+            .filter(|name| name.starts_with("error-"))
+        else {
+            continue;
+        };
+        let refusals = parse(&fixture(name)["error"]["data"]).unwrap();
+        let lines = refusals.lines();
+        assert!(!lines.join("\n").contains("unknown source"), "{name}");
+        if refusals.items[0].source == RefusalSource::Host {
+            steps.insert(name.to_owned(), lines.get(1).cloned());
+        }
+    }
+    let shown = |name: &str| steps[name].as_deref().unwrap_or("");
+    let fixed = format!("  Next: {HOST_STEP}");
+    assert_eq!(shown("error-root-refusal"), fixed);
+    assert_eq!(shown("error-config-checkout-diverged"), fixed);
+    assert_eq!(shown("error-incus-access-new-login"), fixed);
+    assert_eq!(
+        shown("error-yard-ssh-active"),
+        "  Next: close remote clients and shells, then retry"
+    );
+    assert!(shown("error-config-git-auth").starts_with("  Next: Check Git credentials"));
+}
+
+#[test]
+fn commands_of_a_host_refusal_are_not_shown() {
+    let mut data = valid();
+    data["refusals"][0]["source"] = json!("host");
+    data["refusals"][0]["next"] = json!("Run git pull on the owner host");
+    let fixed = ["• t".to_owned(), format!("  Next: {HOST_STEP}")];
+    assert_eq!(parse(&data).unwrap().lines(), fixed);
+
+    data["refusals"][0]["action"] = json!({"verb": "init", "command": "yard init"});
+    data["refusals"][0]["code"] = json!("yard-ssh-active");
+    data["refusals"][0]["next"] = json!("close remote clients");
+    let lines = parse(&data).unwrap().lines();
+    assert_eq!(lines, ["• t", "  Next: close remote clients"]);
+}
+
 fn valid() -> Value {
     json!({"schemaVersion": 1, "future": {"ignored": true}, "refusals": [
         {"source": "config", "code": "role-forbids-setting", "text": "t", "future": 1}

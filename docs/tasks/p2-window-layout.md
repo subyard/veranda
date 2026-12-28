@@ -16,13 +16,14 @@ own sections, state and settings, so it is always clear what a change applies to
   shell and VS Code buttons on a yard's projects stay.
 - libadwaita (1.5 on Ubuntu 24.04, 1.7 on Debian 13) offers the adaptive sidebar, setting rows,
   dialogs and banners. It adds a package dependency and the GNOME look in other desktops.
-- Contract revision 7 waits for Subyard 0.43.0, which then becomes the minimum
-  ([p2-contract-revision-7.md](p2-contract-revision-7.md)). It brings the data for several sections:
-  findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings history
-  (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
+- Contract revision 7 (Subyard 0.43.0) has the data for several sections: findings (`yard.readiness`), host checks (`host.check`), network (`network.status`), settings
+  history (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
   (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
-- Work can start on revision 6. A section without data stays hidden until its capability is offered;
-  no second version of a screen is written for revision 6.
+- A section whose capability is missing shows the placeholder of
+  [p2-version-mismatch.md](p2-version-mismatch.md); no second version of a screen is written.
+- When a focused button disappears ("Discard plan"), no control has the focus. Tab then walks through the
+  navigator and selects every yard on its way. The new window keeps the focus on the page, and focus alone
+  selects nothing.
 - `next` in `settings.validate` can hold a command, which must not be shown as the answer.
 - Not in Yard RPC: excerpts of logs and the contents of file settings. Such places are left out or say
   what is missing.
@@ -41,3 +42,4 @@ own sections, state and settings, so it is always clear what a change applies to
 ## Acceptance
 - Widget tests and the default X11 and Wayland lanes pass; the budgets hold.
 - Every function of the current window is still reachable.
+- Done after [p2-version-mismatch.md](p2-version-mismatch.md).

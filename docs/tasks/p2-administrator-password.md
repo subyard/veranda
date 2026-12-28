@@ -2,7 +2,7 @@
 
 **Goal:** an operation with administrator steps works from Veranda on a computer or server where
 `sudo` asks for a password.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md#dialogs).
@@ -37,5 +37,5 @@
   with one password prompt, on the same computer and as a server. Cancel in the dialog is shown as
   such and repeats nothing.
 - A test proves that the password reaches no log, state file or RPC frame.
-- Depends on [p2-contract-revision-7.md](p2-contract-revision-7.md); step 5 on
+- Depends on [p2-version-mismatch.md](p2-version-mismatch.md); step 5 on
   [p2-protected-streams.md](p2-protected-streams.md).

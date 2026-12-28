@@ -36,7 +36,7 @@ Fixed order for every app. A passed check of the yard is not listed; a check tha
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
 | Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list` |
 | Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
-| In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; Orca: what Veranda did itself |
+| In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
 
 ## Turning on and off
@@ -59,7 +59,8 @@ unknown kind is listed with its switch and "Connect this app from the app itself
 1. If the yard does not accept the key of this computer: plan `access add`, with the fingerprint.
 2. `session.prepare` with kind `ssh`: user, relay port on the server, pinned key of the yard. The host that
    the user already trusts reports the key, so there is no question about it.
-3. A private SSH alias through the pinned connection to the server.
+3. A private SSH alias through the pinned connection to the server, written as `Match originalhost NAME`
+   so that Orca does not list it as a server.
 4. `hc machine add ALIAS --name NAME --json`, only while the app is `up`. `NAME` is `client.name`; when it is
    absent, ask for one: at most 32 characters of `a-z`, `0-9`, `.`, `_`, `-`.
 
@@ -68,14 +69,20 @@ Read `hc machine ls --json` first; `hc` starts a stopped Herdr on this computer.
 - The yard is already listed under another name: connected, change nothing.
 - The name belongs to another machine: ask for another name.
 - An entry of an earlier yard with the same address: show it and replace it only after confirmation
-  (`hc machine rm`). Subyard recognises it by the ID of the Herdr service, which RPC does not return; the
-  trial has to show how Veranda can tell.
+  (`hc machine rm`).
+
+Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls --json` against `core.id` of
+`~/.local/bin/herdr-core server status --json`, run over the alias. The texts in `why` are not a contract.
 
 **`pairing-link` (Orca)**
 
 - Only with `route` `tailscale`. Otherwise: "Orca connects only through Tailscale", no button.
-- `client.verb` issues the link over a protected stream. It is never shown. If Orca does not accept it from
-  another program, "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
+- `client.verb` issues the link over a protected stream. It is never shown. Orca takes it only as an
+  argument of `orca-ide environment add --name NAME --pairing-code LINK --json`, not as an opened URL.
+- Success is `reachable: true` from `orca-ide status --environment NAME --json`, not the exit status of
+  `add`. After a failure remove the entry and say that the link is still valid.
+- "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
+- Disconnect: `orca-ide environment rm` here and `orca-ide pair revoke ID` in the yard.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.
 
 **VS Code** needs no Connect: a project opens it. It needs the accepted key of this computer.

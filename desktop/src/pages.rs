@@ -4,8 +4,9 @@ use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use subyard_veranda::presentation::{profile_selection, toggle_profile, FormLifetime};
-use subyard_veranda::state::{repository_url, AppState, Scope, StateKey, PROFILE_SELECTION};
+use subyard_veranda::presentation::FormLifetime;
+use subyard_veranda::profiles::{hidden_choices, is_profile_setting, ProfileForm};
+use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
 use veranda_lib::client::{Fact, HostSyncStatus, Profile, Provenance, Setting};
 
@@ -67,7 +68,7 @@ struct Forms {
     lifetime: FormLifetime,
     settings: HashMap<String, SettingRow>,
     profiles: HashMap<String, ProfileRow>,
-    selected: Rc<RefCell<Vec<String>>>,
+    selected: Rc<RefCell<ProfileForm>>,
     selection: Option<gtk::Label>,
     apply_profiles: Option<gtk::Button>,
     creation: Option<Creation>,
@@ -469,13 +470,25 @@ impl Pages {
                     .iter()
                     .map(|p| p.name().to_owned())
                     .collect();
-                *forms.selected.borrow_mut() = profile_selection(
+                let form = ProfileForm::new(
+                    details.profiles(),
+                    details.selection(),
+                    details.settings(),
                     state,
                     key,
-                    details.selection().present(),
-                    details.selection().requested(),
-                    details.selection().effective(),
                 );
+                let mut text = selection.text().to_string();
+                for line in hidden_choices(details.profiles())
+                    .iter()
+                    .map(String::as_str)
+                    .chain([form.note()])
+                {
+                    text.push('\n');
+                    text.push_str(line);
+                }
+                selection.set_text(&text);
+                let blocked = form.blocked().is_some();
+                *forms.selected.borrow_mut() = form;
                 forms.profiles.retain(|name, row| {
                     if current.contains(name) || row.check.has_focus() {
                         true
@@ -495,13 +508,7 @@ impl Pages {
                     if !forms.profiles.contains_key(profile.name()) {
                         let root = column();
                         let check = gtk::CheckButton::with_label(profile.name());
-                        check.set_active(
-                            forms
-                                .selected
-                                .borrow()
-                                .iter()
-                                .any(|name| name == profile.name()),
-                        );
+                        check.set_active(forms.selected.borrow().selected(profile.name()));
                         let chosen = forms.selected.clone();
                         let name = profile.name().to_owned();
                         let cb = callback.clone();
@@ -510,11 +517,9 @@ impl Pages {
                             if updating.get() {
                                 return;
                             }
-                            toggle_profile(&mut chosen.borrow_mut(), &name, check.is_active());
-                            cb(Action::Draft(
-                                PROFILE_SELECTION.into(),
-                                chosen.borrow().join(" "),
-                            ));
+                            let (field, value) =
+                                chosen.borrow_mut().toggle(&name, check.is_active());
+                            cb(Action::Draft(field, value));
                         });
                         root.append(&check);
                         let fact = label(&root, "");
@@ -537,18 +542,14 @@ impl Pages {
                     }
                     let row = &forms.profiles[profile.name()];
                     row.fact.set_text(&profile_fact(profile));
-                    row.check.set_sensitive(mutable && profile.eligible());
+                    row.check
+                        .set_sensitive(mutable && !blocked && profile.eligible());
                     row.provision.set_visible(profile.provisionable());
                     row.provision
                         .set_sensitive(plans && profile.provisionable() && profile.eligible());
                     if !row.check.has_focus() {
-                        row.check.set_active(
-                            forms
-                                .selected
-                                .borrow()
-                                .iter()
-                                .any(|name| name == profile.name()),
-                        );
+                        row.check
+                            .set_active(forms.selected.borrow().selected(profile.name()));
                     }
                 }
                 if forms.apply_profiles.is_none() {
@@ -557,28 +558,25 @@ impl Pages {
                     let scope = scope.clone();
                     let chosen = forms.selected.clone();
                     apply.connect_clicked(move |_| {
-                        cb(plan(
-                            &scope,
-                            "config",
-                            &[
-                                "set",
-                                "ENVIRONMENT_PROFILES",
-                                &chosen
-                                    .borrow()
-                                    .iter()
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                                    .join(" "),
-                                "--scope",
-                                "yard",
-                                "--local",
-                            ],
-                        ))
+                        let change = chosen.borrow().change();
+                        cb(match change {
+                            Some(arguments) => {
+                                Action::Plan(scope.clone(), "config".into(), arguments)
+                            }
+                            None => Action::Error(
+                                "The yard already has this profile selection. Nothing to review."
+                                    .into(),
+                            ),
+                        })
                     });
                     self.profiles.append(&apply);
                     forms.apply_profiles = Some(apply);
                 }
-                forms.apply_profiles.as_ref().unwrap().set_sensitive(plans);
+                forms
+                    .apply_profiles
+                    .as_ref()
+                    .unwrap()
+                    .set_sensitive(plans && !blocked);
                 self.settings(
                     &mut forms,
                     &context,
@@ -654,7 +652,7 @@ impl Pages {
             }
         }
         for setting in settings {
-            if setting.name() == "ENVIRONMENT_PROFILES" {
+            if is_profile_setting(setting.name()) {
                 continue;
             }
             if !forms.settings.contains_key(setting.name()) {

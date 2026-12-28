@@ -866,12 +866,21 @@ impl ManagerFixture {
     fn with_registration(mode: &str, registered: bool) -> Self {
         let owner = OwnerFixture::new();
         let (sender, events) = mpsc::channel();
+        let handle = Arc::new(std::sync::OnceLock::<Weak<Client>>::new());
+        let receiver = handle.clone();
         let client = Client::new(
             owner.store_root(),
-            Arc::new(move |event| {
+            Arc::new(move |event: VerandaEvent| {
+                // A receiver may call the client, so no lock is held while it runs.
+                if event.state == "plan_dropped" {
+                    if let Some(client) = receiver.get().and_then(Weak::upgrade) {
+                        assert!(client.discard("already-dropped").is_err());
+                    }
+                }
                 let _ = sender.send(event);
             }),
         );
+        let _ = handle.set(Arc::downgrade(&client));
         let dirty = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
         let callback_dirty = dirty.clone();
@@ -956,6 +965,8 @@ impl ManagerFixture {
             epoch,
             retired: Arc::new(AtomicBool::new(false)),
             last_used: Mutex::new(Instant::now()),
+            renew_at: Mutex::new(None),
+            opened: Instant::now(),
             refreshing: AtomicBool::new(false),
         });
         client.sessions.lock().unwrap().insert(key, session.clone());
@@ -1448,6 +1459,8 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 epoch: Arc::new(AtomicU64::new(0)),
                 retired: Arc::new(AtomicBool::new(false)),
                 last_used: Mutex::new(Instant::now()),
+                renew_at: Mutex::new(None),
+                opened: Instant::now(),
                 refreshing: AtomicBool::new(false),
             });
             ready.send(session.clone()).unwrap();
@@ -2061,6 +2074,194 @@ fn immediate_cancellation_cannot_overtake_the_execute_request() {
         assert_eq!(fixture.stats()["executes"], 1);
     }
 }
+fn closes(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.rpc.is_closed() {
+        assert!(Instant::now() < deadline, "the session was kept");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+/// Keeps the monitor from opening the local owner of this machine instead.
+fn without_reopening(fixture: &ManagerFixture) {
+    fixture.session.refreshing.store(true, Ordering::Release);
+}
+
+#[test]
+fn a_refused_read_renews_a_young_session_at_its_age_limit() {
+    for refused in ["profile.list", "yard.status"] {
+        let fixture = ManagerFixture::new(&format!("manager-refuses-{refused}"));
+        without_reopening(&fixture);
+        let read = fixture.client.yard(None, "default".into());
+        match refused {
+            "yard.status" => assert_eq!(read.unwrap().diagnostics[0].label, "Status"),
+            _ => assert_eq!(read.err().unwrap().code, "owner_context_changed"),
+        }
+        closes(&fixture.session);
+        assert!(fixture.session.opened.elapsed() >= RENEW_AGE, "{refused}");
+    }
+}
+
+#[test]
+fn an_outdated_session_ends_after_its_operation() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    without_reopening(&fixture);
+    let plan = fixture.plan();
+    let started = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
+    thread::sleep(RENEW_RETRY * 3);
+    assert!(!fixture.session.rpc.is_closed());
+    fixture.client.cancel(&started.operation_id).unwrap();
+    closes(&fixture.session);
+    assert_eq!(
+        outcome(&fixture, &started.operation_id).as_deref(),
+        Some("cancelled")
+    );
+}
+
+#[test]
+fn an_outdated_session_ends_after_an_answer_that_nobody_waits_for() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    without_reopening(&fixture);
+    let rpc = &fixture.session.rpc;
+    let call = rpc
+        .begin("operation.execute", "operation-late", json!({}))
+        .unwrap();
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
+    thread::sleep(RENEW_RETRY * 3);
+    assert!(rpc.executing() && !rpc.is_closed());
+    // The waiter gives up; only then does the owner answer.
+    let error = rpc.wait(call, Duration::ZERO).unwrap_err();
+    assert_eq!(error.code, "rpc_timeout");
+    closes(&fixture.session);
+}
+
+#[test]
+fn a_session_that_closes_while_it_is_looked_up_stays_for_the_monitor() {
+    let fixture = ManagerFixture::with_registration("manager", true);
+    without_reopening(&fixture);
+    let (client, key) = (&fixture.client, &fixture.session.key);
+    // The lookup holds the sessions and waits for the store to validate its session.
+    let store = client.store.lock().unwrap();
+    thread::scope(|scope| {
+        let lookup = scope.spawn(|| client.cached_session(key).map(|found| found.is_some()));
+        let mut waiting = 0;
+        let started = Instant::now();
+        while waiting < 20 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            waiting = if client.sessions.try_lock().is_err() {
+                waiting + 1
+            } else {
+                0
+            };
+            thread::sleep(Duration::from_millis(2));
+        }
+        fixture.session.rpc.retire();
+        drop(store);
+        assert!(lookup.join().unwrap().unwrap());
+    });
+    let sessions = client.sessions.lock().unwrap();
+    assert!(Arc::ptr_eq(&sessions[key], &fixture.session));
+    assert!(fixture.session.rpc.is_closed());
+}
+
+#[test]
+fn a_closed_reporter_renews_only_the_sessions_older_than_its_answer() {
+    let fixture = ManagerFixture::new("manager");
+    let open = |yard: &str| {
+        let session = fixture
+            .client
+            .launch_session(
+                &SessionKey {
+                    connection: None,
+                    yard: None,
+                },
+                None,
+                fixture.owner.command("manager"),
+            )
+            .unwrap();
+        // Keeps the monitor from opening the local owner of this machine instead.
+        session.refreshing.store(true, Ordering::Release);
+        let key = SessionKey {
+            connection: None,
+            yard: Some(yard.into()),
+        };
+        let mut sessions = fixture.client.sessions.lock().unwrap();
+        sessions.insert(key, session.clone());
+        session
+    };
+    without_reopening(&fixture);
+    let older = open("older");
+    let answered = Instant::now();
+    fixture.session.retired.store(true, Ordering::Release);
+    fixture.session.rpc.close();
+    let newer = open("newer");
+    fixture
+        .client
+        .renew(&fixture.session, answered, Duration::ZERO);
+    closes(&older);
+    thread::sleep(RENEW_RETRY * 3);
+    assert!(!newer.rpc.is_closed() && newer.renew_at.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_held_plan_ends_with_its_renewed_session_and_says_so() {
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let plan = fixture.plan();
+    assert!(!plan.session_ended());
+    fixture
+        .client
+        .renew(&fixture.session, Instant::now(), Duration::ZERO);
+    let event = loop {
+        let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if event.operation_id.as_deref() == Some(&plan.operation_id) {
+            break event;
+        }
+    };
+    assert_eq!(event.state, "plan_dropped");
+    assert!(plan.session_ended());
+    assert!(fixture.client.plans.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_closed_yard_session_that_the_owner_session_replaces_is_forgotten() {
+    let fixture = ManagerFixture::new("manager");
+    let key = SessionKey {
+        connection: None,
+        yard: Some("default".into()),
+    };
+    let yard = fixture
+        .client
+        .launch_session(&key, None, fixture.owner.command("manager"))
+        .unwrap();
+    yard.retired.store(true, Ordering::Release);
+    yard.rpc.close();
+    fixture
+        .client
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(key.clone(), yard);
+    let _ = fixture.client.wake.try_send(());
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let mut reconnects = 0;
+    while let Ok(event) = fixture
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        reconnects += usize::from(event.state == "reconnecting");
+    }
+    assert_eq!(reconnects, 1);
+    let sessions = fixture.client.sessions.lock().unwrap();
+    assert!(!sessions.contains_key(&key) && sessions.len() == 1);
+}
 #[test]
 fn shutdown_closes_cached_children_and_rejects_new_native_work() {
     let fixture = ManagerFixture::new("manager");
@@ -2367,6 +2568,8 @@ fn rename_during_an_operation(shutdown: bool) {
         epoch: Arc::new(AtomicU64::new(0)),
         retired: Arc::new(AtomicBool::new(false)),
         last_used: Mutex::new(Instant::now()),
+        renew_at: Mutex::new(None),
+        opened: Instant::now(),
         refreshing: AtomicBool::new(false),
     });
     let cached = &manager.client.sessions;

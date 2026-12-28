@@ -2,7 +2,7 @@
 
 **Goal:** a yard has one place, Apps, that says for each app whether it works, what is wrong first,
 and offers one button for it.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/apps.md](design/apps.md), scenes in [design/README.md](design/README.md#mockup).
@@ -28,6 +28,5 @@ and offers one button for it.
 - For every state a test shows the sentence and the button; a check that cannot be made is never
   shown as passed.
 - The confirmation for turning an app off names the sessions that end.
-- Depends on [p2-window-layout.md](p2-window-layout.md),
-  [p2-contract-revision-7.md](p2-contract-revision-7.md) and, for the repair buttons,
+- Depends on [p2-window-layout.md](p2-window-layout.md) and, for the repair buttons,
   [p2-no-terminal-actions.md](p2-no-terminal-actions.md).

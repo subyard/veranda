@@ -2,7 +2,7 @@
 
 **Goal:** a user who installed only Veranda gets a yard that is visible in their app, without a
 terminal.
-**Status:** blocked: waits for Subyard 0.43.0
+**Status:** not started
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md), scenes in [design/README.md](design/README.md#mockup).

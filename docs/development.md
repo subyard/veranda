@@ -54,9 +54,12 @@ default desktop links the crate. `dev/check-veranda-package.py` fails if a packa
 The resource probe `dev/measure-veranda.py` takes Subyard's shipped config and tools from
 `VERANDA_SUBYARD_ROOT`: a Subyard checkout or an extracted engine from `.build/engines/`.
 
-To move to a new Subyard release, take its runtime archive digests from the release page, update
-`dev/engines.json`, copy `api/yard-rpc/v1` of the new ref into the mirror, set
-`contract.revision` in `compatibility.json`, run `python3 dev/generate-vocabulary.py` and the
+To move to a new Subyard release, take its runtime archive digests from the release page and update
+`dev/engines.json`: the former current release becomes the previous one, and the one before it is
+dropped. Copy `api/yard-rpc/v1` of the new ref into the mirror and set `contract.revision` in
+`compatibility.json`. Set `contract.minimumRevision` there and `CONTRACT_MINIMUM` in
+`client/src/compatibility.rs` to the revision of the previous release, and `refusedEngine` to a
+release below it. Run `python3 dev/generate-vocabulary.py` and the
 checks.
 
 ## Physical lanes
@@ -74,7 +77,7 @@ every pull request, daily and by dispatch.
 | --- | --- | --- | --- |
 | `x11` | current (newest in `dev/engines.json`) | `--x11` | pull request, daily, dispatch |
 | `wayland` | current | none | pull request, daily, dispatch |
-| `x11-previous` | oldest locked release | `--x11` | pull request, daily, dispatch |
+| `x11-previous` | previous release (oldest in `dev/engines.json`) | `--x11` | pull request, daily, dispatch |
 | `release-gui` | current, plus the separate refused release | GTK engine admission and exact refusal text | pull request, daily, dispatch |
 | `remote` | current and previous (when distinct) | GUI-free SSH trust and discovery | pull request, daily, dispatch |
 | `x11-remote-ui` | current | `--x11 --remote --ui` | dispatch |
@@ -129,16 +132,29 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
   (`featureCapabilities`) only enable functions;
-- it reports `contractRevision` at least `contract.minimumRevision` (6) in
-  `compatibility.json`. A missing revision is unsupported. There is no upper bound.
+- it reports `contractRevision` at least `contract.minimumRevision` (6, that of the previous
+  release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
 The engine version is only shown in the UI, refusal texts and logs.
+
+After `owner_context_changed` (Subyard was updated or the yard replaced outside Veranda) and
+after the follow-up `reconnect-required` of a finished operation, each session of that connection
+that was opened before the answer gets a renewal time. The client's monitor ends a session at that time and opens it again with the
+usual backoff. A session whose operation the owner has not answered is ended after the answer.
+A refused plan, execution or session preparation is renewed at once. A refused read is renewed when
+the session is a minute old, so an owner that keeps refusing reads is reconnected once a minute.
+A held plan is dropped, and no plan or execution is repeated. A review of such a plan, or of one
+whose connection was lost, ends in the window.
+
+A refusal with source `host` shows the owner's next step only for the codes in `HOST_CODES`
+(`client/src/refusals.rs`), whose published text has no command. For every other code Veranda says
+that the step is not offered yet. The owner's description of the refusal is always shown.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-The oldest and newest locked releases serve the previous and current GUI lanes: 0.39.0 and
-0.42.1. `refusedEngine` is 0.38.0, whose contract revision is 5.
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.42.1 and
+0.43.0, the supported releases. `refusedEngine` is 0.38.0, whose contract revision is 5.
 

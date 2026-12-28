@@ -25,6 +25,7 @@ def active_release():
 release = active_release()
 lock = threading.Lock()
 running, threads = {}, []
+test = os.getppid()
 def fixture(name):
     with open(os.path.join(fixtures, name + '.frame'), 'rb') as source:
         return json.loads(source.read()[4:])['result']
@@ -44,6 +45,8 @@ def changes():
     sequence = 0
     while True:
         time.sleep(0.01)
+        # A test that was stopped removes no file that something here waits for.
+        if os.getppid() != test: os._exit(1)
         for name in ('exit', 'exit-' + selected):
             try: os.unlink(path(name))
             except FileNotFoundError: pass

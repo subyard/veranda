@@ -5,14 +5,14 @@ use std::fmt;
 use std::time::Instant;
 use veranda_lib::askpass::{Asks, Problem, Question, Reply, Unfit};
 use veranda_lib::client::{OperationPlan, Step};
+use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::Privilege;
-use veranda_lib::protected::{self, Outcome, Secret};
+use veranda_lib::protected::{self, Secret};
 use veranda_lib::protocol::{NoAuthorization, RootAuthorization, RootUse};
 use veranda_lib::refusals::RootRefusal;
 
 /// The step of `init` that can stop for a restart of the host. Subyard names it only as text.
 const NETWORK_STEP: &str = "init.stage.network";
-const PASSWORD_LABEL: &str = "Password";
 
 /// Whose administrator password it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,16 +73,16 @@ impl Obstacle {
     }
 }
 
-/// What a review says about administrator rights before the confirmation.
+/// What a review says about the administrator password before the confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
-    pub text: Option<String>,
+    pub text: String,
     /// The IDs of the steps to mark.
     pub steps: Vec<String>,
     /// The operation can stop for a restart of the host.
     pub restart: Option<String>,
-    /// False if the operation cannot get the rights that it needs.
-    pub confirm: bool,
+    /// Why the plan cannot be confirmed: it needs rights that it cannot get.
+    pub obstacle: Option<String>,
 }
 
 /// How the password would reach the host of a plan.
@@ -90,9 +90,14 @@ enum Way {
     Helper(Obstacle),
     /// Over a stream made for it, if its owner asks for the password.
     Stream(protected::Password),
+    /// The session of a server cannot ask. A refusal leads to a plan on a stream.
+    Refusal,
     /// The host does not take one, for this reason.
     Closed(String),
 }
+
+/// How many steps the line of the review names. The details mark all of them.
+const NAMED_STEPS: usize = 4;
 
 impl Notice {
     /// For a plan of an ordinary session.
@@ -100,8 +105,7 @@ impl Notice {
         let way = match (place, plan.no_password()) {
             (_, Some(answer)) => Way::Closed(answer.text.clone()),
             (Place::Here, None) => Way::Helper(obstacle),
-            // Such a plan is made again on a stream before its review.
-            (Place::Server(_), None) => Way::Stream(protected::Password::NotNeeded),
+            (Place::Server(_), None) => Way::Refusal,
         };
         Self::new(plan.privilege(), plan.steps(), place, &way)
     }
@@ -113,90 +117,114 @@ impl Notice {
     }
 
     fn new(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
-        let mut notice = Self::rights(privilege, steps, place, way);
         let asked = match way {
             Way::Stream(asked) => *asked != protected::Password::NotNeeded,
             Way::Helper(_) => privilege.is_some_and(|privilege| {
                 privilege.root != RootUse::None
                     && privilege.authorization == Some(RootAuthorization::Prompt)
             }),
-            Way::Closed(_) => false,
+            Way::Refusal | Way::Closed(_) => false,
         };
-        notice.restart = restart(steps, place, asked);
-        notice
+        let (text, obstacle) = rights(privilege, steps, place, way);
+        let named = privilege.filter(|privilege| privilege.root != RootUse::None);
+        let named = named.map_or(&[][..], |privilege| &privilege.steps);
+        let ids = steps.iter().map(Step::id);
+        Self {
+            text,
+            steps: ids
+                .filter(|id| named.iter().any(|step| step == id))
+                .map(str::to_owned)
+                .collect(),
+            restart: restart(steps, place, asked),
+            obstacle,
+        }
     }
-    fn rights(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
-        let mut notice = Self {
-            text: None,
-            steps: vec![],
-            restart: None,
-            confirm: true,
-        };
-        if let Way::Stream(asked @ (protected::Password::Needed | protected::Password::Optional)) =
-            way
-        {
-            let mut text = format!("After you confirm, Veranda asks for the administrator password of {place} and sends it once.");
-            if *asked == protected::Password::Optional {
-                text.push_str(" The operation may turn out not to need it.");
-            }
-            notice.text = Some(text);
-        }
-        let Some(privilege) = privilege.filter(|privilege| privilege.root != RootUse::None) else {
-            return notice;
-        };
-        notice.steps = steps
-            .iter()
-            .map(Step::id)
-            .filter(|id| privilege.steps.iter().any(|step| step == id))
-            .map(str::to_owned)
-            .collect();
-        if notice.text.is_some() {
-            return notice;
-        }
-        // What a newer Subyard says is no promise that the rights are needed.
-        let required = privilege.root == RootUse::Required;
-        let marked = if notice.steps.is_empty() {
-            "some steps"
+}
+
+/// The line of the review, and why the plan cannot be confirmed. What a newer Subyard says is no
+/// promise that the rights are needed, and a plan that says nothing may need them too.
+fn rights(
+    privilege: Option<&Privilege>,
+    steps: &[Step],
+    place: Place,
+    way: &Way,
+) -> (String, Option<String>) {
+    use protected::Password;
+    let root = privilege.map(|privilege| &privilege.root);
+    let authorization = privilege.and_then(|privilege| privilege.authorization.as_ref());
+    let reason = privilege.and_then(|privilege| privilege.reason.as_ref());
+    let required = root == Some(&RootUse::Required);
+    let word = if required { "Needed" } else { "May be needed" };
+    let listed = administrator_steps(privilege, steps);
+    let asks = |text: String| (format!("{word}. {text}{}", named(&listed)), None);
+    // Without the rights a required step fails for certain.
+    let blocked = |text: &str, cause: String| {
+        let line = format!("{word}, but {text}.");
+        if required {
+            (line, Some(cause))
         } else {
-            "the marked steps"
-        };
-        notice.text = Some(match (&privilege.authorization, way) {
-            (Some(RootAuthorization::Ready), _) => {
-                let uses = if required { "Uses" } else { "May use" };
-                format!("{uses} administrator rights for {marked}. No password is asked.")
+            (format!("{line} {cause}"), None)
+        }
+    };
+    let unavailable = authorization == Some(&RootAuthorization::Unavailable);
+    match way {
+        _ if root == Some(&RootUse::None) => ("Not needed.".into(), None),
+        Way::Stream(Password::Needed | Password::Optional) => asks(format!(
+            "Veranda asks for it after you confirm and sends it to {place} once"
+        )),
+        _ if authorization == Some(&RootAuthorization::Ready) => (
+            format!("Not asked: {place} gives administrator rights without it."),
+            None,
+        ),
+        _ if unavailable && reason == Some(&NoAuthorization::NoSudo) => blocked(
+            "nobody can be asked for it",
+            format!(
+                "{} has no sudo, so Subyard cannot do the steps that need administrator rights.",
+                place.first_word()
+            ),
+        ),
+        Way::Stream(Password::NotNeeded) => (format!("Not asked: {place} wants none now."), None),
+        Way::Closed(answer) if unavailable => blocked("Veranda cannot send it", answer.clone()),
+        Way::Closed(answer) => (
+            format!("{word}, but Veranda cannot send it. {answer}"),
+            None,
+        ),
+        Way::Helper(obstacle) => {
+            let refused = matches!(
+                reason,
+                Some(NoAuthorization::NoHelper | NoAuthorization::UnsafeHelper)
+            );
+            let known = *obstacle != Obstacle::default();
+            if obstacle.updated() || (unavailable && (known || refused)) {
+                blocked("Veranda cannot ask for it", obstacle.text(reason).into())
+            } else if known {
+                // The plan says nothing of it, so the rights may still be there.
+                let cause = obstacle.text(None);
+                let line = format!("{word}, but Veranda cannot ask for it. {cause}");
+                (line, None)
+            } else {
+                asks("Veranda asks for it while the operation runs".into())
             }
-            (Some(RootAuthorization::Unavailable), _)
-                if privilege.reason.as_ref() == Some(&NoAuthorization::NoSudo) =>
-            {
-                notice.confirm = !required;
-                let place = place.first_word();
-                format!("{place} has no sudo, so Subyard cannot do {marked}.")
-            }
-            (_, Way::Closed(answer)) => {
-                format!("Subyard needs administrator rights for {marked}, but Veranda cannot send a password to {place}. {answer}")
-            }
-            (_, Way::Helper(obstacle)) if obstacle.updated() => {
-                notice.confirm = !required;
-                obstacle.text(None).into()
-            }
-            (Some(RootAuthorization::Unavailable), Way::Helper(obstacle))
-                if *obstacle != Obstacle::default()
-                    || matches!(
-                        privilege.reason.as_ref(),
-                        Some(NoAuthorization::NoHelper | NoAuthorization::UnsafeHelper)
-                    ) =>
-            {
-                notice.confirm = !required;
-                obstacle.text(privilege.reason.as_ref()).into()
-            }
-            (Some(RootAuthorization::Prompt), Way::Helper(_)) => {
-                let asks = if required { "Asks" } else { "May ask" };
-                format!("{asks} for the administrator password of {place}, for {marked}.")
-            }
-            _ => format!("Subyard may need administrator rights on {place} for {marked}."),
-        });
-        notice
+        }
+        Way::Refusal => {
+            asks("The operation then stops, and you can enter it for a new plan".into())
+        }
     }
+}
+/// The end of a sentence that says what the password is for.
+fn named(steps: &[String]) -> String {
+    if steps.is_empty() {
+        return ".".into();
+    }
+    let mut text = ", for:".to_owned();
+    for step in steps.iter().take(NAMED_STEPS) {
+        text.push_str(&format!("\n• {step}"));
+    }
+    if steps.len() > NAMED_STEPS {
+        let more = steps.len() - NAMED_STEPS;
+        text.push_str(&format!("\n• {more} more, marked in the details"));
+    }
+    text
 }
 
 /// Taken from the plan, because the refusal that follows has no code.
@@ -219,7 +247,7 @@ fn restart(steps: &[Step], place: Place, asked: bool) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
     pub operation: String,
-    /// What it does, to follow "To": "create your first yard".
+    /// What it does and where, to follow "To": "create yard web on atlas".
     pub purpose: String,
     /// What its administrator steps do.
     pub steps: Vec<String>,
@@ -248,6 +276,8 @@ pub struct Dialog {
     pub title: &'static str,
     pub intro: String,
     pub steps: Vec<String>,
+    /// Another question of this computer than the one for the password, in its own words.
+    pub question: Option<String>,
     /// Of the one hidden field.
     pub label: String,
     /// Why it is shown again.
@@ -260,31 +290,36 @@ pub struct Dialog {
 }
 impl Dialog {
     /// For a question of this computer. `works` may have other operations too.
-    pub fn local(question: &Question, works: &[Work]) -> Self {
+    pub fn local<'a>(question: &Question, works: impl IntoIterator<Item = &'a Work>) -> Self {
         let waiting: Vec<_> = works
-            .iter()
+            .into_iter()
             .filter(|work| question.operations.contains(&work.operation))
             .collect();
+        let other = match &question.asks {
+            Asks::Password => None,
+            Asks::Other(text) => Some(text.clone()),
+        };
+        let dialog = Self::new(
+            Place::Here,
+            &waiting,
+            "Veranda hands it to the system and does not keep it.".into(),
+        );
         Self {
-            label: match &question.asks {
-                Asks::Password => PASSWORD_LABEL.into(),
-                Asks::Other(text) if text.is_empty() => "Answer".into(),
-                Asks::Other(text) => text.clone(),
+            label: match other {
+                None => dialog.label,
+                Some(_) => "Answer for this computer".into(),
             },
+            question: other.filter(|text| !text.is_empty()),
             error: question
                 .repeated
                 .then_some("The answers were not accepted. Try again."),
             operations: question.operations.clone(),
-            ..Self::new(
-                Place::Here,
-                &waiting,
-                "Veranda hands it to the system and does not keep it.".into(),
-            )
+            ..dialog
         }
     }
     /// For a confirmed plan of a server, which [`protected::Plan::expires`] at this time.
     pub fn server(name: &str, work: &Work, expires: Instant) -> Self {
-        let note = format!("The password goes to {name} over the connection that Veranda has checked, once and for this operation only. Neither side keeps it.");
+        let note = format!("It goes to {name} over the connection that Veranda has checked, once and for this operation only. Neither side keeps it.");
         Self {
             expires: Some(expires),
             ..Self::new(Place::Server(name), &[work], note)
@@ -298,19 +333,18 @@ impl Dialog {
             }
         }
         let purposes: Vec<_> = works.iter().map(|work| work.purpose.as_str()).collect();
+        let purposes = purposes.join(" and to ");
         let intro = match (purposes.is_empty(), steps.is_empty()) {
             (true, _) => format!("Subyard needs administrator rights on {place}."),
-            (_, true) => format!(
-                "To {} on {place}, Subyard needs administrator rights.",
-                purposes.join(" and to ")
-            ),
-            _ => format!("To {} on {place}, Subyard will:", purposes.join(" and to ")),
+            (_, true) => format!("To {purposes}, Subyard needs administrator rights on {place}."),
+            _ => format!("To {purposes}, Subyard will:"),
         };
         Self {
             title: "Administrator password needed",
             intro,
             steps,
-            label: PASSWORD_LABEL.into(),
+            question: None,
+            label: format!("Administrator password of {place}"),
             error: None,
             note,
             operations: works.iter().map(|work| work.operation.clone()).collect(),
@@ -322,7 +356,7 @@ impl Dialog {
 /// Beside the field while its content cannot be sent.
 pub fn unfit(unfit: Unfit) -> &'static str {
     match unfit {
-        Unfit::Empty => "Type the answer to continue.",
+        Unfit::Empty => "The field is empty.",
         Unfit::TooLong => "This is longer than the computer accepts.",
         Unfit::LineEnd => "An answer cannot contain a line break.",
     }
@@ -356,6 +390,11 @@ impl Queue {
             .front()
             .map(|entry| (&entry.key, &entry.dialog))
     }
+    /// Whether this operation waits for an answer.
+    pub fn asks_for(&self, operation: &str) -> bool {
+        let mut waiting = self.entries.iter().flat_map(|one| &one.dialog.operations);
+        waiting.any(|waiting| waiting == operation)
+    }
     /// Sends the answer and ends the dialog. An unfit value leaves it open. A dialog that is
     /// gone meanwhile takes nothing.
     pub fn answer(&mut self, key: &Key, value: Secret) -> Result<(), Unfit> {
@@ -376,25 +415,6 @@ impl Queue {
     /// Nobody waits for the answer any more. Returns whether there was such a dialog.
     pub fn remove(&mut self, key: &Key) -> bool {
         self.take(key).is_some()
-    }
-    /// When to call [`Self::expire`] next. `None` needs no timer.
-    pub fn expiry(&self) -> Option<Instant> {
-        self.entries
-            .iter()
-            .filter_map(|entry| entry.dialog.expires)
-            .min()
-    }
-    /// Ends the dialogs whose plan expired. Returns their operations, for [`plan_expired`].
-    pub fn expire(&mut self, now: Instant) -> Vec<String> {
-        let mut expired = vec![];
-        self.entries.retain(|entry| {
-            let ends = entry.dialog.expires.is_some_and(|expires| expires <= now);
-            if ends {
-                expired.extend(entry.dialog.operations.iter().cloned());
-            }
-            !ends
-        });
-        expired
     }
     /// The stream of this dialog ended, as [`veranda_lib::askpass::for_stream`] tells. `None` if
     /// the dialog has ended before.
@@ -424,15 +444,6 @@ pub enum Next {
     EnterPassword,
     /// Reads the current state of the host.
     Refresh,
-}
-impl Next {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PlanAgain => "Plan again",
-            Self::EnterPassword => "Enter the password and plan again",
-            Self::Refresh => "Refresh",
-        }
-    }
 }
 /// How an operation without the needed rights ended, in plain words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,16 +489,13 @@ pub fn refused(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obst
     let (cause, next) = cause(refusal, place, known, obstacle);
     Told::new(&cause, STAY_DONE, next)
 }
-/// The user closed the dialog, which cancelled the operation.
-pub fn dialog_cancelled() -> Told {
-    Told::new(
-        "You cancelled the password dialog.",
-        STAY_DONE,
-        Next::PlanAgain,
-    )
+/// The user closed the dialog, which cancelled the operation. That of a server had not started.
+pub fn dialog_cancelled(started: bool) -> Told {
+    let rest = if started { STAY_DONE } else { UNCHANGED };
+    Told::new("You cancelled the password dialog.", rest, Next::PlanAgain)
 }
 /// The plan of a server expired while its dialog waited.
-pub fn plan_expired() -> Told {
+fn plan_expired() -> Told {
     Told::new("The plan expired.", UNCHANGED, Next::PlanAgain)
 }
 /// The stream of a server ended while its dialog waited.
@@ -498,33 +506,41 @@ fn stream_lost() -> Told {
         Next::PlanAgain,
     )
 }
-/// How the operation of a server's stream ended. `None` if it is done. `given` tells whether the
-/// user gave a password for it.
-pub fn ended(outcome: &Outcome, server: &str, known: &Known, given: bool) -> Option<Told> {
+/// How the operation of a server's stream failed, with the error of its [`protected::Outcome`].
+/// `unchanged` tells that it is no unknown outcome, `given` that the user gave a password for it.
+pub fn ended(
+    error: &NativeError,
+    unchanged: bool,
+    server: &str,
+    known: &Known,
+    given: bool,
+) -> Told {
     let place = Place::Server(server);
-    let (error, rest) = match outcome {
-        Outcome::Done(_) => return None,
-        Outcome::Unchanged(error) => (error, UNCHANGED),
-        Outcome::Unknown(error) => (error, STAY_DONE),
-    };
+    let rest = if unchanged { UNCHANGED } else { STAY_DONE };
     if let Some(refusal) = error.refusals.as_ref().and_then(|refusals| refusals.root()) {
-        if given && refusal == RootRefusal::Unavailable && matches!(outcome, Outcome::Unknown(_)) {
+        if given && refusal == RootRefusal::Unavailable && !unchanged {
             let text = format!("The password was used, but a step on {place} still got no administrator rights. The result is unknown: read the current state before you plan again.");
-            return Some(Told::new(&text, rest, Next::Refresh));
+            return Told::new(&text, rest, Next::Refresh);
         }
         let (cause, next) = cause(refusal, place, known, Obstacle::default());
-        return Some(Told::new(&cause, rest, next));
+        return Told::new(&cause, rest, next);
     }
-    let cause = match (outcome, error.code.as_str()) {
-        (Outcome::Unchanged(_), "cancelled") => "The operation was cancelled.".into(),
+    let cause = match (unchanged, error.code.as_str()) {
+        (true, "cancelled") => "The operation was cancelled.".into(),
         // Its time passed or its session ended.
-        (Outcome::Unchanged(_), "plan_stale") => "The plan is no longer valid.".into(),
-        (Outcome::Unchanged(_), "protected_value_refused" | "protected_value_invalid") => {
+        (true, "plan_stale") => "The plan is no longer valid.".into(),
+        (true, "protected_value_refused" | "protected_value_invalid") => {
             format!("{} did not take the password.", place.first_word())
         }
         _ => error.detail(),
     };
-    Some(Told::new(&cause, rest, Next::PlanAgain))
+    // After a lost or unexplained end the state of the host comes before another try.
+    let next = if unchanged {
+        Next::PlanAgain
+    } else {
+        Next::Refresh
+    };
+    Told::new(&cause, rest, next)
 }
 fn cause(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) -> (String, Next) {
     let text: String = match (refusal, place) {

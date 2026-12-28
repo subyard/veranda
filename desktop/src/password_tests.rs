@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::protected::Password;
+use veranda_lib::protected::{Outcome, Password};
 
 const SERVER: Place = Place::Server("atlas.example");
 const NO_OBSTACLE: Obstacle = Obstacle {
@@ -35,44 +35,88 @@ fn root(root: &str, authorization: Value, reason: Value) -> Value {
 }
 
 #[test]
-fn a_plan_without_root_says_nothing() {
-    for privilege in [Value::Null, json!({"root":"none","steps":["init.stage.b"]})] {
-        let nothing = Notice {
-            text: None,
-            steps: vec![],
-            restart: None,
-            confirm: true,
-        };
-        assert_eq!(here(privilege), nothing);
+fn a_plan_without_root_needs_no_password_and_a_silent_one_may() {
+    let none = here(json!({"root":"none","steps":["init.stage.b"]}));
+    let told = Notice {
+        text: "Not needed.".into(),
+        steps: vec![],
+        restart: None,
+        obstacle: None,
+    };
+    assert_eq!(none, told);
+    // Some commands use root although their plan does not say so.
+    let later = "The operation then stops, and you can enter it for a new plan.";
+    let helper = |problem| Way::Helper(over(problem));
+    for (place, way, rest) in [
+        (
+            Place::Here,
+            Way::Helper(NO_OBSTACLE),
+            ". Veranda asks for it while the operation runs.",
+        ),
+        (
+            Place::Here,
+            helper(Problem::Missing),
+            ", but Veranda cannot ask for it. The part of Veranda",
+        ),
+        (
+            Place::Here,
+            helper(Problem::OtherVersion),
+            ", but Veranda cannot ask for it. Veranda was updated",
+        ),
+        (SERVER, Way::Refusal, &format!(". {later}")),
+        (
+            SERVER,
+            Way::Closed("This server is too old.".into()),
+            ", but Veranda cannot send it. This server is too old.",
+        ),
+    ] {
+        let notice = noticed(Value::Null, place, way);
+        let expected = format!("May be needed{rest}");
+        assert!(notice.text.starts_with(&expected), "{}", notice.text);
+        assert_eq!((notice.steps.len(), notice.obstacle), (0, None));
+    }
+}
+fn over(helper: Problem) -> Obstacle {
+    Obstacle {
+        helper: Some(helper),
+        started_over_ssh: false,
     }
 }
 
 #[test]
 fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
-    let asks = "ask for the administrator password of this computer, for the marked steps.";
-    let may_ask = format!("May {asks}");
-    let uses = "use administrator rights for the marked steps. No password is asked.";
+    let asks = "Veranda asks for it while the operation runs, for:\n• present";
+    let ready = "Not asked: this computer gives administrator rights without it.";
     for (use_, authorization, text) in [
-        ("required", "ready", uses.replacen("use", "Uses", 1)),
-        ("conditional", "ready", format!("May {uses}")),
-        ("required", "prompt", asks.replacen("ask", "Asks", 1)),
-        ("conditional", "prompt", may_ask.clone()),
+        ("required", "ready", ready.into()),
+        ("conditional", "ready", ready.into()),
+        ("required", "prompt", format!("Needed. {asks}")),
+        ("conditional", "prompt", format!("May be needed. {asks}")),
         // Of a newer Subyard.
-        ("later", "prompt", may_ask),
-        (
-            "required",
-            "later",
-            "Subyard may need administrator rights on this computer for the marked steps.".into(),
-        ),
+        ("later", "prompt", format!("May be needed. {asks}")),
+        ("required", "later", format!("Needed. {asks}")),
     ] {
         let notice = here(root(use_, json!(authorization), Value::Null));
-        assert_eq!(notice.text, Some(text), "{use_} {authorization}");
+        assert_eq!(notice.text, text, "{use_} {authorization}");
         assert_eq!(notice.steps, ["init.stage.b"], "only steps of the plan");
-        assert!(notice.confirm);
+        assert_eq!(notice.obstacle, None);
     }
     let unnamed = here(json!({"root":"required","authorization":"prompt","steps":["of-no-step"]}));
     assert!(unnamed.steps.is_empty());
-    assert!(unnamed.text.unwrap().ends_with("for some steps."));
+    assert!(unnamed.text.ends_with("while the operation runs."));
+    // A long list does not hide the rest of the review.
+    let steps: Vec<_> = (0..6)
+        .map(|number| step(&number.to_string(), "apply", &format!("step {number}")))
+        .collect();
+    let ids: Vec<_> = steps.iter().map(Step::id).collect();
+    let privilege = json!({"root":"required","authorization":"prompt","steps":ids});
+    let privilege: Privilege = serde_json::from_value(privilege).unwrap();
+    let way = Way::Helper(NO_OBSTACLE);
+    let long = Notice::new(Some(&privilege), &steps, Place::Here, &way);
+    assert!(long
+        .text
+        .contains("• step 3\n• 2 more, marked in the details"));
+    assert_eq!(long.steps.len(), 6);
 }
 
 #[test]
@@ -82,66 +126,72 @@ fn a_review_that_cannot_get_the_rights_names_the_cause() {
         helper: Some(Problem::Missing),
         started_over_ssh: true,
     };
-    let helper = |problem| Obstacle {
-        helper: Some(problem),
-        started_over_ssh: false,
-    };
-    let no_tool = "This computer has no sudo, so Subyard cannot do the marked steps.";
+    let no_tool = "This computer has no sudo";
     let restart = "Restart Veranda and plan again.";
     for (reason, obstacle, part) in [
         ("no-sudo", NO_OBSTACLE, no_tool),
         ("no-helper", over_ssh, "Veranda was started over SSH"),
-        ("no-helper", helper(Problem::Missing), "Reinstall Veranda."),
-        ("no-helper", helper(Problem::Unsafe), "Reinstall Veranda."),
+        ("no-helper", over(Problem::Missing), "Reinstall Veranda."),
+        ("no-helper", over(Problem::Unsafe), "Reinstall Veranda."),
         ("unsafe-helper", NO_OBSTACLE, "Reinstall Veranda."),
-        ("no-helper", helper(Problem::NoSocket), restart),
+        ("no-helper", over(Problem::NoSocket), restart),
         ("no-helper", NO_OBSTACLE, restart),
     ] {
-        for (use_, confirm) in [("required", false), ("conditional", true)] {
-            let way = Way::Helper(obstacle);
-            let notice = noticed(unavailable(use_, reason), Place::Here, way);
-            assert!(notice.text.as_ref().unwrap().contains(part), "{notice:?}");
-            assert_eq!(notice.confirm, confirm, "{reason} {use_}");
-        }
+        let told = |use_| {
+            noticed(
+                unavailable(use_, reason),
+                Place::Here,
+                Way::Helper(obstacle),
+            )
+        };
+        let required = told("required");
+        assert!(required.text.starts_with("Needed, but "), "{required:?}");
+        assert!(required.obstacle.unwrap().contains(part), "{reason}");
+        let conditional = told("conditional");
+        assert!(conditional.text.starts_with("May be needed, but "));
+        assert!(conditional.text.contains(part), "{conditional:?}");
+        assert_eq!(conditional.obstacle, None, "{reason}");
     }
     // A reason of a newer Subyard is not explained and refuses nothing.
     let newer = here(unavailable("required", "later"));
-    assert!(newer.text.unwrap().starts_with("Subyard may need"));
-    assert!(newer.confirm);
+    assert!(newer.text.starts_with("Needed. "));
+    assert_eq!(newer.obstacle, None);
 }
 
 #[test]
 fn a_server_is_asked_after_the_confirmation_and_once() {
     let unavailable = |reason: &str| root("required", json!("unavailable"), json!(reason));
-    let asks = "After you confirm, Veranda asks for the administrator password of atlas.example and sends it once.";
-    let needed = noticed(
-        unavailable("no-helper"),
-        SERVER,
-        Way::Stream(Password::Needed),
-    );
-    assert_eq!(needed.text.as_deref(), Some(asks));
-    assert_eq!((needed.steps.len(), needed.confirm), (1, true));
+    let asks = "Veranda asks for it after you confirm and sends it to atlas.example once";
+    let needed = Way::Stream(Password::Needed);
+    let needed = noticed(unavailable("no-helper"), SERVER, needed);
+    assert_eq!(needed.text, format!("Needed. {asks}, for:\n• present"));
+    assert_eq!((needed.steps.len(), needed.obstacle), (1, None));
     // A plan that says nothing about root, too: the user can decide.
-    for privilege in [
-        Value::Null,
-        root("conditional", json!("prompt"), Value::Null),
+    for (privilege, end) in [
+        (Value::Null, "."),
+        (
+            root("conditional", json!("prompt"), Value::Null),
+            ", for:\n• present",
+        ),
     ] {
         let notice = noticed(privilege, SERVER, Way::Stream(Password::Optional));
-        let text = format!("{asks} The operation may turn out not to need it.");
-        assert_eq!(notice.text, Some(text));
+        assert_eq!(notice.text, format!("May be needed. {asks}{end}"));
     }
     let not_asked = |privilege| noticed(privilege, SERVER, Way::Stream(Password::NotNeeded));
-    let ready = not_asked(root("required", json!("ready"), Value::Null));
-    assert!(ready.text.unwrap().ends_with("No password is asked."));
+    for privilege in [
+        Value::Null,
+        root("required", json!("ready"), Value::Null),
+        root("required", json!("prompt"), Value::Null),
+    ] {
+        assert!(not_asked(privilege).text.starts_with("Not asked: atlas"));
+    }
     let without = not_asked(unavailable("no-sudo"));
-    assert_eq!(
-        without.text.as_deref(),
-        Some("atlas.example has no sudo, so Subyard cannot do the marked steps.")
-    );
-    assert!(!without.confirm);
+    assert!(without.obstacle.unwrap().contains("atlas.example has no"));
     let older = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
-    let closed = noticed(unavailable("no-helper"), SERVER, Way::Closed(older.into()));
-    assert!(closed.text.unwrap().ends_with(older));
+    let closed = |privilege| noticed(privilege, SERVER, Way::Closed(older.into()));
+    assert_eq!(closed(unavailable("no-helper")).obstacle.unwrap(), older);
+    let may = closed(root("conditional", json!("unavailable"), Value::Null));
+    assert!(may.text.ends_with(older) && may.obstacle.is_none());
 }
 
 #[test]
@@ -183,23 +233,28 @@ fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
     let works = [
         work(
             "one",
-            "create your first yard",
+            "create yard web on this computer",
             &["set up the network", "add storage"],
         ),
-        work("two", "turn on Herdr in web", &["set up the network"]),
+        work(
+            "two",
+            "start yard api on this computer",
+            &["set up the network"],
+        ),
         work("three", "do something else", &["never shown"]),
     ];
     let dialog = Dialog::local(&question(&["one"], Asks::Password, false), &works);
     assert_eq!(
         dialog.intro,
-        "To create your first yard on this computer, Subyard will:"
+        "To create yard web on this computer, Subyard will:"
     );
     assert_eq!(dialog.steps, ["set up the network", "add storage"]);
-    assert_eq!((dialog.label.as_str(), dialog.error), ("Password", None));
+    assert_eq!(dialog.label, "Administrator password of this computer");
+    assert_eq!((dialog.error, &dialog.question), (None, &None));
     let shared = Dialog::local(&question(&["one", "two"], Asks::Password, false), &works);
     assert_eq!(
         shared.intro,
-        "To create your first yard and to turn on Herdr in web on this computer, Subyard will:"
+        "To create yard web on this computer and to start yard api on this computer, Subyard will:"
     );
     assert_eq!(shared.steps.len(), 2, "each once");
     assert_eq!(shared.operations, ["one", "two"]);
@@ -208,7 +263,7 @@ fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
     let dialog = Dialog::local(&question(&["one"], Asks::Password, false), &silent);
     assert_eq!(
         dialog.intro,
-        "To update Subyard on this computer, Subyard needs administrator rights."
+        "To update Subyard, Subyard needs administrator rights on this computer."
     );
     let unknown = Dialog::local(&question(&["one"], Asks::Password, false), &[]);
     assert_eq!(
@@ -226,19 +281,22 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     );
     let code = Asks::Other("One-time password (OATH) for `tester':".into());
     let dialog = Dialog::local(&question(&["one"], code, false), &[]);
-    assert_eq!(dialog.label, "One-time password (OATH) for `tester':");
+    let text = dialog.question.as_deref();
+    assert_eq!(text, Some("One-time password (OATH) for `tester':"));
+    assert_eq!(dialog.label, "Answer for this computer");
     let empty = Dialog::local(&question(&["one"], Asks::Other("".into()), false), &[]);
-    assert_eq!(empty.label, "Answer");
+    assert_eq!((empty.question, empty.label), (None, dialog.label));
     let server = Dialog::server(
         "atlas.example",
-        &work("one", "create a yard", &["add storage"]),
+        &work("one", "create yard web on atlas.example", &["add storage"]),
         Instant::now(),
     );
     assert_eq!(
         server.intro,
-        "To create a yard on atlas.example, Subyard will:"
+        "To create yard web on atlas.example, Subyard will:"
     );
-    assert_eq!((server.label.as_str(), server.error), ("Password", None));
+    assert_eq!(server.label, "Administrator password of atlas.example");
+    assert_eq!(server.error, None);
     assert!(server.note.contains("goes to atlas.example") && server.note.contains("once"));
 }
 
@@ -296,6 +354,7 @@ fn dialogs_are_shown_one_after_the_other_and_each_gives_one_answer() {
     let (mut queue, answers) = filled(&[1, 2, 3, 4]);
     let key = Key::Question;
     assert_eq!(shown(&queue), Some(key(1)));
+    assert!(queue.asks_for("operation-4") && !queue.asks_for("operation-5"));
     for (value, why) in [
         ("", Unfit::Empty),
         ("too long!", Unfit::TooLong),
@@ -335,8 +394,8 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
         closed: Some("Needs Subyard 0.43.0 or newer. This server has 0.42.1.".into()),
         ..Known::default()
     };
-    let again = "Plan again";
-    let enter = "Enter the password and plan again";
+    let again = Next::PlanAgain;
+    let enter = Next::EnterPassword;
     for (refusal, place, known, part, button) in [
         (Unavailable, Place::Here, &nothing, "Restart Veranda", again),
         (
@@ -406,42 +465,27 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
             told.text
         );
         assert!(told.text.ends_with(" Steps that were completed stay done."));
-        assert_eq!(told.next.label(), button, "{refusal:?} {place}");
+        assert_eq!(told.next, button, "{refusal:?} {place}");
     }
-    let cancelled = dialog_cancelled();
-    assert_eq!(
-        cancelled.text,
-        "You cancelled the password dialog. Steps that were completed stay done."
-    );
-    assert_eq!(cancelled.next, Next::PlanAgain);
+    for (started, rest) in [(true, STAY_DONE), (false, UNCHANGED)] {
+        let cancelled = dialog_cancelled(started);
+        let text = format!("You cancelled the password dialog. {rest}");
+        assert_eq!((cancelled.text, cancelled.next), (text, Next::PlanAgain));
+    }
 }
 
-#[test]
-fn a_dialog_ends_with_the_plan_behind_it() {
-    let start = Instant::now();
-    let (mut queue, answers) = filled(&[30, 10, 20]);
-    let mut local = Dialog::local(&question(&["one"], Asks::Password, false), &[]);
-    assert_eq!(local.expires, None);
-    local.operations.clear();
-    queue.add(Key::Question(1), local, Reply::new(8, |_| {}));
-    assert!(queue.expiry().unwrap() < start + Duration::from_secs(11));
-    assert!(queue.expire(start).is_empty());
-    let late = start + Duration::from_secs(25);
-    assert_eq!(queue.expire(late), ["operation-10", "operation-20"]);
-    let mut ends: Vec<_> = answers.try_iter().collect();
-    ends.sort();
-    assert_eq!(ends, [(10, None), (20, None)]);
-    assert_eq!(shown(&queue), Some(Key::Question(30)));
-    assert!(queue.remove(&Key::Question(30)));
-    assert_eq!(queue.expiry(), None, "no timer for this computer");
-    let told = plan_expired();
-    assert_eq!(told.text, "The plan expired. Nothing was changed.");
-    assert_eq!(told.next, Next::PlanAgain);
+/// The end of a stream as the window hears of it.
+fn told(outcome: Outcome, given: bool) -> Told {
+    let (error, unchanged) = match outcome {
+        Outcome::Done(_) => panic!("it is done"),
+        Outcome::Unchanged(error) => (error, true),
+        Outcome::Unknown(error) => (error, false),
+    };
+    ended(&error, unchanged, "atlas.example", &Known::default(), given)
 }
 
 #[test]
 fn the_end_of_a_stream_says_whether_something_changed() {
-    let known = Known::default();
     let refused = |code: &str| {
         let data = json!({"schemaVersion":1,"refusals":[{"source":"host","code":code,"text":"t","next":"run it"}]});
         NativeError {
@@ -449,8 +493,6 @@ fn the_end_of_a_stream_says_whether_something_changed() {
             ..NativeError::new("owner_request_failed", "Fixed text.")
         }
     };
-    let told = |outcome| ended(&outcome, "atlas.example", &known, false);
-    assert_eq!(told(Outcome::Done(None)), None);
     for (outcome, start, end) in [
         (
             Outcome::Unchanged(refused("root-authorization-failed")),
@@ -489,7 +531,10 @@ fn the_end_of_a_stream_says_whether_something_changed() {
             STAY_DONE,
         ),
     ] {
-        let told = told(outcome).unwrap();
+        let unknown = matches!(outcome, Outcome::Unknown(_));
+        let told = told(outcome, false);
+        // After an unknown end the state of the server comes first.
+        assert_eq!(told.next == Next::PlanAgain, !unknown, "{}", told.text);
         assert!(told.text.starts_with(start), "{}", told.text);
         assert!(told.text.ends_with(end), "{}", told.text);
         assert!(!told.text.contains("run it"), "no command of the owner");
@@ -513,12 +558,13 @@ fn an_updated_or_missing_helper_explains_a_refusal_of_this_computer() {
     let told = refused(RootRefusal::Unavailable, Place::Here, &known, missing);
     assert!(told.text.contains("Reinstall Veranda."));
     // The next review says it before the confirmation.
-    for (use_, confirm) in [("required", false), ("conditional", true)] {
-        let way = Way::Helper(now(Problem::OtherVersion));
-        let notice = noticed(root(use_, json!("prompt"), Value::Null), Place::Here, way);
-        assert!(notice.text.unwrap().contains("Restart Veranda"));
-        assert_eq!(notice.confirm, confirm);
-    }
+    let way = || Way::Helper(now(Problem::OtherVersion));
+    let notice = |use_| noticed(root(use_, json!("prompt"), Value::Null), Place::Here, way());
+    let required = notice("required").obstacle.unwrap();
+    assert!(required.contains("Restart Veranda"));
+    let conditional = notice("conditional");
+    assert!(conditional.text.contains("Restart Veranda"));
+    assert_eq!(conditional.obstacle, None);
 }
 
 #[test]
@@ -549,12 +595,10 @@ fn a_used_password_is_not_asked_for_again_at_once() {
         refusals: veranda_lib::refusals::parse(&data).ok(),
         ..NativeError::new("owner_request_failed", "Fixed text.")
     };
-    let known = Known::default();
-    let told = |outcome, given| ended(&outcome, "atlas.example", &known, given).unwrap();
     let used = told(Outcome::Unknown(refused()), true);
     assert!(used.text.starts_with("The password was used"));
     assert!(used.text.contains("unknown") && used.text.contains("read the current state"));
-    assert_eq!((used.next, used.next.label()), (Next::Refresh, "Refresh"));
+    assert_eq!(used.next, Next::Refresh);
     let none = told(Outcome::Unknown(refused()), false);
     assert_eq!(none.next, Next::EnterPassword);
 }

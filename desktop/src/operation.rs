@@ -1,13 +1,14 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
+use crate::password::{self, Known, Next, Notice, Obstacle, Work};
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
 use crate::task::Task;
 use crate::wording::{self, plural};
 use std::time::Instant;
-use veranda_lib::client::{retryable_not_submitted, OperationPlan};
+use veranda_lib::client::{retryable_not_submitted, OperationPlan, Planned};
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
-use veranda_lib::protocol::{RootAuthorization, RootUse};
+use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment};
+use veranda_lib::protected;
 use veranda_lib::refusals::NEEDS_ROOT;
 use veranda_lib::words::trim;
 
@@ -60,6 +61,29 @@ pub struct Ask {
     pub from: Opened,
     pub command: String,
     pub arguments: Vec<String>,
+    /// The user wants to enter the administrator password of the server for it.
+    pub enter: bool,
+}
+
+/// What an operation has to do with the administrator password.
+#[derive(Default)]
+pub struct Root {
+    pub notice: Option<Notice>,
+    known: Known,
+    /// How the dialog names it.
+    pub work: Option<Work>,
+    /// The plan on a stream of its own, until it is sent. Dropping it leaves the server as it is.
+    pub stream: Option<Box<protected::Plan>>,
+    /// It has no session and runs on that stream.
+    pub streamed: bool,
+    /// Its dialog waits for the user.
+    pub asking: bool,
+    /// The user gave a password.
+    pub given: bool,
+    /// The user closed the dialog.
+    declined: bool,
+    /// How it ended, if that has to do with the password.
+    pub told: Option<password::Told>,
 }
 
 /// The plan type is generic only so the state transitions can be unit tested
@@ -71,6 +95,8 @@ pub struct Operation<P = OperationPlan> {
     pub from: Opened,
     pub command: String,
     pub arguments: Vec<String>,
+    pub enter: bool,
+    pub root: Root,
     pub task: Task,
     pub phase: Phase,
     pub plan: Option<P>,
@@ -103,7 +129,7 @@ pub struct Step {
     said: Option<String>,
 }
 impl Step {
-    fn new(step: &veranda_lib::client::Step) -> Self {
+    fn new(step: &veranda_lib::client::Step, rights: bool) -> Self {
         let said = step.consequence().map(wording::consequence);
         let title = said.unwrap_or_else(|| "A step that Subyard does not describe".into());
         let (title, text) = match step.decision() {
@@ -112,6 +138,12 @@ impl Step {
             "conditional" => (title, "Only if it is needed."),
             _ => (title, ""),
         };
+        let rights = rights.then_some("Needs administrator rights.");
+        let text: Vec<_> = Some(text)
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .chain(rights)
+            .collect();
         let mut raw = vec![
             format!("{} · {} · {}", step.id(), step.decision(), step.target()),
             format!("{} → {}", step.observed(), step.desired()),
@@ -129,7 +161,7 @@ impl Step {
         let said = step.consequence().filter(|_| step.decision() != "skip");
         Self {
             title,
-            text: text.into(),
+            text: text.join(" "),
             raw: raw.join("\n"),
             said: said.map(str::to_owned),
         }
@@ -184,6 +216,8 @@ impl<P> Operation<P> {
             from: ask.from,
             command: ask.command,
             arguments: ask.arguments,
+            enter: ask.enter,
+            root: Root::default(),
             task,
             phase: Phase::Planning,
             plan: None,
@@ -203,6 +237,8 @@ impl<P> Operation<P> {
         self.plan = None;
         self.note = None;
         self.discard_requested = false;
+        self.root.stream = None;
+        self.root.asking = false;
         self.phase = Phase::Finished;
         self.outcome = Some(outcome);
     }
@@ -227,11 +263,12 @@ impl<P> Operation<P> {
         if self.phase != Phase::Review {
             return false;
         }
-        if self.plan.as_ref().is_some_and(ended) {
-            self.finish(Outcome::ReviewEnded);
-        } else if self.deadline.is_some_and(|end| now >= end) {
+        // The end of its time ends the stream of a plan too.
+        if self.deadline.is_some_and(|end| now >= end) {
             self.phase = Phase::Expired;
             self.note = None;
+        } else if self.plan.as_ref().is_some_and(ended) {
+            self.finish(Outcome::ReviewEnded);
         } else {
             return false;
         }
@@ -240,7 +277,9 @@ impl<P> Operation<P> {
     /// The reviewed plan that can be submitted now.
     pub fn executable(&mut self, now: Instant) -> Option<&P> {
         self.settle(now, |_| false);
-        let open = self.phase == Phase::Review && !self.discard_requested;
+        let blocked = self.root.notice.as_ref();
+        let blocked = blocked.is_some_and(|notice| notice.obstacle.is_some());
+        let open = self.phase == Phase::Review && !self.discard_requested && !blocked;
         self.plan.as_ref().filter(|_| open)
     }
     /// The worker took the plan that was executable. From here only the reply to it, or the final
@@ -351,18 +390,102 @@ impl<P> Operation<P> {
         self.finish(outcome);
         true
     }
+    /// Whose administrator password it is.
+    fn place(&self) -> password::Place<'_> {
+        match self.key.connection {
+            None => password::Place::Here,
+            Some(_) => password::Place::Server(&self.task.host),
+        }
+    }
+    /// The user closed the dialog of this submitted operation, which cancels it.
+    pub fn declined(&mut self) {
+        self.root.declined = true;
+        self.root.asking = false;
+        self.cancel_admitted();
+    }
+    /// The plan was confirmed and never sent: the user closed the dialog, or its stream ended.
+    pub fn not_sent(&mut self, told: password::Told, by_user: bool) {
+        self.finish(if by_user {
+            Outcome::Cancelled
+        } else {
+            Outcome::ReviewEnded
+        });
+        self.root.told = Some(told);
+    }
+    /// Says in plain words how the password had to do with the final word of the owner, which
+    /// `terminal` took before. `obstacle` is the one of now.
+    pub fn explain(&mut self, error: Option<&NativeError>, obstacle: Obstacle) {
+        let refusal = error
+            .and_then(|error| error.refusals.as_ref())
+            .and_then(|refusals| refusals.root());
+        let told = match (&self.outcome, error) {
+            (None | Some(Outcome::Completed), _) => None,
+            (Some(Outcome::Cancelled), _) if self.root.declined => {
+                Some(password::dialog_cancelled(true))
+            }
+            (Some(Outcome::Failed(_)), _) if self.root.declined && refusal.is_some() => {
+                self.outcome = Some(Outcome::Cancelled);
+                Some(password::dialog_cancelled(true))
+            }
+            (Some(outcome), Some(error)) if self.root.streamed => {
+                let unchanged = *outcome != Outcome::Unknown;
+                let (host, root) = (&self.task.host, &self.root);
+                let given = root.given;
+                Some(password::ended(error, unchanged, host, &root.known, given))
+            }
+            _ => refusal.map(|refusal| {
+                password::refused(refusal, self.place(), &self.root.known, obstacle)
+            }),
+        };
+        self.root.told = told;
+    }
+    /// Nobody knows how it ended, and its own line says what is known.
+    pub fn tells_unknown(&self) -> bool {
+        self.outcome == Some(Outcome::Unknown) && self.root.told.is_some()
+    }
 }
 
 impl Operation<OperationPlan> {
-    pub fn reviewed(&mut self, request: u64, plan: OperationPlan, valid_until: String) -> bool {
+    pub fn reviewed(
+        &mut self,
+        request: u64,
+        planned: Planned,
+        valid_until: String,
+        obstacle: Obstacle,
+    ) -> bool {
         if self.request != request || self.phase != Phase::Planning {
             return false;
         }
+        let (plan, notice, stream) = match planned {
+            Planned::Session(plan) => {
+                let notice = Notice::of_session(&plan, self.place(), obstacle);
+                (*plan, notice, None)
+            }
+            Planned::Stream(stream) => {
+                let notice = Notice::of_stream(&stream, self.place());
+                (stream.review().clone(), notice, Some(stream))
+            }
+        };
+        self.root = Root {
+            known: Known::new(&plan),
+            work: Some(Work::new(&plan, &self.task.purpose())),
+            streamed: stream.is_some(),
+            stream,
+            ..Root::default()
+        };
         self.operation_id = Some(plan.operation_id.clone());
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.valid_until = valid_until;
         self.deadline = Some(plan.deadline());
-        self.steps = plan.steps().iter().map(Step::new).collect();
+        self.steps = plan
+            .steps()
+            .iter()
+            .map(|step| {
+                let named = notice.steps.iter().any(|id| id == step.id());
+                Step::new(step, named && step.decision() != "skip")
+            })
+            .collect();
+        self.root.notice = Some(notice);
         self.phase = Phase::Review;
         self.plan = Some(plan);
         true
@@ -386,6 +509,11 @@ impl Operation<OperationPlan> {
             },
             advanced,
         );
+        let notice = self.root.notice.as_ref();
+        let blocked = notice.and_then(|notice| notice.obstacle.as_deref());
+        let obstacle = obstacle.or(blocked);
+        let warnings = judgement.warnings.into_iter().map(str::to_owned);
+        let restart = notice.and_then(|notice| notice.restart.clone());
         Some(Review {
             heading: format!("{}?", self.task.title),
             origin: format!(
@@ -400,10 +528,10 @@ impl Operation<OperationPlan> {
                 ("Changes", Some(judgement.changes)),
                 (
                     "Administrator password",
-                    Some(password(plan.privilege(), &self.task.host)),
+                    notice.map(|notice| notice.text.clone()),
                 ),
             ],
-            warnings: judgement.warnings,
+            warnings: warnings.chain(restart).collect(),
             consequences: judgement.consequences,
             said: judgement.said,
             confirm: self.task.confirm,
@@ -549,23 +677,6 @@ fn policy(confirmation: &str) -> &'static str {
     }
 }
 
-fn password(privilege: Option<&Privilege>, host: &str) -> String {
-    let Some(privilege) = privilege else {
-        return "may be asked".into();
-    };
-    match (&privilege.root, &privilege.authorization) {
-        (RootUse::None, _) => "not needed".into(),
-        (_, Some(RootAuthorization::Ready)) => {
-            format!("not asked: {host} gives administrator rights without one")
-        }
-        (_, Some(RootAuthorization::Unavailable)) => {
-            format!("needed, but {host} has no way to ask for it")
-        }
-        (RootUse::Required, _) => "needed".into(),
-        _ => "may be asked".into(),
-    }
-}
-
 /// What the plan dialog shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Review {
@@ -573,7 +684,7 @@ pub struct Review {
     pub origin: String,
     /// A fact without a text is not shown.
     pub facts: [(&'static str, Option<String>); 4],
-    pub warnings: Vec<&'static str>,
+    pub warnings: Vec<String>,
     /// In words for the user, or marked as those of Subyard.
     pub consequences: Vec<String>,
     /// What else the host says about the plan, for the details.
@@ -639,6 +750,7 @@ impl Showing {
 pub enum Button {
     Review,
     ReviewAgain,
+    EnterPassword,
     Discard,
     Details,
     Cancel,
@@ -646,9 +758,10 @@ pub enum Button {
     Dismiss,
 }
 impl Button {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Review,
         Self::ReviewAgain,
+        Self::EnterPassword,
         Self::Discard,
         Self::Details,
         Self::Cancel,
@@ -659,6 +772,7 @@ impl Button {
         match self {
             Self::Review => "Review",
             Self::ReviewAgain => "Review again",
+            Self::EnterPassword => "Enter password",
             Self::Discard => "Discard",
             Self::Details => "Details",
             Self::Cancel => "Cancel",
@@ -699,10 +813,16 @@ impl<P> Operation<P> {
                 (Button::Cancel, reason.map(str::to_owned)),
             ]
         };
-        let runs = format!(
-            "Confirmed {} · the host reports when it finishes",
-            self.confirmed
-        );
+        let runs = if self.root.asking {
+            "Waits for the administrator password.".into()
+        } else if self.root.given && self.root.streamed {
+            password::SERVER_RUNS.into()
+        } else {
+            format!(
+                "Confirmed {} · the host reports when it finishes",
+                self.confirmed
+            )
+        };
         match self.phase {
             Phase::Planning if self.discard_requested => bar(
                 Icon::Busy,
@@ -751,6 +871,7 @@ impl<P> Operation<P> {
                 cancel(Some(self.cancellation.as_deref().unwrap_or_default())),
             ),
             Phase::Discarding => None,
+            Phase::Finished if self.root.told.is_some() => self.bar_told(note.as_deref()),
             Phase::Finished => match self.outcome.as_ref()? {
                 Outcome::Unknown => None,
                 Outcome::Completed => bar(
@@ -791,6 +912,30 @@ impl<P> Operation<P> {
                 ),
             },
         }
+    }
+
+    /// The end of an operation that has to do with the administrator password.
+    fn bar_told(&self, note: Option<&str>) -> Option<Bar> {
+        let told = self.root.told.as_ref()?;
+        let (icon, start) = match self.outcome.as_ref()? {
+            Outcome::Cancelled => (Icon::Info, "Cancelled"),
+            Outcome::Unknown => (Icon::Unknown, "Outcome unknown"),
+            Outcome::ReviewEnded => (Icon::Attention, "Not started"),
+            _ => (Icon::Error, "Failed"),
+        };
+        let next = match told.next {
+            Next::PlanAgain => Button::ReviewAgain,
+            Next::EnterPassword => Button::EnterPassword,
+            Next::Refresh => Button::Refresh,
+        };
+        let details = self.failure().map(|_| Button::Details);
+        let buttons = details.into_iter().chain([next, Button::Dismiss]);
+        Some(Bar {
+            icon,
+            title: format!("{start}: {}", self.task.title),
+            detail: note.unwrap_or(&told.text).into(),
+            buttons: buttons.map(|button| (button, None)).collect(),
+        })
     }
 
     /// Why it did not work, for the details of a failure.

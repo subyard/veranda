@@ -1,4 +1,5 @@
 use crate::model::{Basis, Link};
+use crate::password::Obstacle;
 use crate::probe::{Probe, Request};
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
@@ -6,14 +7,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use veranda_lib::askpass::{self, Reply};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Part, PlanCancel, Removal, Setting, SlowParts, VerandaEvent, YardDetails, EVICTED,
+    Part, PlanCancel, Planned, Removal, Setting, SlowParts, VerandaEvent, YardDetails, EVICTED,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
+use veranda_lib::protected::{self, Outcome};
 
 /// The connection of an owner and its first read.
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
@@ -88,8 +91,12 @@ pub enum Update {
     },
     Planned {
         request: u64,
-        result: Result<Box<OperationPlan>, NativeError>,
+        result: Result<Planned, NativeError>,
     },
+    /// This computer asks for the administrator password, or does not any more.
+    Password(askpass::Event),
+    /// The stream of this operation ended before its password was sent.
+    StreamLost(String),
     Executed {
         request: u64,
         result: Result<String, NotSubmitted>,
@@ -110,6 +117,20 @@ pub enum Update {
     },
     Events,
     Closed,
+}
+
+/// Ends the planning of one operation, and its execution if it is on a stream of its own.
+#[derive(Default)]
+pub struct Planning {
+    session: PlanCancel,
+    stream: protected::Cancel,
+}
+impl Planning {
+    /// Never waits for the host.
+    pub fn cancel(&self) {
+        self.session.cancel();
+        self.stream.cancel();
+    }
 }
 
 /// Concrete pre-admission failure, including failed local intent persistence.
@@ -140,7 +161,15 @@ pub enum OwnerCommand {
         scope: Scope,
         command: String,
         arguments: Vec<String>,
-        cancel: Arc<PlanCancel>,
+        /// On a stream that takes the administrator password, whatever the plan says of it.
+        enter: bool,
+        cancel: Arc<Planning>,
+    },
+    /// Saves the intent of a plan on a stream, which is sent after that.
+    Intend {
+        request: u64,
+        operation_id: String,
+        state: AppState,
     },
     Execute {
         request: u64,
@@ -731,6 +760,16 @@ impl Worker {
             let _ = notifications.try_send(Update::Events);
         });
         let client = Client::new(root, emit);
+        #[cfg(target_os = "linux")]
+        {
+            // The window takes every update until the client has shut down, so this never stays
+            // blocked. An event that nobody takes answers that nobody does.
+            let questions = updates.clone();
+            let ask = move |event| {
+                let _ = questions.send_blocking(Update::Password(event));
+            };
+            client.ask_passwords(askpass::find(), Arc::new(ask));
+        }
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let requests = pending.clone();
         let native = client.clone();
@@ -809,6 +848,9 @@ impl Worker {
                             if let Some(OwnerCommand::Execute { plan, .. }) = &owner {
                                 state.not_submitted(&plan.operation_id, &NotSubmitted(closed()));
                             }
+                            if let Some(OwnerCommand::Intend { operation_id, .. }) = &owner {
+                                state.not_submitted(operation_id, &NotSubmitted(closed()));
+                            }
                             drop(pending);
                             let result = save_state(&native, &mut document, &state);
                             let _ = replies.send_blocking(Update::StateSaved { revision, result });
@@ -841,19 +883,34 @@ impl Worker {
                             scope,
                             command,
                             arguments,
+                            enter,
                             cancel,
                         } => Update::Planned {
                             request,
-                            result: native
-                                .plan_until(
-                                    scope.connection,
-                                    scope.yard,
-                                    command,
-                                    arguments,
-                                    &cancel,
-                                )
-                                .map(Box::new),
+                            result: plan(&native, scope, (command, arguments), enter, &cancel),
                         },
+                        OwnerCommand::Intend {
+                            request,
+                            operation_id,
+                            state,
+                        } => {
+                            let saved = save_state(&native, &mut document, &state);
+                            if let Err(error) = &saved {
+                                let _ = replies.send_blocking(Update::StateSaved {
+                                    revision: 0,
+                                    result: Err(error.clone()),
+                                });
+                            } else if requests.0.lock().unwrap().stopped {
+                                // The window closes and sends nothing any more.
+                                let mut state = state;
+                                state.not_submitted(&operation_id, &NotSubmitted(closed()));
+                                let _ = save_state(&native, &mut document, &state);
+                            }
+                            Update::Executed {
+                                request,
+                                result: saved.map(|()| operation_id).map_err(NotSubmitted),
+                            }
+                        }
                         OwnerCommand::Execute {
                             request,
                             plan,
@@ -1282,6 +1339,45 @@ impl Worker {
             .unwrap_or_default()
     }
 
+    /// What stands in the way of asking for the administrator password of this computer now.
+    pub fn password_obstacle(&self) -> Obstacle {
+        #[cfg(target_os = "linux")]
+        return Obstacle::new(self.client.password_problem());
+        #[cfg(not(target_os = "linux"))]
+        Obstacle::default()
+    }
+    /// Sends the plan of a stream. If it takes a password, it is sent with the answer to the reply
+    /// that comes back; dropping that leaves the server as it is. Its outcome comes as the one of
+    /// any other operation. The intent was saved before.
+    pub fn send(&self, plan: Box<protected::Plan>) -> Option<Reply> {
+        let id = plan.review().operation_id.clone();
+        let (operations, updates) = (self.operation_events.clone(), self.updates.clone());
+        let ended_id = id.clone();
+        let ended = move |outcome| {
+            let event = stream_event(&ended_id, outcome);
+            record_operation(&mut operations.lock().unwrap(), ended_id, event);
+            let _ = updates.try_send(Update::Events);
+        };
+        let updates = self.updates.clone();
+        let lost = move || {
+            let _ = updates.send_blocking(Update::StreamLost(id));
+        };
+        let asked = ended.clone();
+        let answered = move |outcome: Option<Outcome>| {
+            // Without an answer the window has said already what happened.
+            if let Some(outcome) = outcome {
+                asked(outcome);
+            }
+        };
+        match askpass::for_stream(plan, lost, answered) {
+            Ok(reply) => Some(reply),
+            Err(plan) => {
+                thread::spawn(move || ended(plan.confirm(None)));
+                None
+            }
+        }
+    }
+
     /// Whether an owner still runs an operation, even one no longer shown here.
     pub fn executing(&self) -> bool {
         self.client.executing()
@@ -1327,6 +1423,48 @@ impl Worker {
             }
             let _ = replies.send_blocking(Update::Closed);
         });
+    }
+}
+
+fn plan(
+    native: &Arc<Client>,
+    scope: Scope,
+    (command, arguments): (String, Vec<String>),
+    enter: bool,
+    cancel: &Planning,
+) -> Result<Planned, NativeError> {
+    let Scope { connection, yard } = scope;
+    if enter {
+        let request = protected::Request {
+            kind: protected::Kind::RootPassword,
+            connection,
+            yard,
+            command,
+            arguments,
+        };
+        let plan = native.plan_protected(request, &cancel.stream)?;
+        return Ok(Planned::Stream(Box::new(plan)));
+    }
+    let both = (&cancel.session, &cancel.stream);
+    native.plan_authorized(connection, yard, command, arguments, both)
+}
+
+/// The outcome of a stream in the form of the event that ends an operation of a session.
+fn stream_event(id: &str, outcome: Outcome) -> VerandaEvent {
+    let (state, error) = match outcome {
+        Outcome::Done(_) => ("completed", None),
+        Outcome::Unchanged(error) if error.code == "cancelled" => ("cancelled", Some(error)),
+        Outcome::Unchanged(error) => ("failed", Some(error)),
+        Outcome::Unknown(error) => ("unknown", Some(error)),
+    };
+    VerandaEvent {
+        connection_id: None,
+        yard: None,
+        operation_id: Some(id.into()),
+        state: state.into(),
+        message: None,
+        error,
+        snapshot: None,
     }
 }
 

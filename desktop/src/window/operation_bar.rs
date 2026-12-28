@@ -47,7 +47,10 @@ impl Line {
         actions.set_halign(gtk::Align::End);
         let buttons = Button::ALL.map(|kind| {
             let button = gtk::Button::with_label(kind.label());
-            if matches!(kind, Button::Review | Button::Refresh) {
+            if matches!(
+                kind,
+                Button::Review | Button::EnterPassword | Button::Refresh
+            ) {
                 button.add_css_class("suggested-action");
             }
             let press = press.clone();
@@ -81,8 +84,13 @@ impl Line {
                         reason: reason.clone().filter(|reason| !reason.is_empty()),
                     };
                     // These lead to another object, which a server that is being added hides.
-                    let leads =
-                        matches!(kind, Button::Review | Button::ReviewAgain | Button::Refresh);
+                    let leads = matches!(
+                        kind,
+                        Button::Review
+                            | Button::ReviewAgain
+                            | Button::EnterPassword
+                            | Button::Refresh
+                    );
                     allow(button, &gate, free || !leads);
                 }
                 button.set_visible(shown.is_some());
@@ -126,6 +134,11 @@ impl OperationBar {
     pub fn set(&self, unknown: Option<&Bar>, current: Option<&Bar>, free: bool) {
         self.unknown.set(unknown, free);
         self.current.set(current, free);
+    }
+    /// Gives the keyboard to the first button of the operation.
+    pub fn focus(&self) {
+        let mut buttons = self.current.buttons.iter();
+        buttons.any(|(_, button)| button.is_visible() && button.grab_focus());
     }
 }
 
@@ -189,7 +202,7 @@ pub fn noted(title: &str, content: &gtk::Box, class: &str) -> (Popup, Note, gtk:
     bottom.append(&buttons);
     (dialog, note, buttons)
 }
-fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
+pub fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
     while let Some(old) = list.first_child() {
         list.remove(&old);
     }

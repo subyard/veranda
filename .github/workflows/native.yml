@@ -103,6 +103,11 @@ jobs:
             -- --ignored --exact --test-threads=1
           checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
             python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+          # The helper for the administrator password works only where no other account can change it.
+          cargo build --manifest-path desktop/Cargo.toml --locked --bin veranda-askpass
+          install -d -m 0700 "$fixture_root/bin"
+          install -m 0755 "$checks" "$(dirname "$checks")/../veranda-askpass" "$fixture_root/bin"
+          checks="$fixture_root/bin/$(basename "$checks")"
           for check in \
             refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
             a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
@@ -143,7 +148,14 @@ jobs:
             closing_during_an_operation_asks_and_records_the_real_outcome \
             unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
             a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
-            text_of_a_host_is_never_markup; do
+            text_of_a_host_is_never_markup \
+            this_computer_asks_over_whatever_is_shown_until_an_answer_is_right \
+            an_operation_ends_with_its_password_dialog_and_says_why \
+            a_server_gets_its_password_once_after_the_confirmation \
+            a_server_that_did_not_say_it_needs_a_password_can_still_get_one \
+            a_plan_that_cannot_get_the_password_is_not_confirmed \
+            a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note \
+            the_password_dialog_fits_the_narrowest_window; do
             GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
               XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
               "$checks" "window_tests::$check" --ignored --exact --test-threads=1

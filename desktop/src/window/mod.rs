@@ -13,6 +13,7 @@ mod note;
 mod operation_bar;
 mod operations;
 mod overview;
+mod password;
 mod popup;
 mod repository;
 pub mod rows;
@@ -34,6 +35,7 @@ use network::NetworkPage;
 use operation_bar::{DetailsDialog, OperationBar, OutcomeRow, PlanDialog};
 pub use overview::clamped;
 use overview::Overview;
+use password::PasswordDialog;
 use popup::Popup;
 use repository::{Look, RepositoryPage};
 use rows::{find, icon_button, reveal, set_name, set_row, set_text, set_tooltip};
@@ -50,6 +52,7 @@ use subyard_veranda::fleet;
 use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
+use subyard_veranda::password::Queue;
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
@@ -62,9 +65,8 @@ use subyard_veranda::state::{
 use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
-use subyard_veranda::worker::{Details, OwnerCommand};
-use subyard_veranda::worker::{Update, Worker};
-use veranda_lib::client::{product_version, Part, PlanCancel, SlowParts};
+use subyard_veranda::worker::{Details, OwnerCommand, Planning, Update, Worker};
+use veranda_lib::client::{product_version, Part, SlowParts};
 use veranda_lib::functions::Function;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
@@ -90,8 +92,11 @@ struct Window {
     looked: RefCell<Option<(Basis, Part<History>)>>,
     asking: RefCell<Option<(Basis, ())>>,
     operation: RefCell<Option<Operation>>,
-    /// Ends the planning of the operation.
-    planning: RefCell<Option<Arc<PlanCancel>>>,
+    /// Ends the planning of the operation, and the stream that it runs on.
+    planning: RefCell<Option<Arc<Planning>>>,
+    /// Who waits for the administrator password, and the dialog for the first of them.
+    questions: RefCell<Queue>,
+    password: PasswordDialog,
     /// How often the checks of a yard are still asked for after a change, until they are about it.
     recheck: Cell<u8>,
     bar: OperationBar,
@@ -1097,6 +1102,7 @@ impl Window {
         }
         self.navigator.stop();
         self.leave_dialogs();
+        self.leave_password();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
@@ -1153,6 +1159,10 @@ impl Window {
                         operation.terminal(id, &event.state, event.error.as_ref())
                     });
                 if changed {
+                    let obstacle = self.worker.borrow().password_obstacle();
+                    if let Some(operation) = self.operation.borrow_mut().as_mut() {
+                        operation.explain(event.error.as_ref(), obstacle);
+                    }
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.recheck.set(RECHECKS);
                     self.save_state();
@@ -1339,6 +1349,8 @@ impl Window {
             }
             Update::Events => {}
             Update::Closed => unreachable!(),
+            Update::Password(event) => self.password_event(event),
+            Update::StreamLost(id) => self.stream_lost(&id),
             Update::Planned { .. }
             | Update::Executed { .. }
             | Update::Discarded { .. }
@@ -1529,6 +1541,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let operations = OperationBar::new(
         press(|view, button| match button {
             Button::Details => view.show_unknown(),
+            Button::Refresh => view.refresh_unknown(),
             _ => view.press(button),
         }),
         press(Window::press),
@@ -1585,6 +1598,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         asking: RefCell::new(None),
         operation: RefCell::new(None),
         planning: RefCell::new(None),
+        questions: RefCell::default(),
+        password: PasswordDialog::new(),
         recheck: Cell::new(0),
         bar: operations,
         plan: PlanDialog::new(),
@@ -1752,6 +1767,7 @@ impl Window {
                 view.assess_remote();
             }
         });
+        self.connect_password();
         self.connect_navigator();
         self.connect_menu();
         let act = |act: fn(&Self)| {

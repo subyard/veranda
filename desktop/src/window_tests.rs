@@ -13,7 +13,7 @@ use veranda_lib::words::{hidden, title, visible};
 
 /// Acts as `yard`, or as `ssh` to a remote owner. Files in its directory steer it.
 const OWNER: &str = r#"#!/usr/bin/env python3
-import datetime, json, os, struct, sys, threading, time
+import datetime, hashlib, json, os, signal, struct, subprocess, sys, threading, time
 root = os.path.dirname(os.path.abspath(sys.argv[0]))
 remote = os.path.basename(sys.argv[0]) == 'ssh'
 fixtures = os.environ['VERANDA_WINDOW_FRAMES']
@@ -104,7 +104,64 @@ def history(request):
         result.pop('fetchFailure')
         result.update(fetch='fresh', ahead=0, behind=3)
     reply(request, result)
-def plan(request):
+def refuse(request, code):
+    text = 'a step needs root on the host and did not get it'
+    send(dict(version=1, type='response', id=request['id'], operationId=request['operationId'], error=dict(
+        code='operation_failed', message='private owner text', data=dict(
+            schemaVersion=1, refusals=[dict(source='host', code=code, text=text)]))))
+def fits(answer, right):
+    return hashlib.sha256(answer).hexdigest() == right
+# Asks as the real tool does, which is never started: with the helper that the session names. The
+# file has each question with the digest of its right answer.
+def ask(request, cancelled):
+    with open(path('questions')) as source: questions = json.load(source)
+    for _ in range(3):
+        for prompt, right in questions:
+            while os.path.exists(path('hold-questions')) and not cancelled.is_set(): time.sleep(0.01)
+            helper = subprocess.Popen([os.environ['SUDO_ASKPASS'], prompt], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            while helper.poll() is None:
+                time.sleep(0.01)
+                late = os.path.exists(path('no-answer'))
+                if late or cancelled.is_set():
+                    os.killpg(helper.pid, signal.SIGKILL)
+                    helper.wait()
+                    return late and 'root-authorization-timed-out'
+            if not fits(helper.stdout.read()[:-1], right): break
+        else: return None
+    return 'root-authorization-failed'
+# The one plan and execution of a stream that takes a password.
+def stream():
+    def read():
+        prefix = sys.stdin.buffer.read(4)
+        if not prefix: sys.exit()
+        body = sys.stdin.buffer.read(struct.unpack('>I', prefix)[0])
+        request = json.loads(body)
+        with open(path('frames'), 'ab') as log: log.write(body + b'\n')
+        with open(path('requests'), 'a') as log: log.write('stream ' + request['method'] + '\n')
+        return request
+    def lost():
+        while True:
+            time.sleep(0.01)
+            if os.getppid() != test or os.path.exists(path('stream-lost')): os._exit(1)
+    threading.Thread(target=lost, daemon=True).start()
+    plan(read(), stream=True)
+    request = read()
+    size = request['params'].get('inputBytes', 0)
+    if size:
+        send(dict(version=1, type='event', event='input.ready', sequence=1, revision=1,
+                  operationId=request['operationId'], data={}))
+        answer = sys.stdin.buffer.read(size)
+        with open(path('questions')) as source: right = json.load(source)[0][1]
+        if not fits(answer, right): return refuse(request, 'root-authorization-failed')
+    # A closed input cancels the operation.
+    threading.Thread(target=lambda: sys.stdin.buffer.read(1) or os._exit(1), daemon=True).start()
+    if os.path.exists(path('late-refusal')): return refuse(request, 'root-authorization-unavailable')
+    while not os.path.exists(path('finish')): time.sleep(0.01)
+    result = fixture('operation-execute')
+    result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
+    reply(request, result)
+def plan(request, stream=False):
     with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
     if os.path.exists(path('refuse')):
@@ -114,6 +171,13 @@ def plan(request):
     result = fixture('operation-exact')
     if os.path.exists(path('new-text')):
         result['plan']['steps'][0]['consequence'] = 'write HOST_LINKS, then run yard keys sync'
+    if os.path.exists(path('steps')):
+        with open(path('steps')) as source:
+            result['plan']['steps'] = [dict(result['plan']['steps'][0], **step) for step in json.load(source)]
+    result['plan'].pop('privilege')
+    if os.path.exists(path('privilege')):
+        with open(path('privilege')) as source: result['plan']['privilege'] = json.load(source)
+    if stream: result['input'] = dict(kind='root-password', maxBytes=511)
     result['plan'].update(operationId=request['operationId'], command=request['params']['command'],
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
@@ -127,6 +191,10 @@ def plan(request):
     reply(request, result)
 def execute(request):
     cancelled = running[request['operationId']]
+    refusal = None
+    if remote and os.path.exists(path('questions')): refusal = 'root-authorization-unavailable'
+    elif os.path.exists(path('questions')): refusal = ask(request, cancelled)
+    if refusal: return refuse(request, refusal)
     while not cancelled.is_set():
         if os.path.exists(path('crash')): os._exit(1)
         if os.path.exists(path('finish')):
@@ -137,11 +205,16 @@ def execute(request):
     time.sleep(1)
     open(path('unwound'), 'w').close()
     reply(request, code='cancelled')
+if '--root-password' in arguments:
+    stream()
+    sys.exit()
 threading.Thread(target=changes, daemon=True).start()
 while True:
     prefix = sys.stdin.buffer.read(4)
     if not prefix: break
-    request = json.loads(sys.stdin.buffer.read(struct.unpack('>I', prefix)[0]))
+    body = sys.stdin.buffer.read(struct.unpack('>I', prefix)[0])
+    with lock, open(path('frames'), 'ab') as log: log.write(body + b'\n')
+    request = json.loads(body)
     if request['type'] == 'cancel':
         if request['operationId'] in running: running[request['operationId']].set()
         continue
@@ -188,7 +261,8 @@ while True:
     # The golden negotiation keeps an older revision.
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
-        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1']
+        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1',
+                                   'root-authorization-v1', 'root-password-input-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
@@ -285,6 +359,8 @@ impl Fixture {
         .unwrap();
         std::env::set_var("PATH", path);
         std::env::set_var("SSH_AUTH_SOCK", root.join("agent"));
+        // This computer never asks a window that was started over SSH.
+        std::env::remove_var("SSH_CONNECTION");
         std::env::set_var(
             "VERANDA_WINDOW_FRAMES",
             concat!(
@@ -4004,4 +4080,466 @@ fn a_draft_belongs_to_one_object_and_can_be_discarded_without_an_editor() {
         fixture.button("Discard draft").is_none()
             && !fixture.stored("desktop").contains("take SSH_PORT")
     });
+}
+
+const PROMPT: &str = "[sudo] password for tester: ";
+/// An invented password that no other text contains.
+fn invented() -> String {
+    let random = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+    format!("INVENTED {}", random.trim())
+}
+fn digest(value: &str) -> String {
+    glib::compute_checksum_for_data(glib::ChecksumType::Sha256, value.as_bytes())
+        .unwrap()
+        .into()
+}
+const NEEDED: &str =
+    r#"{"root": "required", "authorization": "prompt", "steps": ["config.write"]}"#;
+const NO_HELPER: &str = r#"{"root": "required", "authorization": "unavailable", "reason": "no-helper", "steps": ["config.write"]}"#;
+
+impl Fixture {
+    /// The host asks these questions, each with its right answer.
+    fn asks(&self, privilege: &str, questions: &[(&str, &str)]) {
+        let questions = questions.iter().map(|(text, right)| (*text, digest(right)));
+        let questions: Vec<_> = questions.collect();
+        self.set("questions", &serde_json::to_string(&questions).unwrap());
+        self.set("privilege", privilege);
+    }
+    /// Presses a button of the bar, which a dialog on its way out still covers.
+    fn press_bar(&self, name: &str) {
+        self.wait("the free window", || self.dialogs() == 0);
+        self.click(name);
+    }
+    fn field(&self) -> adw::PasswordEntryRow {
+        self.find()
+    }
+    /// Waits for the dialog, whose field has the keyboard and nothing in it.
+    fn asked(&self, label: &str) {
+        self.wait("the dialog", || {
+            let mut widgets = self.widgets().into_iter();
+            let field = widgets.find_map(|one| one.downcast::<adw::PasswordEntryRow>().ok());
+            field.is_some_and(|field| {
+                let focus = self.focus();
+                field.title() == label && focus.is_some_and(|focus| focus.is_ancestor(&field))
+            })
+        });
+        assert_eq!(self.field().text(), "");
+        let hidden: gtk::Text = self.field().delegate().and_downcast().unwrap();
+        assert!(
+            !hidden.property::<bool>("visibility"),
+            "the password is hidden"
+        );
+    }
+    /// Types into the field and presses Enter.
+    fn answer(&self, value: &str) {
+        let field = self.field();
+        field.set_text(value);
+        assert!(
+            value.is_empty() || !self.everything().contains(value),
+            "it is on the screen"
+        );
+        let text: gtk::Text = field.delegate().and_downcast().unwrap();
+        text.emit_activate();
+        // The button takes a moment to look pressed.
+        let gone = || field.root().is_none() && field.text().is_empty();
+        self.wait("the answer", || value.is_empty() || gone());
+    }
+    /// Everything that the window tells the eye and a screen reader.
+    fn everything(&self) -> String {
+        let widgets = self.widgets().into_iter();
+        let more = widgets.flat_map(|one| [Some(one.widget_name()), one.tooltip_text()]);
+        let more: Vec<_> = more.flatten().map(String::from).collect();
+        format!("{}\n{}", self.text(), more.join("\n"))
+    }
+    /// The value is in nothing that the window or the owner wrote.
+    fn nowhere(&self, value: &str) {
+        fn files(directory: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else if path.is_file() {
+                    found.push(path);
+                }
+            }
+        }
+        let has = |bytes: &[u8]| {
+            bytes
+                .windows(value.len())
+                .any(|part| part == value.as_bytes())
+        };
+        let mut found = vec![];
+        files(&self.root, &mut found);
+        for name in ["frames", "requests", "desktop"] {
+            let named = |path: &PathBuf| path.to_string_lossy().contains(name);
+            assert!(found.iter().any(named), "{name} is searched");
+        }
+        for path in &found {
+            assert!(!has(&fs::read(path).unwrap()), "{path:?}");
+        }
+        assert!(!has(self.everything().as_bytes()));
+        // The search itself works.
+        assert!(has(format!("before {value} after").as_bytes()));
+        let frames = fs::read(self.root.join("frames")).unwrap();
+        assert!(String::from_utf8(frames)
+            .unwrap()
+            .contains("operation.execute"));
+    }
+    /// The one for the plan can still be on its way out behind it.
+    fn leave_password(&self) {
+        let dialog = self.field().ancestor(adw::Dialog::static_type());
+        dialog.and_downcast::<adw::Dialog>().unwrap().close();
+    }
+    fn finish(&self) {
+        self.set("finish", "");
+        self.wait("the end", || self.shows(DONE));
+        self.unset("finish");
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn this_computer_asks_over_whatever_is_shown_until_an_answer_is_right() {
+    let (right, wrong) = (invented(), invented());
+    let fixture = Fixture::open(&["default", "web"]);
+    let code = "One-time password (OATH) for `tester':";
+    fixture.asks(NEEDED, &[(PROMPT, &right), (code, "214365")]);
+    fixture.set("hold-questions", "");
+    fixture.plan("Stop…");
+    // Before the confirmation: whether, when and for which steps.
+    assert!(fixture.shows("Needed. Veranda asks for it while the operation runs, for:"));
+    assert!(fixture.shows("• save yard profile selection"));
+    fixture.click("Stop yard");
+    fixture.wait("the run", || {
+        !fixture.reviewing() && fixture.is_open("Cancel")
+    });
+    // The user went on to another yard and to a dialog there.
+    fixture.select(2);
+    fixture.wait("another yard", || fixture.page() == "This computer / web");
+    fixture.edit(PORT);
+    fixture.unset("hold-questions");
+    let label = "Administrator password of this computer";
+    fixture.asked(label);
+    assert!(fixture.shows("To stop yard default on this computer, Subyard will:"));
+    assert!(fixture.shows("Waits for the administrator password."));
+    assert_eq!(fixture.page(), "This computer / web");
+    fixture.answer("");
+    fixture.wait("the reason", || fixture.shows("The field is empty."));
+    fixture.answer(&wrong);
+    fixture.wait("the question again", || {
+        fixture.shows("The answers were not accepted. Try again.")
+    });
+    fixture.asked(label);
+    fixture.answer(&right);
+    // Another question of the computer has its own words.
+    fixture.wait("the code", || fixture.shows(code));
+    fixture.asked("Answer for this computer");
+    fixture.answer("214365");
+    fixture.wait("the running operation", || {
+        fixture.dialogs() == 1 && fixture.shows("the host reports when it finishes")
+    });
+    assert!(
+        fixture.shows("Where the value comes from"),
+        "the other dialog stays"
+    );
+    fixture.leave();
+    fixture.finish();
+    assert_eq!(fixture.requested("operation.execute"), 1);
+    fixture.nowhere(&right);
+    fixture.nowhere(&wrong);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_operation_ends_with_its_password_dialog_and_says_why() {
+    let right = invented();
+    let fixture = Fixture::open(&["default"]);
+    fixture.asks(NEEDED, &[(PROMPT, &right)]);
+    let label = "Administrator password of this computer";
+    let again = || fixture.is_open("Review again") && fixture.is_open("Dismiss");
+    for (key, runs) in [(false, 1), (true, 2)] {
+        fixture.plan("Stop…");
+        fixture.click("Stop yard");
+        fixture.asked(label);
+        if key {
+            // Escape and the button of the header.
+            fixture.leave_password();
+        } else {
+            // The one of the dialog, not of the bar behind it.
+            let mut cancel = fixture.buttons("Cancel").into_iter();
+            let inside = |button: &gtk::Button| button.ancestor(adw::Dialog::static_type());
+            cancel
+                .find(|button| inside(button).is_some())
+                .unwrap()
+                .emit_clicked();
+        }
+        fixture.wait("the cancellation", || {
+            fixture.shows("Cancelling: Stop yard")
+        });
+        fixture.wait("the end", || {
+            fixture.shows("Cancelled: Stop yard") && again()
+        });
+        assert!(fixture.shows("You cancelled the password dialog."));
+        assert_eq!(
+            (fixture.dialogs(), fixture.requested("operation.execute")),
+            (0, runs)
+        );
+        fixture.click("Dismiss");
+    }
+    // Nobody answers in time. The computer ends its question itself.
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.asked(label);
+    fixture.set("no-answer", "");
+    fixture.wait("the end", || {
+        fixture.shows("Nobody answered the password dialog") && again()
+    });
+    fixture.wait("the closed dialog", || fixture.dialogs() == 0);
+    fixture.unset("no-answer");
+    // The same three times over: the tool gives up.
+    fixture.press_bar("Review again");
+    fixture.wait("the plan", || fixture.reviewing());
+    fixture.click("Stop yard");
+    let wrong = invented();
+    for tried in 0..3 {
+        fixture.asked(label);
+        let told = "The answers were not accepted. Try again.";
+        assert_eq!(fixture.shows(told), tried > 0);
+        fixture.answer(&wrong);
+    }
+    fixture.wait("the end", || fixture.shows("Failed: Stop yard") && again());
+    assert!(fixture.shows("The password was not accepted, or this account may not"));
+    fixture.press_bar("Details");
+    fixture.wait("the details", || fixture.shows("Details for support"));
+    assert!(
+        !fixture.shows("does not offer yet"),
+        "no next step of the host"
+    );
+    fixture.leave();
+    fixture.nowhere(&wrong);
+    assert!(!fixture.stored("desktop").contains("unknown"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_gets_its_password_once_after_the_confirmation() {
+    let (right, wrong) = (invented(), invented());
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page().starts_with("user@owner.test / ")
+    });
+    let label = "Administrator password of user@owner.test";
+    let sent = || fixture.requested("stream operation.execute");
+    let confirm = || {
+        fixture.wait("the plan", || fixture.reviewing());
+        assert_eq!(fixture.dialogs(), 1);
+        fixture.click("Stop yard");
+        fixture.asked(label);
+    };
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    fixture.click("Stop…");
+    fixture.wait("the plan", || fixture.reviewing());
+    let asks = "Needed. Veranda asks for it after you confirm and sends it to user@owner.test once";
+    assert!(fixture.shows(asks));
+    confirm();
+    assert!(fixture.shows("To stop yard default on user@owner.test, Subyard will:"));
+    assert!(
+        fixture.stored("desktop").contains("unknown"),
+        "saved before"
+    );
+    // Closing the dialog sends nothing, and that is no unknown outcome.
+    fixture.leave_password();
+    fixture.wait("the end", || fixture.shows("Cancelled: Stop yard"));
+    assert!(fixture.shows("You cancelled the password dialog. Nothing was changed."));
+    fixture.wait("the note", || {
+        !fixture.stored("desktop").contains("unknown")
+    });
+    assert_eq!(sent(), 0);
+    // The connection ends while the dialog waits.
+    fixture.press_bar("Review again");
+    confirm();
+    fixture.set("stream-lost", "");
+    fixture.wait("the end", || fixture.shows("Not started: Stop yard"));
+    assert!(fixture.shows("The connection to the server was lost. Nothing was changed."));
+    fixture.wait("the closed dialog", || fixture.dialogs() == 0);
+    assert_eq!(sent(), 0);
+    fixture.unset("stream-lost");
+    // A wrong one is sent once, and only the user tries again.
+    fixture.press_bar("Review again");
+    confirm();
+    fixture.answer(&wrong);
+    fixture.wait("the refusal", || fixture.shows("Failed: Stop yard"));
+    assert!(fixture.shows("The password is wrong, or the server asks for more than a password"));
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!((fixture.dialogs(), sent()), (0, 1));
+    fixture.press_bar("Review again");
+    confirm();
+    fixture.answer(&right);
+    fixture.wait("the run", || {
+        fixture.shows("It reports nothing before the end.") && fixture.is_open("Cancel")
+    });
+    fixture.finish();
+    assert_eq!((sent(), fixture.requested("operation.execute")), (2, 0));
+    fixture.nowhere(&right);
+    fixture.nowhere(&wrong);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_that_did_not_say_it_needs_a_password_can_still_get_one() {
+    let right = invented();
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page().starts_with("user@owner.test / ")
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    fixture.unset("privilege");
+    fixture.plan("Stop…");
+    assert!(fixture.shows("May be needed. The operation then stops, and you can enter it"));
+    fixture.click("Stop yard");
+    fixture.wait("the refusal", || fixture.is_open("Enter password"));
+    assert!(fixture.shows("This server needs the administrator password."));
+    fixture.press_bar("Enter password");
+    fixture.wait("the plan", || fixture.reviewing());
+    fixture.click("Stop yard");
+    fixture.asked("Administrator password of user@owner.test");
+    // A step after the password finds no rights: nobody knows what is done.
+    fixture.set("late-refusal", "");
+    fixture.answer(&right);
+    fixture.wait("the end", || fixture.shows("Outcome unknown: Stop yard"));
+    assert!(fixture.shows("The password was used, but a step on user@owner.test"));
+    let unknown = fixture.labels().into_iter();
+    let unknown = unknown.filter(|label| label.text().starts_with("Outcome unknown"));
+    assert_eq!(unknown.count(), 1, "one line for one operation");
+    assert!(fixture.stored("desktop").contains("unknown"));
+    fixture.set("requests", "");
+    fixture.click("Refresh state");
+    fixture.wait("the state", || fixture.requested("owner.inventory") > 0);
+    fixture.click("Dismiss");
+    fixture.wait("the note", || {
+        !fixture.stored("desktop").contains("unknown")
+    });
+    assert!(!fixture.shows("Outcome unknown"));
+
+    // The user ends an operation of a stream that runs.
+    fixture.unset("late-refusal");
+    fixture.set("privilege", NO_HELPER);
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.asked("Administrator password of user@owner.test");
+    fixture.answer(&right);
+    fixture.wait("the run", || {
+        fixture.shows("It reports nothing before the end.")
+    });
+    fixture.click("Cancel");
+    fixture.wait("the end", || {
+        fixture.shows("Outcome unknown: Stop yard") && fixture.is_open("Refresh state")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_plan_that_cannot_get_the_password_is_not_confirmed() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.asks(
+        r#"{"root": "required", "authorization": "unavailable", "reason": "no-sudo", "steps": ["config.write"]}"#,
+        &[(PROMPT, "")],
+    );
+    fixture.plan("Stop…");
+    assert!(fixture.shows("Needed, but nobody can be asked for it."));
+    assert!(fixture.shows("This computer has no sudo, so Subyard cannot do"));
+    let confirm = fixture.button("Stop yard").unwrap();
+    assert!(!confirm.is_sensitive() && fixture.is_open("Discard"));
+    // A press that comes anyway.
+    confirm.emit_clicked();
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!(fixture.requested("operation.execute"), 0);
+    fixture.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note() {
+    const QUESTION: &str = "An operation is still running";
+    let right = invented();
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page().starts_with("user@owner.test / ")
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.asked("Administrator password of user@owner.test");
+    // As with every dialog, the first attempt closes only that.
+    fixture.window().close();
+    fixture.wait("the end", || {
+        fixture.shows("Cancelled: Stop yard") && fixture.dialogs() == 0
+    });
+    assert!(fixture.window().is_visible() && fixture.is_open("Review again"));
+
+    // The question of this computer comes while the user decides about closing.
+    fixture.click("Dismiss");
+    fixture.select(1);
+    fixture.wait("the yard", || fixture.is_open("Stop…"));
+    fixture.set("privilege", NEEDED);
+    fixture.set("hold-questions", "");
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.wait("the run", || {
+        !fixture.reviewing() && fixture.is_open("Cancel")
+    });
+    fixture.window().close();
+    fixture.wait("the question", || fixture.shows(QUESTION));
+    fixture.unset("hold-questions");
+    fixture.asked("Administrator password of this computer");
+    fixture.click("Cancel operation and close");
+    fixture.wait("the closed window", || fixture.app.windows().is_empty());
+    assert!(fixture.root.join("unwound").exists());
+    let state = fixture.stored("desktop");
+    assert!(
+        state.contains("cancelled") && !state.contains("unknown"),
+        "{state}"
+    );
+    assert_eq!(fixture.requested("stream operation.execute"), 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_password_dialog_fits_the_narrowest_window() {
+    let fixture = Fixture::open(&["default"]);
+    let steps: Vec<_> = (0..7)
+        .map(|number| {
+            let text =
+                format!("set up part {number} of the network that all yards of this host share");
+            serde_json::json!({"id": format!("step.{number}"), "consequence": text})
+        })
+        .collect();
+    let ids: Vec<_> = steps.iter().map(|step| step["id"].clone()).collect();
+    fixture.set("steps", &serde_json::to_string(&steps).unwrap());
+    let privilege = serde_json::json!({"root":"required","authorization":"unavailable","reason":"no-helper","steps":ids});
+    let server = "administrator@build-server-of-the-team.example";
+    fixture.connect_to(server);
+    fixture.select(3);
+    fixture.wait("its yard", || fixture.page().starts_with(server));
+    fixture.asks(&privilege.to_string(), &[(PROMPT, &invented())]);
+    fixture.plan("Stop…");
+    assert!(fixture.shows("• 3 more, marked in the details"));
+    fixture.fits_folded("the plan");
+    fixture.click("Stop yard");
+    let label = format!("Administrator password of {server}");
+    fixture.asked(&label);
+    fixture.fits_folded("the password dialog");
+    // The field stays on the screen, however long the list above it is.
+    let field = fixture.field();
+    let scroll = gtk::ScrolledWindow::static_type();
+    assert!(field.is_mapped() && field.ancestor(scroll).is_none());
+    fixture.leave_password();
+    fixture.wait("the end", || fixture.shows("Cancelled: "));
+    fixture.fits_folded("a cancelled password dialog");
 }

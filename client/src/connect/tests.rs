@@ -883,13 +883,9 @@ fn a_login_tells_the_yard_from_the_server_before_it() {
     let ends = "Connection closed by UNKNOWN port 65535";
     for (text, expected) in [
         (denied.to_owned(), Login::KeyRefused),
-        // The same words about the server.
-        (format!("{denied}\n{ends}"), Login::ServerRefused),
-        // SSH in the yard is off: over the server, and on the own host.
-        (format!("{ends}\r\n"), Login::ServerRefused),
         (
             "Connection closed by 127.0.0.1 port 2222\r\n".into(),
-            Login::ServerRefused,
+            Login::YardClosed,
         ),
         // Another port, more words, or a yard that has looked at the key.
         (
@@ -1051,7 +1047,7 @@ def fail(kind, code=1):
 assert arguments[-1] == '--json'
 if arguments[:2] == ['server', 'stop']:
     if mode == 'stopped': fail('unavailable', 5)
-    print(json.dumps({'stopped': mode != 'ended'})); sys.exit()
+    print(json.dumps({'stopped': not mode.startswith('ended')})); sys.exit(mode == 'ended-badly')
 assert arguments[0] == 'machine'
 if arguments[1] == 'ls':
     if mode == 'core':
@@ -1380,7 +1376,9 @@ fn a_connect_that_is_offered_is_not_refused_for_the_same_facts() {
             Login::KeyRefused,
             Login::OtherHostKey,
             Login::Unreachable,
-            Login::ServerRefused,
+            Login::ServerFailed,
+            Login::YardClosed,
+            Login::Closed,
             Login::Unknown,
         ]
     };
@@ -1534,6 +1532,8 @@ fn herdr_that_uses_an_old_agent_is_told_from_a_yard_that_refuses() {
     assert_eq!(stopped.herdr.end_service(), Err(Failed::NotRunning));
     let ended = Stub::new(json!([]), "ended");
     assert_eq!(ended.herdr.end_service(), Ok(()));
+    let failed = Stub::new(json!([]), "ended-badly");
+    assert!(failed.herdr.end_service().is_err());
     // Herdr that is open starts it again, and nothing tells that before the next check.
     assert!(herdr::SERVICE_ENDS.contains("Close Herdr first"));
     // Nothing else ends it.
@@ -2015,7 +2015,8 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
         ("", Login::KeyRefused, 1, Some(Repair::AllowComputer)),
         ("active", Login::Unreachable, 2, Some(Repair::Connect)),
         ("active", Login::OtherHostKey, 2, Some(Repair::Connect)),
-        ("active", Login::ServerRefused, 2, Some(Repair::RestartYard)),
+        ("active", Login::ServerFailed, 2, Some(Repair::Reconnect)),
+        ("active", Login::YardClosed, 2, Some(Repair::RestartYard)),
         ("active", accepted("new"), 3, Some(Repair::Connect)),
     ] {
         let computers = vec![(PRINT.to_owned(), status.to_owned())];
@@ -2039,72 +2040,185 @@ fn each_cause_of_a_refused_way_has_its_own_repair() {
     }
 }
 
+/// What `ssh` said in the trials and to two real servers, up to the check with its repairs.
 #[test]
-fn a_stopped_ssh_service_is_repaired_by_a_restart_of_the_yard_and_not_twice() {
+fn only_a_connection_that_the_yard_may_have_closed_offers_a_restart() {
     let place = Place::new();
-    let own = route(&place);
+    let direct = route(&place);
     let through = Some(Through {
         connection: "saved-1".into(),
-        destination: "dev@example.test:2200".into(),
+        destination: "dev@127.0.0.1:2200".into(),
         host_key: HOST_KEY.into(),
     });
     let yard = yard("other", "two", &["two"]);
-    let key = key(Holder::Agent);
-    let over = place.routes().put(&yard, &endpoint(2222), &key, through);
-    let over = over.unwrap();
-    let login = Ok(Login::ServerRefused);
-    let mut causes = vec![];
-    // Only a server can be connected again.
-    for (route, other) in [(&own, None), (&over, Some(Repair::Reconnect))] {
-        for running in [Running::Yes, Running::AppOff] {
-            let mut facts = HerdrFacts {
+    let agent = key(Holder::Agent);
+    let over = place
+        .routes()
+        .put(&yard, &endpoint(2222), &agent, through)
+        .unwrap();
+    let host = |route: &Route| format!("{}-key", route.via().rsplit(' ').next().unwrap());
+    let changed = |host: &str| {
+        format!("@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key for {host} has changed and you have requested strict checking.\r\nHost key verification failed.\r\n")
+    };
+    let ends = "Connection closed by UNKNOWN port 65535\r\n";
+    let denied = "dev@127.0.0.1: Permission denied (publickey).\r\n";
+    let hop = |text: &str| format!("{text}{ends}");
+    use Repair::{Connect, Reconnect, RestartYard};
+    let server = || (Login::ServerFailed, Some(Reconnect), None, Some(Reconnect));
+    let ambiguous = || (Login::Closed, Some(Reconnect), Some(RestartYard), None);
+    let yard_closed = || (Login::YardClosed, Some(RestartYard), None, None);
+    let again = |login| (login, Some(Connect), None, Some(Connect));
+    let nothing = |login| (login, None, None, None);
+    for (route, text, (expected, repair, other, after)) in [
+        // The first connection has failed.
+        (&over, hop(&changed("veranda-stored-saved-1")), server()),
+        (
+            &over,
+            hop("No ED25519 host key is known for veranda-stored-saved-1 and you have requested strict checking.\r\nHost key verification failed.\r\n"),
+            server(),
+        ),
+        (
+            &over,
+            hop("ssh: connect to host 127.0.0.1 port 2200: Connection refused\r\n"),
+            server(),
+        ),
+        (
+            &over,
+            hop("ssh: Could not resolve hostname example.test: Name or service not known\r\n"),
+            server(),
+        ),
+        (&over, hop(denied), server()),
+        (
+            &over,
+            hop("Connection closed by 127.0.0.1 port 2200\r\n"),
+            server(),
+        ),
+        (
+            &over,
+            hop("Connection reset by 127.0.0.1 port 2200\r\n"),
+            server(),
+        ),
+        (
+            &over,
+            hop("channel 0: open failed: administratively prohibited: open failed\r\nstdio forwarding failed\r\n"),
+            server(),
+        ),
+        // Nothing says where it ended.
+        (&over, ends.into(), ambiguous()),
+        (&over, hop("something new\r\n"), ambiguous()),
+        (
+            &direct,
+            "Connection closed by 127.0.0.1 port 2222\r\n".into(),
+            yard_closed(),
+        ),
+        (
+            &over,
+            hop("channel 0: open failed: connect failed: Connection refused\r\nstdio forwarding failed\r\n"),
+            again(Login::Unreachable),
+        ),
+        (
+            &direct,
+            "ssh: connect to host 127.0.0.1 port 2222: Connection refused\r\n".into(),
+            again(Login::Unreachable),
+        ),
+        (&over, changed(&host(&over)), again(Login::OtherHostKey)),
+        (&direct, changed(&host(&direct)), again(Login::OtherHostKey)),
+        (&over, denied.into(), nothing(Login::KeyRefused)),
+        (&direct, denied.into(), nothing(Login::KeyRefused)),
+        // Not over a server, where the yard has no port of its own in the words of `ssh`.
+        (
+            &over,
+            "Connection closed by 127.0.0.1 port 2222\r\n".into(),
+            nothing(Login::Unknown),
+        ),
+        (
+            &direct,
+            "kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by 127.0.0.1 port 2222\r\n".into(),
+            nothing(Login::Unknown),
+        ),
+    ] {
+        let ssh = format!("#!/bin/sh\nprintf '%s' '{text}' >&2\nexit 255\n");
+        let ssh = Command::new(place.program("ssh-stub", &ssh));
+        let login = route.login_by(ssh, Duration::from_secs(5));
+        assert_eq!(login, Ok(expected), "{text}");
+        for (running, restarted) in [
+            (Running::Yes, false),
+            (Running::Yes, true),
+            (Running::AppOff, false),
+            (Running::AppOff, true),
+            (Running::YardStopped, false),
+        ] {
+            let check = checks::herdr(&HerdrFacts {
                 running,
+                restarted,
                 route: Some(route),
                 login: Some(&login),
                 ..Default::default()
+            })
+            .remove(2);
+            let hidden = match running {
+                Running::YardStopped => true,
+                // Preparing the way again would start the app.
+                Running::AppOff => repair == Some(Connect),
+                _ => false,
             };
-            let check = checks::herdr(&facts).remove(2);
-            assert_eq!(check.answer, Answer::Failed);
-            assert_eq!(check.repair, Some(Repair::RestartYard));
-            assert_eq!(check.other, other);
-            causes.push(check.cause);
-            facts.restarted = true;
-            let check = checks::herdr(&facts).remove(2);
-            assert_eq!(check.answer, Answer::Failed);
-            assert_eq!((check.repair, check.other), (None, None));
-            assert!(check.cause.unwrap().contains("turned off inside the yard"));
-            let login = Ok(accepted("new"));
-            facts.login = Some(&login);
-            assert_eq!(checks::herdr(&facts)[2].answer, Answer::Passed);
+            let wanted = match (hidden, restarted) {
+                (true, _) => (&None, &None),
+                (_, true) => (&after, &None),
+                _ => (&repair, &other),
+            };
+            assert_eq!((&check.repair, &check.other), wanted, "{running:?} {text}");
+            let cause = check.cause.unwrap_or_default();
+            // Only a yard that closed the connection itself is blamed alone.
+            let (yard, forbids) = (
+                cause.contains("turned off inside the yard"),
+                cause.contains("the server does not allow"),
+            );
+            let closed = restarted && matches!(login, Ok(Login::Closed));
+            let own = restarted && matches!(login, Ok(Login::YardClosed));
+            assert_eq!((yard, forbids), (closed || own, closed), "{cause}");
         }
     }
-    assert!(causes.iter().all(|cause| *cause == causes[0]));
 }
 
 #[test]
-fn a_way_with_a_key_that_is_gone_offers_another_one_and_never_takes_it_by_itself() {
+fn another_key_is_offered_if_the_agent_lacks_that_of_the_way_and_is_never_taken_by_itself() {
     let place = Place::new();
-    let route = route(&place);
-    let own = key(Holder::Agent);
-    let new = ComputerKey {
-        public: OTHER.into(),
-        fingerprint: OTHER_PRINT.into(),
-        ..own.clone()
+    // The way was made with a key in a file that needs a passphrase, while an agent had it.
+    fs::create_dir(place.path("ssh")).unwrap();
+    let private = place.path("ssh/id_ed25519");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "invented", "-C", "x", "-f"])
+        .arg(&private)
+        .status();
+    assert!(made.unwrap().success());
+    let line = place.read("ssh/id_ed25519.pub");
+    let own = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let (ssh, veranda) = (place.path("ssh"), place.path("found"));
+    let listing = |keys: &[&str], code: i32| {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("printf '{}'; exit {code}", keys.join("\\n"))]);
+        command
     };
-    let keys = |keys: &[&ComputerKey]| Keys {
-        agent: Agent::Ready,
-        keys: keys.iter().map(|key| (*key).clone()).collect(),
-    };
-    let listed = Listed {
-        computers: vec![(PRINT.into(), "active".into())],
-        complete: true,
-    };
+    let find = |keys: &[&str], code| Keys::from(&veranda, Some(&ssh), listing(keys, code));
+    let before = find(&[&own], 0);
+    let own_key = before.keys[0].clone();
+    assert_eq!(own_key.holder, Holder::File(private));
+    let yard = yard("work", "one", &["one"]);
+    let route = place
+        .routes()
+        .put(&yard, &endpoint(2222), &own_key, None)
+        .unwrap();
     let linked = Ok(Linked::Absent);
-    let check = |keys: Keys, running, login: Option<Login>| {
+    let check = |keys: &Keys, status: &str, running, login: Option<Login>| {
+        let listed = Listed {
+            computers: vec![(own_key.fingerprint.clone(), status.into())],
+            complete: true,
+        };
         let login = login.map(Ok);
         checks::herdr(&HerdrFacts {
             running,
-            keys: Some(&keys),
+            keys: Some(keys),
             listed: Some(&listed),
             route: Some(&route),
             login: login.as_ref(),
@@ -2113,26 +2227,73 @@ fn a_way_with_a_key_that_is_gone_offers_another_one_and_never_takes_it_by_itself
         })
     };
     let refused = || Some(Login::KeyRefused);
-    let other = Some(Repair::UseKey(new.clone()));
+    let connects = |checks: &[checks::Check]| {
+        let mut repairs = checks.iter().map(|check| &check.repair);
+        repairs.any(|repair| *repair == Some(Repair::Connect))
+    };
+
+    // The new agent has another key. The file is still there.
+    let keys = find(&[KEY], 0);
+    assert!(keys.has(route.fingerprint()));
+    let other = Some(Repair::UseKey(key(Holder::Agent)));
     for running in [Running::Yes, Running::AppOff] {
-        let checks = check(keys(&[&new]), running, refused());
-        assert_eq!(checks[1].answer, Answer::Failed);
-        assert_eq!(checks[1].repair, other);
-        // The key of the way is there, or no other one is.
-        for keys in [keys(&[&new, &own]), keys(&[])] {
-            assert_eq!(check(keys, running, refused())[1].repair, None);
-        }
+        let check = check(&keys, "active", running, refused()).remove(1);
+        assert_eq!((check.answer, &check.repair), (Answer::Failed, &other));
     }
-    // Preparing the way again would need the key that is gone.
-    for login in [None, Some(Login::Unreachable), Some(Login::OtherHostKey)] {
-        let checks = check(keys(&[&new]), Running::Yes, login);
-        assert_eq!(checks[1].repair, other);
-        assert!(!checks.iter().any(|c| c.repair == Some(Repair::Connect)));
+    // What the yard itself says about a key that is here comes first.
+    let stale = check(&keys, "stale", Running::Yes, refused());
+    assert_eq!(stale[1].repair, Some(Repair::Reconcile));
+    let stopped = check(&keys, "active", Running::YardStopped, refused());
+    assert_eq!(stopped[1].repair, None);
+    // The agent has both, or only the current one: that is never offered.
+    for lines in [&[KEY, &own][..], &[&own]] {
+        let checks = check(&find(lines, 0), "active", Running::Yes, refused());
+        assert_eq!(checks[1].repair, None);
     }
-    let checks = check(keys(&[&new]), Running::Yes, Some(accepted("new")));
-    assert_eq!(checks[1].answer, Answer::Passed);
-    let checks = check(keys(&[&new]), Running::YardStopped, refused());
+    // Nothing else can be used: a file may need a passphrase, except the key that Veranda made.
+    let elsewhere = place.path("elsewhere");
+    let file = place.write("elsewhere/id_ed25519", "x");
+    place.write("elsewhere/id_ed25519.pub", KEY);
+    let only_file = Keys::from(&veranda, Some(&elsewhere), listing(&[], 1));
+    assert_eq!(only_file.keys[0].holder, Holder::File(file));
+    let checks = check(&only_file, "active", Running::Yes, refused());
     assert_eq!(checks[1].repair, None);
+    let made = keys::create(&veranda).unwrap();
+    let checks = check(&find(&[], 1), "active", Running::Yes, refused());
+    assert_eq!(checks[1].repair, Some(Repair::UseKey(made)));
+
+    // No answer, or one that is not read whole, does not show that the agent lacks the key.
+    let many = vec![KEY; 33];
+    for (keys, words) in [
+        (find(&[], 2), "did not answer"),
+        (find(&many, 0), "more keys"),
+    ] {
+        let check = check(&keys, "active", Running::Yes, refused()).remove(1);
+        assert_eq!((check.answer, check.repair), (Answer::Failed, None));
+        let cause = check.cause.unwrap();
+        assert!(cause.contains("could not use") && cause.contains(words));
+        assert!(!cause.contains("does not have it"), "{cause}");
+    }
+    assert_eq!(find(&vec![KEY; 32], 0).agent, Agent::Ready);
+
+    // Without the file Veranda does not find the key at all, so it cannot prepare the way again.
+    let gone = |lines: &[&str], code| Keys::from(&place.path("no"), None, listing(lines, code));
+    for login in [None, Some(Login::Unreachable), Some(Login::OtherHostKey)] {
+        let checks = check(&gone(&[KEY], 0), "active", Running::Yes, login.clone());
+        assert_eq!(checks[1].repair, other);
+        assert!(!connects(&checks));
+        let checks = check(&gone(&[], 2), "active", Running::Yes, login.clone());
+        assert_eq!(
+            (checks[1].answer, &checks[1].repair),
+            (Answer::Unknown, &None)
+        );
+        assert!(!connects(&checks));
+        assert!(connects(&check(&keys, "active", Running::Yes, login)));
+    }
+    let login = Some(accepted("new"));
+    let checks = check(&gone(&[KEY], 0), "active", Running::Yes, login);
+    assert_eq!(checks[1].answer, Answer::Passed);
+    assert!(connects(&checks));
 }
 
 #[test]
@@ -2263,6 +2424,7 @@ fn a_key_that_is_not_listed_is_offered_also_on_the_own_host() {
     let mut keys = Keys {
         agent: Agent::Ready,
         keys: vec![key(Holder::Agent)],
+        made: None,
     };
     let listed = Listed {
         computers: vec![],
@@ -2317,11 +2479,7 @@ fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
     let servers = Ok(vec![]);
     for (running, login, start) in [
         (Running::YardStopped, Login::Unreachable, Repair::StartYard),
-        (
-            Running::YardStopped,
-            Login::ServerRefused,
-            Repair::StartYard,
-        ),
+        (Running::YardStopped, Login::Closed, Repair::StartYard),
         (Running::AppOff, accepted("new"), Repair::StartApp),
     ] {
         let login = Ok(login);

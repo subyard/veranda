@@ -43,6 +43,8 @@ pub struct ComputerKey {
 pub enum Agent {
     Ready,
     Empty,
+    /// It has more keys than Veranda reads.
+    TooMany,
     /// None runs, or it does not answer.
     Unavailable,
 }
@@ -51,6 +53,8 @@ pub struct Keys {
     pub agent: Agent,
     /// In the order of preference.
     pub keys: Vec<ComputerKey>,
+    /// The fingerprint of the key that Veranda made. It has no passphrase.
+    pub(super) made: Option<String>,
 }
 
 /// What the yard says about a key, from `access.list`.
@@ -91,6 +95,24 @@ impl Keys {
     pub(super) fn has(&self, fingerprint: &str) -> bool {
         self.keys.iter().any(|key| key.fingerprint == fingerprint)
     }
+    /// Whether a login can use it as far as this computer knows. Another key in a file may ask for a
+    /// passphrase.
+    pub(super) fn usable(&self, fingerprint: &str) -> bool {
+        self.made.as_deref() == Some(fingerprint)
+            || self
+                .keys
+                .iter()
+                .any(|key| key.in_agent && key.fingerprint == fingerprint)
+    }
+    /// A key that is usable: one that the yard accepts already, else the first.
+    pub(super) fn any_usable(&self, listed: Option<&Listed>) -> Option<&ComputerKey> {
+        let mut others = self.keys.iter().filter(|key| self.usable(&key.fingerprint));
+        let first = others.clone().next();
+        let active = others.find(|key| {
+            listed.is_some_and(|listed| listed.access(&key.fingerprint) == Access::Active)
+        });
+        active.or(first)
+    }
 
     /// The key to offer: one that the yard accepts already, else the first.
     pub fn offered(&self, listed: Option<&Listed>) -> Option<&ComputerKey> {
@@ -114,11 +136,14 @@ impl Keys {
         let mut keys: Vec<ComputerKey> = vec![];
         let ran = tool::run(&mut listing, None, LIMIT, After::Leave);
         let agent = match &ran {
+            Ok(ran) if ran.code == Some(0) && ran.text().lines().count() > MAX_KEYS => {
+                Agent::TooMany
+            }
             Ok(ran) if ran.code == Some(0) => Agent::Ready,
             Ok(ran) if ran.code == Some(1) => Agent::Empty,
             _ => Agent::Unavailable,
         };
-        if let (Agent::Ready, Ok(ran)) = (agent, &ran) {
+        if let (Agent::Ready | Agent::TooMany, Ok(ran)) = (agent, &ran) {
             for line in ran.text().lines().take(MAX_KEYS) {
                 keys.extend(known(line, Holder::Agent, true));
             }
@@ -135,14 +160,20 @@ impl Keys {
                 false,
             )
         });
-        for key in made_before(&own.join(DIRECTORY)).into_iter().chain(usual) {
+        let made = made_before(&own.join(DIRECTORY)).ok();
+        let print = made.as_ref().map(|key| key.fingerprint.clone());
+        for key in made.into_iter().chain(usual) {
             match keys.iter_mut().find(|other| other.public == key.public) {
                 // `ssh` asks the agent for it first and can still use the file later.
                 Some(other) => other.holder = key.holder,
                 None => keys.push(key),
             }
         }
-        Self { agent, keys }
+        Self {
+            agent,
+            keys,
+            made: print,
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 //! what could not be asked is unknown. While the yard or the app does not run, that comes first and
 //! no other check offers what cannot work then.
 use super::herdr::{self, Entry, Linked, Owned};
-use super::keys::{Access, ComputerKey, Keys, Listed};
+use super::keys::{Access, Agent, ComputerKey, Keys, Listed};
 use super::orca::{self, Reach, Server};
 use super::route::{EarlierServers, Login, Recorded, Route};
 use super::Running;
@@ -141,10 +141,15 @@ pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
         no_old_machine(facts),
     ];
     let mut checks = waiting(facts.running, checks);
-    // `Herdr::connect` refuses while nobody knows whether the app runs. A key that is gone cannot make
-    // the way again, and only the user chooses another one.
-    let other_key = |check: &Check| matches!(check.repair, Some(Repair::UseKey(_)));
-    if facts.running == Running::Unknown || checks.iter().any(other_key) {
+    // `Herdr::connect` refuses while nobody knows whether the app runs. A key that Veranda does not find
+    // cannot make the way again, and only the user chooses another one.
+    let logged_in = matches!(
+        facts.login,
+        Some(Ok(Login::Accepted { .. } | Login::NoHerdr))
+    );
+    let missing = facts.route.zip(facts.keys);
+    let missing = missing.is_some_and(|(route, keys)| !keys.has(route.fingerprint()));
+    if facts.running == Running::Unknown || missing && !logged_in {
         for check in &mut checks {
             check.repair.take_if(|repair| *repair == Repair::Connect);
         }
@@ -190,8 +195,8 @@ fn waiting(running: Running, checks: Vec<Check>) -> Vec<Check> {
             Running::YardStopped => !local,
             // The login does not need the app.
             Running::AppOff => {
-                let login = check.repair == Some(Repair::RestartYard)
-                    || check.cause == Some(SSH_OFF)
+                let login = matches!(check.repair, Some(Repair::RestartYard | Repair::Reconnect))
+                    || matches!(check.cause, Some(SSH_OFF | SSH_OFF_OR_FORBIDDEN))
                     || check.id == Id::KeyAccepted && check.repair.is_none();
                 !local && !access && !login
             }
@@ -219,14 +224,13 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
     }
     let offered = facts.keys.and_then(|keys| keys.offered(facts.listed));
     let fingerprint = match (facts.route, facts.keys) {
-        (Some(route), Some(keys)) if !keys.has(route.fingerprint()) && offered.is_some() => {
-            return failed(
-                id,
-                "The key of this way is no longer on this computer or in its SSH agent. Another key is there and can be used instead.",
-                offered.cloned().map(Repair::UseKey),
-            )
+        (Some(route), keys) => {
+            let found = keys.and_then(|keys| unusable_key(facts, route.fingerprint(), keys));
+            if let Some(check) = found {
+                return check;
+            }
+            route.fingerprint()
         }
-        (Some(route), _) => route.fingerprint(),
         (None, None) => return unknown(id, "Veranda has not looked for an SSH key.", None),
         (None, Some(_)) => match offered {
             Some(key) => &key.fingerprint,
@@ -282,7 +286,43 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
     }
 }
 
+/// The key of the way, if nothing shows that this computer can use it.
+fn unusable_key(facts: &HerdrFacts, fingerprint: &str, keys: &Keys) -> Option<Check> {
+    let id = Id::KeyAccepted;
+    let refused = matches!(facts.login, Some(Ok(Login::KeyRefused)));
+    let found = keys.has(fingerprint);
+    // The yard has said what is wrong with a key that is here.
+    let known_cause = facts.listed.is_some_and(|listed| {
+        matches!(
+            listed.access(fingerprint),
+            Access::Stale | Access::Changed | Access::NotListed
+        )
+    });
+    if keys.usable(fingerprint) || found && (known_cause || !refused) {
+        return None;
+    }
+    let cause = match keys.agent {
+        Agent::Ready | Agent::Empty => {
+            // Not that of the way, which is not usable.
+            let other = keys.any_usable(facts.listed)?;
+            return Some(failed(
+                id,
+                "Veranda could not use the key of this connection. The SSH agent does not have it. Another key of this computer can be used instead.",
+                Repair::UseKey(other.clone()),
+            ));
+        }
+        Agent::TooMany => "Veranda could not use the key of this connection. The SSH agent has more keys than Veranda reads.",
+        Agent::Unavailable => "Veranda could not use the key of this connection. The SSH agent of this computer did not answer.",
+    };
+    Some(if refused {
+        failed(id, cause, None)
+    } else {
+        unknown(id, cause, None)
+    })
+}
+
 const SSH_OFF: &str = "SSH is turned off inside the yard. Veranda cannot turn it on.";
+const SSH_OFF_OR_FORBIDDEN: &str = "The connection still ends before the yard answers. Either SSH is turned off inside the yard, or the server does not allow connections through it. Veranda can change neither.";
 
 fn address_reachable(facts: &HerdrFacts) -> Check {
     let id = Id::AddressReachable;
@@ -300,17 +340,25 @@ fn address_reachable(facts: &HerdrFacts) -> Check {
             "The yard has another SSH key than before. It was probably created anew.",
             Repair::Connect,
         ),
-        Some(Ok(Login::ServerRefused)) if facts.restarted => failed(id, SSH_OFF, None),
-        Some(Ok(Login::ServerRefused)) => Check {
-            // Without a server there is nothing to connect again.
-            other: facts
-                .route
-                .is_some_and(Route::has_server)
-                .then_some(Repair::Reconnect),
+        Some(Ok(Login::ServerFailed)) => failed(
+            id,
+            "The server before the yard does not answer, refuses this computer or does not let it through. See the page of the server.",
+            Repair::Reconnect,
+        ),
+        Some(Ok(Login::YardClosed)) if facts.restarted => failed(id, SSH_OFF, None),
+        Some(Ok(Login::YardClosed)) => failed(
+            id,
+            "The yard closes the connection before it answers. SSH in the yard has probably stopped.",
+            Repair::RestartYard,
+        ),
+        Some(Ok(Login::Closed)) if facts.restarted => failed(id, SSH_OFF_OR_FORBIDDEN, None),
+        // Restarting ends work, so it comes second.
+        Some(Ok(Login::Closed)) => Check {
+            other: Some(Repair::RestartYard),
             ..failed(
                 id,
-                "The connection ends before the yard answers. SSH in the yard has stopped, or a server on the way refuses this computer.",
-                Repair::RestartYard,
+                "The connection ends before the yard answers. Either the server does not let it through, or SSH in the yard has stopped.",
+                Repair::Reconnect,
             )
         },
         Some(Ok(Login::Unknown)) => unknown(id, "The login gave no clear answer.", None),

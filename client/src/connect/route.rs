@@ -173,8 +173,12 @@ pub enum Login {
     OtherHostKey,
     /// Nothing answers at the address of the yard.
     Unreachable,
-    /// The connection ends before SSH in the yard answers, there or at the server before it.
-    ServerRefused,
+    /// The connection to the server before the yard failed, or it forbids to go on. Its own words say so.
+    ServerFailed,
+    /// On the own host: the yard closed the connection before it answered.
+    YardClosed,
+    /// Over a server: closed before the yard answered, without a word about where.
+    Closed,
     Unknown,
 }
 
@@ -648,9 +652,6 @@ impl Route {
         &self.via
     }
     /// The fingerprint of the key that it offers.
-    pub(super) fn has_server(&self) -> bool {
-        self.way.through.is_some()
-    }
     pub fn fingerprint(&self) -> &str {
         &self.way.fingerprint
     }
@@ -726,6 +727,17 @@ impl Route {
         let says = |phrase: &str| text.contains(phrase);
         // The port of the way itself, so the yard has closed it, without a word about the key.
         let closed = format!("Connection closed by 127.0.0.1 port {}", self.way.port);
+        // The connection to the yard over a server has no address and no port. It ends together with that to
+        // the server, which then has said why.
+        let hop = |line: &str| {
+            line.starts_with("ssh: connect to host ")
+                || line.starts_with("ssh: Could not resolve hostname ")
+                || line.starts_with("Connection closed by ") && !line.contains("UNKNOWN port")
+                || line.starts_with("Connection reset by ") && !line.contains("UNKNOWN port")
+                || line.starts_with("Host key verification failed.")
+                || line.contains(": Permission denied (")
+                || line.contains("open failed: administratively prohibited")
+        };
         let host = host_alias(&self.way.alias);
         if says(&format!("host key is known for {host} "))
             || says(&format!("Host key for {host} has changed"))
@@ -736,11 +748,15 @@ impl Route {
         {
             Login::Unreachable
         } else if says("UNKNOWN port") {
-            Login::ServerRefused
+            if text.lines().any(hop) {
+                Login::ServerFailed
+            } else {
+                Login::Closed
+            }
         } else if says(&format!("{}@127.0.0.1: Permission denied", self.way.user)) {
             Login::KeyRefused
-        } else if text.lines().any(|line| line.trim_end() == closed) {
-            Login::ServerRefused
+        } else if self.way.through.is_none() && text.lines().any(|line| line.trim_end() == closed) {
+            Login::YardClosed
         } else {
             Login::Unknown
         }

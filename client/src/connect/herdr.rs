@@ -341,16 +341,14 @@ impl Herdr {
     /// Ok says that it ended, not that it is gone: an open Herdr starts it again. `hc` has no look that
     /// surely starts nothing, so the next check of the yard decides.
     pub fn end_service(&self) -> Result<(), Failed> {
-        #[derive(Deserialize)]
-        struct Stopped {
-            stopped: bool,
-        }
         let ran = self.run(&["server", "stop"], LIST)?;
-        match ran.json::<Stopped>() {
-            Some(Stopped { stopped: true }) if ran.code == Some(0) => Ok(()),
-            // None was running.
-            Some(Stopped { stopped: false }) => Ok(()),
-            _ => Err(failed(&ran)),
+        // False: none was running.
+        let stopped = ran.json::<serde_json::Value>();
+        let stopped = stopped.is_some_and(|answer| answer["stopped"].is_boolean());
+        if stopped && ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(failed(&ran))
         }
     }
 

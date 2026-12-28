@@ -1,5 +1,6 @@
 //! Manager regressions use the same synthetic subprocess owner as transport tests.
 use super::*;
+use crate::protected::protected_tests::StreamOwner;
 use crate::transport::transport_tests::OwnerFixture;
 use crate::vocabulary::CONTRACT_REVISION;
 
@@ -3586,7 +3587,6 @@ fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
 
 #[test]
 fn a_protected_plan_is_bound_to_the_registration_that_was_reviewed() {
-    use crate::protected::protected_tests::StreamOwner;
     use protected::{Kind, Outcome, Secret};
     for change in [None, Some("unrelated"), Some("repair"), Some("remove")] {
         let fixture = ManagerFixture::with_registration("manager", true);
@@ -3738,4 +3738,121 @@ fn a_failed_operation_tells_its_typed_refusal() {
         let refusals = event.error.and_then(|error| error.refusals);
         assert_eq!(refusals.and_then(|refusals| refusals.root()), expected);
     }
+}
+
+/// Plans on a server whose stream is this scripted owner.
+fn planned(manager: &ManagerFixture, owner: &StreamOwner) -> Planned {
+    let request = protected::Request {
+        command: "init".into(),
+        arguments: vec![],
+        ..protected_request(manager, protected::Kind::RootPassword)
+    };
+    let plan = manager.client.plan_or_stream(request, |request| {
+        manager.client.plan_on_stream(
+            manager.session.clone(),
+            owner.command(),
+            request,
+            None,
+            &Default::default(),
+        )
+    });
+    plan.unwrap_or_else(|error| panic!("{}", error.summary()))
+}
+const BOTH: &[&str] = &["root-authorization-v1", "root-password-input-v1"];
+fn told_to_ask() -> Value {
+    json!({"privilege":{"root":"required","authorization":"unavailable","reason":"no-helper","steps":[]}})
+}
+fn root_stream(then: &[&str]) -> StreamOwner {
+    StreamOwner::new(protected::Kind::RootPassword, then).with("planned", told_to_ask())
+}
+
+#[test]
+fn only_a_server_that_lacks_the_rights_is_planned_again_on_a_stream() {
+    let privilege = |root: &str, authorization: &str| json!({"privilege":{"root":root,"authorization":authorization,"steps":[]}});
+    for (registered, capabilities, script, streams) in [
+        (true, BOTH, told_to_ask(), true),
+        (true, BOTH, privilege("conditional", "prompt"), true),
+        // Values of a newer Subyard: its stream says whether it asks.
+        (true, BOTH, privilege("later", "later"), true),
+        (true, BOTH, privilege("required", "ready"), false),
+        (true, BOTH, privilege("none", "prompt"), false),
+        (true, BOTH, json!({}), false),
+        (true, &BOTH[..1], told_to_ask(), false),
+        (false, BOTH, told_to_ask(), false),
+    ] {
+        let manager = root_owner(registered, capabilities, script.clone());
+        let owner = root_stream(&["ready", "take", "ok"]);
+        let plan = planned(&manager, &owner);
+        assert_eq!(matches!(plan, Planned::Stream(_)), streams, "{script}");
+        assert_eq!(owner.frames().len(), usize::from(streams));
+        // The plan of the session does not wait for a confirmation beside the other one.
+        let held = manager.client.plans.lock().unwrap().len();
+        assert_eq!(held, usize::from(!streams), "{script}");
+        assert_eq!(manager.stats()["discards"], u64::from(streams), "{script}");
+    }
+}
+
+#[test]
+fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
+    use crate::askpass::for_stream;
+    use protected::{Outcome, Secret};
+    const VALUE: &str = "INVENTED-password-31";
+    let ask = |then: &[&str]| {
+        let manager = root_owner(true, BOTH, told_to_ask());
+        let owner = root_stream(then);
+        let Planned::Stream(plan) = planned(&manager, &owner) else {
+            panic!("no stream");
+        };
+        assert!(plan.expires() > Instant::now());
+        let (sender, ended) = mpsc::channel();
+        let reply = for_stream(plan, move |outcome| {
+            let told = outcome.map(|outcome| match outcome {
+                Outcome::Done(_) => "done".to_string(),
+                Outcome::Unchanged(error) => format!("unchanged {}", error.code),
+                Outcome::Unknown(error) => format!("unknown {}", error.code),
+            });
+            sender.send(told).unwrap();
+        });
+        let reply = reply.unwrap_or_else(|_| panic!("the plan takes no password"));
+        (manager, owner, reply, ended)
+    };
+    let secret = |value: &str| Secret::new(value.as_bytes().to_vec());
+    for (then, expected) in [
+        (&["ready", "take", "ok"][..], "done"),
+        (
+            &["ready", "take", "refusal:root-authorization-failed"],
+            "unchanged owner_request_failed",
+        ),
+        (&["ready", "take", "exit"], "unknown disconnected"),
+        (&["exit"], "unknown disconnected"),
+    ] {
+        let (_manager, owner, reply, ended) = ask(then);
+        // An unfit value is not sent and does not use the only try up.
+        let (reply, _) = reply.send(secret("two\nlines")).err().unwrap();
+        let (reply, _) = reply.send(secret(&"x".repeat(1025))).err().unwrap();
+        assert_eq!(owner.frames().len(), 1);
+        assert!(reply.send(secret(VALUE)).is_ok());
+        let told = ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(told.as_deref(), Some(expected), "{then:?}");
+        owner.assert_ends();
+        assert!(ended.recv().is_err(), "it ends once");
+        let executions = owner.frames().len() - 1;
+        assert_eq!(executions, 1, "{then:?}");
+        let received = owner.file("received");
+        assert_eq!(received == VALUE.as_bytes(), then.contains(&"take"));
+    }
+    let (_manager, owner, reply, ended) = ask(&["ready", "take", "ok"]);
+    drop(reply);
+    assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(None));
+    owner.assert_ends();
+    assert_eq!(owner.frames().len(), 1, "only the plan");
+
+    // Without a request for it the plan comes back to be confirmed as it is.
+    let manager = root_owner(true, BOTH, told_to_ask());
+    let owner = root_stream(&["ok"]).with("terms", json!({}));
+    let Planned::Stream(plan) = planned(&manager, &owner) else {
+        panic!("no stream");
+    };
+    let plan = for_stream(plan, |_| panic!("nothing was asked")).err();
+    assert!(matches!(plan.unwrap().confirm(None), Outcome::Done(None)));
 }

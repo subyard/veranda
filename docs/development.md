@@ -176,7 +176,7 @@ thread; `Cancel` closes the owner's input at any time and serves one plan.
 The tests play a scripted owner for every error and loss, and the same order against the locked
 engines that offer the streams.
 
-## Administrator password of this computer
+## Administrator password
 
 [`client/src/askpass.rs`](../client/src/askpass.rs) and its modules carry the password of this
 computer as the [decision](decisions.md#use-without-a-terminal) says. Only Linux has local owners, so
@@ -194,6 +194,10 @@ they are built only there.
   operation that shares it; the engine then ends the helper, which the computer does not count as a failed
   try. Only a helper without an operation to cancel is told that nobody answers.
 - The helper prints the answer or nothing. It never explains itself.
+
+For a server `Client::plan_authorized` plans in the session first. If that plan lacks the administrator
+rights and the server takes a password, it is dropped and the operation is planned again on a `--root-password`
+stream. `askpass::for_stream` turns that plan into the reply of the dialog, so an answer can be sent only once.
 
 [`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
 the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown

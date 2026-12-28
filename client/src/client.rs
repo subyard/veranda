@@ -127,6 +127,11 @@ struct InitialSnapshot {
     outcomes: u64,
     fleet: LocalFleetSnapshot,
 }
+/// A plan to review, and where it can be executed.
+pub enum Planned {
+    Session(Box<OperationPlan>),
+    Stream(Box<protected::Plan>),
+}
 struct HeldPlan {
     session: Arc<Session>,
     plan: OperationPlan,
@@ -1584,6 +1589,47 @@ impl Client {
         );
         let _ = self.wake.try_send(());
         Ok(plan)
+    }
+    /// Plans an operation where its administrator password can be sent: for a server whose session
+    /// lacks the rights on a stream, else in the session. Blocks.
+    pub fn plan_authorized(
+        self: &Arc<Self>,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        cancel: &protected::Cancel,
+    ) -> Result<Planned, NativeError> {
+        let request = protected::Request {
+            kind: protected::Kind::RootPassword,
+            connection,
+            yard,
+            command,
+            arguments,
+        };
+        self.plan_or_stream(request, |request| self.plan_protected(request, cancel))
+    }
+    fn plan_or_stream(
+        &self,
+        request: protected::Request,
+        stream: impl FnOnce(protected::Request) -> Result<protected::Plan, NativeError>,
+    ) -> Result<Planned, NativeError> {
+        let plan = self.plan(
+            request.connection.clone(),
+            request.yard.clone(),
+            request.command.clone(),
+            request.arguments.clone(),
+        )?;
+        let lacks_rights = plan.privilege.as_ref().is_some_and(|privilege| {
+            privilege.root != RootUse::None
+                && privilege.authorization != Some(RootAuthorization::Ready)
+        });
+        if request.connection.is_none() || !lacks_rights || plan.no_password.is_some() {
+            return Ok(Planned::Session(Box::new(plan)));
+        }
+        // Only the plan of the stream is reviewed. This one expires if the owner is gone.
+        let _ = self.discard(&plan.plan_id);
+        stream(request).map(|plan| Planned::Stream(Box::new(plan)))
     }
     /// Plans one operation on a protected stream beside the session. The session proves the
     /// owner and its capabilities; the stream runs over the same registration. Blocks.

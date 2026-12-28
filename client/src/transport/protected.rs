@@ -474,6 +474,10 @@ impl Plan {
         let input = self.reviewed().terms.input.as_ref()?;
         Some(input.max_bytes.min(MAX_BYTES))
     }
+    /// When it can no longer be confirmed.
+    pub fn expires(&self) -> Instant {
+        self.reviewed().expires
+    }
     /// Whether this plan needs the administrator password.
     pub fn password(&self) -> Password {
         let terms = &self.reviewed().terms;

@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
+use std::time::Duration;
+use veranda_lib::local_fleet::NativeError;
 use veranda_lib::protected::Password;
 
 const SERVER: Place = Place::Server("atlas.example");
@@ -231,6 +233,7 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     let server = Dialog::server(
         "atlas.example",
         &work("one", "create a yard", &["add storage"]),
+        Instant::now(),
     );
     assert_eq!(
         server.intro,
@@ -266,15 +269,18 @@ type Answers = std::sync::mpsc::Receiver<(u64, Option<usize>)>;
 fn filled(numbers: &[u64]) -> (Queue, Answers) {
     let (sender, answers) = std::sync::mpsc::channel();
     let mut queue = Queue::default();
+    let start = Instant::now();
     for number in numbers.iter().copied() {
         let sender = sender.clone();
         let reply = Reply::new(8, move |answer: Option<Secret>| {
-            sender
-                .send((number, answer.map(|answer| answer.len())))
-                .unwrap();
+            let _ = sender.send((number, answer.map(|answer| answer.len())));
         });
         let operation = format!("operation-{number}");
-        let dialog = Dialog::server("atlas.example", &work(&operation, "test", &[]));
+        let dialog = Dialog::server(
+            "atlas.example",
+            &work(&operation, "test", &[]),
+            start + Duration::from_secs(number),
+        );
         queue.add(Key::Question(number), dialog, reply);
     }
     (queue, answers)
@@ -423,4 +429,84 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
         "You cancelled the password dialog. Steps that were completed stay done."
     );
     assert_eq!(cancelled.next, Next::PlanAgain);
+}
+
+#[test]
+fn a_dialog_ends_with_the_plan_behind_it() {
+    let start = Instant::now();
+    let (mut queue, answers) = filled(&[30, 10, 20]);
+    let mut local = Dialog::local(&question(&["one"], Asks::Password, false), &[]);
+    assert_eq!(local.expires, None);
+    local.operations.clear();
+    queue.add(Key::Question(1), local, Reply::new(8, |_| {}));
+    assert!(queue.expiry().unwrap() < start + Duration::from_secs(11));
+    assert!(queue.expire(start).is_empty());
+    let late = start + Duration::from_secs(25);
+    assert_eq!(queue.expire(late), ["operation-10", "operation-20"]);
+    let mut ends: Vec<_> = answers.try_iter().collect();
+    ends.sort();
+    assert_eq!(ends, [(10, None), (20, None)]);
+    assert_eq!(shown(&queue), Some(Key::Question(30)));
+    assert!(queue.remove(&Key::Question(30)));
+    assert_eq!(queue.expiry(), None, "no timer for this computer");
+    let told = plan_expired();
+    assert_eq!(told.text, "The plan expired. Nothing was changed.");
+    assert_eq!(told.next, Next::PlanAgain);
+}
+
+#[test]
+fn the_end_of_a_stream_says_whether_something_changed() {
+    let known = Known::default();
+    let refused = |code: &str| {
+        let data = json!({"schemaVersion":1,"refusals":[{"source":"host","code":code,"text":"t","next":"run it"}]});
+        NativeError {
+            refusals: veranda_lib::refusals::parse(&data).ok(),
+            ..NativeError::new("owner_request_failed", "Fixed text.")
+        }
+    };
+    let told = |outcome| ended(&outcome, SERVER, &known);
+    assert_eq!(told(Outcome::Done(None)), None);
+    for (outcome, start, end) in [
+        (
+            Outcome::Unchanged(refused("root-authorization-failed")),
+            "The password is wrong, or",
+            UNCHANGED,
+        ),
+        (
+            Outcome::Unknown(refused("root-authorization-unavailable")),
+            "This server needs the administrator password.",
+            STAY_DONE,
+        ),
+        (
+            Outcome::Unchanged(NativeError::new("cancelled", "Fixed text.")),
+            "The operation was cancelled.",
+            UNCHANGED,
+        ),
+        (
+            Outcome::Unchanged(NativeError::new("plan_stale", "Fixed text.")),
+            "The plan is no longer valid.",
+            UNCHANGED,
+        ),
+        (
+            Outcome::Unchanged(NativeError::new("protected_value_refused", "Fixed text.")),
+            "atlas.example did not take the password.",
+            UNCHANGED,
+        ),
+        (
+            Outcome::Unchanged(NativeError::new("connection_changed", "Fixed text.")),
+            "Fixed text.",
+            UNCHANGED,
+        ),
+        // The cancellation came too late to know.
+        (
+            Outcome::Unknown(NativeError::new("cancelled", "Read the state.")),
+            "Read the state.",
+            STAY_DONE,
+        ),
+    ] {
+        let told = told(outcome).unwrap();
+        assert!(told.text.starts_with(start), "{}", told.text);
+        assert!(told.text.ends_with(end), "{}", told.text);
+        assert!(!told.text.contains("run it"), "no command of the owner");
+    }
 }

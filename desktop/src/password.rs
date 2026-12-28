@@ -2,10 +2,11 @@
 //! after a refusal. The widgets only show it.
 use std::collections::VecDeque;
 use std::fmt;
+use std::time::Instant;
 use veranda_lib::askpass::{Asks, Problem, Question, Reply, Unfit};
 use veranda_lib::client::{OperationPlan, Step};
 use veranda_lib::plan_facts::Privilege;
-use veranda_lib::protected::{self, Secret};
+use veranda_lib::protected::{self, Outcome, Secret};
 use veranda_lib::protocol::{NoAuthorization, RootAuthorization, RootUse};
 use veranda_lib::refusals::RootRefusal;
 
@@ -226,6 +227,8 @@ pub struct Dialog {
     pub note: String,
     /// The operations that wait for it.
     pub operations: Vec<String>,
+    /// When the plan behind it can no longer be confirmed.
+    pub expires: Option<Instant>,
 }
 impl Dialog {
     /// For a question of this computer. `works` may have other operations too.
@@ -251,10 +254,13 @@ impl Dialog {
             )
         }
     }
-    /// For a confirmed plan of a server.
-    pub fn server(name: &str, work: &Work) -> Self {
+    /// For a confirmed plan of a server, which [`protected::Plan::expires`] at this time.
+    pub fn server(name: &str, work: &Work, expires: Instant) -> Self {
         let note = format!("The password goes to {name} over the connection that Veranda has checked, once and for this operation only. Neither side keeps it.");
-        Self::new(Place::Server(name), &[work], note)
+        Self {
+            expires: Some(expires),
+            ..Self::new(Place::Server(name), &[work], note)
+        }
     }
     fn new(place: Place, works: &[&Work], note: String) -> Self {
         let mut steps: Vec<String> = vec![];
@@ -280,6 +286,7 @@ impl Dialog {
             error: None,
             note,
             operations: works.iter().map(|work| work.operation.clone()).collect(),
+            expires: None,
         }
     }
 }
@@ -342,6 +349,25 @@ impl Queue {
     pub fn remove(&mut self, key: &Key) -> bool {
         self.take(key).is_some()
     }
+    /// When to call [`Self::expire`] next. `None` needs no timer.
+    pub fn expiry(&self) -> Option<Instant> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.dialog.expires)
+            .min()
+    }
+    /// Ends the dialogs whose plan expired. Returns their operations, for [`plan_expired`].
+    pub fn expire(&mut self, now: Instant) -> Vec<String> {
+        let mut expired = vec![];
+        self.entries.retain(|entry| {
+            let ends = entry.dialog.expires.is_some_and(|expires| expires <= now);
+            if ends {
+                expired.extend(entry.dialog.operations.iter().cloned());
+            }
+            !ends
+        });
+        expired
+    }
     /// The window closes.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -382,6 +408,10 @@ impl Told {
     }
 }
 const STAY_DONE: &str = "Steps that were completed stay done.";
+const UNCHANGED: &str = "Nothing was changed.";
+/// While an operation runs on a stream: there is no progress to show between start and end.
+pub const SERVER_RUNS: &str =
+    "The server checks the password and runs the operation. It reports nothing before the end.";
 
 /// What was known about the password when the plan was made. Kept to explain a refusal.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -415,6 +445,32 @@ pub fn dialog_cancelled() -> Told {
         STAY_DONE,
         Next::PlanAgain,
     )
+}
+/// The plan of a server expired while its dialog waited.
+pub fn plan_expired() -> Told {
+    Told::new("The plan expired.", UNCHANGED, Next::PlanAgain)
+}
+/// How the operation of a stream ended. `None` if it is done.
+pub fn ended(outcome: &Outcome, place: Place, known: &Known) -> Option<Told> {
+    let (error, rest) = match outcome {
+        Outcome::Done(_) => return None,
+        Outcome::Unchanged(error) => (error, UNCHANGED),
+        Outcome::Unknown(error) => (error, STAY_DONE),
+    };
+    if let Some(refusal) = error.refusals.as_ref().and_then(|refusals| refusals.root()) {
+        let (cause, next) = cause(refusal, place, known);
+        return Some(Told::new(&cause, rest, next));
+    }
+    let cause = match (outcome, error.code.as_str()) {
+        (Outcome::Unchanged(_), "cancelled") => "The operation was cancelled.".into(),
+        // Its time passed or its session ended.
+        (Outcome::Unchanged(_), "plan_stale") => "The plan is no longer valid.".into(),
+        (Outcome::Unchanged(_), "protected_value_refused" | "protected_value_invalid") => {
+            format!("{} did not take the password.", place.first_word())
+        }
+        _ => error.detail(),
+    };
+    Some(Told::new(&cause, rest, Next::PlanAgain))
 }
 fn cause(refusal: RootRefusal, place: Place, known: &Known) -> (String, Next) {
     let text: String = match (refusal, place) {

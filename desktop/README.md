@@ -171,6 +171,7 @@ for check in \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
   an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
   a_finished_operation_is_read_without_live_updates_and_the_open_yard \
+  cancellation_depends_on_the_session_that_runs_the_operation \
   a_review_ends_with_its_renewed_or_lost_session \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \

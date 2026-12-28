@@ -1280,6 +1280,7 @@ impl Client {
             steps: exact.plan.steps,
             target: exact.plan.target,
             session: session.rpc.ended(),
+            cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
         };
         plans.insert(
             plan.plan_id.clone(),
@@ -2580,6 +2581,9 @@ pub struct OperationPlan {
     target: PlanTarget,
     #[serde(skip)]
     session: transport::Ended,
+    /// Why the operation cannot be cancelled: another session of the owner can differ.
+    #[serde(skip)]
+    cancellation: Option<Unavailable>,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -3094,6 +3098,10 @@ impl OperationPlan {
     /// The session that made this plan ended, so it can no longer be executed.
     pub fn session_ended(&self) -> bool {
         self.session.get()
+    }
+    /// Why the session that runs this plan cannot cancel it.
+    pub fn cancellation(&self) -> Option<&Unavailable> {
+        self.cancellation.as_ref()
     }
     pub fn target(&self) -> &str {
         self.target.label()

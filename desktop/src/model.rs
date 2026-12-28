@@ -1,6 +1,6 @@
 use crate::state::StateKey;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
-use veranda_lib::functions::{Subyard, Unavailable};
+use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
 
 /// Stable owner identity for native session preparation; names are display text.
@@ -133,11 +133,6 @@ impl Model {
         )
     }
 
-    /// What the Subyard of a connection reported, if it was read.
-    pub fn subyard(&self, connection: &Option<String>) -> Option<&Subyard> {
-        let host = self.hosts.iter().find(|h| h.connection == *connection)?;
-        Some(&host.snapshot.as_ref()?.subyard)
-    }
     /// A yard outside the inventory, such as one being created, has only a name.
     pub fn state_key_for(
         &self,

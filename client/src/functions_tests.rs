@@ -83,7 +83,9 @@ fn every_capability_in_use_is_in_the_table() {
     let mut called = vec![];
     let mut cancels = false;
     for file in files {
+        // A checkout on Windows can have CRLF line ends.
         let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("\r\n", "\n");
         // Test modules at the end of a file name capabilities of synthetic owners.
         let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
         let quotes = |name: &str| text.contains(&format!("\"{name}\""));

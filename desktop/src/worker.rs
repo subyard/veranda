@@ -119,7 +119,7 @@ pub enum OwnerCommand {
     },
     Execute {
         request: u64,
-        plan: OperationPlan,
+        plan: Box<OperationPlan>,
         state: AppState,
     },
     Discard {

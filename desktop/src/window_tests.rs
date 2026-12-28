@@ -42,9 +42,10 @@ def changes():
     sequence = 0
     while True:
         time.sleep(0.01)
-        try: os.unlink(path('exit'))
-        except FileNotFoundError: pass
-        else: os._exit(1)
+        for name in ('exit', 'exit-' + selected):
+            try: os.unlink(path(name))
+            except FileNotFoundError: pass
+            else: os._exit(1)
         if remote:
             if os.path.exists(path('ssh-failure')): os._exit(255)
             continue
@@ -752,6 +753,49 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     fixture.wait("the inventory after the operation", || {
         fixture.rows().len() == 4 && fixture.shows("Connected")
     });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn cancellation_depends_on_the_session_that_runs_the_operation() {
+    let fixture = Fixture::open(&["default", "work", "lab"]);
+    let select = |row, yard: &str| {
+        fixture.select(row);
+        fixture.wait("the yard", || {
+            fixture.shows(&format!("Local owner / {yard}"))
+        });
+    };
+    // Only the owner's session is replaced; the one of the yard runs on.
+    let replace_owner = |subyard: &str| {
+        fixture.set("requests", "");
+        fixture.set("subyard", subyard);
+        fixture.set("exit-default", "");
+        fixture.wait("another Subyard", || {
+            let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+            requests.contains("owner.inventory") && fixture.shows("Connected")
+        });
+        fixture.pump(Duration::from_millis(400));
+    };
+    let cancel = || {
+        let button = fixture.button("Cancel operation").unwrap();
+        (button.is_sensitive(), button.tooltip_text())
+    };
+    select(2, "work");
+    fixture.execute();
+    replace_owner("0.42.1 6 cancellation");
+    assert_eq!(cancel(), (true, None));
+    fixture.click("Cancel operation");
+    fixture.wait("the outcome", || fixture.shows("cancelled: "));
+
+    select(3, "lab");
+    fixture.plan("Stop");
+    fixture.click("Execute reviewed plan");
+    fixture.wait("the operation", || fixture.shows("The owner is executing"));
+    replace_owner("0.43.0 7");
+    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    assert_eq!(cancel(), (false, Some(old.into())));
+    fixture.set("finish", "");
+    fixture.wait("the outcome", || fixture.shows("completed: "));
 }
 
 #[test]

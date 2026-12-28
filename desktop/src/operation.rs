@@ -20,6 +20,8 @@ pub const OWNER_BUSY_EXECUTE: &str =
 pub const OWNER_BUSY_DISCARD: &str = "Another owner request is queued. The plan was not discarded and remains under review; discard it again after that request finishes.";
 pub const OWNER_BUSY_CANCEL: &str = "Another owner request is queued. Cancellation was not sent; try again after that request finishes.";
 
+const EXECUTING: &str = "The owner is executing the reviewed plan…";
+
 /// The plan type is generic only so the state transitions can be unit tested
 /// without an owner; the desktop always uses the default.
 pub struct Operation<P = OperationPlan> {
@@ -33,6 +35,8 @@ pub struct Operation<P = OperationPlan> {
     pub operation_id: Option<String>,
     pub text: String,
     pub discard_requested: bool,
+    /// Why the session that reviewed and runs it cannot cancel it.
+    pub cancellation: Option<String>,
     review_text: Option<String>,
 }
 
@@ -48,6 +52,7 @@ impl<P> Operation<P> {
             operation_id: None,
             text: "Preparing the exact owner plan…".into(),
             discard_requested: false,
+            cancellation: None,
             review_text: None,
         }
     }
@@ -86,7 +91,7 @@ impl<P> Operation<P> {
         self.review_text = None;
         self.operation_id = Some(id);
         self.phase = Phase::Running;
-        self.text = "The owner is executing the reviewed plan…".into();
+        self.text = EXECUTING.into();
     }
     pub fn execution_not_submitted(&mut self, error: &NativeError) {
         let message = format!("Not submitted · {}", error.summary());
@@ -141,6 +146,19 @@ impl<P> Operation<P> {
         self.phase = Phase::Cancelling;
         self.text = "Requesting owner cancellation…".into();
     }
+    /// The answer to an admitted cancellation. If it was not sent, the operation just runs on.
+    pub fn cancel_answered(&mut self, result: Result<(), NativeError>) {
+        self.text = match result {
+            Ok(()) => "Cancellation requested. Waiting for the owner outcome…".into(),
+            Err(error) => {
+                self.phase = Phase::Running;
+                format!(
+                    "{EXECUTING}\nCancellation was not sent · {}",
+                    error.summary()
+                )
+            }
+        };
+    }
     pub fn cancel_refused(&self) -> &'static str {
         OWNER_BUSY_CANCEL
     }
@@ -176,6 +194,7 @@ impl Operation<OperationPlan> {
             return false;
         }
         self.operation_id = Some(plan.operation_id.clone());
+        self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.text = format!(
             "{}\nConfirmation: {}\nExpires: {}\n{}",
             plan.summary(),
@@ -349,7 +368,14 @@ mod tests {
         op.cancel_admitted();
         assert_eq!(op.phase, Phase::Cancelling);
         assert!(op.cancel_target().is_none() && op.submitted());
-        op.operation_id = Some("operation-1".into());
+        op.cancel_answered(Ok(()));
+        assert_eq!(op.phase, Phase::Cancelling);
+        // A request that was not sent leaves an operation that can be cancelled again.
+        op.cancel_answered(Err(NativeError::new("request_capacity", "Retry.")));
+        assert_eq!(op.phase, Phase::Running);
+        assert!(op.text.starts_with(EXECUTING) && op.text.contains("request_capacity: Retry."));
+        assert_eq!(op.cancel_target(), Some("operation-1"));
+        op.cancel_admitted();
         assert!(op.terminal("operation-1", "cancelled", ""));
         assert!(!op.submitted());
     }

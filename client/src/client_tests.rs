@@ -3139,6 +3139,7 @@ fn an_owner_without_cancellation_gets_no_cancel_frame() {
             CONTRACT_REVISION - 1
         );
         let manager = ManagerFixture::new(&mode);
+        assert_eq!(manager.plan().cancellation().is_none(), offered);
         let operation = start(&manager, None);
         match manager.client.cancel(&operation) {
             Ok(()) => assert!(offered),

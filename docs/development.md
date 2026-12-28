@@ -137,9 +137,9 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
 - it reports `contractRevision` at least `contract.minimumRevision` (6, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-A refusal names `contract.minimumRelease` (0.42.1), the previous release, which is the oldest supported
-one and the oldest in `dev/engines.json`. An earlier release with the minimum revision, 0.39.0 or newer,
-is admitted all the same.
+The refusal of a lower revision names `contract.minimumRelease` (0.42.1), the previous release, which
+is the oldest supported one and the oldest in `dev/engines.json`. An earlier release with the minimum
+revision, 0.39.0 or newer, is admitted all the same.
 
 The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
 admitted stays in the navigator, and its page says which side needs the update.
@@ -178,16 +178,17 @@ contract revision with the table. If a capability is missing, the answer is:
 | higher | "This server has a newer Subyard that works differently. Update Veranda." |
 | the same | "This server does not offer this." |
 
-X is the first release with the missing capability, found by its `since` in the contract. For a host
-that is not admitted it is the oldest supported release. An engine
-whose revision should already have the capability is not helped by that release; X is then the first
-release of Veranda's own contract revision.
+X is the first release with the missing capability, found by its `since` in the contract. An
+engine whose revision should already have the capability is not helped by that release; X is then the
+first release of Veranda's own contract revision. The same release is named for an engine with an older
+Yard RPC version. Only for a host below the minimum contract revision X is the oldest supported release.
 
 - `client.yard()` and `client.host()` read each part of a page on its own: a value, the answer above, or
   the error of that read. The whole read fails only if the session ended or the owner answered for
   another yard or host. An answer of a newer engine that cannot be decoded or has another schema version
   counts as "Update Veranda"; a decoded one with a wrong value is an error of that read.
-- The client checks the function before each plan, session and cancellation too.
+- The client checks the function before each plan, session and cancellation too. Whether an operation can
+  be cancelled is the answer of the session that runs it, which comes with its plan.
 - Live updates are not needed to see the result of an operation: when it ends, everything known about its
   owner is read again.
 - A section or block that is not offered shows the text in place of its controls

@@ -400,16 +400,11 @@ impl View {
             OperationPhase::Running,
             OperationPhase::Cancelling,
         ]));
-        let model = self.model.borrow();
-        let subyard = operation.and_then(|operation| model.subyard(&operation.scope.connection));
-        let gate = subyard.map_or(
-            Gate {
-                open: true,
-                reason: None,
-            },
-            |subyard| Gate::new(subyard, Function::Cancellation, true),
-        );
-        drop(model);
+        let reason = operation.and_then(|operation| operation.cancellation.clone());
+        let gate = Gate {
+            open: reason.is_none(),
+            reason,
+        };
         allow(&pages.cancel, &gate, shown(&[OperationPhase::Running]));
         let outcomes = self.render_outcomes(operation);
         pages.operation.set_visible(!text.is_empty() || outcomes);
@@ -524,7 +519,7 @@ impl View {
         let plan = plan.clone();
         if self.worker.borrow().owner(OwnerCommand::Execute {
             request: operation.request,
-            plan,
+            plan: Box::new(plan),
             state: state.clone(),
         }) {
             let consumed = operation.take_review().is_some();
@@ -1727,14 +1722,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                     if let Some(operation) = view.operation.borrow_mut().as_mut().filter(|op| {
                         op.request == request && op.phase == OperationPhase::Cancelling
                     }) {
-                        operation.text = match result {
-                            Ok(()) => {
-                                "Cancellation requested. Waiting for the owner outcome…".into()
-                            }
-                            Err(error) => {
-                                format!("{} · Waiting for the owner outcome.", error.summary())
-                            }
-                        };
+                        operation.cancel_answered(result);
                     }
                     view.render_operation();
                 }

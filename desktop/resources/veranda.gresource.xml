@@ -11,6 +11,7 @@
     <file>icons/scalable/actions/veranda-environments-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-error-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-folder-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-hosts-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-info-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-key-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-keys-symbolic.svg</file>
@@ -25,6 +26,7 @@
     <file>icons/scalable/actions/veranda-refresh-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-repository-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-running-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-search-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-server-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-settings-symbolic.svg</file>
     <file>icons/scalable/actions/veranda-stopped-symbolic.svg</file>

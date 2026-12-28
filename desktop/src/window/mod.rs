@@ -4,7 +4,9 @@ mod connect;
 mod create;
 mod environments;
 mod failure_page;
+mod fleet_page;
 mod keys;
+mod menu;
 mod navigator;
 mod network;
 mod operation_bar;
@@ -13,6 +15,7 @@ mod overview;
 mod popup;
 mod repository;
 pub mod rows;
+mod search;
 mod settings;
 use action::{Action, Callback};
 use adw::prelude::*;
@@ -21,10 +24,11 @@ use connect::ConnectPage;
 use create::CreateDialog;
 use environments::EnvironmentsPage;
 use failure_page::FailurePage;
+use fleet_page::FleetPage;
 use gtk::Orientation;
 use gtk::{gio, glib};
 use keys::KeysPage;
-use navigator::Navigator;
+use navigator::{Navigator, Target};
 use network::NetworkPage;
 use operation_bar::{DetailsDialog, OperationBar, OutcomeRow, PlanDialog};
 pub use overview::clamped;
@@ -32,6 +36,7 @@ use overview::Overview;
 use popup::Popup;
 use repository::{Look, RepositoryPage};
 use rows::{find, icon_button, set_name, set_row, set_text};
+use search::SearchDialog;
 use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -40,6 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use subyard_veranda::checks::Known;
 use subyard_veranda::failure as failures;
+use subyard_veranda::fleet;
 use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
@@ -47,9 +53,10 @@ use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::repository::{shared, Shared, ADDRESS};
+use subyard_veranda::search::{self as places, Hit, Place as Found};
 use subyard_veranda::sections::{Gates, Moment, Section};
 use subyard_veranda::state::{
-    AppState, OperationNote, Scope, StateKey, CREATE_NAME, CREATE_PRESET,
+    AppState, Appearance, OperationNote, Scope, StateKey, CREATE_NAME, CREATE_PRESET,
 };
 use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
@@ -115,6 +122,13 @@ struct Window {
     cause: gtk::Label,
     /// In place of every section of a host that cannot be used and of a yard that is gone.
     failure: FailurePage,
+    /// "Hosts and yards", and whether it is on the screen in place of the last object.
+    fleet: FleetPage,
+    everything: Cell<bool>,
+    finder: Rc<SearchDialog>,
+    search: gtk::Button,
+    /// The choice of colours in the main menu.
+    appearance: RefCell<Option<gio::SimpleAction>>,
     stack: adw::ViewStack,
     overview: Overview,
     creation: Rc<CreateDialog>,
@@ -281,7 +295,9 @@ impl Window {
     }
 
     fn request_details(&self) {
-        if let Some(basis) = self.model.borrow().basis() {
+        // Behind "Hosts and yards" nobody sees them; they are read when the object is opened again.
+        let basis = self.model.borrow().basis();
+        if let Some(basis) = basis.filter(|_| !self.everything.get()) {
             self.worker.borrow().details(basis);
         }
     }
@@ -555,7 +571,7 @@ impl Window {
             model.yard().map(LocalYard::key),
         );
         // The connect page takes the place of the selection.
-        if self.flow.borrow().is_none() {
+        if self.flow.borrow().is_none() && !self.everything.get() {
             self.probe.view_shown(model.generation, &selection);
         }
         self.render_navigation(&model, &selection);
@@ -565,6 +581,7 @@ impl Window {
         drop(model);
         self.render_details();
         self.render_operation();
+        self.finder.follow(|query| self.find(query));
         self.keep_focus(focus);
         self.rendering.set(false);
     }
@@ -585,7 +602,12 @@ impl Window {
                 view.fold(connection, None);
             }
         });
-        self.navigator.show(&rows, selection, &fold);
+        let target = if self.everything.get() {
+            Target::All
+        } else {
+            Target::Object(selection.clone())
+        };
+        self.navigator.show(&rows, &target, &fold);
     }
 
     /// Shows or hides the yards of a host; without a direction, the other of the two.
@@ -609,14 +631,17 @@ impl Window {
         let host = model.host();
         let yard = model.yard();
         let failed = failure(host);
+        let everything = self.everything.get();
         let (title, subtitle) = match yard {
-            Some(yard) => (&yard.name, &*host.label),
-            None => (&host.label, ""),
+            _ if everything => (names::ALL, ""),
+            Some(yard) => (&*yard.name, &*host.label),
+            None => (&*host.label, ""),
         };
         if self.flow.borrow().is_none() {
             self.set_title(title, subtitle);
         }
-        let time = host.snapshot.as_ref().map(|read| &read.observed_at);
+        let read = host.snapshot.as_ref().filter(|_| !everything);
+        let time = read.map(|read| &read.observed_at);
         let read = time.map(|time| {
             format!(
                 "{} (F5) · read {}",
@@ -629,6 +654,7 @@ impl Window {
             self.refresh.set_tooltip_text(Some(&read));
         }
         let page = match &model.gone {
+            _ if everything => None,
             Some(name) if failed.is_none() => {
                 let snapshot = host.snapshot.as_ref();
                 let again = snapshot.is_some_and(|read| read.owner.yard(name).is_some());
@@ -648,15 +674,25 @@ impl Window {
             // What was asked for never comes to the screen.
             self.probe.view_hidden();
         }
-        self.stack.set_visible(page.is_none());
-        for tabs in &self.tabs {
-            tabs.set_visible(page.is_none() && self.flow.borrow().is_none());
+        if everything {
+            let filter = self.fleet.filter();
+            let page = fleet::page(model, filter, &|key| self.working(key));
+            self.fleet.render(&page, self.trusts(model));
         }
+        self.fleet.root.set_visible(everything);
+        let sections = page.is_none() && !everything;
+        self.stack.set_visible(sections);
+        for tabs in &self.tabs {
+            tabs.set_visible(sections && self.flow.borrow().is_none());
+        }
+        self.more.set_visible(!everything);
+        self.search.set_sensitive(self.can_search(model));
         let waiting = yard.is_some_and(|yard| {
             subyard_veranda::status::yard_state(yard, None)
                 == subyard_veranda::status::YardState::Waiting
         });
         let banner = match (&page, failed) {
+            _ if everything => None,
             (Some(_), _) => None,
             (None, Some(_)) => failures::banner(host),
             (None, None) => waiting.then(|| wording::WAITING.into()),
@@ -782,6 +818,7 @@ impl Window {
         let host = model.host();
         let details = self.details.borrow();
         let cause = match (host.error(), known(&model, &details)) {
+            _ if self.everything.get() => None,
             (None, Some((true, Err(error)))) => Some(error.summary()),
             _ => None,
         };
@@ -825,6 +862,7 @@ impl Window {
                 }
             },
         };
+        self.everything.set(false);
         let scope = Scope {
             connection: connection.clone(),
             yard: yard.clone(),
@@ -849,6 +887,95 @@ impl Window {
             self.read(true);
         } else {
             self.request_details();
+        }
+    }
+
+    /// Opens "Hosts and yards". The last object stays selected behind it.
+    fn show_everything(&self) {
+        let finished = |flow: &Flow| flow.phase == Phase::Done;
+        if self.flow.borrow().as_ref().is_some_and(finished) {
+            self.finish_remote();
+        }
+        if self.everything.replace(true) {
+            return;
+        }
+        self.model.borrow_mut().leave();
+        self.probe.view_hidden();
+        self.leave_dialogs();
+        self.recheck.set(0);
+        if let Some(old) = self.toast.take() {
+            old.dismiss();
+        }
+        self.render();
+        self.fleet.root.vadjustment().set_value(0.0);
+    }
+
+    /// Reads what is on the screen: the open host, or every host.
+    fn refresh_shown(&self) {
+        self.read(true);
+        if self.everything.get() {
+            let others = self.model.borrow_mut().load_others(|_| true);
+            self.worker.borrow().load(others);
+            self.render();
+        }
+    }
+
+    fn can_search(&self, model: &Model) -> bool {
+        let flow = self.flow.borrow();
+        let busy = flow.as_ref().is_some_and(|flow| flow.phase != Phase::Done);
+        model.initialized && !busy && !self.closing.get()
+    }
+
+    fn open_search(&self) {
+        // Another dialog has a question of its own, and a server that is being connected as well.
+        let other = self.window.visible_dialog();
+        let other = other.filter(|dialog| !self.finder.is(dialog));
+        if !self.can_search(&self.model.borrow()) || other.is_some() {
+            return;
+        }
+        self.finder.present(&self.window, self.find(""));
+    }
+
+    fn find(&self, query: &str) -> Vec<Hit> {
+        let model = self.model.borrow();
+        let details = self.details.borrow();
+        let known = known(&model, &details).and_then(|(_, details)| details.as_ref().ok());
+        let settings = known.and_then(|details| details.settings().value().ok());
+        let settings = settings.filter(|_| !self.everything.get());
+        let sections = Section::of(model.yard().is_some(), self.networked(&model));
+        let settings = settings.map(|settings| &settings[..]);
+        places::results(&model, sections, settings.unwrap_or_default(), query)
+    }
+
+    fn go(&self, place: Found) {
+        match place {
+            Found::Object((connection, yard)) => self.choose(connection, yard),
+            Found::Section((connection, yard), section) => {
+                self.choose(connection, yard);
+                self.stack.set_visible_child_name(section.title());
+            }
+            Found::Setting(name) => {
+                let settings = Section::Settings.title();
+                self.stack.set_visible_child_name(settings);
+                self.act(Action::Setting(name));
+                return;
+            }
+            Found::Connect => return self.open_remote(false),
+            Found::All => self.show_everything(),
+        }
+        self.split.set_show_content(true);
+        self.navigator.focus_selected();
+    }
+
+    /// Opens a section of the open object by its place.
+    fn section_at(&self, place: usize) {
+        let sections = {
+            let model = self.model.borrow();
+            Section::of(model.yard().is_some(), self.networked(&model))
+        };
+        let shown = self.stack.is_mapped() && self.window.visible_dialog().is_none();
+        if let Some(section) = sections.get(place).filter(|_| shown) {
+            self.stack.set_visible_child_name(section.title());
         }
     }
 
@@ -956,6 +1083,8 @@ impl Window {
         self.bar.root.set_sensitive(false);
         self.plan.dialog.close();
         self.about_operation.dialog.close();
+        self.finder.close();
+        self.search.set_sensitive(false);
         if self.flow.borrow().is_some() {
             self.cancel_remote();
         }
@@ -1051,6 +1180,7 @@ impl Window {
                 }
                 match state {
                     Ok(state) => {
+                        self.wear(state.appearance);
                         *self.state.borrow_mut() = state;
                         self.state_writable.set(true);
                     }
@@ -1207,17 +1337,6 @@ fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
     (outer, inner)
 }
 
-fn about(window: &ApplicationWindow) {
-    let about = adw::AboutDialog::builder()
-        .application_name("Subyard Veranda")
-        .application_icon("org.subyard.Veranda")
-        .version(product_version())
-        .website("https://github.com/subyard/veranda")
-        .license_type(gtk::License::MitX11)
-        .build();
-    Popup::new(about).present(window);
-}
-
 pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     if let Some(window) = app.active_window() {
         window.present();
@@ -1237,16 +1356,18 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     // Navigator.
     let navigator = Navigator::new();
     navigator.list.set_sensitive(false);
-    let main_menu = gio::Menu::new();
-    main_menu.append(Some("_About Veranda"), Some("window.about"));
     let menu = gtk::MenuButton::builder()
         .icon_name("veranda-menu-symbolic")
-        .menu_model(&main_menu)
+        .menu_model(&menu::main_menu())
         .primary(true)
         .tooltip_text(names::MENU)
         .build();
     set_name(&menu, names::MENU);
+    let search = icon_button("veranda-search-symbolic", names::SEARCH);
+    search.set_tooltip_text(Some("Search (Ctrl+K)"));
+    search.set_sensitive(false);
     let side_bar = adw::HeaderBar::new();
+    side_bar.pack_start(&search);
     side_bar.pack_end(&menu);
     let add_remote = gtk::Button::builder()
         .child(
@@ -1322,6 +1443,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .visible(false)
         .build();
     let failure = FailurePage::new();
+    let fleet = FleetPage::new();
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
@@ -1329,6 +1451,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     workspace_content.append(&banner);
     workspace_content.append(&cause);
     workspace_content.append(&failure.root);
+    workspace_content.append(&fleet.root);
     workspace_content.append(&stack);
     let connect = ConnectPage::new();
     let body = gtk::Box::new(Orientation::Vertical, 0);
@@ -1387,23 +1510,13 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
             environments.fold(&point);
             settings.fold(&point);
             failure.fold(&point);
+            fleet.fold(&point);
         }
         window.add_breakpoint(point);
     }
 
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("object", Some(&actions));
-    let global = gio::SimpleActionGroup::new();
-    let action = gio::SimpleAction::new("about", None);
-    let parent = window.downgrade();
-    action.connect_activate(move |_, _| {
-        if let Some(window) = parent.upgrade() {
-            about(&window);
-        }
-    });
-    global.add_action(&action);
-    window.insert_action_group("window", Some(&global));
-
     let view = Rc::new(Window {
         probe,
         settings,
@@ -1445,6 +1558,11 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         banner,
         cause,
         failure,
+        fleet,
+        everything: Cell::new(false),
+        finder: SearchDialog::new(),
+        search,
+        appearance: RefCell::new(None),
         stack,
         overview,
         creation: CreateDialog::new(),
@@ -1531,7 +1649,8 @@ impl Window {
             view.finish_remote();
             view.navigator.focus_selected();
         });
-        self.on_click(&self.refresh, |view| view.read(true));
+        self.on_click(&self.refresh, Self::refresh_shown);
+        self.on_click(&self.search, Self::open_search);
         let act = |name: &str, act: fn(&Self)| {
             let action = gio::SimpleAction::new(name, None);
             action.set_enabled(false);
@@ -1580,6 +1699,39 @@ impl Window {
             }
         });
         self.connect_navigator();
+        self.connect_menu();
+        let act = |act: fn(&Self)| {
+            let weak = self.weak.borrow().clone();
+            move || {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    act(&view);
+                }
+            }
+        };
+        let weak = self.weak.borrow().clone();
+        self.fleet.connect(
+            move |(connection, yard)| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    view.choose(connection, yard);
+                    view.navigator.focus_selected();
+                }
+            },
+            act(|view| view.open_remote(false)),
+            act(|view| {
+                if !view.rendering.get() {
+                    view.render();
+                }
+            }),
+        );
+        let (finds, goes) = (self.weak.borrow().clone(), self.weak.borrow().clone());
+        self.finder.connect(
+            move |query| finds.upgrade().map_or(vec![], |view| view.find(query)),
+            move |place| {
+                if let Some(view) = goes.upgrade().filter(|view| !view.closing.get()) {
+                    view.go(place);
+                }
+            },
+        );
         let weak = self.weak.borrow().clone();
         self.stack.connect_visible_child_name_notify(move |stack| {
             let Some(view) = weak.upgrade().filter(|view| {
@@ -1611,6 +1763,12 @@ impl Window {
         for (trigger, act) in [
             ("F5|<Control>r", Self::refresh_by_key as fn(&Self)),
             ("F6", Self::switch_pane),
+            ("<Control>k", Self::open_search),
+            ("<Alt>1", |view| view.section_at(0)),
+            ("<Alt>2", |view| view.section_at(1)),
+            ("<Alt>3", |view| view.section_at(2)),
+            ("<Alt>4", |view| view.section_at(3)),
+            ("<Alt>5", |view| view.section_at(4)),
         ] {
             let weak = self.weak.borrow().clone();
             let action = gtk::CallbackAction::new(move |_, _| {
@@ -1649,7 +1807,49 @@ impl Window {
 
     fn refresh_by_key(&self) {
         if self.refresh.is_sensitive() {
-            self.read(true);
+            self.refresh_shown();
+        }
+    }
+
+    fn connect_menu(&self) {
+        let global = gio::SimpleActionGroup::new();
+        for (name, open) in [
+            ("about", menu::about as fn(&ApplicationWindow)),
+            ("shortcuts", menu::shortcuts),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let parent = self.window.downgrade();
+            action.connect_activate(move |_, _| {
+                if let Some(window) = parent.upgrade() {
+                    open(&window);
+                }
+            });
+            global.add_action(&action);
+        }
+        let system = Appearance::name(None).to_variant();
+        let kind = system.type_().to_owned();
+        let action = gio::SimpleAction::new_stateful("appearance", Some(&kind), &system);
+        let weak = self.weak.borrow().clone();
+        action.connect_activate(move |_, choice| {
+            let view = weak.upgrade().filter(|view| !view.closing.get());
+            let choice = choice.and_then(|choice| choice.str());
+            if let (Some(view), Some(choice)) = (view, choice) {
+                let choice = Appearance::named(choice);
+                view.wear(choice);
+                // If nothing can be saved, a banner says so already.
+                view.state.borrow_mut().appearance = choice;
+                view.save_state();
+            }
+        });
+        global.add_action(&action);
+        self.window.insert_action_group("window", Some(&global));
+        *self.appearance.borrow_mut() = Some(action);
+    }
+
+    fn wear(&self, choice: Option<Appearance>) {
+        menu::wear(choice);
+        if let Some(action) = &*self.appearance.borrow() {
+            action.set_state(&Appearance::name(choice).to_variant());
         }
     }
 
@@ -1663,8 +1863,10 @@ impl Window {
             else {
                 return;
             };
-            if let Some((connection, yard)) = row.and_then(|row| view.navigator.key(row)) {
-                view.choose(connection, yard);
+            match row.and_then(|row| view.navigator.target(row)) {
+                Some(Target::Object((connection, yard))) => view.choose(connection, yard),
+                Some(Target::All) => view.show_everything(),
+                None => {}
             }
         });
         // In a narrow window the selected object is behind the list until it is activated.
@@ -1673,8 +1875,14 @@ impl Window {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
                 return;
             };
-            let Some((connection, yard)) = view.navigator.key(row) else {
-                return;
+            let (connection, yard) = match view.navigator.target(row) {
+                Some(Target::Object(key)) => key,
+                Some(Target::All) => {
+                    view.show_everything();
+                    view.split.set_show_content(true);
+                    return;
+                }
+                None => return,
             };
             let shown = {
                 let model = view.model.borrow();
@@ -1683,7 +1891,7 @@ impl Window {
                     model.selection.yard_key(),
                 )
             };
-            if shown != (connection.clone(), yard.clone()) {
+            if view.everything.get() || shown != (connection.clone(), yard.clone()) {
                 view.choose(connection, yard);
             }
             view.split.set_show_content(true);
@@ -1699,9 +1907,9 @@ impl Window {
             let view = weak.upgrade().filter(|view| !view.closing.get());
             let row = view.as_ref().and_then(|view| {
                 let row = view.navigator.list.focus_child();
-                view.navigator.key(row?.downcast_ref()?)
+                view.navigator.target(row?.downcast_ref()?)
             });
-            if let (Some(view), Some((connection, None))) = (view, row) {
+            if let (Some(view), Some(Target::Object((connection, None)))) = (view, row) {
                 view.fold(connection, Some(open));
                 return glib::Propagation::Stop;
             }

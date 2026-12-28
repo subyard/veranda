@@ -486,6 +486,7 @@ impl Window {
                 match result {
                     Ok(connection) => {
                         self.model.borrow_mut().connected(connection);
+                        self.everything.set(false);
                         self.worker
                             .borrow()
                             .save(self.model.borrow().selection.clone());

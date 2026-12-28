@@ -356,14 +356,17 @@ impl Model {
         }
     }
 
-    /// Asks for hosts in the background: with `open` for those that were never read, one attempt
-    /// each. The open host is read by itself.
+    /// Asks for the hosts that were never read, one attempt for each start.
     pub fn load_missing(&mut self) -> Vec<Load> {
+        self.load_others(|host| host.snapshot.is_none() && host.error.is_none())
+    }
+
+    /// Asks for these hosts in the background. The open one is read by itself.
+    pub fn load_others(&mut self, wanted: impl Fn(&Host) -> bool) -> Vec<Load> {
         let open = self.selection.connection_id.clone();
         let hosts = self.hosts.iter_mut();
         hosts
-            .filter(|host| host.connection != open)
-            .filter(|host| host.snapshot.is_none() && host.error.is_none())
+            .filter(|host| host.connection != open && wanted(host))
             .map(|host| {
                 host.phase = Phase::Reading;
                 Load {
@@ -373,6 +376,13 @@ impl Model {
                 }
             })
             .collect()
+    }
+
+    /// Nothing is open on the screen any more. The last object stays selected and its host is
+    /// still read, but no answer is welcome there until it is opened again.
+    pub fn leave(&mut self) {
+        self.gone = None;
+        self.generation += 1;
     }
 
     /// Asks again for a host that is not open and where something happened. No connection is

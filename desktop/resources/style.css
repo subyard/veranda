@@ -17,3 +17,6 @@
   font-weight: bold;
   background: alpha(currentColor, 0.1);
 }
+
+/* The filters of "Hosts and yards". */
+button.chip { border-radius: 9999px; padding: 4px 14px; min-height: 24px; }

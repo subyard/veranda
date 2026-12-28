@@ -9,6 +9,13 @@ use subyard_veranda::navigator::{NavKey, NavRow};
 use subyard_veranda::status::Icon;
 use subyard_veranda::wording::names;
 
+/// What a row leads to: an object, or the page about all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    All,
+    Object(NavKey),
+}
+
 struct Line {
     root: gtk::Widget,
     row: gtk::ListBoxRow,
@@ -27,8 +34,12 @@ impl Row for Line {
     }
 }
 impl Line {
-    fn new(key: &NavKey) -> Self {
-        let (connection, yard) = key;
+    fn new(target: &Target) -> Self {
+        let every = (None, None);
+        let (all, (connection, yard)) = match target {
+            Target::All => (true, &every),
+            Target::Object(key) => (false, key),
+        };
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let fold = gtk::Button::builder()
             .icon_name("veranda-open-symbolic")
@@ -43,6 +54,7 @@ impl Line {
         } else {
             line.append(&fold);
             let icon = gtk::Image::from_icon_name(match connection {
+                _ if all => "veranda-hosts-symbolic",
                 None => "veranda-computer-symbolic",
                 Some(_) => "veranda-server-symbolic",
             });
@@ -59,7 +71,12 @@ impl Line {
         line.append(&label);
         line.append(&mark);
         let row = gtk::ListBoxRow::builder().child(&line).build();
-        if yard.is_none() {
+        if all {
+            fold.set_visible(false);
+            mark.set_visible(false);
+            set_text(&label, names::ALL);
+            set_name(&row, names::ALL);
+        } else if yard.is_none() {
             row.add_css_class("host");
         }
         Self {
@@ -119,9 +136,9 @@ pub struct Navigator {
     pub list: gtk::ListBox,
     pub filter: gtk::SearchEntry,
     visibility: Visibility,
-    lines: RefCell<Rows<NavKey, Line>>,
+    lines: RefCell<Rows<Target, Line>>,
     /// The selection shown by the last update.
-    shown: RefCell<Option<NavKey>>,
+    shown: RefCell<Option<Target>>,
 }
 impl Navigator {
     pub fn new() -> Self {
@@ -162,12 +179,13 @@ impl Navigator {
             shown: RefCell::default(),
         }
     }
-    pub fn key(&self, row: &gtk::ListBoxRow) -> Option<NavKey> {
+    pub fn target(&self, row: &gtk::ListBoxRow) -> Option<Target> {
         self.lines.borrow().key(row.index() as usize).cloned()
     }
     /// A host whose yards can be folded, and whether they are shown.
     pub fn foldable(&self, key: &NavKey) -> Option<bool> {
-        self.lines.borrow().get(key)?.open.get()?
+        let lines = self.lines.borrow();
+        lines.get(&Target::Object(key.clone()))?.open.get()?
     }
     pub fn focus_selected(&self) -> bool {
         self.list.selected_row().is_some_and(|row| row.grab_focus())
@@ -178,27 +196,34 @@ impl Navigator {
     }
     /// The caller ignores the selection signal meanwhile. `fold` gets the host of a clicked fold
     /// control.
-    pub fn show(&self, new: &[NavRow], selection: &NavKey, fold: &Rc<dyn Fn(Option<String>)>) {
+    pub fn show(&self, new: &[NavRow], selection: &Target, fold: &Rc<dyn Fn(Option<String>)>) {
         let follow = self.visibility.following();
         let mut lines = self.lines.borrow_mut();
         let focused = self.list.focus_child();
         lines.update(
             &self.list,
-            new.iter().map(|row| row.key.clone()).collect(),
-            |key| {
-                let line = Line::new(key);
-                let (fold, connection) = (fold.clone(), key.0.clone());
-                line.fold.connect_clicked(move |_| fold(connection.clone()));
+            std::iter::once(Target::All)
+                .chain(new.iter().map(|row| Target::Object(row.key.clone())))
+                .collect(),
+            |target| {
+                let line = Line::new(target);
+                if let Target::Object((connection, _)) = target {
+                    let (fold, connection) = (fold.clone(), connection.clone());
+                    line.fold.connect_clicked(move |_| fold(connection.clone()));
+                }
                 line
             },
         );
-        for ((_, line), new) in lines.iter().zip(new) {
+        for ((_, line), new) in lines.iter().skip(1).zip(new) {
             line.set(new);
         }
         // A yard that is hidden with its host leaves the selection to the host.
         let row = lines
             .get(selection)
-            .or_else(|| lines.get(&(selection.0.clone(), None)))
+            .or_else(|| match selection {
+                Target::All => None,
+                Target::Object((host, _)) => lines.get(&Target::Object((host.clone(), None))),
+            })
             .map(|line| line.row.clone());
         drop(lines);
         let Some(row) = row else {

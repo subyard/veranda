@@ -14,6 +14,8 @@ pub mod names {
     pub const MENU: &str = "Main menu";
     pub const FILTER: &str = "Filter yards";
     pub const LOCAL: &str = "This computer";
+    pub const ALL: &str = "Hosts and yards";
+    pub const SEARCH: &str = "Search";
 }
 
 pub fn plural(count: usize, one: &str) -> String {

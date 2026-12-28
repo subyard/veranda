@@ -446,7 +446,7 @@ impl Fixture {
             return false;
         };
         let rows = self.rows();
-        let host = rows[..=selected.index() as usize]
+        let host = rows[..selected.index() as usize]
             .iter()
             .rfind(|row| row.has_css_class("host"));
         host.unwrap().tooltip_text().as_deref() == Some("Connected")
@@ -470,9 +470,12 @@ impl Fixture {
             .find(|list| list.has_css_class("navigator"))
             .unwrap()
     }
+    /// The hosts and their yards, which follow "Hosts and yards".
     fn rows(&self) -> Vec<gtk::Widget> {
         let mut rows = vec![];
-        let mut child = self.navigation().first_child();
+        let all = self.navigation().first_child().unwrap();
+        assert_eq!(all.widget_name(), "Hosts and yards");
+        let mut child = all.next_sibling();
         while let Some(row) = child {
             child = row.next_sibling();
             rows.push(row);
@@ -481,9 +484,20 @@ impl Fixture {
     }
     fn select(&self, index: i32) {
         let navigation = self.navigation();
-        let row = navigation.row_at_index(index).unwrap();
+        let row = navigation.row_at_index(index + 1).unwrap();
         row.grab_focus();
         navigation.select_row(Some(&row));
+    }
+    /// Closes the window and opens it again.
+    fn reopen(&self) {
+        self.window().close();
+        self.wait("the closed window", || self.app.windows().is_empty());
+        build_ui(
+            &self.app,
+            self.root.join("state"),
+            Probe::from_environment(),
+        );
+        self.wait("the local owner", || self.connected());
     }
     /// A read of an unchanged owner, from the first notice to usable actions.
     fn refresh(&self) {
@@ -599,7 +613,11 @@ impl Fixture {
     }
     fn stored(&self, file: &str) -> String {
         let mut text = String::new();
-        for entry in fs::read_dir(self.root.join("state")).unwrap() {
+        // The first thing that is saved makes the directory.
+        let Ok(entries) = fs::read_dir(self.root.join("state")) else {
+            return text;
+        };
+        for entry in entries {
             let entry = entry.unwrap();
             if entry.file_name().to_string_lossy().contains(file) {
                 // A file that is just being replaced is gone in between.
@@ -2342,17 +2360,7 @@ fn saved_servers_are_read_in_the_background_and_what_is_open_stays() {
     let saved = || fixture.stored("navigation").contains("default");
     fixture.wait("the saved choice", saved);
 
-    let start = || {
-        fixture.window().close();
-        fixture.wait("the closed window", || fixture.app.windows().is_empty());
-        build_ui(
-            &fixture.app,
-            fixture.root.join("state"),
-            Probe::from_environment(),
-        );
-        fixture.wait("the local owner", || fixture.connected());
-    };
-    start();
+    fixture.reopen();
     fixture.wait("the server", || named("user@owner.test / default"));
     assert_eq!(fixture.page(), "This computer / default");
     // Its connection is closed again, so nothing is lost when the server goes away.
@@ -2362,7 +2370,7 @@ fn saved_servers_are_read_in_the_background_and_what_is_open_stays() {
 
     // A server that does not answer is asked once and says so in its row.
     fixture.set("ssh-starts", "");
-    start();
+    fixture.reopen();
     fixture.wait("the end of the attempt", || {
         fixture.state(3).starts_with("Can’t be reached")
     });
@@ -2370,6 +2378,129 @@ fn saved_servers_are_read_in_the_background_and_what_is_open_stays() {
     let starts = fs::read_to_string(fixture.root.join("ssh-starts")).unwrap();
     assert_eq!(starts.lines().count(), 1);
     assert_eq!(fixture.page(), "This computer / default");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn all_hosts_are_on_one_page_and_the_last_object_waits_behind_it() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.connect();
+    fixture.select(2);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / work" && fixture.is_open("Stop…")
+    });
+    fixture.select(-1);
+    fixture.wait("the page", || {
+        fixture.shows("2 hosts · 3 yards · 3 running")
+    });
+    assert_eq!(fixture.page(), "Hosts and yards");
+    // It leads to objects and does nothing with them.
+    assert!(!fixture.is_open("Stop…") && !fixture.shows("Checks"));
+    assert!(fixture.button("More actions").is_none());
+
+    // It follows what happens, and Refresh reads every host.
+    fixture.yards("yards", &["default", "work", "lab"]);
+    fixture.set("change", "");
+    fixture.wait("the new yard", || fixture.shows("2 hosts · 4 yards"));
+    fixture.set("requests", "");
+    fixture.yards("remote-yards", &["default", "docs"]);
+    fixture.click("Refresh");
+    fixture.wait("the yard of the server", || {
+        fixture.shows("2 hosts · 5 yards")
+    });
+    assert_eq!(fixture.page(), "Hosts and yards");
+    assert_eq!(
+        fixture.requested("yard.status"),
+        0,
+        "nobody looks at details"
+    );
+
+    // The last object is opened again although its row was the selected one.
+    ActionRowExt::activate(&fixture.row("lab"));
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / lab" && fixture.is_open("Stop…")
+    });
+    fixture.select(-1);
+    fixture.click("Connect a server");
+    fixture.click("Cancel");
+    fixture.wait("the page", || fixture.shows("2 hosts · 5 yards"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_search_opens_places_and_starts_nothing() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.set("requests", "");
+    let search = |query: &str| {
+        fixture.click("Search");
+        fixture.wait("the hosts", || fixture.shows("Go to"));
+        let entries = fixture.widgets().into_iter();
+        let mut entries = entries.filter_map(|widget| widget.downcast::<gtk::SearchEntry>().ok());
+        let entry = entries
+            .find(|entry| entry.placeholder_text().as_deref() == Some("Hosts, yards, settings…"));
+        let entry = entry.unwrap();
+        fixture.wait("the focus", || {
+            fixture
+                .focus()
+                .is_some_and(|focus| focus.is_ancestor(&entry))
+        });
+        entry.set_text(query);
+        entry
+    };
+    let entry = search("nothing like it");
+    fixture.wait("the empty list", || fixture.shows("Nothing matches."));
+    entry.emit_activate();
+    entry.set_text("work");
+    entry.emit_activate();
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / work" && fixture.dialogs() == 0
+    });
+    search("keys and").emit_activate();
+    fixture.wait("the section", || {
+        fixture.page() == "This computer"
+            && fixture.stack().visible_child_name().as_deref() == Some("Keys and secrets")
+    });
+    fixture.select(1);
+    fixture.wait("the settings", || {
+        fixture.connected() && fixture.shows("Environments: ")
+    });
+    // The settings can still be on their way when the search is opened.
+    let entry = search("ssh_port");
+    fixture.wait("the result", || fixture.shows("SSH_PORT"));
+    entry.emit_activate();
+    fixture.wait("the setting", || {
+        fixture.shows("Where the value comes from")
+    });
+    assert_eq!(fixture.requested("operation.plan"), 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn chosen_colours_are_kept() {
+    let fixture = Fixture::open(&["default"]);
+    let scheme = || adw::StyleManager::default().color_scheme();
+    let choose = |name: &str| {
+        let action = WidgetExt::activate_action(
+            &fixture.window(),
+            "window.appearance",
+            Some(&name.to_variant()),
+        );
+        assert!(action.is_ok());
+    };
+    choose("dark");
+    assert_eq!(scheme(), adw::ColorScheme::ForceDark);
+    fixture.wait("the saved choice", || {
+        fixture.stored("desktop").contains("dark")
+    });
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+    fixture.reopen();
+    assert_eq!(scheme(), adw::ColorScheme::ForceDark);
+    choose("system");
+    assert_eq!(scheme(), adw::ColorScheme::Default);
+    // An earlier Veranda does not know the field.
+    fixture.wait("the default", || {
+        !fixture.stored("desktop").contains("appearance")
+    });
 }
 
 #[test]
@@ -2400,11 +2531,11 @@ fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
         row.is_some_and(|row| row.widget_name() == "This computer / work")
     });
     // The focus alone opens nothing; Enter opens the row that has it.
-    let host = fixture.navigation().row_at_index(0).unwrap();
+    let host = fixture.navigation().row_at_index(1).unwrap();
     host.grab_focus();
     fixture.pump(Duration::from_millis(100));
     assert!(!split.shows_content());
-    assert_eq!(fixture.navigation().selected_row().unwrap().index(), 2);
+    assert_eq!(fixture.navigation().selected_row().unwrap().index(), 3);
     host.activate();
     fixture.wait("the host", || {
         split.shows_content() && fixture.page() == "This computer"

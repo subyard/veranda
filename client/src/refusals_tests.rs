@@ -281,3 +281,34 @@ fn refusals_accept_the_contract_array_bound() {
     data["refusals"] = Value::Array(vec![refusal; MAX_ARRAY_ITEMS]);
     assert_eq!(parse(&data).unwrap().items.len(), MAX_ARRAY_ITEMS);
 }
+
+#[test]
+fn refused_administrator_rights_are_typed_only_as_the_whole_cause() {
+    let golden = fixture("error-root-refusal")["error"]["data"].clone();
+    let root = |data: &Value| parse(data).unwrap().root();
+    assert_eq!(root(&golden), Some(RootRefusal::Unavailable));
+    for (code, expected) in [
+        ("root-authorization-failed", Some(RootRefusal::Failed)),
+        ("root-authorization-timed-out", Some(RootRefusal::TimedOut)),
+        (
+            "root-authorization-not-session-wide",
+            Some(RootRefusal::NotSessionWide),
+        ),
+        ("root-authorization-later", None),
+    ] {
+        let mut data = golden.clone();
+        data["refusals"][0]["code"] = json!(code);
+        assert_eq!(root(&data), expected, "{code}");
+        data["refusals"][0]["source"] = json!("config");
+        assert_eq!(root(&data), None, "{code} of another source");
+    }
+    for (key, value) in [("omitted", json!(1)), ("incomplete", json!(true))] {
+        let mut data = golden.clone();
+        data[key] = value;
+        assert_eq!(root(&data), None, "{key}");
+    }
+    let mut data = golden.clone();
+    let second = data["refusals"][0].clone();
+    data["refusals"].as_array_mut().unwrap().push(second);
+    assert_eq!(root(&data), None);
+}

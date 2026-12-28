@@ -291,8 +291,8 @@ while True:
                 held_requests[operation] = request
                 continue
             if mode.startswith('manager-root-') and root.get('refusal'):
-                reply(request, error={'code':'operation_failed', 'message':'private owner text', 'data':{'schemaVersion':1,
-                    'refusals':[{'source':'host', 'code':root['refusal'], 'text':'a step needs root'}]}})
+                send({'version':1, 'type':'response', 'id':request['id'], 'operationId':operation, 'error':{'code':'operation_failed', 'message':'private owner text', 'data':{'schemaVersion':1,
+                    'refusals':[{'source':'host', 'code':root['refusal'], 'text':'a step needs root'}]}}})
                 continue
             exact = plans.pop(operation)
             exact['plan']['confirmed'] = True

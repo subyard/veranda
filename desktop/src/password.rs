@@ -1,14 +1,17 @@
 //! Everything the window says about the administrator password: in the review, in the dialog and
 //! after a refusal. The widgets only show it.
+use std::collections::VecDeque;
 use std::fmt;
-use veranda_lib::askpass::Problem;
+use veranda_lib::askpass::{Asks, Problem, Question, Reply, Unfit};
 use veranda_lib::client::{OperationPlan, Step};
 use veranda_lib::plan_facts::Privilege;
-use veranda_lib::protected;
+use veranda_lib::protected::{self, Secret};
 use veranda_lib::protocol::{NoAuthorization, RootAuthorization, RootUse};
+use veranda_lib::refusals::RootRefusal;
 
 /// The step of `init` that can stop for a restart of the host. Subyard names it only as text.
 const NETWORK_STEP: &str = "init.stage.network";
+const PASSWORD_LABEL: &str = "Password";
 
 /// Whose administrator password it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +184,275 @@ fn restart(steps: &[Step], place: Place) -> Option<String> {
         let first = place.first_word();
         format!("{first} may have to be restarted during this operation. The operation then stops. Restart {place} and plan again; the administrator password is asked once more.")
     })
+}
+
+/// An operation as its password dialog names it. Kept from the confirmation of its plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub operation: String,
+    /// What it does, to follow "To": "create your first yard".
+    pub purpose: String,
+    /// What its administrator steps do.
+    pub steps: Vec<String>,
+}
+impl Work {
+    pub fn new(plan: &OperationPlan, purpose: &str) -> Self {
+        Self {
+            operation: plan.operation_id.clone(),
+            purpose: purpose.into(),
+            steps: administrator_steps(plan.privilege(), plan.steps()),
+        }
+    }
+}
+fn administrator_steps(privilege: Option<&Privilege>, steps: &[Step]) -> Vec<String> {
+    let named = privilege.map_or(&[][..], |privilege| &privilege.steps);
+    steps
+        .iter()
+        .filter(|step| step.decision() != "skip" && named.iter().any(|id| id == step.id()))
+        .map(|step| step.consequence().unwrap_or(step.desired()).to_owned())
+        .collect()
+}
+
+/// The content of the one password dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dialog {
+    pub title: &'static str,
+    pub intro: String,
+    pub steps: Vec<String>,
+    /// Of the one hidden field.
+    pub label: String,
+    /// Why it is shown again.
+    pub error: Option<&'static str>,
+    pub note: String,
+    /// The operations that wait for it.
+    pub operations: Vec<String>,
+}
+impl Dialog {
+    /// For a question of this computer. `works` may have other operations too.
+    pub fn local(question: &Question, works: &[Work]) -> Self {
+        let waiting: Vec<_> = works
+            .iter()
+            .filter(|work| question.operations.contains(&work.operation))
+            .collect();
+        Self {
+            label: match &question.asks {
+                Asks::Password => PASSWORD_LABEL.into(),
+                Asks::Other(text) if text.is_empty() => "Answer".into(),
+                Asks::Other(text) => text.clone(),
+            },
+            error: question
+                .repeated
+                .then_some("The answers were not accepted. Try again."),
+            operations: question.operations.clone(),
+            ..Self::new(
+                Place::Here,
+                &waiting,
+                "Veranda hands it to the system and does not keep it.".into(),
+            )
+        }
+    }
+    /// For a confirmed plan of a server.
+    pub fn server(name: &str, work: &Work) -> Self {
+        let note = format!("The password goes to {name} over the connection that Veranda has checked, once and for this operation only. Neither side keeps it.");
+        Self::new(Place::Server(name), &[work], note)
+    }
+    fn new(place: Place, works: &[&Work], note: String) -> Self {
+        let mut steps: Vec<String> = vec![];
+        for step in works.iter().flat_map(|work| &work.steps) {
+            if !steps.contains(step) {
+                steps.push(step.clone());
+            }
+        }
+        let purposes: Vec<_> = works.iter().map(|work| work.purpose.as_str()).collect();
+        let intro = match (purposes.is_empty(), steps.is_empty()) {
+            (true, _) => format!("Subyard needs administrator rights on {place}."),
+            (_, true) => format!(
+                "To {} on {place}, Subyard needs administrator rights.",
+                purposes.join(" and to ")
+            ),
+            _ => format!("To {} on {place}, Subyard will:", purposes.join(" and to ")),
+        };
+        Self {
+            title: "Administrator password needed",
+            intro,
+            steps,
+            label: PASSWORD_LABEL.into(),
+            error: None,
+            note,
+            operations: works.iter().map(|work| work.operation.clone()).collect(),
+        }
+    }
+}
+
+/// Beside the field while its content cannot be sent.
+pub fn unfit(unfit: Unfit) -> &'static str {
+    match unfit {
+        Unfit::Empty => "Type the answer to continue.",
+        Unfit::TooLong => "This is longer than the computer accepts.",
+        Unfit::LineEnd => "An answer cannot contain a line break.",
+    }
+}
+
+/// Which dialog of the queue it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// The number of a question of this computer.
+    Question(u64),
+    /// The operation of a plan on a stream.
+    Stream(String),
+}
+struct Entry {
+    key: Key,
+    dialog: Dialog,
+    reply: Reply,
+}
+/// The password dialogs of one window. Only the first is shown; the others wait in order.
+#[derive(Default)]
+pub struct Queue {
+    entries: VecDeque<Entry>,
+}
+impl Queue {
+    pub fn add(&mut self, key: Key, dialog: Dialog, reply: Reply) {
+        self.entries.push_back(Entry { key, dialog, reply });
+    }
+    /// What the window shows now.
+    pub fn front(&self) -> Option<(&Key, &Dialog)> {
+        self.entries
+            .front()
+            .map(|entry| (&entry.key, &entry.dialog))
+    }
+    /// Sends the answer and ends the dialog. An unfit value leaves it open. A dialog that is
+    /// gone meanwhile takes nothing.
+    pub fn answer(&mut self, key: &Key, value: Secret) -> Result<(), Unfit> {
+        let Some(entry) = self.entries.iter().find(|entry| &entry.key == key) else {
+            return Ok(());
+        };
+        entry.reply.check(&value)?;
+        self.take(key).map_or(Ok(()), |entry| {
+            entry.reply.send(value).map_err(|(_, unfit)| unfit)
+        })
+    }
+    /// The user closed the dialog. Returns the operations that end with it, for
+    /// [`dialog_cancelled`].
+    pub fn cancel(&mut self, key: &Key) -> Vec<String> {
+        self.take(key)
+            .map_or_else(Vec::new, |entry| entry.dialog.operations)
+    }
+    /// Nobody waits for the answer any more. Returns whether there was such a dialog.
+    pub fn remove(&mut self, key: &Key) -> bool {
+        self.take(key).is_some()
+    }
+    /// The window closes.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+    fn take(&mut self, key: &Key) -> Option<Entry> {
+        let place = self.entries.iter().position(|entry| &entry.key == key)?;
+        self.entries.remove(place)
+    }
+}
+
+/// The one button beside the end of an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    PlanAgain,
+    /// Plans on a stream that takes the password.
+    EnterPassword,
+}
+impl Next {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PlanAgain => "Plan again",
+            Self::EnterPassword => "Enter the password and plan again",
+        }
+    }
+}
+/// How an operation without the needed rights ended, in plain words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub text: String,
+    pub next: Next,
+}
+impl Told {
+    fn new(cause: &str, rest: &str, next: Next) -> Self {
+        Self {
+            text: format!("{cause} {rest}"),
+            next,
+        }
+    }
+}
+const STAY_DONE: &str = "Steps that were completed stay done.";
+
+/// What was known about the password when the plan was made. Kept to explain a refusal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub obstacle: Obstacle,
+    pub reason: Option<NoAuthorization>,
+    /// Why the host takes no password.
+    pub closed: Option<String>,
+}
+impl Known {
+    pub fn new(plan: &OperationPlan, obstacle: Obstacle) -> Self {
+        Self {
+            obstacle,
+            reason: plan
+                .privilege()
+                .and_then(|privilege| privilege.reason.clone()),
+            closed: plan.no_password().map(|answer| answer.text.clone()),
+        }
+    }
+}
+
+/// The owner's own next step is a command for a terminal, so it is not part of the text.
+pub fn refused(refusal: RootRefusal, place: Place, known: &Known) -> Told {
+    let (cause, next) = cause(refusal, place, known);
+    Told::new(&cause, STAY_DONE, next)
+}
+/// The user closed the dialog, which cancelled the operation.
+pub fn dialog_cancelled() -> Told {
+    Told::new(
+        "You cancelled the password dialog.",
+        STAY_DONE,
+        Next::PlanAgain,
+    )
+}
+fn cause(refusal: RootRefusal, place: Place, known: &Known) -> (String, Next) {
+    let text: String = match (refusal, place) {
+        (RootRefusal::Unavailable, _) if known.closed.is_some() => {
+            let answer = known.closed.as_deref().unwrap_or_default();
+            format!("Veranda cannot send the administrator password to {place}. {answer}")
+        }
+        (RootRefusal::Unavailable, _) if known.reason == Some(NoAuthorization::NoSudo) => {
+            format!("{} has no sudo.", place.first_word())
+        }
+        (RootRefusal::Unavailable, Place::Here) => {
+            known.obstacle.text(known.reason.as_ref()).into()
+        }
+        (RootRefusal::Unavailable, Place::Server(_)) => {
+            let text = "This server needs the administrator password.";
+            return (text.into(), Next::EnterPassword);
+        }
+        (RootRefusal::Failed, Place::Here) => {
+            "The password was not accepted, or this account may not use administrator rights.".into()
+        }
+        (RootRefusal::Failed, Place::Server(_)) => {
+            "The password is wrong, or the server asks for more than a password, which Veranda cannot answer. Check it before the next try: a wrong password can count twice towards locking the account.".into()
+        }
+        (RootRefusal::TimedOut, Place::Here) => {
+            "Nobody answered the password dialog within two minutes.".into()
+        }
+        (RootRefusal::TimedOut, Place::Server(_)) => {
+            "The server got no answer in time.".into()
+        }
+        (RootRefusal::NotSessionWide, _) => {
+            let place = match place {
+                Place::Here => "this computer",
+                Place::Server(_) => "this server",
+            };
+            format!("The sudo policy of {place} does not keep the permission for the whole operation, so Veranda cannot run it here.")
+        }
+    };
+    (text, Next::PlanAgain)
 }
 
 #[cfg(test)]

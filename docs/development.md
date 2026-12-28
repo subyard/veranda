@@ -198,7 +198,8 @@ they are built only there.
 [`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
 the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown
 values refuse nothing. A restart of the host is read from the `desired` text of `init.stage.network`,
-because the contract has no code for it.
+because the contract has no code for it. `Dialog` is the content of the password dialog and `Queue` keeps one of them
+in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
 
 `cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
 asks as the real tool does, and the built helper. It searches everything that is written for the password.
@@ -234,7 +235,8 @@ whose connection was lost, ends in the window.
 
 A refusal is shown in the owner's words, with its next step. If it also has a command, or if its source is
 `host` and its code is not in `HOST_CODES` (`client/src/refusals.rs`), the block "Veranda cannot do this yet"
-stands beside them.
+stands beside them. `Refusals::root` types refused administrator rights, which `password::refused` explains in
+Veranda's own words.
 
 `wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
 place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,

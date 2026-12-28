@@ -3716,3 +3716,26 @@ fn a_plan_tells_about_root_only_for_an_owner_that_offers_the_notice() {
         assert_eq!(refused, (!possible).then_some(text), "{capabilities:?}");
     }
 }
+
+#[test]
+fn a_failed_operation_tells_its_typed_refusal() {
+    use crate::refusals::RootRefusal;
+    let notice = &["root-authorization-v1"][..];
+    let refusal = json!({"refusal":"root-authorization-failed"});
+    for (script, state, expected) in [
+        (refusal, "failed", Some(RootRefusal::Failed)),
+        (json!({}), "completed", None),
+    ] {
+        let manager = root_owner(false, notice, script);
+        let operation = start(&manager, None);
+        let event = loop {
+            let event = manager.events.recv_timeout(Duration::from_secs(3)).unwrap();
+            if event.operation_id.as_ref() == Some(&operation) {
+                break event;
+            }
+        };
+        assert_eq!(event.state, state);
+        let refusals = event.error.and_then(|error| error.refusals);
+        assert_eq!(refusals.and_then(|refusals| refusals.root()), expected);
+    }
+}

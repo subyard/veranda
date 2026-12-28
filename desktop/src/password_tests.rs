@@ -158,3 +158,269 @@ fn a_restart_of_the_host_is_told_from_the_network_step() {
         assert_eq!(told(other), None);
     }
 }
+
+fn work(operation: &str, purpose: &str, steps: &[&str]) -> Work {
+    Work {
+        operation: operation.into(),
+        purpose: purpose.into(),
+        steps: steps.iter().map(|step| (*step).into()).collect(),
+    }
+}
+fn question(operations: &[&str], asks: Asks, repeated: bool) -> Question {
+    Question {
+        id: 1,
+        yard: None,
+        operations: operations.iter().map(|id| (*id).into()).collect(),
+        asks,
+        repeated,
+        reply: Reply::new(511, |_| {}),
+    }
+}
+
+#[test]
+fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
+    let works = [
+        work(
+            "one",
+            "create your first yard",
+            &["set up the network", "add storage"],
+        ),
+        work("two", "turn on Herdr in web", &["set up the network"]),
+        work("three", "do something else", &["never shown"]),
+    ];
+    let dialog = Dialog::local(&question(&["one"], Asks::Password, false), &works);
+    assert_eq!(
+        dialog.intro,
+        "To create your first yard on this computer, Subyard will:"
+    );
+    assert_eq!(dialog.steps, ["set up the network", "add storage"]);
+    assert_eq!((dialog.label.as_str(), dialog.error), ("Password", None));
+    let shared = Dialog::local(&question(&["one", "two"], Asks::Password, false), &works);
+    assert_eq!(
+        shared.intro,
+        "To create your first yard and to turn on Herdr in web on this computer, Subyard will:"
+    );
+    assert_eq!(shared.steps.len(), 2, "each once");
+    assert_eq!(shared.operations, ["one", "two"]);
+    // The computer asks although the plan did not say so.
+    let silent = [work("one", "update Subyard", &[])];
+    let dialog = Dialog::local(&question(&["one"], Asks::Password, false), &silent);
+    assert_eq!(
+        dialog.intro,
+        "To update Subyard on this computer, Subyard needs administrator rights."
+    );
+    let unknown = Dialog::local(&question(&["one"], Asks::Password, false), &[]);
+    assert_eq!(
+        unknown.intro,
+        "Subyard needs administrator rights on this computer."
+    );
+}
+
+#[test]
+fn a_repeated_or_another_question_is_shown_as_such() {
+    let again = Dialog::local(&question(&["one"], Asks::Password, true), &[]);
+    assert_eq!(
+        again.error,
+        Some("The answers were not accepted. Try again.")
+    );
+    let code = Asks::Other("One-time password (OATH) for `tester':".into());
+    let dialog = Dialog::local(&question(&["one"], code, false), &[]);
+    assert_eq!(dialog.label, "One-time password (OATH) for `tester':");
+    let empty = Dialog::local(&question(&["one"], Asks::Other("".into()), false), &[]);
+    assert_eq!(empty.label, "Answer");
+    let server = Dialog::server(
+        "atlas.example",
+        &work("one", "create a yard", &["add storage"]),
+    );
+    assert_eq!(
+        server.intro,
+        "To create a yard on atlas.example, Subyard will:"
+    );
+    assert_eq!((server.label.as_str(), server.error), ("Password", None));
+    assert!(server.note.contains("goes to atlas.example") && server.note.contains("once"));
+}
+
+#[test]
+fn only_applied_administrator_steps_of_the_plan_are_listed() {
+    let mut told = step("a", "apply", "present");
+    let mut value = serde_json::to_value(&told).unwrap();
+    value["consequence"] = json!("the network of the yards is set up");
+    told = serde_json::from_value(value).unwrap();
+    let steps = [
+        told,
+        step("b", "conditional", "storage is present"),
+        step("c", "skip", "done already"),
+        step("d", "apply", "without the rights"),
+    ];
+    let privilege = json!({"root":"required","steps":["b","a","c","e"]});
+    let privilege: Privilege = serde_json::from_value(privilege).unwrap();
+    assert_eq!(
+        administrator_steps(Some(&privilege), &steps),
+        ["the network of the yards is set up", "storage is present"]
+    );
+    assert!(administrator_steps(None, &steps).is_empty());
+}
+
+/// What each reply got: the length of the answer, or nothing.
+type Answers = std::sync::mpsc::Receiver<(u64, Option<usize>)>;
+fn filled(numbers: &[u64]) -> (Queue, Answers) {
+    let (sender, answers) = std::sync::mpsc::channel();
+    let mut queue = Queue::default();
+    for number in numbers.iter().copied() {
+        let sender = sender.clone();
+        let reply = Reply::new(8, move |answer: Option<Secret>| {
+            sender
+                .send((number, answer.map(|answer| answer.len())))
+                .unwrap();
+        });
+        let operation = format!("operation-{number}");
+        let dialog = Dialog::server("atlas.example", &work(&operation, "test", &[]));
+        queue.add(Key::Question(number), dialog, reply);
+    }
+    (queue, answers)
+}
+fn shown(queue: &Queue) -> Option<Key> {
+    queue.front().map(|(key, _)| key.clone())
+}
+fn secret(value: &str) -> Secret {
+    Secret::new(value.as_bytes().to_vec())
+}
+
+#[test]
+fn dialogs_are_shown_one_after_the_other_and_each_gives_one_answer() {
+    let (mut queue, answers) = filled(&[1, 2, 3, 4]);
+    let key = Key::Question;
+    assert_eq!(shown(&queue), Some(key(1)));
+    for (value, why) in [
+        ("", Unfit::Empty),
+        ("too long!", Unfit::TooLong),
+        ("a\n", Unfit::LineEnd),
+    ] {
+        assert_eq!(queue.answer(&key(1), secret(value)), Err(why));
+        assert!(!unfit(why).is_empty());
+        assert_eq!(shown(&queue), Some(key(1)), "still open");
+    }
+    assert!(answers.try_recv().is_err());
+    assert_eq!(queue.answer(&key(1), secret("INVENTED")), Ok(()));
+    assert_eq!(answers.try_recv(), Ok((1, Some(8))));
+    // The second one ends while it is shown, and an answer comes too late for it.
+    assert_eq!(shown(&queue), Some(key(2)));
+    assert!(queue.remove(&key(2)) && !queue.remove(&key(2)));
+    assert_eq!(answers.try_recv(), Ok((2, None)));
+    assert_eq!(queue.answer(&key(2), secret("INVENTED")), Ok(()));
+    assert!(answers.try_recv().is_err());
+    assert_eq!(queue.cancel(&key(3)), ["operation-3"]);
+    assert_eq!(answers.try_recv(), Ok((3, None)));
+    assert!(queue.cancel(&key(3)).is_empty());
+    assert_eq!(shown(&queue), Some(key(4)));
+    queue.clear();
+    assert_eq!(answers.try_recv(), Ok((4, None)));
+    assert_eq!(shown(&queue), None);
+}
+
+#[test]
+fn every_refusal_has_plain_words_for_its_place_and_one_button() {
+    use RootRefusal::*;
+    let nothing = Known::default();
+    let no_tool = Known {
+        reason: Some(NoAuthorization::NoSudo),
+        ..Known::default()
+    };
+    let older = Known {
+        closed: Some("Needs Subyard 0.43.0 or newer. This server has 0.42.1.".into()),
+        ..Known::default()
+    };
+    let missing = Known {
+        obstacle: Obstacle {
+            helper: Some(Problem::Missing),
+            started_over_ssh: false,
+        },
+        ..Known::default()
+    };
+    let again = "Plan again";
+    let enter = "Enter the password and plan again";
+    for (refusal, place, known, part, button) in [
+        (Unavailable, Place::Here, &nothing, "Restart Veranda", again),
+        (
+            Unavailable,
+            Place::Here,
+            &missing,
+            "Reinstall Veranda.",
+            again,
+        ),
+        (
+            Unavailable,
+            Place::Here,
+            &no_tool,
+            "This computer has no sudo.",
+            again,
+        ),
+        (
+            Unavailable,
+            Place::Here,
+            &older,
+            "Needs Subyard 0.43.0",
+            again,
+        ),
+        (
+            Unavailable,
+            SERVER,
+            &nothing,
+            "This server needs the administrator password.",
+            enter,
+        ),
+        (
+            Unavailable,
+            SERVER,
+            &no_tool,
+            "atlas.example has no sudo.",
+            again,
+        ),
+        (Unavailable, SERVER, &older, "Needs Subyard 0.43.0", again),
+        (
+            Failed,
+            Place::Here,
+            &nothing,
+            "was not accepted, or this account may not",
+            again,
+        ),
+        (
+            Failed,
+            SERVER,
+            &nothing,
+            "asks for more than a password",
+            again,
+        ),
+        (TimedOut, Place::Here, &nothing, "within two minutes", again),
+        (TimedOut, SERVER, &nothing, "got no answer in time", again),
+        (
+            NotSessionWide,
+            Place::Here,
+            &nothing,
+            "policy of this computer",
+            again,
+        ),
+        (
+            NotSessionWide,
+            SERVER,
+            &nothing,
+            "policy of this server",
+            again,
+        ),
+    ] {
+        let told = refused(refusal, place, known);
+        assert!(
+            told.text.contains(part),
+            "{refusal:?} {place}: {}",
+            told.text
+        );
+        assert!(told.text.ends_with(" Steps that were completed stay done."));
+        assert_eq!(told.next.label(), button, "{refusal:?} {place}");
+    }
+    let cancelled = dialog_cancelled();
+    assert_eq!(
+        cancelled.text,
+        "You cancelled the password dialog. Steps that were completed stay done."
+    );
+    assert_eq!(cancelled.next, Next::PlanAgain);
+}

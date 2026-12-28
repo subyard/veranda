@@ -35,8 +35,9 @@ impl YardRef {
     }
 }
 
-/// Whether an app can be reached at all, from the inventory and `resource.list`. Without it neither
-/// a check nor a connection makes sense, and connecting would start what the user turned off.
+/// Whether an app can be reached at all, from `resource.list` only: the state of a yard in the
+/// inventory is free text. Without it neither a check nor a connection makes sense, and connecting
+/// would start what the user turned off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Running {
     Yes,
@@ -46,12 +47,12 @@ pub enum Running {
     Unknown,
 }
 impl Running {
-    /// `app` is the state of its resource, None if it was not read.
-    pub fn of(yard: &LocalYard, app: Option<&str>) -> Self {
-        match (yard.state.as_str(), app) {
-            ("stopped", _) => Self::YardStopped,
-            ("running", Some("up")) => Self::Yes,
-            ("running", Some("down" | "absent")) => Self::AppOff,
+    /// `running` of the list, None if it was not read, and the `state` of the resource in it.
+    pub fn of(yard: Option<bool>, app: Option<&str>) -> Self {
+        match (yard, app) {
+            (Some(false), _) => Self::YardStopped,
+            (Some(true), Some("up")) => Self::Yes,
+            (Some(true), Some("down" | "absent")) => Self::AppOff,
             _ => Self::Unknown,
         }
     }

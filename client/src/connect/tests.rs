@@ -1674,30 +1674,30 @@ fn a_key_that_is_not_listed_is_offered_also_on_the_own_host() {
 }
 
 #[test]
-fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
-    let state = |yard: &str, app| {
-        let yard = LocalYard {
-            id: None,
-            name: "work".into(),
-            kind: YardKind::Container,
-            role: None,
-            state: yard.into(),
-            projects: vec![],
-            readiness: None,
-        };
-        Running::of(&yard, app)
+fn what_runs_is_read_from_the_resources_of_the_contract() {
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let list = read(include_str!(
+        "../../../contract/yard-rpc/v1/fixtures/resource-list.json"
+    ));
+    let list = &list["result"];
+    let resources = list["resources"].as_array().unwrap();
+    let all = |yard: Option<bool>| -> Vec<Running> {
+        let states = resources.iter().map(|resource| resource["state"].as_str());
+        states.map(|state| Running::of(yard, state)).collect()
     };
-    assert_eq!(state("running", Some("up")), Running::Yes);
-    assert_eq!(state("running", Some("down")), Running::AppOff);
-    assert_eq!(state("running", Some("absent")), Running::AppOff);
-    assert_eq!(state("stopped", Some("up")), Running::YardStopped);
-    for unknown in [
-        state("running", None),
-        state("running", Some("unknown")),
-        state("later", Some("up")),
-    ] {
-        assert_eq!(unknown, Running::Unknown);
+    let running = list["running"].as_bool();
+    use Running::*;
+    assert_eq!(all(running), [Yes, AppOff, Unknown]);
+    assert_eq!(all(running.map(|yes| !yes)), [YardStopped; 3]);
+    assert_eq!(all(None), [Unknown; 3]);
+    // The words that the fixture does not have.
+    for (word, expected) in [("down", AppOff), ("unknown", Unknown), ("later", Unknown)] {
+        assert_eq!(Running::of(running, Some(word)), expected);
     }
+}
+
+#[test]
+fn what_does_not_run_comes_first_and_is_started_before_anything_else() {
     let place = Place::new();
     let route = route(&place);
     let machines = Ok(vec![]);

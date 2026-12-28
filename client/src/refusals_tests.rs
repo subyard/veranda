@@ -63,31 +63,46 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
             steps.insert(name.to_owned(), lines.get(1).cloned());
         }
     }
+    // Only the advanced details have the step of a refusal that Veranda does not know.
     let shown = |name: &str| steps[name].as_deref().unwrap_or("");
-    let fixed = format!("  Next: {HOST_STEP}");
-    assert_eq!(shown("error-root-refusal"), fixed);
-    assert_eq!(shown("error-config-checkout-diverged"), fixed);
-    assert_eq!(shown("error-incus-access-new-login"), fixed);
     assert_eq!(
-        shown("error-yard-ssh-active"),
-        "  Next: close remote clients and shells, then retry"
+        shown("error-root-refusal"),
+        "  Next: run yard init in an operator terminal on this host"
     );
-    assert!(shown("error-config-git-auth").starts_with("  Next: Check Git credentials"));
+    let plain = |name: &str| parse(&fixture(name)["error"]["data"]).unwrap().plain();
+    for name in [
+        "error-root-refusal",
+        "error-config-checkout-diverged",
+        "error-incus-access-new-login",
+    ] {
+        assert_eq!(plain(name)[1], NO_STEP, "{name}");
+    }
+    assert!(plain("error-yard-ssh-active")[1].contains("close remote clients and shells"));
+    assert!(plain("error-config-git-auth")[1].contains("Check Git credentials"));
 }
 
 #[test]
-fn commands_of_a_host_refusal_are_not_shown() {
+fn commands_of_a_host_refusal_are_only_advanced_details() {
     let mut data = valid();
     data["refusals"][0]["source"] = json!("host");
     data["refusals"][0]["next"] = json!("Run git pull on the owner host");
-    let fixed = ["• t".to_owned(), format!("  Next: {HOST_STEP}")];
-    assert_eq!(parse(&data).unwrap().lines(), fixed);
+    let refusals = parse(&data).unwrap();
+    assert_eq!(refusals.plain(), ["Subyard says: “t”", NO_STEP]);
+    assert_eq!(
+        refusals.lines(),
+        ["• t", "  Next: Run git pull on the owner host"]
+    );
 
     data["refusals"][0]["action"] = json!({"verb": "init", "command": "yard init"});
     data["refusals"][0]["code"] = json!("yard-ssh-active");
     data["refusals"][0]["next"] = json!("close remote clients");
-    let lines = parse(&data).unwrap().lines();
-    assert_eq!(lines, ["• t", "  Next: close remote clients"]);
+    let refusals = parse(&data).unwrap();
+    assert!(!refusals.plain().concat().contains("yard init"));
+    assert!(refusals.plain()[1].contains("close remote clients"));
+    assert_eq!(
+        refusals.lines(),
+        ["• t", "  Next: close remote clients, then run yard init"]
+    );
 }
 
 fn valid() -> Value {

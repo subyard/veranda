@@ -81,7 +81,13 @@ def history(request):
     reply(request, result)
 def plan(request):
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
+    if os.path.exists(path('refuse')):
+        with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:
+            error = json.loads(source.read()[4:])['error']
+        return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
     result = fixture('operation-exact')
+    if os.path.exists(path('new-text')):
+        result['plan']['steps'][0]['consequence'] = 'write HOST_LINKS, then run yard keys sync'
     result['plan'].update(operationId=request['operationId'], command=request['params']['command'],
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
@@ -2775,6 +2781,31 @@ fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
             "aaaaaaaaaaaaaaaa",
         ],
     );
+    // A text that Veranda does not know is marked, and a refused plan says what is missing.
+    fixture.set("new-text", "");
+    fixture.plan("Stop…");
+    fixture.wait("the marked text", || {
+        fixture.shows("Subyard says: “write ‘host links’, then run a Subyard command”")
+    });
+    fixture.discard();
+    fixture.unset("new-text");
+    fixture.set("refuse", "");
+    fixture.click("Stop…");
+    fixture.wait("the refusal", || fixture.is_open("Details"));
+    fixture.fits_folded("a refused plan");
+    look(
+        "the refusal",
+        &|| {
+            fixture.click("Details");
+            fixture.wait("the missing function", || {
+                fixture.shows("Veranda cannot do this yet")
+            });
+        },
+        &|| fixture.leave(),
+        &["Error code", "run yard init in an operator terminal"],
+    );
+    fixture.unset("refuse");
+    fixture.click("Dismiss");
     fixture.select(0);
     fixture.wait("the host", || {
         fixture.page() == "This computer" && fixture.connected()

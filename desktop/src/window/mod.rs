@@ -1543,9 +1543,9 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         failure.fold(&point);
         fleet.fold_filters(&point);
         environments.fold(&point);
+        operations.fold(&point);
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
-            operations.fold(&point);
             overview.fold(&point);
             settings.fold(&point);
             fleet.fold(&point);

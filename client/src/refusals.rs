@@ -11,9 +11,6 @@ const MAX_NAME: usize = 128;
 /// shown, because their text may be a command.
 const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
 /// Stands for every other next step of a host refusal.
-const HOST_STEP: &str = "this needs a step on the host that Veranda does not offer yet";
-
-/// The same for users.
 const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
 
 /// One independent owner refusal and its next step.
@@ -226,7 +223,7 @@ impl Refusals {
         }
         lines
     }
-    /// One line per refusal with its next step, then what was left out.
+    /// For the advanced details: one line per refusal with its next step or command, then what was left out.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for refusal in &self.items {
@@ -237,13 +234,6 @@ impl Refusals {
             };
             lines.push(format!("• {source}{}", refusal.text));
             let next = match (&refusal.next, &refusal.command) {
-                (Some(next), _)
-                    if refusal.source == RefusalSource::Host
-                        && HOST_CODES.contains(&refusal.code.as_str()) =>
-                {
-                    Some(next.clone())
-                }
-                _ if refusal.source == RefusalSource::Host => Some(HOST_STEP.into()),
                 (Some(next), Some(command)) => Some(format!("{next}, then run {command}")),
                 (None, Some(command)) => Some(format!("run {command}")),
                 (Some(next), None) => Some(next.clone()),

@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex, Weak,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+pub mod protected;
 
 const MAX_PENDING: usize = 64;
 const MAX_STDERR: usize = 8 * 1024;
@@ -65,6 +67,8 @@ struct Frame {
     sequence: u64,
     #[serde(default)]
     revision: u64,
+    #[serde(default)]
+    data: Value,
     result: Option<Value>,
     error: Option<Fault>,
 }
@@ -147,10 +151,38 @@ pub struct Call {
     receiver: mpsc::Receiver<Result<Value, NativeError>>,
 }
 
+/// What the writer sends, in order. Only a protected stream sends bytes.
+enum Outgoing {
+    Frame(Value),
+    /// Raw bytes, cleared once written, and who learns that they were.
+    Bytes(protected::Secret, mpsc::SyncSender<()>),
+}
+
+/// Writes until the queue ends. False if the owner's input closed first.
+fn write_queued(input: &mut impl Write, writes: &mpsc::Receiver<Outgoing>) -> bool {
+    while let Ok(next) = writes.recv() {
+        let sent = match next {
+            Outgoing::Frame(frame) => write_frame(input, &frame).is_ok(),
+            Outgoing::Bytes(secret, written) => {
+                let sent = input.write_all(secret.expose()).is_ok() && input.flush().is_ok();
+                drop(secret);
+                if sent {
+                    let _ = written.try_send(());
+                }
+                sent
+            }
+        };
+        if !sent {
+            return false;
+        }
+    }
+    true
+}
+
 /// The owned child and the state needed to end it safely from any owner.
 struct Engine {
     child: Mutex<Option<OwnedChild>>,
-    outgoing: Mutex<Option<mpsc::SyncSender<Value>>>,
+    outgoing: Mutex<Option<mpsc::SyncSender<Outgoing>>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
 }
@@ -303,6 +335,88 @@ impl Stderr {
     }
 }
 
+/// Tells why a child ended before it served anything.
+struct EarlyEnd {
+    tool: std::ffi::OsString,
+    stderr: Arc<Stderr>,
+    finished: mpsc::Receiver<()>,
+}
+impl EarlyEnd {
+    /// The cause that ssh states by its exit code and fixed phrases, if any.
+    fn cause(&self, engine: &Engine) -> Option<NativeError> {
+        let code = engine.exit_code(Duration::from_secs(2))?;
+        let _ = self.finished.recv_timeout(Duration::from_millis(200));
+        (self.tool == "ssh")
+            .then(|| ssh_exit(code, &self.stderr.take()))
+            .flatten()
+    }
+    /// Standard error is not kept once the owner has answered.
+    fn forget(&self) {
+        drop(self.stderr.take());
+    }
+}
+
+struct Spawned {
+    child: OwnedChild,
+    input: ChildStdin,
+    output: ChildStdout,
+    end: EarlyEnd,
+    shared: Arc<Shared>,
+}
+
+/// Starts an engine or ssh in its own process group with bounded pipes.
+fn spawn(
+    mut command: Command,
+    method: &str,
+    diagnostics: Option<Arc<DiagnosticLog>>,
+) -> Result<Spawned, NativeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let tool = std::path::Path::new(command.get_program())
+        .file_stem()
+        .unwrap_or_default()
+        .to_os_string();
+    let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
+        let error = not_started(&tool, &error);
+        if let Some(log) = &diagnostics {
+            log.record(Class::TransportUnavailable, method, &error.code, "");
+        }
+        error
+    })?;
+    let input = child.take_stdin().ok_or_else(disconnected)?;
+    let output = child.take_stdout().ok_or_else(disconnected)?;
+    let (stderr, finished) = Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
+    Ok(Spawned {
+        child,
+        input,
+        output,
+        end: EarlyEnd {
+            tool,
+            stderr,
+            finished,
+        },
+        shared: Arc::new(Shared {
+            pending: Mutex::new(HashMap::new()),
+            executing: Mutex::new(HashMap::new()),
+            ended: AtomicBool::new(false),
+            farewell: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            cancels: AtomicBool::new(false),
+            sequence: AtomicU64::new(0),
+            diagnostics,
+        }),
+    })
+}
+
 pub struct RpcClient {
     engine: Arc<Engine>,
     reader: Mutex<Option<JoinHandle<()>>>,
@@ -396,54 +510,20 @@ impl RpcClient {
     }
 
     pub(crate) fn open_tracked_attempt(
-        mut command: Command,
+        command: Command,
         own_version: &str,
         notify: Notify,
         processes: Option<&Processes>,
         attempt: Option<&Processes>,
         diagnostics: Option<Arc<DiagnosticLog>>,
     ) -> Result<Self, NativeError> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let tool = std::path::Path::new(command.get_program())
-            .file_stem()
-            .unwrap_or_default()
-            .to_os_string();
-        let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
-            let error = not_started(&tool, &error);
-            if let Some(log) = &diagnostics {
-                log.record(
-                    Class::TransportUnavailable,
-                    "rpc.negotiate",
-                    &error.code,
-                    "",
-                );
-            }
-            error
-        })?;
-        let mut input = child.take_stdin().ok_or_else(disconnected)?;
-        let mut output = child.take_stdout().ok_or_else(disconnected)?;
-        let (stderr, stderr_finished) =
-            Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(HashMap::new()),
-            executing: Mutex::new(HashMap::new()),
-            ended: AtomicBool::new(false),
-            farewell: Mutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
-            closing: AtomicBool::new(false),
-            stale: AtomicBool::new(false),
-            cancels: AtomicBool::new(false),
-            sequence: AtomicU64::new(0),
-            diagnostics,
-        });
+        let Spawned {
+            child,
+            mut input,
+            mut output,
+            end,
+            shared,
+        } = spawn(command, "rpc.negotiate", diagnostics)?;
         let reader_shared = shared.clone();
         let reader = thread::spawn(move || {
             while let Ok(frame) = read_frame::<Frame>(&mut output) {
@@ -524,19 +604,17 @@ impl RpcClient {
             let _ = std::io::copy(&mut output, &mut std::io::sink());
             reader_shared.ended.store(true, Ordering::Release);
         });
-        let (outgoing, writes) = mpsc::sync_channel::<Value>(16);
+        let (outgoing, writes) = mpsc::sync_channel::<Outgoing>(16);
         let writer_shared = shared.clone();
         let writer = thread::spawn(move || {
-            while let Ok(request) = writes.recv() {
-                if write_frame(&mut input, &request).is_err() || input.flush().is_err() {
-                    writer_shared.closed.store(true, Ordering::Release);
-                    if let Ok(mut pending) = writer_shared.pending.lock() {
-                        for (_, waiter) in pending.drain() {
-                            let _ = waiter.sender.try_send(Err(disconnected()));
-                        }
+            if !write_queued(&mut input, &writes) {
+                writer_shared.closed.store(true, Ordering::Release);
+                if let Ok(mut pending) = writer_shared.pending.lock() {
+                    for (_, waiter) in pending.drain() {
+                        let _ = waiter.sender.try_send(Err(disconnected()));
                     }
-                    return;
                 }
+                return;
             }
             let farewell = writer_shared
                 .farewell
@@ -576,20 +654,14 @@ impl RpcClient {
             })
             .map_err(|error| {
                 if error.code == "disconnected" {
-                    if let Some(code) = client.engine.exit_code(Duration::from_secs(2)) {
-                        let _ = stderr_finished.recv_timeout(Duration::from_millis(200));
-                        if let Some(cause) = (tool == "ssh")
-                            .then(|| ssh_exit(code, &stderr.take()))
-                            .flatten()
-                        {
-                            client.engine.shared.record(
-                                Class::Disconnected,
-                                "rpc.negotiate",
-                                &cause.code,
-                                &request,
-                            );
-                            return cause;
-                        }
+                    if let Some(cause) = end.cause(&client.engine) {
+                        client.engine.shared.record(
+                            Class::Disconnected,
+                            "rpc.negotiate",
+                            &cause.code,
+                            &request,
+                        );
+                        return cause;
                     }
                 }
                 client
@@ -598,7 +670,7 @@ impl RpcClient {
                     .record_failure("rpc.negotiate", &request, &error);
                 error
             })?;
-        drop(stderr.take());
+        end.forget();
         let negotiation: Negotiation = client.decode("rpc.negotiate", raw)?;
         let protocol = crate::compatibility::Protocol {
             version: negotiation.version,
@@ -695,11 +767,7 @@ impl RpcClient {
         })
     }
     fn wait_unrecorded(&self, call: Call, timeout: Duration) -> Result<Value, NativeError> {
-        #[cfg(target_os = "linux")]
-        let received = receive_with_deadline(&call.receiver, timeout, boottime);
-        #[cfg(not(target_os = "linux"))]
-        let received = call.receiver.recv_timeout(timeout);
-        match received {
+        match receive(&call.receiver, timeout) {
             Ok(result) => result,
             Err(_) => {
                 if let Ok(mut pending) = self.engine.shared.pending.lock() {
@@ -742,7 +810,7 @@ impl RpcClient {
         }
         let id = self.engine.request_id();
         self.engine.outgoing.lock().map_err(|_| disconnected())?.as_ref().ok_or_else(disconnected)?
-            .try_send(cancellation(&id, operation_id))
+            .try_send(Outgoing::Frame(cancellation(&id, operation_id)))
             .map_err(|_| NativeError::new("request_capacity", "The Yard cancellation queue is busy. Retry cancellation or disconnect the owner."))
     }
 
@@ -807,7 +875,7 @@ impl RpcClient {
         let result = (|| {
             let outgoing = self.engine.outgoing.lock().map_err(|_| disconnected())?;
             let outgoing = outgoing.as_ref().ok_or_else(disconnected)?;
-            outgoing.try_send(request).map_err(|_| NativeError::new(
+            outgoing.try_send(Outgoing::Frame(request)).map_err(|_| NativeError::new(
                 "request_capacity", "The bounded Yard request queue is busy. Finish an existing request and try again."))
         })();
         match result {
@@ -869,6 +937,17 @@ impl RpcClient {
             }
         }
     }
+}
+
+/// Waits for at most `timeout`, which includes the time this computer sleeps on Linux.
+fn receive<T>(
+    receiver: &mpsc::Receiver<T>,
+    timeout: Duration,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    #[cfg(target_os = "linux")]
+    return receive_with_deadline(receiver, timeout, boottime);
+    #[cfg(not(target_os = "linux"))]
+    receiver.recv_timeout(timeout)
 }
 
 #[cfg(target_os = "linux")]

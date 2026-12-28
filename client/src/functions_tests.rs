@@ -45,7 +45,13 @@ fn each_function_is_offered_or_names_the_side_to_update() {
 
 #[test]
 fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
-    // Every function of today needs only what the first supported contract has, so a revision
+    let answer = without(Function::RootPassword, 6).offers(Function::RootPassword);
+    assert_eq!(
+        answer.unwrap_err().text,
+        "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+    );
+    assert_eq!(Function::RootPassword.first_release(), "0.43.0");
+    // The other functions need only what the first supported contract has, so a revision
     // before that one stands for an older host.
     let answer = without(Function::YardCreation, 2).offers(Function::YardCreation);
     assert_eq!(

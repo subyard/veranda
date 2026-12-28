@@ -8,8 +8,10 @@ use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
+use crate::protected;
 use crate::protocol::*;
 use crate::sessions::{self, Descriptor, Launch};
+use crate::ssh::RpcMode;
 use crate::transport::{self, Processes, RpcClient};
 use crate::vocabulary::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -469,12 +471,7 @@ impl Client {
         let command = if let Some(pin) = &pin {
             pin.command(key.yard.as_deref())?
         } else {
-            let mut command = Command::new("yard");
-            if let Some(yard) = &key.yard {
-                command.args(["-Y", yard]);
-            }
-            command.args(["rpc", "--stdio"]);
-            command
+            local_command(key.yard.as_deref(), RpcMode::Session)
         };
         if pin.is_some() {
             crate::ssh::require_agent()?;
@@ -1175,40 +1172,13 @@ impl Client {
         command: String,
         arguments: Vec<String>,
     ) -> Result<OperationPlan, NativeError> {
-        // Command authorization and target assessment remain authoritative on the owner.
-        if !transport::identity(&command)
-            || arguments.len() > 64
-            || arguments
-                .iter()
-                .any(|argument| !value_text(argument, 8192, true))
-        {
-            return Err(transport::invalid());
-        }
-        let bootstrap = command == "init"
-            && yard.is_some()
-            && arguments.len() == 2
-            && arguments[0] == "--profile";
-        let target_yard = bootstrap.then(|| yard.clone()).flatten();
-        if target_yard
-            .as_deref()
-            .is_some_and(|yard| yard == "default" || !safe_name(yard))
-        {
-            return Err(transport::invalid());
-        }
+        let target_yard = plan_target(&command, &arguments, yard.as_deref())?;
+        let bootstrap = target_yard.is_some();
         let session = self.session(SessionKey {
             connection,
             yard: if bootstrap { None } else { yard },
         })?;
-        session.rpc.require(Function::Changes)?;
-        if bootstrap {
-            session.rpc.require(Function::YardCreation)?;
-        }
-        // They act on what the synchronization status shows. Elsewhere the word is a name.
-        if matches!(command.as_str(), "config" | "keys")
-            && arguments.first().is_some_and(|word| word == "sync")
-        {
-            session.rpc.require(Function::Synchronization)?;
-        }
+        require_plan(&session.rpc, &command, &arguments, bootstrap)?;
         if session.rpc.take_stale() {
             let _ = self.snapshot(&session)?;
         }
@@ -1219,11 +1189,7 @@ impl Client {
         }
         let operation_id = format!("operation-{}", random_id()?);
         let epoch = session.epoch.load(Ordering::Acquire);
-        let mut parameters =
-            json!({"command":command,"arguments":arguments,"exact":true,"stepSchema":1});
-        if let Some(yard) = target_yard {
-            parameters["targetYard"] = json!(yard);
-        }
+        let parameters = plan_parameters(&command, &arguments, target_yard.as_deref());
         let raw = session
             .rpc
             .call(
@@ -1237,15 +1203,15 @@ impl Client {
                     self.renew(&session, Instant::now(), Duration::ZERO);
                 }
             })?;
-        let exact: ExactPlan =
+        let (plan, expires) =
             match session
                 .rpc
                 .decode("operation.plan", raw)
                 .and_then(|exact: ExactPlan| {
-                    exact.validate(&operation_id, &command)?;
-                    Ok(exact)
+                    let cancellation = session.rpc.subyard.offers(Function::Cancellation).err();
+                    exact.review(&operation_id, &command, session.rpc.ended(), cancellation)
                 }) {
-                Ok(exact) => exact,
+                Ok(reviewed) => reviewed,
                 Err(error) => {
                     let _ = session.rpc.discard(&operation_id);
                     return Err(error);
@@ -1255,33 +1221,6 @@ impl Client {
             let _ = session.rpc.discard(&operation_id);
             return Err(expired());
         }
-        let owner_expiry = time::OffsetDateTime::parse(
-            &exact.expires_at,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map_err(|_| transport::invalid())?;
-        let remaining = owner_expiry - time::OffsetDateTime::now_utc();
-        if !remaining.is_positive() {
-            let _ = session.rpc.discard(&operation_id);
-            return Err(expired());
-        }
-        let expires = Instant::now()
-            + Duration::try_from(remaining)
-                .map_err(|_| transport::invalid())?
-                .min(Duration::from_secs(300));
-        let plan = OperationPlan {
-            plan_id: random_id()?,
-            digest: exact.digest,
-            operation_id,
-            summary: exact.plan.command,
-            confirmation: exact.plan.confirmation,
-            consequences: exact.plan.consequences,
-            expires_at: exact.expires_at,
-            steps: exact.plan.steps,
-            target: exact.plan.target,
-            session: session.rpc.ended(),
-            cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
-        };
         plans.insert(
             plan.plan_id.clone(),
             HeldPlan {
@@ -1293,6 +1232,89 @@ impl Client {
         );
         let _ = self.wake.try_send(());
         Ok(plan)
+    }
+    /// Plans one operation on a protected stream beside the session. The session proves the
+    /// owner and its capabilities; the stream runs over the same registration. Blocks.
+    pub fn plan_protected(
+        self: &Arc<Self>,
+        request: protected::Request,
+        cancel: &protected::Cancel,
+    ) -> Result<protected::Plan, NativeError> {
+        let target = plan_target(
+            &request.command,
+            &request.arguments,
+            request.yard.as_deref(),
+        )?;
+        let session = self.session(SessionKey {
+            connection: request.connection.clone(),
+            yard: if target.is_some() {
+                None
+            } else {
+                request.yard.clone()
+            },
+        })?;
+        session.rpc.require(request.kind.function())?;
+        require_plan(
+            &session.rpc,
+            &request.command,
+            &request.arguments,
+            target.is_some(),
+        )?;
+        let mode = request.kind.mode();
+        let command = match &session._pin {
+            Some(bound) => {
+                crate::ssh::require_agent()?;
+                self.store
+                    .lock()
+                    .map_err(|_| unavailable())?
+                    .registered_ssh_command_bound(bound)?
+                    .rpc_command(session.key.yard.as_deref(), mode)?
+            }
+            None => local_command(session.key.yard.as_deref(), mode),
+        };
+        self.plan_on_stream(session, command, request, target, cancel)
+    }
+    fn plan_on_stream(
+        self: &Arc<Self>,
+        session: Arc<Session>,
+        command: Command,
+        request: protected::Request,
+        target: Option<String>,
+        cancel: &protected::Cancel,
+    ) -> Result<protected::Plan, NativeError> {
+        let operation_id = format!("operation-{}", random_id()?);
+        let (admitting, finishing) = (Arc::downgrade(self), Arc::downgrade(self));
+        let bound = session.clone();
+        protected::Opening {
+            command,
+            kind: request.kind,
+            parameters: plan_parameters(&request.command, &request.arguments, target.as_deref()),
+            operation_id: operation_id.clone(),
+            processes: &self.processes,
+            diagnostics: Some(self.diagnostics.clone()),
+            limits: protected::LIMITS,
+            admit: Box::new(move || {
+                admitting
+                    .upgrade()
+                    .ok_or_else(unavailable)?
+                    .validate_session(&bound)
+            }),
+            finished: Box::new(move |reconnect| {
+                session.dirty.store(true, Ordering::Release);
+                if let Some(client) = finishing.upgrade() {
+                    // As after an operation of a session: read everything of its owner again.
+                    client.outcomes.fetch_add(1, Ordering::AcqRel);
+                    (client.emit)(state_event(&session, "stale", None));
+                    if reconnect {
+                        client.renew(&session, Instant::now(), Duration::ZERO);
+                    }
+                    let _ = client.wake.try_send(());
+                }
+            }),
+        }
+        .plan(cancel, |raw, ended| {
+            review_plan(raw, &operation_id, &request.command, ended)
+        })
     }
     /// Drops the plans that can no longer be executed. Returns when the next one expires.
     fn expire_plans(&self) -> Option<Instant> {
@@ -1816,6 +1838,74 @@ fn validate_key(key: &SessionKey) -> Result<(), NativeError> {
         Ok(())
     }
 }
+/// The plan of a protected stream.
+pub(crate) fn review_plan(
+    raw: Value,
+    operation: &str,
+    command: &str,
+    session: transport::Ended,
+) -> Result<(OperationPlan, Instant), NativeError> {
+    serde_json::from_value::<ExactPlan>(raw)
+        .map_err(|_| transport::invalid())?
+        // The end of its input cancels a stream, which no owner can lack.
+        .review(operation, command, session, None)
+}
+fn local_command(yard: Option<&str>, mode: RpcMode) -> Command {
+    let mut command = Command::new("yard");
+    if let Some(yard) = yard {
+        command.args(["-Y", yard]);
+    }
+    command.args(["rpc", mode.flag()]);
+    command
+}
+/// Checks what is sent to plan and returns the new yard that an owner session creates.
+/// Command authorization and target assessment remain authoritative on the owner.
+fn plan_target(
+    command: &str,
+    arguments: &[String],
+    yard: Option<&str>,
+) -> Result<Option<String>, NativeError> {
+    if !transport::identity(command)
+        || arguments.len() > 64
+        || arguments
+            .iter()
+            .any(|argument| !value_text(argument, 8192, true))
+    {
+        return Err(transport::invalid());
+    }
+    let bootstrap = command == "init" && arguments.len() == 2 && arguments[0] == "--profile";
+    let target = yard.filter(|_| bootstrap);
+    if target.is_some_and(|yard| yard == "default" || !safe_name(yard)) {
+        return Err(transport::invalid());
+    }
+    Ok(target.map(str::to_owned))
+}
+/// The functions that a plan uses, in a session or on a stream.
+fn require_plan(
+    rpc: &RpcClient,
+    command: &str,
+    arguments: &[String],
+    bootstrap: bool,
+) -> Result<(), NativeError> {
+    rpc.require(Function::Changes)?;
+    if bootstrap {
+        rpc.require(Function::YardCreation)?;
+    }
+    // They act on what the synchronization status shows. Elsewhere the word is a name.
+    if matches!(command, "config" | "keys") && arguments.first().is_some_and(|word| word == "sync")
+    {
+        rpc.require(Function::Synchronization)?;
+    }
+    Ok(())
+}
+fn plan_parameters(command: &str, arguments: &[String], target: Option<&str>) -> Value {
+    let mut parameters =
+        json!({"command":command,"arguments":arguments,"exact":true,"stepSchema":1});
+    if let Some(yard) = target {
+        parameters["targetYard"] = json!(yard);
+    }
+    parameters
+}
 fn random_id() -> Result<String, NativeError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
@@ -1848,7 +1938,7 @@ fn context_changed(error: &NativeError) -> bool {
     error.code == ErrorCode::OwnerContextChanged.as_str()
 }
 /// Whether a finished operation reports that this session serves the previous release.
-fn reconnect_required(result: &Value) -> bool {
+pub(crate) fn reconnect_required(result: &Value) -> bool {
     result
         .pointer("/result/output/followUps")
         .and_then(Value::as_array)
@@ -1886,7 +1976,7 @@ fn capacity() -> NativeError {
         "Finish or discard an existing plan before opening more connections or operations.",
     )
 }
-fn expired() -> NativeError {
+pub(crate) fn expired() -> NativeError {
     NativeError::new(
         "plan_stale",
         "The reviewed plan is no longer valid. Refresh the owner and prepare a new plan.",
@@ -2506,6 +2596,43 @@ struct ExactPlan {
     expires_at: String,
 }
 impl ExactPlan {
+    /// The validated plan to show and when it can no longer be executed.
+    fn review(
+        self,
+        operation: &str,
+        command: &str,
+        session: transport::Ended,
+        cancellation: Option<Unavailable>,
+    ) -> Result<(OperationPlan, Instant), NativeError> {
+        self.validate(operation, command)?;
+        let owner_expiry = time::OffsetDateTime::parse(
+            &self.expires_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .map_err(|_| transport::invalid())?;
+        let remaining = owner_expiry - time::OffsetDateTime::now_utc();
+        if !remaining.is_positive() {
+            return Err(expired());
+        }
+        let expires = Instant::now()
+            + Duration::try_from(remaining)
+                .map_err(|_| transport::invalid())?
+                .min(Duration::from_secs(300));
+        let plan = OperationPlan {
+            plan_id: random_id()?,
+            digest: self.digest,
+            operation_id: self.plan.operation_id,
+            summary: self.plan.command,
+            confirmation: self.plan.confirmation,
+            consequences: self.plan.consequences,
+            expires_at: self.expires_at,
+            steps: self.plan.steps,
+            target: self.plan.target,
+            session,
+            cancellation,
+        };
+        Ok((plan, expires))
+    }
     fn validate(&self, operation: &str, command: &str) -> Result<(), NativeError> {
         if self.schema != 1
             || self.step_schema != 1
@@ -2616,7 +2743,7 @@ impl ExecutionNotSubmitted {
 pub struct Started {
     operation_id: String,
 }
-fn validate_execution(value: &Value, operation: &str) -> Result<(), NativeError> {
+pub(crate) fn validate_execution(value: &Value, operation: &str) -> Result<(), NativeError> {
     if value.pointer("/plan/operationId").and_then(Value::as_str) != Some(operation)
         || value.pointer("/plan/confirmed").and_then(Value::as_bool) != Some(true)
         || value.pointer("/result/status").and_then(Value::as_str) != Some("ok")

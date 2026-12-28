@@ -9,6 +9,7 @@
 .tabs { padding: 0 6px 6px; }
 /* Five sections have room for their names beside the navigator. */
 .tabs viewswitcher button > stack > box.wide { padding-left: 2px; padding-right: 2px; }
+viewswitcherbar viewswitcher button > stack > box.narrow label { padding-left: 0; padding-right: 0; }
 .operation { padding: 8px 12px; }
 
 .badge {

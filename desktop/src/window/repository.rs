@@ -15,7 +15,7 @@ use subyard_veranda::repository::{
 use subyard_veranda::sections::Gate;
 use subyard_veranda::state::{repository_url, Scope};
 use subyard_veranda::status::Icon;
-use veranda_lib::client::{HostSyncStatus, Part, Setting};
+use veranda_lib::client::{HostSyncStatus, Part};
 use veranda_lib::history::{Fetch, History};
 
 /// What the Git server was asked for by the user.
@@ -152,7 +152,6 @@ impl RepositoryPage {
         known: Known<'_, HostSyncStatus>,
         history: Known<'_, History>,
         look: Look<'_>,
-        settings: &[Setting],
         callback: Callback,
     ) {
         self.sender.set(callback);
@@ -205,7 +204,7 @@ impl RepositoryPage {
         let reading = connected && shown.is_none() && missing.is_none() && history.asked;
         self.missing.set_visible(reading);
         for changes in &self.changes {
-            changes.render(shown, sync, settings, object.state.advanced);
+            changes.render(shown, sync, object.state.advanced);
         }
         let facts = details(sync, look.history());
         self.details.set(if connected { &facts } else { &[] });
@@ -247,19 +246,13 @@ impl RepositoryPage {
 }
 
 impl Changes {
-    fn render(
-        &self,
-        history: Option<&History>,
-        sync: &HostSyncStatus,
-        settings: &[Setting],
-        advanced: bool,
-    ) {
+    fn render(&self, history: Option<&History>, sync: &HostSyncStatus, advanced: bool) {
         let (commits, all) = match history {
             Some(history) => self.list.of(history),
             None => (vec![], None),
         };
         let rows = commits.into_iter().map(|commit| {
-            let row = change_row(commit, sync.host_id(), settings, &moment, advanced);
+            let row = change_row(commit, sync.host_id(), &moment, advanced);
             let lines = row.settings.iter().map(|line| match &*line.text {
                 "" => line.name.clone(),
                 text => format!("{}: {text}", line.name),

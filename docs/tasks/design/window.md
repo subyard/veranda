@@ -68,8 +68,13 @@ One row per check: state, sentence, detail, and the section it opens.
 - Buttons name the action ("Stop yard"), never "OK" or "Yes". Sentence case.
 - The local host is "This computer"; others have their address or the name that the user gave.
 - **Cannot do this yet:** one sentence, "Needs a newer Subyard" when that is the reason, "Save report".
-  With advanced details on, a third line can show the command.
-- **Texts of Subyard** without a text of ours stay visible and marked: `Subyard says: “…”`.
+  With advanced details on, a third line can show the command. It also stands beside what the host suggests, if
+  that needs a command.
+- **Texts of Subyard** that we do not know as a whole are shown word for word and marked:
+  `Subyard says: “…”`, also with advanced details off and with a setting name or a command in them. Nothing
+  else shows those.
+- A setting is called by the title of its page everywhere. For whom it is saved: "this yard", "this host",
+  "all hosts that share these settings".
 - No button pretends to solve what Veranda cannot solve (Tailscale rules, a one-time code).
 - An error code stands under "Details for support" with advanced details on; without them the line says how to
   show it.

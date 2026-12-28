@@ -229,8 +229,9 @@ impl SettingsPage {
         let about = match &scope.yard {
             Some(yard) => format!("What applies to yard {yard} {}.", wording::on(object.host)),
             None => format!(
-                "Values of {} and values shared by all hosts.",
-                wording::within(object.host)
+                "Values of {} and values for {}.",
+                wording::within(object.host),
+                wording::SHARED
             ),
         };
         set_text(&self.about, &about);

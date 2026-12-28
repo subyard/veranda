@@ -165,7 +165,7 @@ impl NativeError {
         lines.join("\n")
     }
 
-    /// What a user reads: no code, no name of a setting and no command.
+    /// What a user reads: no code, and the words of Subyard only as a quotation.
     pub fn plain(&self) -> String {
         // The answer for the whole host names the side to update; the message has the versions.
         let message = match &self.unavailable {

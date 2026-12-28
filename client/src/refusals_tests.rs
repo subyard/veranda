@@ -71,23 +71,31 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
     );
     let plain = |name: &str| parse(&fixture(name)["error"]["data"]).unwrap().plain();
     for name in [
-        "error-root-refusal",
         "error-config-checkout-diverged",
         "error-incus-access-new-login",
     ] {
-        assert_eq!(plain(name)[1], NO_STEP, "{name}");
+        assert!(plain(name).iter().any(|line| line == NO_STEP), "{name}");
     }
+    assert_eq!(
+        plain("error-root-refusal"),
+        [
+            "Subyard says: “a step needs root on the host, and this session cannot ask for it”",
+            "What helps, as Subyard says: “run yard init in an operator terminal on this host”",
+            NEEDS_ROOT,
+        ]
+    );
     assert!(plain("error-yard-ssh-active")[1].contains("close remote clients and shells"));
     assert!(plain("error-config-git-auth")[1].contains("Check Git credentials"));
 }
 
 #[test]
-fn commands_of_a_host_refusal_are_only_advanced_details() {
+fn a_command_beside_the_words_of_a_host_is_only_an_advanced_detail() {
     let mut data = valid();
     data["refusals"][0]["source"] = json!("host");
     data["refusals"][0]["next"] = json!("Run git pull on the owner host");
     let refusals = parse(&data).unwrap();
-    assert_eq!(refusals.plain(), ["Subyard says: “t”", NO_STEP]);
+    let help = "What helps, as Subyard says: “Run git pull on the owner host”";
+    assert_eq!(refusals.plain(), ["Subyard says: “t”", help, NO_STEP]);
     assert_eq!(
         refusals.lines(),
         ["• t", "  Next: Run git pull on the owner host"]
@@ -99,6 +107,7 @@ fn commands_of_a_host_refusal_are_only_advanced_details() {
     let refusals = parse(&data).unwrap();
     assert!(!refusals.plain().concat().contains("yard init"));
     assert!(refusals.plain()[1].contains("close remote clients"));
+    assert_eq!(refusals.plain()[2], NO_STEP);
     assert_eq!(
         refusals.lines(),
         ["• t", "  Next: close remote clients, then run yard init"]
@@ -127,10 +136,10 @@ fn unknown_fields_are_ignored_and_markers_are_rendered() {
 }
 
 #[test]
-fn a_user_reads_neither_setting_names_nor_commands() {
+fn the_words_of_subyard_are_marked_and_never_changed() {
     let mut data = valid();
     data["refusals"] = json!([
-        {"source": "config", "code": "a", "text": "the role forbids HOST_LINKS", "next": "change SSH_PORT",
+        {"source": "config", "code": "a", "text": "the role “x” forbids HOST_LINKS", "next": "change SSH_PORT",
          "action": {"verb": "migrate", "command": "yard migrate"}},
         {"source": "config", "code": "b", "text": "t",
          "action": {"verb": "migrate", "command": "yard migrate"}},
@@ -142,11 +151,13 @@ fn a_user_reads_neither_setting_names_nor_commands() {
     assert_eq!(
         refusals.plain(),
         [
-            "Subyard says: “the role forbids ‘host links’”",
-            "What helps: “change ‘SSH port’”",
+            "Subyard says: “the role \"x\" forbids HOST_LINKS”",
+            "What helps, as Subyard says: “change SSH_PORT”",
+            NO_STEP,
             "Subyard says: “t”",
             NO_STEP,
             "Subyard says: “u”",
+            "What helps, as Subyard says: “do it by hand”",
             NO_STEP,
             "Subyard says: “v”",
             "2 more causes that the host did not name.",

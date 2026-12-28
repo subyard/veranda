@@ -505,7 +505,7 @@ pub fn drafts(state: &AppState, key: &StateKey) -> Vec<String> {
 
 fn reach(scope: &str) -> &str {
     match scope {
-        "shared" => "all hosts",
+        "shared" => crate::wording::SHARED,
         "host" => "this host",
         "yard" => "this yard",
         "command" => "this session",

@@ -332,7 +332,8 @@ impl Window {
         self.connect.root.set_visible(true);
         self.workspace_content.set_visible(false);
         self.probe.view_hidden();
-        self.refresh.set_sensitive(false);
+        // The title needs the room.
+        self.refresh.set_visible(false);
         self.leave_dialogs();
         self.set_title(names::CONNECT, "");
         self.split.set_show_content(true);
@@ -417,7 +418,7 @@ impl Window {
         self.connect.root.set_visible(false);
         self.workspace_content.set_visible(true);
         self.navigator.list.set_sensitive(true);
-        self.refresh.set_sensitive(true);
+        self.refresh.set_visible(true);
         self.render();
     }
 

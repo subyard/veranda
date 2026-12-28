@@ -56,6 +56,15 @@ Current decisions only. Change an entry in place when a decision changes.
 - Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
   verified download, after showing the changes.
 
+## Texts of Subyard
+
+- Veranda tells a text of Subyard in its own words only if it knows the whole text. A name, a path or a
+  number in it may differ and is checked.
+- Every other text is shown word for word and marked: `Subyard says: “…”`. This holds with advanced
+  details off, and also if the text has a setting name or a command: a user decides on the true words.
+  It is the only place where the ordinary interface shows either.
+- A setting has one title everywhere. The search also finds it by its raw name and by Subyard's summary.
+
 ## Finding the engine
 
 - Veranda looks for `yard` before every start: first in `PATH`, then at `~/.local/bin/yard`, where the

@@ -174,6 +174,22 @@ pub struct SettingRow {
     text: String,
 }
 
+/// What Subyard says about a setting stands with it where its title does not say the same.
+fn with_words(setting: &Setting, text: String) -> String {
+    match wording::described(setting) {
+        Some(said) => format!("{text}\n{said}"),
+        None => text,
+    }
+}
+
+/// Every name of a setting, for the search.
+pub fn words_of(setting: &Setting) -> String {
+    let name = setting.name();
+    let summary = setting.summary().unwrap_or_default();
+    let words = veranda_lib::words::setting(name);
+    format!("{}\n{name}\n{words}\n{summary}", wording::setting(setting))
+}
+
 /// The settings of an object in the order of the page.
 pub fn rows(
     settings: &[Setting],
@@ -192,16 +208,16 @@ pub fn rows(
             SettingRow {
                 name: name.into(),
                 detail: if state.advanced {
-                    format!("{name} · {}", effect(setting))
+                    with_words(setting, format!("{name} · {}", effect(setting)))
                 } else {
-                    capital(effect(setting))
+                    with_words(setting, capital(effect(setting)))
                 },
                 changed: changed(setting) == Some(true),
                 draft: change(setting, level) == Change::Allowed
                     && state.value(key, &field).is_some(),
                 topic: Topic::of(setting.owner()),
-                // The name is found although it is not shown.
-                text: format!("{name}\n{title}\n{value}\n{raw}").to_lowercase(),
+                // The other names are found although they are not shown.
+                text: format!("{}\n{value}\n{raw}", words_of(setting)).to_lowercase(),
                 title,
                 value,
             }
@@ -399,7 +415,7 @@ pub fn view(
             format!("Now for {object}: {}", now(setting))
         },
         layers: layers.collect(),
-        effect: format!("{}.", capital(effect(setting))),
+        effect: with_words(setting, format!("{}.", capital(effect(setting)))),
         editor,
         locked,
         missing,

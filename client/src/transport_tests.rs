@@ -644,6 +644,20 @@ fn released_engines_negotiate_with_native_rust_client() {
             fixture.root.join("config").to_str().unwrap(),
             "{version}"
         );
+        // Every setting has a title, and the summaries still say what the titles stand for.
+        let settings = client
+            .call("settings.list", "", json!({}), Duration::from_secs(5))
+            .unwrap();
+        let settings = settings["settings"].as_array().unwrap();
+        assert!(settings.len() > 100, "{version}");
+        for setting in settings {
+            let name = setting["name"].as_str().unwrap();
+            let known = crate::words::title(name).1;
+            assert!(known.is_some(), "{version}: {name}");
+            if let Some(summary) = setting["summary"].as_str() {
+                assert_eq!(known, Some(summary), "{version}: {name}");
+            }
+        }
         client.close();
         assert!(client.engine.child.lock().unwrap().is_none());
     }

@@ -8,7 +8,7 @@ use veranda_lib::client::{retryable_not_submitted, OperationPlan};
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
 use veranda_lib::protocol::{RootAuthorization, RootUse};
-use veranda_lib::words;
+use veranda_lib::refusals::NEEDS_ROOT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -383,7 +383,8 @@ impl Operation<OperationPlan> {
             heading: format!("{}?", self.task.title),
             origin: format!(
                 "Checked by {} · valid until {}",
-                self.task.host, self.valid_until
+                wording::within(&self.task.host),
+                self.valid_until
             ),
             facts: [
                 // Told from the request: the plan of the host may not name it.
@@ -824,7 +825,7 @@ pub fn unknown_bar(titles: &[String], lost: Option<&str>) -> Option<Bar> {
 pub struct Causes {
     /// Each with what helps, if the host says it.
     pub rows: Vec<(String, Option<String>)>,
-    /// Something has to be done that Subyard does not offer to Veranda. A command is no answer.
+    /// Something has to be done that Veranda cannot do. A command is no answer.
     pub missing: Option<&'static str>,
 }
 pub fn causes(error: &NativeError) -> Causes {
@@ -836,13 +837,14 @@ pub fn causes(error: &NativeError) -> Causes {
     };
     let mut missing = None;
     let rows = refusals.items.iter().map(|refusal| {
-        let next = refusal
-            .help()
-            .map(|text| format!("What helps: “{}”", words::plain(text)));
-        if next.is_none() && refusal.asks() {
-            missing = Some("A step on the host is needed that Subyard does not offer to Veranda.");
+        if refusal.needs_root() {
+            missing = Some(NEEDS_ROOT);
+        } else if refusal.asks() {
+            missing = missing.or(Some(
+                "A step on the host is needed that Subyard does not offer to Veranda.",
+            ));
         }
-        (wording::said(&refusal.text), next)
+        (wording::said(&refusal.text), refusal.help())
     });
     let mut rows: Vec<_> = rows.collect();
     if refusals.omitted > 0 || refusals.incomplete {

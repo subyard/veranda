@@ -14,8 +14,8 @@ choice of colours.
 
 `Show advanced details` in the main menu is off at first and is remembered. It adds setting names, identifiers,
 sources, error codes, the texts of Subyard as they are, plan digests and the command of a terminal. Without it a
-text of Subyard is told in the words of [`wording.rs`](src/wording.rs). One that is not known there stays
-visible as `Subyard says: “…”`, with setting names and commands put into words.
+text of Subyard is told in the words of [`wording.rs`](src/wording.rs). One that is not known there is
+shown word for word as `Subyard says: “…”`.
 
 `Connect a server` opens a page in the window. Enter a host or `user@host`, optionally `:port`
 (brackets for IPv6), and review the public SSH fingerprint and the consequences. Accepting it

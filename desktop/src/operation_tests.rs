@@ -515,15 +515,28 @@ fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
     );
     assert_eq!(
         shown.rows,
-        [("Subyard says: “‘host links’ is old”".to_owned(), None)]
+        [("Subyard says: “HOST_LINKS is old”".to_owned(), None)]
     );
     assert!(shown.missing.is_some());
     let shown = with(
         json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT", "action": action}),
     );
-    let next = "What helps: “change ‘SSH port’”";
+    // What the command does is still missing in Veranda.
+    let next = "What helps, as Subyard says: “change SSH_PORT”";
+    assert_eq!(shown.rows[0].1.as_deref(), Some(next));
+    assert!(shown.missing.is_some());
+    let shown =
+        with(json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT"}));
     assert_eq!(shown.rows[0].1.as_deref(), Some(next));
     assert_eq!(shown.missing, None);
+    let shown = with(
+        json!({"source": "host", "code": "root-authorization-unavailable",
+        "text": "t", "next": "run yard init"}),
+    );
+    assert_eq!(
+        shown.missing,
+        Some("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+    );
     let shown = with(json!({"source": "config", "code": "x", "text": "t"}));
     assert_eq!((shown.rows[0].1.as_ref(), shown.missing), (None, None));
 }
@@ -540,17 +553,17 @@ fn steps_are_told_in_words_and_with_advanced_details_as_subyard_has_them() {
         step(
             "conditional",
             "init.runtime.a",
-            "refresh installed profile runtime a",
+            "refresh installed profile runtime orca-runtime",
         ),
         step(
             "conditional",
             "init.runtime.b",
-            "refresh installed profile runtime b",
+            "refresh installed profile runtime orca-runtime",
         ),
         step("skip", "config.set", "set SSH_PORT"),
     ];
     let own = |title: &str, text: &str| (title.to_owned(), text.to_owned());
-    let parts = "Updates the installed parts of the environments.";
+    let parts = "Updates the installed part for Orca.";
     assert_eq!(
         steps(&plan, false),
         [
@@ -564,7 +577,7 @@ fn steps_are_told_in_words_and_with_advanced_details_as_subyard_has_them() {
     assert_eq!(shown[1].0, parts);
     assert_eq!(
         shown[1].1,
-        "Only if it is needed.\ninit.runtime.a · conditional · yard web\nfingerprint:1 → b\nrefresh installed profile runtime a\nVerify: read it"
+        "Only if it is needed.\ninit.runtime.a · conditional · yard web\nfingerprint:1 → b\nrefresh installed profile runtime orca-runtime\nVerify: read it"
     );
 }
 

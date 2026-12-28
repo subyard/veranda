@@ -1,6 +1,8 @@
 //! The real window with a synthetic owner on a private display. Widgets are found the
 //! way a user finds them: by what is shown. Each check runs in its own process.
 use super::*;
+#[path = "detector_tests.rs"]
+mod detector;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -218,44 +220,11 @@ fn entries_of(menu: &gtk::gio::MenuModel, text: &mut String) {
 /// What is for advanced details only in a text: the name of a setting, a command, a code, an
 /// identifier, a digest, or what the synthetic owner calls the parts of a plan and of a check.
 fn raw(text: &str) -> Option<String> {
-    const TAGS: [&str; 15] = [
-        "local-owner",
-        "prompt-default",
-        "config.write",
-        "release.publish",
-        "scalar settings",
-        "explicit-selection",
-        "excluded-by-replace-list",
-        "not-applicable",
-        "core-stopped",
-        "reason=",
-        "next command",
-        "save yard profile",
-        "fixture/",
-        "synthetic",
-        "-4000-8000-",
-    ];
-    // Data of the user: a saved path, and a commit that the synthetic owner names.
+    // Data of the user: a saved path, and a commit that the owner of the test names.
     if text.starts_with("A change in ") {
         return None;
     }
-    if veranda_lib::words::plain(text) != text || text.contains('`') {
-        return Some("a setting or a command".into());
-    }
-    if let Some(tag) = TAGS.iter().find(|tag| text.contains(**tag)) {
-        return Some((*tag).into());
-    }
-    let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-    let mut words = words.filter(|word| {
-        let code = word.contains('_') && word.bytes().any(|b| b.is_ascii_alphabetic());
-        let id = word.len() > 15
-            && word
-                .trim_start_matches('y')
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit());
-        code || id
-    });
-    words.next().map(str::to_owned)
+    detector::raw(text)
 }
 
 /// How the bar starts to tell of a yard that was stopped.
@@ -494,6 +463,20 @@ impl Fixture {
             let needed = part.measure(gtk::Orientation::Horizontal, -1).0;
             let kind = part.type_();
             assert!(needed <= 360, "{what}: {kind} needs {needed}");
+        }
+        // The names of the sections and of the page to connect stand there whole.
+        for label in self.labels() {
+            let section = label.ancestor(adw::ViewSwitcherBar::static_type());
+            let named = section.is_some() || label.text() == "Connect a server";
+            if named && label.is_mapped() {
+                assert!(
+                    !label.layout().is_ellipsized(),
+                    "{what}: {} has {} of {}",
+                    label.text(),
+                    label.width(),
+                    label.measure(gtk::Orientation::Horizontal, -1).1
+                );
+            }
         }
         // The narrowest one with both sides.
         window.set_default_size(660, 640);
@@ -1595,7 +1578,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     // While the window changes its layout, no row is on the screen for a moment.
     let place = |text: &str| {
         fixture.shows("Containers inside").then_some(())?;
-        let row = fixture.row("Containers inside");
+        let row = fixture.row("Nest");
         let labels = fixture.widgets().into_iter().filter_map(|widget| {
             let label = widget.downcast::<gtk::Label>().ok()?;
             (label.is_ancestor(&row) && label.is_mapped() && label.text() == text).then_some(label)
@@ -1603,7 +1586,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
         let mut places = labels.map(|label| label.compute_bounds(&row).unwrap());
         places.next().map(|place| (place.x(), place.y()))
     };
-    let both = || place("Containers inside").zip(place("yes"));
+    let both = || place("Nest").zip(place("yes"));
     let beside = || both().is_some_and(|(title, value)| value.0 > title.0 + 100.0);
     fixture.wait("the wide row", beside);
     fixture.window().set_default_size(400, 780);
@@ -1614,7 +1597,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the wide row", beside);
 
     // Yes and no are words, and another choice is a change.
-    fixture.edit("Containers inside");
+    fixture.edit("Nest");
     let choice: adw::ComboRow = fixture.find();
     assert_eq!(choice.selected(), 0);
     choice.set_selected(1);
@@ -1623,7 +1606,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.leave();
 
     // A value that is not among the choices leaves them when another one is chosen.
-    fixture.edit("Neither yes nor no");
+    fixture.edit("Odd");
     fixture.wait("the value", || fixture.shows("maybe (now)"));
     let choice: adw::ComboRow = fixture.find();
     let chosen = choice.model().unwrap().n_items() - 1;
@@ -1631,11 +1614,11 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the draft", changed);
     fixture.leave();
 
-    fixture.edit("Of a later release");
+    fixture.edit("Newer");
     assert!(fixture.button("Review change").is_none());
     fixture.leave();
 
-    fixture.edit("Processor cores");
+    fixture.edit("CPU");
     assert!(!fixture.is_open("Review change"), "this is saved already");
     assert!(fixture.shows("Reset goes back to 2 from: Built-in default"));
     fixture.click("Reset");
@@ -1724,7 +1707,9 @@ fn a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_c
     fixture.wait("the history", || {
         fixture.shows(same) && fixture.shows("A change in history")
     });
-    assert!(fixture.shows("Yard image: yard build · images:debian/12 → images:debian/13"));
+    assert!(fixture.shows(
+        "Operating system image for a new yard: yard build · images:debian/12 → images:debian/13"
+    ));
     // Nothing is to be saved, and receiving asks the host for a plan.
     assert!(!fixture.is_open("Save to the shared settings"));
     assert!(fixture.is_open("Receive the shared settings"));
@@ -2518,7 +2503,9 @@ fn a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays() 
     assert!(!fixture.is_open("Stop…") && !fixture.shows(reads));
     fixture.select(0);
     fixture.wait("the page", || {
-        fixture.shows(reads) && fixture.shows("The value of “SSH port” is not valid.")
+        fixture.shows(reads)
+            && fixture
+                .shows("The value of “Host port for SSH connections to the yard” is not valid.")
     });
     assert!(fixture.shows("Its block storage has no size."));
     let sections = || fixture.shows("Checks");
@@ -2785,7 +2772,7 @@ fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
     fixture.set("new-text", "");
     fixture.plan("Stop…");
     fixture.wait("the marked text", || {
-        fixture.shows("Subyard says: “write ‘host links’, then run a Subyard command”")
+        fixture.shows("Subyard says: “write HOST_LINKS, then run yard keys sync”")
     });
     fixture.discard();
     fixture.unset("new-text");
@@ -2799,10 +2786,12 @@ fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
             fixture.click("Details");
             fixture.wait("the missing function", || {
                 fixture.shows("Veranda cannot do this yet")
+                    && fixture.shows("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+                    && fixture.shows("What helps, as Subyard says: “run yard init in an operator terminal on this host”")
             });
         },
         &|| fixture.leave(),
-        &["Error code", "run yard init in an operator terminal"],
+        &["Error code"],
     );
     fixture.unset("refuse");
     fixture.click("Dismiss");

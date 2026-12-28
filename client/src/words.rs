@@ -1,5 +1,5 @@
-//! Texts of Subyard for users: without the names of settings and without commands. Both stand in
-//! the interface only among the advanced details.
+//! The names of settings in words, and the words of Subyard. A text that Veranda does not know is
+//! never rewritten: it is shown as it is and marked.
 
 /// Parts of a setting name that are not written as an ordinary word.
 const PARTS: &[(&str, &str)] = &[
@@ -68,109 +68,39 @@ pub fn is_setting(word: &str) -> bool {
         && !word.ends_with('_')
 }
 
-/// The first words of commands. The second list has words that also occur in ordinary sentences
-/// after "yard", so they count only where a command is meant.
-const COMMANDS: &[&str] = &[
-    "config",
-    "init",
-    "keys",
-    "migrate",
-    "provision",
-    "rpc",
-    "update",
-    "upgrade",
-    "uninstall",
-];
-const SOMETIMES: &[&str] = &[
-    "check", "doctor", "host", "logs", "network", "project", "projects", "restart", "shell",
-    "start", "status", "stop", "sync", "teardown", "use",
-];
-/// Words that go on with the sentence after a command.
-const PROSE: &[&str] = &[
-    "after", "again", "and", "as", "before", "does", "first", "for", "if", "in", "is", "of", "on",
-    "once", "or", "runs", "then", "to", "until", "when", "with",
-];
+/// What Subyard says about its settings, and the title where it differs: the name of a setting
+/// and the summary of Subyard 0.43.0, which stand with a star for each coding tool.
+const TITLES: &str = include_str!("setting-titles.tsv");
 
-/// The same text without setting names and commands. What Veranda has a button for is named after
-/// the button.
-pub fn plain(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    let mut last = String::new();
-    while let Some(c) = rest.chars().next() {
-        let quoted = c == '`' && rest[1..].starts_with("yard ");
-        let start = &rest[usize::from(quoted)..];
-        let first = !out.ends_with(|c: char| c.is_alphanumeric() || "_-/.".contains(c));
-        if first && start.starts_with("yard ") {
-            let meant = quoted || matches!(&*last, "run" | "run:" | "Run" | "use" | "with");
-            if let Some((taken, name)) = command(start, meant) {
-                out.push_str(name);
-                rest = &start[taken..];
-                rest = rest.strip_prefix('`').filter(|_| quoted).unwrap_or(rest);
-                continue;
-            }
-        }
-        if first && c.is_ascii_uppercase() {
-            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-            let word = &rest[..end.unwrap_or(rest.len())];
-            if is_setting(word) {
-                out.push_str(&format!("‘{}’", setting(word)));
-                rest = &rest[word.len()..];
-                continue;
-            }
-        }
-        // One whole word, or one character between words.
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        if first && !matches!(c, '`' | '(' | '"' | '\'' | '[' | '“' | '‘') && end > 0 {
-            let stop = rest[..end]
-                .find(|c| "`(\"'[“=".contains(c))
-                .unwrap_or(end)
-                .max(c.len_utf8());
-            last = rest[..stop].to_owned();
-            out.push_str(&rest[..stop]);
-            rest = &rest[stop..];
-        } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    out
-}
-/// The length of the command that a text starts with, and what stands for it.
-fn command(text: &str, meant: bool) -> Option<(usize, &'static str)> {
-    // "yard -Y NAME VERB" addresses one yard.
-    let named = text.starts_with("yard -Y ");
-    let place = if named { 3 } else { 1 };
-    let mut verb = "";
-    let mut taken = 0;
-    for (index, piece) in text.split(' ').enumerate() {
-        let end = piece.find(|c| ";,)`—\n".contains(c));
-        let end = end.unwrap_or(piece.len());
-        let word = piece[..end].trim_end_matches(['.', ':', '\'', '"', '”']);
-        if index == place {
-            verb = word;
-            if !(COMMANDS.contains(&verb) || (meant || named) && SOMETIMES.contains(&verb)) {
-                return None;
-            }
-        } else if index > place
-            && (PROSE.contains(&word) || verb == "init" && !word.starts_with('-'))
-        {
-            break;
-        }
-        if word.is_empty() {
-            break;
-        }
-        taken += word.len() + usize::from(index > 0);
-        if word.len() < piece.len() {
-            break;
-        }
-    }
-    let name = match verb {
-        "" => return None,
-        "init" => "‘Apply settings’",
-        _ => "a Subyard command",
+/// The title of a setting everywhere in Veranda, and the summary that it stands for. A setting
+/// that is not known here is called by its name in words.
+pub fn title(name: &str) -> (String, Option<&'static str>) {
+    let tool = tool(name);
+    let listed = match name
+        .strip_prefix(TOOL)
+        .and_then(|rest| rest.split_once('_'))
+    {
+        Some((_, rest)) => format!("{TOOL}*_{rest}"),
+        None => name.into(),
     };
-    Some((taken, name))
+    let row = TITLES.lines().find_map(|line| {
+        let mut parts = line.split('\t');
+        (parts.next()? == listed).then_some(())?;
+        let summary = parts.next()?;
+        Some((summary, parts.next().unwrap_or(summary)))
+    });
+    match (row, tool) {
+        (Some((summary, title)), Some(tool)) => (format!("{title} ({tool})"), Some(summary)),
+        (Some((summary, title)), None) => (title.into(), Some(summary)),
+        (None, _) => (capital(&setting(name)), None),
+    }
+}
+
+/// The words of Subyard, marked as such and otherwise as they are. An inner quotation mark is
+/// replaced, so that no text can end the quotation and go on as one of Veranda.
+pub fn said(text: &str) -> String {
+    let text = text.trim().replace(['“', '”', '„', '‟', '«', '»'], "\"");
+    format!("Subyard says: “{text}”")
 }
 
 #[cfg(test)]
@@ -200,34 +130,35 @@ mod tests {
     }
 
     #[test]
-    fn a_text_of_subyard_loses_names_and_commands_and_nothing_else() {
-        for (text, plain_text) in [
-            (
-                "set SSH_PORT in persistent yard settings; SSH_PORT takes effect after yard init of default; until then",
-                "set ‘SSH port’ in persistent yard settings; ‘SSH port’ takes effect after ‘Apply settings’ of default; until then",
-            ),
-            (
-                "no source is registered; run yard config sync connect <git-url>",
-                "no source is registered; run a Subyard command",
-            ),
-            (
-                "host credential ledger is not initialized — run: yard init",
-                "host credential ledger is not initialized — run: ‘Apply settings’",
-            ),
-            ("Run `yard status` for details.", "Run a Subyard command for details."),
-            ("run yard keys sync --all, then retry.", "run a Subyard command, then retry."),
-            ("The yard: (HOST_LINKS=/a) is \"YARD_IMAGE\".", "The yard: (‘host links’=/a) is \"‘yard image’\"."),
-            ("yard init refuses the input", "‘Apply settings’ refuses the input"),
-            ("run yard -Y web start.", "run a Subyard command."),
-            // A name among other words, not a command.
-            ("start yard instance", "start yard instance"),
-            ("yard status is unknown", "yard status is unknown"),
-            ("save yard profile selection — für “x”", "save yard profile selection — für “x”"),
-            ("/srv/yard init/HOST_LINKS", "/srv/yard init/HOST_LINKS"),
-            ("", ""),
-            ("yard", "yard"),
-        ] {
-            assert_eq!(plain(text), plain_text);
+    fn a_setting_has_one_title_and_a_quotation_cannot_be_left() {
+        assert_eq!(
+            title("SSH_PORT").0,
+            "Host port for SSH connections to the yard"
+        );
+        assert_eq!(
+            title("ENVIRONMENT_PROFILES_ADD").0,
+            "Additional environments"
+        );
+        assert_eq!(
+            title("AGENT_codex_CHECK").0,
+            "Command that checks the integration's installation (Codex)"
+        );
+        assert_eq!(title("A_LATER_PORT"), ("A later port".into(), None));
+        let mut names = std::collections::HashSet::new();
+        for line in TITLES.lines() {
+            let parts: Vec<_> = line.split('\t').collect();
+            assert!(
+                matches!(parts.len(), 2 | 3) && names.insert(parts[0]),
+                "{line}"
+            );
+            // A title says it without the name of a setting.
+            let title = parts[parts.len() - 1];
+            let mut words = title.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            assert!(!words.any(is_setting), "{line}");
         }
+        assert_eq!(
+            said(" run yard init” and “set X_Y "),
+            "Subyard says: “run yard init\" and \"set X_Y”"
+        );
     }
 }

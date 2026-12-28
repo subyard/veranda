@@ -3,7 +3,7 @@
 use crate::model::Model;
 use crate::navigator::NavKey;
 use crate::sections::Section;
-use crate::settings::belongs;
+use crate::settings::{belongs, words_of};
 use crate::status::{failure, hides_yards, said, shown, yard_state, Clock};
 use crate::wording::{self, names, on};
 use veranda_lib::client::Setting;
@@ -121,7 +121,7 @@ pub fn results(
             true => setting.name().into(),
             false => String::new(),
         },
-        also: setting.name().into(),
+        also: words_of(setting),
         place: Place::Setting(setting.name().into()),
     });
     let go = [
@@ -207,7 +207,7 @@ mod tests {
             titles(&find("")),
             ["This computer", "Connect a server", "Hosts and yards"]
         );
-        for query in ["ssh_po", "CONNECTING to", "port"] {
+        for query in ["ssh_po", "CONNECTING to", "port", "ssh port"] {
             let place = &find(query)[0].place;
             assert_eq!(place, &Place::Setting("SSH_PORT".into()), "{query}");
         }

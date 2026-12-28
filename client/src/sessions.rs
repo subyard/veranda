@@ -1,10 +1,10 @@
 //! Typed owner launch descriptors become fixed native invocations, never frontend paths.
-use crate::connections::{ConnectionStore, ConsentedConnection};
+use crate::connections::{ConnectionStore, ConsentedConnection, SessionScript};
 use crate::local_fleet::{safe_id, safe_name, NativeError};
 use crate::protocol::{DesktopAuthentication, SessionKind, SessionScope};
 use crate::{ssh, transport};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -243,9 +243,7 @@ pub fn launch(
         let count = count.clone();
         thread::spawn(move || {
             let _ = child.wait();
-            if let Some(script) = script {
-                let _ = std::fs::remove_file(script);
-            }
+            drop(script);
             drop(pin);
             count.fetch_sub(1, Ordering::AcqRel);
         });
@@ -302,7 +300,7 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
 fn terminal(
     command: Command,
     store: &ConnectionStore,
-) -> Result<(Command, Option<PathBuf>), NativeError> {
+) -> Result<(Command, Option<SessionScript>), NativeError> {
     #[cfg(target_os = "linux")]
     {
         for (program, prefix) in [
@@ -329,7 +327,7 @@ fn terminal(
     {
         let script = store.write_session_script(&session_script(&command)?)?;
         let mut typed = Command::new("/bin/sh");
-        typed.arg(&script);
+        typed.arg(script.path());
         let source = format!(
             "tell application \"Terminal\"\nactivate\nset sessionTab to do script {}\ndelay 1\nrepeat while busy of sessionTab\ndelay 1\nend repeat\nend tell",
             serde_json::to_string(&display_command(&typed)?).map_err(|_| transport::invalid())?
@@ -353,9 +351,13 @@ fn terminal(
 }
 /// Terminal of macOS types a command into the shell, and a terminal cuts a typed line after 1024
 /// bytes. The command therefore goes into a file, and only the short start of it is typed.
+/// The shell has the file open, so its first line can delete it.
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 fn session_script(command: &Command) -> Result<String, NativeError> {
-    Ok(format!("exec {}\n", display_command(command)?))
+    Ok(format!(
+        "rm -f -- \"$0\"\nexec {}\n",
+        display_command(command)?
+    ))
 }
 #[cfg(target_os = "linux")]
 fn available(program: &str) -> bool {
@@ -415,12 +417,18 @@ mod tests {
             .write_session_script(&session_script(&command).unwrap())
             .unwrap();
         let other = store.write_session_script("").unwrap();
-        assert_ne!(script, other);
+        assert_ne!(script.path(), other.path());
         let mut typed = Command::new("/bin/sh");
-        typed.arg(&script);
+        typed.arg(script.path());
         assert!(display_command(&typed).unwrap().len() < 1024);
         let output = typed.output().unwrap();
         assert_eq!(String::from_utf8(output.stdout).unwrap(), long);
+        // It deleted itself. The other one goes although nothing ran it.
+        assert!(!script.path().exists());
+        let path = other.path().to_owned();
+        assert!(path.exists());
+        drop(other);
+        assert!(!path.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -537,13 +537,11 @@ impl Window {
             gate: &gates.history,
         };
         let history = slow.and_then(|parts| parts.history.as_ref());
-        let settings = answer.and_then(|details| details.settings().value().ok());
         self.repository.render(
             object,
             sync,
             part(history, slow_current, asked),
             look,
-            settings.map_or(&[], Vec::as_slice),
             callback.clone(),
         );
         let host = model.host();
@@ -699,7 +697,8 @@ impl Window {
         for tabs in &self.tabs {
             tabs.set_visible(sections && self.flow.borrow().is_none());
         }
-        self.more.set_visible(!everything);
+        self.more
+            .set_visible(!everything && self.flow.borrow().is_none());
         self.search.set_sensitive(self.can_search(model));
         let waiting = yard.is_some_and(|yard| {
             subyard_veranda::status::yard_state(yard, None)
@@ -1373,6 +1372,21 @@ fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
     (outer, inner)
 }
 
+/// Lets a name of several words take two lines where it would be cut.
+fn wrap_labels(widget: &gtk::Widget) {
+    let label = widget.downcast_ref::<gtk::Label>();
+    if let Some(label) = label.filter(|label| label.text().contains(' ')) {
+        label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        label.set_wrap(true);
+        label.set_justify(gtk::Justification::Center);
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        wrap_labels(&widget);
+        child = widget.next_sibling();
+    }
+}
+
 pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     if let Some(window) = app.active_window() {
         window.present();
@@ -1467,6 +1481,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     bar.pack_end(&refresh);
     let (tabs, wide) = wide_tabs(&stack);
     let narrow = adw::ViewSwitcherBar::builder().stack(&stack).build();
+    wrap_labels(narrow.upcast_ref());
     let banner = rows::banner();
     let cause = gtk::Label::builder()
         .xalign(0.0)
@@ -1847,7 +1862,7 @@ impl Window {
     }
 
     fn refresh_by_key(&self) {
-        if self.refresh.is_sensitive() {
+        if self.refresh.is_sensitive() && self.refresh.is_visible() {
             self.refresh_shown();
         }
     }

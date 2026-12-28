@@ -1,0 +1,110 @@
+ACCESS_KIND	Whether the yard runs on this host or on a remote owner
+ADB_CONSOLE_EMULATOR_PORT	Console port of the emulator in the yard
+ADB_CONSOLE_PROXY_PORT	Host port reserved for the emulator console
+ADB_EMULATOR_PORT	ADB port of the emulator in the yard
+ADB_PROXY_PORT	Host port reserved for ADB access to the emulator
+AGENT_*_CHECK	Command that checks the integration's installation
+AGENT_*_COMMAND	Command that the integration provides in the yard
+AGENT_*_CONFIG	Host file to install as the integration's configuration
+AGENT_*_CONFIG_DEST	Path in the developer's home for the integration's configuration file
+AGENT_*_PERSIST	Integration data kept on the host when the yard is rebuilt
+AGENT_*_PROVISION	Script that installs the integration in the yard
+AGENT_*_RULES	Host file to install as the integration's rules
+AGENT_*_RULES_DEST	Path in the developer's home for the integration's rules file
+ALLOWS_CODING_TOOLS	Whether the yard's preset permits coding tool integrations
+ALLOWS_HOST_ACCESS	Whether the yard's preset permits host mounts, host links and other host access
+ALLOWS_PROJECTS	Whether the yard's preset permits registered projects
+ANDROID_WEB_HOST_PORT	Host port for the emulator viewer; empty derives it from SSH_PORT	Host port for the emulator viewer; empty derives it from the SSH port
+BWRAP_APPARMOR	Whether the yard installs the AppArmor rule for the Codex sandbox
+CCUSAGE_PROVISION	Script that installs the usage reporter in the yard
+CCUSAGE_SHA256_AMD64	Checksum of the usage reporter for amd64
+CCUSAGE_SHA256_ARM64	Checksum of the usage reporter for arm64
+CCUSAGE_VERSION	Version of the usage reporter
+CODING_TOOL_GIT_APPROVAL	Whether coding tools ask before they commit or push
+CODING_TOOL_INTEGRATIONS	Coding tools to install and configure in the yard
+DEV_SUDO	Whether sudo works in the yard: yes, no, or prompt so coding agents ask first
+DEV_UID	User ID of the developer account in the yard
+DEV_USER	Name of the developer account in the yard
+E2E_CACHE_BUDGET	Disk space for cached test VM images
+E2E_DISK_BUDGET	Disk space all test VMs may use together; 0GiB means no limit
+E2E_DISK_RESERVE	Free disk space that test VMs must leave on the host
+E2E_MEMORY_RESERVE	Free memory that test VMs must leave on the host
+E2E_VM_BOOT_TIMEOUT	Seconds to wait for a test VM to start
+E2E_VM_CPU	Default CPU count of a test VM
+E2E_VM_DISK	Default disk size of a test VM
+E2E_VM_IMAGE	Image for test VMs
+E2E_VM_MAX_CPU	Largest CPU count a test VM may request
+E2E_VM_MAX_DISK	Largest disk a test VM may request
+E2E_VM_MAX_MEMORY	Largest memory a test VM may request
+E2E_VM_MEMORY	Default memory of a test VM
+E2E_VM_OVERHEAD	Extra memory counted for each test VM
+E2E_VM_SLOT_COUNT	Number of test VMs that may exist at the same time
+EMULATOR_GPU	How the emulator renders graphics
+EMULATOR_POOL_SIZE	Number of emulators that can run at the same time
+ENVIRONMENT_PROFILES	Environment profiles to install in the yard	Environments to install in the yard
+ENVIRONMENT_PROFILES_ADD	Environment profiles that one level adds to the yard's set	Additional environments
+ENVIRONMENT_PROFILES_REMOVE	Environment profiles that one level removes from the yard's set	Excluded environments
+EXCLUSIVE_ENVIRONMENT_PROFILE	The only environment profile that the yard's preset permits	The only environment that the yard's preset permits
+FORWARD_SSH_AGENT	Whether the yard can use the keys in your SSH agent
+GITHUB_GIT_MODE	Whether Git in the yard gets GitHub access from the broker, and in which order
+GIT_USER_EMAIL	Author email for Git commits made in the yard
+GIT_USER_NAME	Author name for Git commits made in the yard
+HERDR_ADVERTISE_HOST	Host name that clients use to reach Herdr
+HERDR_HOST_PORT	Host port for Herdr
+HERMES_DASHBOARD_ADVERTISE_HOST	Host name that clients use to open the Hermes dashboard
+HERMES_DASHBOARD_HOST_PORT	Host port for the Hermes dashboard
+HOST_BASE	Host directory that holds the managed host mounts
+HOST_LINKS	Links from the developer's home in the yard to mounted host data
+HOST_MOUNTS	Host directories to mount in the yard
+INCUS_BRIDGE	Host network bridge that the yard uses
+INCUS_PROJECT	Incus project that holds the yard
+LIMITS_CPU	Number of CPUs the yard may use
+LIMITS_MEMORY	Memory the yard may use
+NESTED_E2E_VMS	Whether the yard may run disposable test VMs
+ORCA_ADVERTISE_HOST	Host name that clients use to reach Orca
+ORCA_HOST_PORT	Host port for Orca
+OWNER_ENDPOINT	SSH destination of the owner host for a remote yard
+OWNER_YARD_NAME	Name of the yard on its remote owner host
+REMOTE_DEV_USER	Developer account name in the remote yard
+REMOTE_SSH_PORT	SSH port of the remote yard on its owner
+REQUIRED_YARD_KIND	Yard kind that the yard's preset requires
+RESTRICTED_DISK_PATHS	Host path prefix that managed host mounts must stay under
+ROOT_DISK_SIZE	Size of the yard's root disk
+SHIFT_MODE	How file ownership is mapped between host mounts and the yard
+SRV_POOL	Incus storage pool for the persistent /srv volume
+SRV_VOLUME	Name of the persistent /srv volume
+SRV_VOLUME_SIZE	Size of the persistent /srv volume
+SRV_VOLUME_TYPE	Storage type of the persistent /srv volume
+SSH_HOST	SSH host alias of the yard
+SSH_PORT	Host port for SSH connections to the yard
+STORAGE_PATH	Host directory that backs the Incus storage pool
+SUBYARD_AGE_SHA256_AMD64	Checksum of the age encryption tool for amd64
+SUBYARD_AGE_SHA256_ARM64	Checksum of the age encryption tool for arm64
+SUBYARD_AGE_VERSION	Version of the age encryption tool
+SUBYARD_KEYS_CONSUMER_ROOT	Host directory for credentials written for host-side services
+SUBYARD_KEYS_ROOT	Host directory of the encrypted credential store
+SUBYARD_KEYS_SYSTEMD_DIR	Host directory for the credential store's systemd user units
+SUBYARD_KEYS_TOOLS_DIR	Host directory for the credential encryption tools
+SUBYARD_POWER_LIBEXEC_DIR	Host directory for the boot recovery program
+SUBYARD_POWER_RECONCILER_PATH	Host path of the boot recovery program
+SUBYARD_POWER_UNIT_PATH	Host path of the boot recovery systemd unit
+SUBYARD_SOPS_SHA256_AMD64	Checksum of the SOPS encryption tool for amd64
+SUBYARD_SOPS_SHA256_ARM64	Checksum of the SOPS encryption tool for arm64
+SUBYARD_SOPS_VERSION	Version of the SOPS encryption tool
+TELEMETRY_DISK_BUDGET	Disk space for telemetry before the oldest raw data is removed
+USER_DOTFILES_INSTALL_COMMAND	Command that installs your dotfiles after they are fetched
+USER_DOTFILES_SOURCE	Git repository with your dotfiles
+USER_SKILL_SOURCES	Git repositories with skills for coding agents, separated by spaces
+VM_CPU_WEIGHT	Relative CPU share of a VM yard when the host is busy
+VM_FREE_PAGE_REPORTING	Whether a VM yard returns unused memory to the host
+VM_PIN_IPV4	Whether a VM yard keeps its first private IPv4 address across restarts
+WEB_PREVIEW_HOST_PORT	Host port for web previews; empty derives it from SSH_PORT	Host port for web previews; empty derives it from the SSH port
+YARD_CAPABILITIES	Extra capabilities requested for the yard
+YARD_CAPS	Instance capabilities that an environment profile requires	Instance capabilities that an environment requires
+YARD_DEVICES	Host devices that an environment profile requires	Host devices that an environment requires
+YARD_IMAGE	Operating system image for a new yard
+YARD_IMAGE_FALLBACK	Image to use when YARD_IMAGE is unavailable	Image to use when the operating system image is unavailable
+YARD_INSTANCE_NAME	Name of the yard's Incus instance
+YARD_KIND	Whether the yard is a system container or a virtual machine
+YARD_MOUNTS	Host mounts that an environment profile requires	Host mounts that an environment requires
+YARD_TEMPLATE	Preset that supplies the yard's defaults and restrictions

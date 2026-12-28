@@ -174,6 +174,23 @@ enum Action {
     Remove(Record),
 }
 
+/// The file with the command of one terminal session. It is gone at the latest with this value,
+/// also if the terminal never starts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct SessionScript(PathBuf);
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+impl SessionScript {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for SessionScript {
+    fn drop(&mut self) {
+        // The script deletes itself when it runs.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub struct ConnectionStore {
     root: PathBuf,
     pending: HashMap<String, Pending>,
@@ -896,7 +913,7 @@ impl ConnectionStore {
 
     /// A new private file with the command of one terminal session.
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-    pub(crate) fn write_session_script(&self, text: &str) -> Result<PathBuf, NativeError> {
+    pub(crate) fn write_session_script(&self, text: &str) -> Result<SessionScript, NativeError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         ensure_private_root(&self.root)?;
         let path = self.root.join(format!(
@@ -907,10 +924,10 @@ impl ConnectionStore {
                 .map_or(0, |time| time.as_secs()),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        create_private_file(&path)?
-            .write_all(text.as_bytes())
-            .map_err(|_| store_io())?;
-        Ok(path)
+        let mut file = create_private_file(&path)?;
+        let script = SessionScript(path);
+        file.write_all(text.as_bytes()).map_err(|_| store_io())?;
+        Ok(script)
     }
 
     /// Only generated public trust/config files are replaced. Existing editor

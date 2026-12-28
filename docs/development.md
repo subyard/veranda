@@ -205,17 +205,21 @@ the session is a minute old, so an owner that keeps refusing reads is reconnecte
 A held plan is dropped, and no plan or execution is repeated. A review of such a plan, or of one
 whose connection was lost, ends in the window.
 
-A refusal with source `host` shows the owner's next step only for the codes in `HOST_CODES`
-(`client/src/refusals.rs`), whose published text has no command. For every other code the block "Veranda
-cannot do this yet" stands in its place. The owner's description of the refusal is always shown.
+A refusal is shown in the owner's words, with its next step. If it also has a command, or if its source is
+`host` and its code is not in `HOST_CODES` (`client/src/refusals.rs`), the block "Veranda cannot do this yet"
+stands beside them.
 
-A text of the engine reaches a page only through `NativeError::plain()` and
-[`words::plain()`](../client/src/words.rs), which put setting names and commands into words, or through
-`wording::consequence()`, which has a sentence for each known text of a plan. The table is matched as a whole:
-an addition of a newer engine makes the text unknown, so it is shown and nothing of it is lost. The raw
-text, the code and the command go to the advanced details. `Fixture::wait` in
-[`desktop/src/window_tests.rs`](../desktop/src/window_tests.rs) reads every text on the screen, under the
-pointer and in the menus each time a window test waits for a state, and fails on a raw one.
+`wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
+place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,
+which changes nothing but inner quotation marks. The texts that released engines sent are in
+[`subyard-texts.tsv`](../desktop/src/subyard-texts.tsv), each with its sentence or without one if it is shown word
+for word. A new text of an engine is added there first. The titles of settings are in
+[`setting-titles.tsv`](../client/src/setting-titles.tsv); a client test compares them with the released engines.
+
+[`detector_tests.rs`](../desktop/src/detector_tests.rs) finds setting names, codes, identifiers and commands outside
+a quotation. The tests run it over that list, and `Fixture::wait` in
+[`window_tests.rs`](../desktop/src/window_tests.rs) runs it over every text on the screen, under the pointer and in
+the menus each time a window test waits for a state.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.

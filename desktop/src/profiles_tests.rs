@@ -482,7 +482,7 @@ fn a_full_list_names_the_choices_it_hides() {
     );
     assert_eq!(
         hidden_choices(&details.profiles).unwrap(),
-        "A full list saved for this yard hides these choices: listed on for all hosts, off off for this host."
+        "A full list saved for this yard hides these choices: listed on for all hosts that share these settings, off off for this host."
     );
     assert_eq!(
         hidden_choices(&yard(&[("own", &[SHARED_ADD, YARD_ADD])], Some("own"), None).profiles),
@@ -589,7 +589,7 @@ fn a_row_says_who_turned_it_on_what_the_host_found_and_what_a_draft_changes() {
             ),
             row(
                 "shared",
-                "Turned on for all hosts.",
+                "Turned on for all hosts that share these settings.",
                 true,
                 "Known when the yard runs",
                 None

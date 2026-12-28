@@ -146,8 +146,9 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
         json!({"name": "ENVIRONMENT_PROFILES"})
     )]));
     assert!(!environments(&all));
-    // Without a description the name is the title, in words.
-    assert_eq!(shown[1].title, "Limits CPU");
+    // The title is the same without a description. A setting that is not known has only its name.
+    assert_eq!(shown[1].title, "Number of CPUs the yard may use");
+    assert_eq!(shown[2].title, "Later");
     let mut known = AppState::default();
     known.advanced = true;
     let named = rows(&all, &yard(), &known, &key());
@@ -160,7 +161,7 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
         .map(|row| row.passes(Filter::Changed))
         .collect();
     assert_eq!(changed, [true, false, false]);
-    for query in ["ssh_port", " HOST PORT ", ""] {
+    for query in ["ssh_port", "ssh port", " HOST PORT ", ""] {
         assert!(shown[0].found(query), "{query}");
     }
     assert!(!shown[1].found("port") && !shown[0].found("2230"));

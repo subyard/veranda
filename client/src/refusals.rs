@@ -2,16 +2,18 @@
 //! value-free texts; this client still accepts the data only within the
 //! contract bounds and otherwise keeps the fixed text for the error code.
 use crate::protocol::{RefusalSource, MAX_ARRAY_ITEMS};
+use crate::words::said;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_TEXT: usize = 512;
 const MAX_NAME: usize = 128;
-/// The host refusals whose published next step is no command. Other steps on the host are not
-/// shown, because their text may be a command.
+/// The host refusals whose published next step is no command.
 const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
-/// Stands for every other next step of a host refusal.
-const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
+/// Stands with every other step.
+pub const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
+pub const NEEDS_ROOT: &str =
+    "This needs administrator rights on the host, and Veranda cannot ask for the password yet.";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -179,32 +181,34 @@ fn optional(value: &Option<String>, limit: usize) -> bool {
 }
 
 impl Refusal {
-    /// What helps, if it is no command. For a host only the steps that are known to be none count.
-    pub fn help(&self) -> Option<&str> {
-        let known = self.source != RefusalSource::Host || HOST_CODES.contains(&&*self.code);
-        self.next.as_deref().filter(|_| known)
-    }
-    /// Something has to be done outside Veranda.
+    /// Something has to be done that Veranda cannot do: a command, or an unknown step on the host.
     pub fn asks(&self) -> bool {
-        self.source == RefusalSource::Host || self.next.is_some() || self.command.is_some()
+        let known = self.next.is_some() && HOST_CODES.contains(&&*self.code);
+        self.command.is_some() || self.source == RefusalSource::Host && !known
+    }
+    /// The host wants the rights of an administrator.
+    pub fn needs_root(&self) -> bool {
+        self.source == RefusalSource::Host && self.code == "root-authorization-unavailable"
+    }
+    /// What helps, in the words of Subyard.
+    pub fn help(&self) -> Option<String> {
+        let next = self.next.as_deref()?;
+        Some(format!("What helps, as {}", said(next)))
     }
 }
 
 impl Refusals {
-    /// The refusals for users: the words of Subyard, marked as such, without names of settings and
-    /// without commands. A step that only a command describes is one that Veranda does not offer.
+    /// The refusals for users: the words of Subyard, marked as such. A command is no answer in
+    /// Veranda, so a step that needs one is one that Veranda does not offer.
     pub fn plain(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for refusal in &self.items {
-            let said = crate::words::plain(&refusal.text);
-            lines.push(format!("Subyard says: “{said}”"));
-            match refusal.help() {
-                Some(next) => {
-                    let next = crate::words::plain(next);
-                    lines.push(format!("What helps: “{next}”"));
-                }
-                None if refusal.asks() => lines.push(NO_STEP.into()),
-                None => {}
+            lines.push(said(&refusal.text));
+            lines.extend(refusal.help());
+            if refusal.needs_root() {
+                lines.push(NEEDS_ROOT.into());
+            } else if refusal.asks() {
+                lines.push(NO_STEP.into());
             }
         }
         lines.extend(self.left_out());

@@ -189,7 +189,7 @@ pub(crate) fn validate_key(key: &str) -> Result<(), NativeError> {
     }
     Ok(())
 }
-fn fingerprint(key: &str) -> Result<String, NativeError> {
+pub(crate) fn fingerprint(key: &str) -> Result<String, NativeError> {
     let mut command = Command::new("ssh-keygen");
     command.args(["-l", "-E", "sha256", "-f", "-"]);
     let public_key = format!("{key}\n");

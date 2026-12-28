@@ -236,7 +236,7 @@ impl StreamOwner {
         let input = Input::new(child.stdin.take().unwrap()).unwrap();
         (child, Exchange::new(input))
     }
-    fn plan(&self, kind: Kind) -> Plan {
+    pub(crate) fn plan(&self, kind: Kind) -> Plan {
         self.plan_with(kind, &Cancel::default(), Ok(())).unwrap()
     }
     pub(crate) fn file(&self, name: &str) -> Vec<u8> {
@@ -424,7 +424,7 @@ fn a_secret_cannot_be_printed_copied_or_serialized() {
 /// Looks for a marker in the writable memory of this process. The marker is given masked, so
 /// the search does not find itself.
 #[cfg(target_os = "linux")]
-fn copies_in_memory(masked: &[u8; 32]) -> usize {
+pub(crate) fn copies_in_memory(masked: &[u8; 32]) -> usize {
     use std::os::unix::fs::FileExt;
     let memory = fs::File::open("/proc/self/mem").unwrap();
     let maps = fs::read_to_string("/proc/self/maps").unwrap();

@@ -5,6 +5,7 @@ pub mod askpass;
 mod child;
 pub mod client;
 pub mod compatibility;
+pub mod connect;
 pub mod connections;
 pub mod diagnostics;
 pub mod download;

@@ -1,0 +1,246 @@
+//! Herdr on this computer, through its command `hc`. Only the fields and error kinds of its JSON
+//! count, never its texts.
+use super::route::{Login, Route};
+use super::tool::{self, Failure, Ran};
+use super::valid_name;
+use crate::local_fleet::NativeError;
+use serde::Deserialize;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+/// `hc` starts a stopped Herdr on this computer.
+const LIST: Duration = Duration::from_secs(20);
+/// It logs in to the yard.
+const ADD: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineState {
+    Connecting,
+    Connected,
+    NeedsLogin,
+    NeedsUpdate,
+    Unreachable,
+    Unknown,
+}
+
+/// A machine that Herdr lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    pub name: String,
+    /// The permanent ID of the Herdr service in the yard.
+    pub id: String,
+    /// How Herdr reaches it.
+    pub target: String,
+    pub state: MachineState,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    machines: Vec<Raw>,
+}
+#[derive(Deserialize)]
+struct Raw {
+    name: String,
+    id: Option<String>,
+    target: Option<String>,
+    state: Option<String>,
+}
+#[derive(Deserialize)]
+struct Refused {
+    error: Fault,
+}
+#[derive(Deserialize)]
+struct Fault {
+    kind: String,
+}
+
+/// Why Herdr was not asked, or did not do it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// `hc` is not on this computer.
+    NotInstalled,
+    /// It did not answer in time. For a change this says nothing about the result.
+    TimedOut,
+    /// The Herdr of this computer did not start.
+    NotRunning,
+    /// Its answer is not one that Veranda knows.
+    Unclear,
+    /// The key of this computer is not usable without a question.
+    NeedsLogin,
+    /// Herdr did not reach the yard.
+    Unreachable,
+    /// The versions of Herdr here and in the yard do not fit.
+    NeedsUpdate,
+    /// The yard has no Herdr.
+    NotInYard,
+}
+
+/// What became of the wish to have the yard in Herdr.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connected {
+    Added {
+        name: String,
+    },
+    /// Herdr had it already, maybe under another name. Nothing was changed.
+    Already {
+        name: String,
+    },
+    /// Another machine has this name. Nothing was changed; ask for another name.
+    NameTaken,
+    /// The entry of a yard that was there before. Nothing was changed. [`Herdr::remove`] takes it
+    /// away once the user agrees.
+    Earlier(Machine),
+    NameInvalid,
+    /// The yard did not let this computer in, so Herdr was not asked.
+    NoLogin(Login),
+    Failed(Failed),
+}
+
+pub struct Herdr {
+    program: PathBuf,
+}
+
+impl Herdr {
+    /// None if it is not in the usual places.
+    pub fn find() -> Result<Option<Self>, NativeError> {
+        let home = std::env::home_dir().filter(|home| home.is_absolute());
+        let places: Vec<_> = home
+            .map(|home| home.join(".local/bin/hc"))
+            .into_iter()
+            .collect();
+        Ok(tool::find("hc", &places)?.map(Self::at))
+    }
+    pub(super) fn at(program: PathBuf) -> Self {
+        Self { program }
+    }
+
+    fn run(&self, arguments: &[&str], limit: Duration) -> Result<Ran, Failed> {
+        let mut command = Command::new(&self.program);
+        command.args(arguments).arg("--json");
+        tool::run(&mut command, None, limit).map_err(|failure| match failure {
+            Failure::NotStarted => Failed::NotInstalled,
+            Failure::TimedOut => Failed::TimedOut,
+        })
+    }
+
+    /// Reads the machines. This starts a stopped Herdr, so do it only when the user asks for it.
+    pub fn machines(&self) -> Result<Vec<Machine>, Failed> {
+        let ran = self.run(&["machine", "ls"], LIST)?;
+        let listed: Listed = match ran.json() {
+            Some(listed) if ran.code == Some(0) => listed,
+            _ => return Err(failed(&ran)),
+        };
+        let machine = |raw: Raw| Machine {
+            name: raw.name,
+            id: raw.id.unwrap_or_default(),
+            target: raw.target.unwrap_or_default(),
+            state: match raw.state.as_deref() {
+                Some("connecting") => MachineState::Connecting,
+                Some("connected") => MachineState::Connected,
+                Some("needs_login") => MachineState::NeedsLogin,
+                Some("needs_update") => MachineState::NeedsUpdate,
+                Some("unreachable") => MachineState::Unreachable,
+                _ => MachineState::Unknown,
+            },
+        };
+        Ok(listed.machines.into_iter().map(machine).collect())
+    }
+
+    /// Adds the yard as `name`, if Herdr does not have it. Only while the app of the yard is up.
+    pub fn connect(&self, route: &Route, name: &str) -> Connected {
+        self.connect_as(route, name, route.login())
+    }
+    pub(super) fn connect_as(&self, route: &Route, name: &str, login: Login) -> Connected {
+        if !valid_name(name) {
+            return Connected::NameInvalid;
+        }
+        let Login::Accepted { core: Some(core) } = login else {
+            return Connected::NoLogin(login);
+        };
+        let machines = match self.machines() {
+            Ok(machines) => machines,
+            Err(error) => return Connected::Failed(error),
+        };
+        if let Some(machine) = by_id(&machines, &core) {
+            return Connected::Already {
+                name: machine.name.clone(),
+            };
+        }
+        if let Some(machine) = earlier(&machines, route, &core).next() {
+            return Connected::Earlier(machine.clone());
+        }
+        if machines.iter().any(|machine| machine.name == name) {
+            return Connected::NameTaken;
+        }
+        let add = ["machine", "add", "--name", name, "--via", route.via()];
+        let error = match self.run(&add, ADD) {
+            Ok(ran) => match kind(&ran).as_deref() {
+                Some("name_taken") => return Connected::NameTaken,
+                Some("already_added") => Failed::Unclear,
+                _ if ran.code == Some(0) => Failed::Unclear,
+                _ => return Connected::Failed(failed(&ran)),
+            },
+            Err(Failed::TimedOut) => Failed::TimedOut,
+            Err(error) => return Connected::Failed(error),
+        };
+        // The list has the last word, also about a success and about a call without an answer.
+        let machines = self.machines().unwrap_or_default();
+        match by_id(&machines, &core) {
+            Some(machine) if machine.target == route.via() => Connected::Added {
+                name: machine.name.clone(),
+            },
+            Some(machine) => Connected::Already {
+                name: machine.name.clone(),
+            },
+            None => Connected::Failed(error),
+        }
+    }
+
+    /// Removes one machine from Herdr on this computer, if it is still the one that was shown. Its
+    /// terminals in the yard keep running.
+    pub fn remove(&self, machine: &Machine) -> Result<(), Failed> {
+        let listed = |machines: Vec<Machine>| {
+            machines
+                .iter()
+                .any(|other| other.name == machine.name && other.id == machine.id)
+        };
+        if !listed(self.machines()?) {
+            return Ok(());
+        }
+        let ran = self.run(&["machine", "rm", &machine.name], LIST)?;
+        if ran.code == Some(0) || !listed(self.machines()?) {
+            Ok(())
+        } else {
+            Err(failed(&ran))
+        }
+    }
+}
+
+pub(super) fn by_id<'a>(machines: &'a [Machine], core: &str) -> Option<&'a Machine> {
+    machines.iter().find(|machine| machine.id == core)
+}
+/// The machines that Veranda added for this yard name and that are another yard now.
+pub(super) fn earlier<'a>(
+    machines: &'a [Machine],
+    route: &'a Route,
+    core: &'a str,
+) -> impl Iterator<Item = &'a Machine> {
+    machines.iter().filter(move |machine| {
+        machine.id != core && (machine.target == route.via() || route.is_earlier(&machine.target))
+    })
+}
+
+fn kind(ran: &Ran) -> Option<String> {
+    ran.json::<Refused>().map(|refused| refused.error.kind)
+}
+fn failed(ran: &Ran) -> Failed {
+    match kind(ran).as_deref() {
+        Some("needs_login") => Failed::NeedsLogin,
+        Some("unreachable") => Failed::Unreachable,
+        Some("incompatible" | "needs_update") => Failed::NeedsUpdate,
+        Some("hc_missing") => Failed::NotInYard,
+        Some("unavailable") => Failed::NotRunning,
+        _ => Failed::Unclear,
+    }
+}

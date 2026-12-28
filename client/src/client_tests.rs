@@ -4652,3 +4652,141 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
     .err();
     assert!(matches!(plan.unwrap().outcome(None), Outcome::Done(None)));
 }
+
+#[test]
+fn a_computer_is_let_in_and_out_by_the_published_plans() {
+    for (name, arguments) in [
+        (
+            "access-add",
+            vec![
+                "add",
+                "--key",
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+                "--label",
+                "work-laptop",
+            ],
+        ),
+        (
+            "access-revoke",
+            vec![
+                "revoke",
+                "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
+            ],
+        ),
+    ] {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../contract/yard-rpc/v1/fixtures/request-plan-{name}.json"
+        ));
+        let golden: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let arguments: Vec<String> = arguments.into_iter().map(Into::into).collect();
+        assert_eq!(
+            plan_parameters("access", &arguments, None),
+            golden["params"]
+        );
+    }
+}
+
+/// The fixture's session, also for its yard.
+fn with_yard(fixture: &ManagerFixture) -> Option<String> {
+    let connection = fixture.session.key.connection.clone();
+    fixture.client.sessions.lock().unwrap().insert(
+        SessionKey {
+            connection: connection.clone(),
+            yard: Some("default".into()),
+        },
+        fixture.session.clone(),
+    );
+    connection
+}
+
+#[cfg(unix)]
+#[test]
+fn a_route_goes_through_the_registered_host_to_the_yard_that_it_reports() {
+    use crate::connect::keys::Holder;
+    let public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFNjq/M43XXNjEd85hzUhKYHHWFifIjMPICWzp++Ciy4";
+    let key = ComputerKey {
+        public: public.into(),
+        fingerprint: "SHA256:TxZK+ksH4eweEfOgYqfGycNVLmMqGVADtutL+em5rYg".into(),
+        holder: Holder::Agent,
+        in_agent: true,
+    };
+    let fixture = ManagerFixture::with_registration("manager-apps", true);
+    let connection = with_yard(&fixture);
+    let prepare = |yard: &str| {
+        fixture
+            .client
+            .prepare_route(connection.clone(), yard.into(), &key)
+    };
+    let route = prepare("default").unwrap();
+    let apps = fixture.owner.store_root().join("apps");
+    let config = std::fs::read_to_string(apps.join("ssh_config")).unwrap();
+    let id = connection.as_deref().unwrap();
+    let proxy = config
+        .lines()
+        .find(|line| line.trim_start().starts_with("ProxyCommand "))
+        .unwrap();
+    for part in [
+        format!("veranda-stored-{id}.known_hosts"),
+        format!("HostKeyAlias=veranda-stored-{id}"),
+        "'StrictHostKeyChecking=yes'".into(),
+        "'-W' '127.0.0.1:2222'".into(),
+    ] {
+        assert!(proxy.contains(&part), "{part}");
+    }
+    let device = fixture
+        .client
+        .other_device(connection.clone(), "default".into())
+        .unwrap();
+    assert_eq!(device.endpoint.port, 2222);
+    assert_eq!(
+        device.through,
+        Some(fixture.client.connections().unwrap()[0].destination.clone())
+    );
+    let plan = fixture
+        .client
+        .plan_access_add(connection.clone(), "default".into(), public, "laptop")
+        .unwrap();
+    assert_eq!(plan.summary, "access");
+    for (public, label) in [
+        ("ssh-ed25519 !", "laptop"),
+        (public, "two words"),
+        (public, ""),
+    ] {
+        assert!(fixture
+            .client
+            .plan_access_add(connection.clone(), "default".into(), public, label)
+            .is_err());
+    }
+    assert!(fixture
+        .client
+        .plan_access_revoke(connection.clone(), "default".into(), "SHA256:x")
+        .is_err());
+    // Another registration of this connection ends the way that was prepared with it.
+    external_trust_change(&fixture, "remove");
+    assert_eq!(prepare("default").unwrap_err().code, "connection_changed");
+    assert!(!fixture
+        .owner
+        .store_root()
+        .join(format!("veranda-stored-{id}.known_hosts"))
+        .exists());
+    let same = fixture.client.routes().unwrap();
+    assert!(!same.directory().join("id_ed25519").exists());
+    assert!(route.via().contains("/apps/ssh_config"));
+}
+
+#[test]
+fn an_older_host_names_the_release_that_can_connect_an_app() {
+    let older = CONTRACT_REVISION - 1;
+    let fixture = ManagerFixture::new(&format!("manager-revision-{older}-complete"));
+    with_yard(&fixture);
+    let fingerprint = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
+    let revoked = fixture
+        .client
+        .plan_access_revoke(None, "default".into(), fingerprint);
+    let device = fixture.client.other_device(None, "default".into());
+    for error in [revoked.err(), device.err()] {
+        let error = error.unwrap();
+        assert_eq!(error.code, "capability_missing");
+        assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+    }
+}

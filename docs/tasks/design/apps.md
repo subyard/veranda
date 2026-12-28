@@ -74,17 +74,19 @@ unknown kind is listed with its switch and "Connect this app from the app itself
 1. If the yard does not accept the key of this computer: plan `access add`, with the fingerprint.
 2. `session.prepare` with kind `ssh`: user, relay port on the server, pinned key of the yard. The host that
    the user already trusts reports the key, so there is no question about it.
-3. A private SSH alias through the pinned connection to the server, written as `Match originalhost NAME`
-   so that Orca does not list it as a server.
-4. `hc machine add ALIAS --name NAME --json`, only while the app is `up`. `NAME` is `client.name`; when it is
-   absent, ask for one: at most 32 characters of `a-z`, `0-9`, `.`, `_`, `-`.
+3. A private SSH alias through the pinned connection to the server, in a file of Veranda. `~/.ssh/config` is
+   neither read nor changed, so the user allows nothing there and Orca does not list the alias as a server.
+4. `hc machine add --name NAME --via "ssh -F FILE -T ALIAS" --json`, only while the app is `up`. Herdr keeps
+   this command as the target of the machine, so the file keeps its place and the yard its alias.
+   `NAME` is `client.name`; when it is absent, ask for one: at most 32 characters of `a-z`, `0-9`, `.`,
+   `_`, `-`.
 
 Read `hc machine ls --json` first; `hc` starts a stopped Herdr on this computer. Cases:
 
 - The yard is already listed under another name: connected, change nothing.
 - The name belongs to another machine: ask for another name.
 - An entry of an earlier yard with the same address: show it and replace it only after confirmation
-  (`hc machine rm`).
+  (`hc machine rm`). Veranda recognizes only entries that it added itself, by their target.
 
 Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls --json` against `core.id` of
 `~/.local/bin/herdr-core server status --json`, run over the alias. The texts in `why` are not a contract.
@@ -95,7 +97,7 @@ Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls
 - `client.verb` issues the link over a protected stream. It is never shown. Orca takes it only as an
   argument of `orca-ide environment add --name NAME --pairing-code LINK --json`, not as an opened URL.
 - Success is `reachable: true` from `orca-ide status --environment NAME --json`, not the exit status of
-  `add`. After a failure remove the entry and say that the link is still valid.
+  `add`. After a failure say that the link is still valid and offer to remove the entry.
 - "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
 - Disconnect: `orca-ide environment rm` here and `orca-ide pair revoke ID` in the yard.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.

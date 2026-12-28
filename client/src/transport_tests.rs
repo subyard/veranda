@@ -88,6 +88,8 @@ elif mode == 'future-vocabulary':
 elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
+elif mode == 'manager-apps':
+    result['capabilities'] += ['yard-access-v1', 'session-prepare-ssh-v1']
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
     result['capabilities'].remove('settings-review-v1')
@@ -435,7 +437,7 @@ while True:
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
              'resource.list':'resource-list','access.list':'access-list',
              'host.list':'host-list', 'host.sync.history':'host-sync-history',
-             'settings.validate':'settings-validate'}
+             'settings.validate':'settings-validate', 'session.prepare':'session-ssh'}
     # The published contract has no fixture of this answer.
     tools = {'yard':'default', 'observed':'unknown', 'observed_scope':'yard',
              'selection':{'requested':['lathe'], 'effective':['lathe', 'plumb'],

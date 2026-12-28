@@ -392,7 +392,7 @@ pub fn display_command(command: &Command) -> Result<String, NativeError> {
         .collect::<Result<Vec<_>, NativeError>>()
         .map(|arguments| arguments.join(" "))
 }
-fn ssh_config_path(path: &Path) -> Result<String, NativeError> {
+pub(crate) fn ssh_config_path(path: &Path) -> Result<String, NativeError> {
     let value = path
         .to_str()
         .filter(|value| !value.chars().any(|character| character.is_control()))

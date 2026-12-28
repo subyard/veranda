@@ -332,6 +332,27 @@ host is taken for its result. A refusal of this computer proves nothing: steps b
 The tests write out the order of the six places and go through every combination of values in two yards.
 The locked engines prove the plans that the page relies on, with a repository in a temporary directory.
 
+## Connecting an app
+
+[`client/src/connect/`](../client/src/connect/) connects a yard to Herdr or Orca on this computer, as
+the [design](tasks/design/apps.md#connect) says. All calls block. Each changes one thing, and none
+replaces or removes an entry that it was not asked to.
+
+- `keys.rs`: the key that this computer offers, from the SSH agent, the usual `~/.ssh/id_*.pub` or a key
+  that Veranda made on request. A private key is only a path for `ssh`. `Client::plan_access_add` and
+  `plan_access_revoke` are ordinary plans.
+- `route.rs`: the way to a yard, in `apps/` below the data directory of Veranda: `yards.json` with one entry
+  per host ID and yard, and `ssh_config` and `known_hosts`, which are written from it. The hop through the server
+  uses the pin of the saved connection, so it ends when that connection is removed.
+- `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
+  change their list decides whether it happened.
+- The pairing link goes from the protected stream through a pipe to a shell that becomes `orca-ide`, because
+  `std::process::Command` does not overwrite its arguments. Other users of the computer see it for the length
+  of the call.
+- `checks.rs` turns what was read into the checks of the page, without asking anything itself.
+
+Only Linux was tried. On macOS and Windows the search for the apps answers `app_connect_unsupported`.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.

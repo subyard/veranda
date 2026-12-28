@@ -349,7 +349,6 @@ impl ConsentedConnection {
             tty,
         )
     }
-    #[cfg(test)]
     pub fn proxy_command(&self, port: u16) -> Result<Command, NativeError> {
         self.proxy_command_with_pin(port, &self.pin_file)
     }
@@ -377,6 +376,10 @@ impl ConnectionStore {
     }
     fn mutating(&self) {
         self.mutations.fetch_add(1, Ordering::AcqRel);
+    }
+    /// Where the files for the apps of this computer are.
+    pub(crate) fn apps_directory(&self) -> PathBuf {
+        self.root.join("apps")
     }
     /// Presentation-owned nonsecret drafts and interrupted-result metadata.
     /// Reuse the native protected store and lock, without changing trust revision.
@@ -1626,7 +1629,7 @@ fn create_private_file(path: &Path) -> Result<File, NativeError> {
     Ok(file)
 }
 
-struct StoreLock {
+pub(crate) struct StoreLock {
     file: File,
 }
 #[cfg(all(test, target_os = "linux"))]
@@ -1634,7 +1637,7 @@ pub(crate) fn try_store_lock_for_test(root: &Path) -> Result<impl Drop, NativeEr
     StoreLock::acquire(root)
 }
 impl StoreLock {
-    fn acquire(root: &Path) -> Result<Self, NativeError> {
+    pub(crate) fn acquire(root: &Path) -> Result<Self, NativeError> {
         check_private_dir(root)?;
         let path = root.join("connections.lock");
         let file = if fs::symlink_metadata(&path).is_ok() {

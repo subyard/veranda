@@ -86,9 +86,12 @@ for it, it is dropped with a message. The rules are in [`profiles.rs`](src/profi
 provided by the owner. Settings display typed
 availability, effective/default values, allowed scopes and provenance. Public
 editable scalar values have scoped Set/Unset review; protected path/file/executable
-values and credentials are excluded. Unknown setting types are read-only. Profile selection has its own surface.
+values and credentials are excluded. A setting is read-only if its type, kind, application or
+the state of one of its levels is unknown. Profile selection has its own surface.
 Future enum values display as unknown in profiles, settings, yard kind/role, sync and
-plan targets; unknown object members are ignored.
+plan targets; unknown object members are ignored. What a host does not offer because of its version
+says which side needs an update, as [Functions and versions](../docs/development.md#functions-and-versions)
+describes.
 
 Host Sync has separate cached configuration Git and REDACTED credential sections.
 Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
@@ -152,7 +155,7 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-  pages::tests::unknown_automation_disables_sync_actions_and_explains_why \
+  pages::tests::an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
@@ -166,6 +169,8 @@ for check in \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
   a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
+  an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
+  a_finished_operation_is_read_without_live_updates_and_the_open_yard \
   a_review_ends_with_its_renewed_or_lost_session \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \
@@ -231,8 +236,8 @@ PATH="$(dirname "${engine#*=}"):$PATH" .build/veranda-desktop/debug/veranda
 ```
 
 A GUI admits an engine by [engine admission](../docs/development.md#engine-admission): protocol
-range, required capabilities and the minimum contract revision. Incompatible engines remain errors;
-the shell does not parse CLI output or provide a compatibility bypass. App data
+range, required capabilities and the minimum contract revision. The page of a host with another
+engine only says which side needs the update; the shell does not parse CLI output or provide a compatibility bypass. App data
 uses `$XDG_DATA_HOME/subyard/veranda`, falling back to
 `$HOME/.local/share/subyard/veranda`.
 

@@ -11,6 +11,7 @@ use veranda_lib::client::{
     Removal, VerandaEvent, YardDetails,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
+use veranda_lib::functions::Subyard;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 
 /// The connection of an owner and its first read.
@@ -20,7 +21,7 @@ pub enum Update {
     Initialized {
         connections: Vec<ConnectionSummary>,
         selection: Option<Box<NavigationSelection>>,
-        local: Result<LocalFleetSnapshot, NativeError>,
+        local: Box<Result<LocalFleetSnapshot, NativeError>>,
         remote: Option<Box<OwnerRead>>,
         preference_error: Option<NativeError>,
         state: Result<AppState, NativeError>,
@@ -98,13 +99,13 @@ pub struct NotSubmitted(pub NativeError);
 
 pub enum Details {
     Host(Box<HostDetails>),
-    Yard(YardDetails),
+    Yard(Box<YardDetails>),
 }
 impl Details {
-    pub fn capabilities(&self) -> &[String] {
+    pub fn subyard(&self) -> &Subyard {
         match self {
-            Self::Host(details) => details.capabilities(),
-            Self::Yard(details) => details.capabilities(),
+            Self::Host(details) => details.subyard(),
+            Self::Yard(details) => details.subyard(),
         }
     }
 }
@@ -465,7 +466,7 @@ impl Worker {
                 .send_blocking(Update::Initialized {
                     connections,
                     selection: selection.map(Box::new),
-                    local,
+                    local: Box::new(local),
                     remote: remote.map(Box::new),
                     preference_error,
                     state,
@@ -735,7 +736,7 @@ impl Worker {
                         .and_then(|()| match &scope.yard {
                             Some(yard) => native
                                 .yard(scope.connection.clone(), yard.clone())
-                                .map(Details::Yard),
+                                .map(|details| Details::Yard(Box::new(details))),
                             None => native
                                 .host(scope.connection.clone())
                                 .map(|details| Details::Host(Box::new(details))),

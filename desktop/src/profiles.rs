@@ -4,9 +4,10 @@
 //! (`ENVIRONMENT_PROFILES`) replaces everything below its level. `ENVIRONMENT_PROFILES_ADD` and
 //! `ENVIRONMENT_PROFILES_REMOVE` change what the lower levels decided and the full list of their
 //! own level; at one level, remove wins. Veranda writes those two in the yard's own settings.
-use crate::presentation::{profile_selection, toggle_profile};
+use crate::presentation::{profile_selection, setting_change, toggle_profile, SettingChange};
 use crate::state::{AppState, StateKey, PROFILE_DRAFT, PROFILE_SELECTION};
 use veranda_lib::client::{Profile, Selection, Setting};
+use veranda_lib::functions::UNKNOWN;
 use veranda_lib::protocol::SelectionAction;
 
 pub const LIST: &str = "ENVIRONMENT_PROFILES";
@@ -34,7 +35,7 @@ enum Mode {
     List,
     Levels(Levels),
     /// The levels exist, but no change of this yard's settings can be made; why.
-    Blocked(&'static str),
+    Blocked(String),
 }
 
 /// The profile switches of one yard with the user's draft.
@@ -55,14 +56,17 @@ impl Default for ProfileForm {
 }
 
 impl ProfileForm {
+    /// `settings` is the text shown in place of the settings if there are none; `newer` tells
+    /// that the owner's Subyard is newer than this Veranda.
     pub fn new(
         profiles: &[Profile],
         selection: &Selection,
-        settings: &[Setting],
+        settings: Result<&[Setting], String>,
+        newer: bool,
         state: &AppState,
         key: &StateKey,
     ) -> Self {
-        let mode = mode(profiles, selection, settings);
+        let mode = mode(profiles, selection, settings, newer);
         let names: Vec<_> = profiles
             .iter()
             .map(|profile| profile.name().to_owned())
@@ -97,8 +101,8 @@ impl ProfileForm {
     pub fn selected(&self, name: &str) -> bool {
         self.chosen.iter().any(|chosen| chosen == name)
     }
-    pub fn blocked(&self) -> Option<&'static str> {
-        match self.mode {
+    pub fn blocked(&self) -> Option<&str> {
+        match &self.mode {
             Mode::Blocked(reason) => Some(reason),
             _ => None,
         }
@@ -169,8 +173,8 @@ impl ProfileForm {
         })
     }
     /// How a change is saved, for the page.
-    pub fn note(&self) -> &'static str {
-        match self.mode {
+    pub fn note(&self) -> &str {
+        match &self.mode {
             Mode::List => {
                 "A change saves the full list for this yard and takes effect after Reconcile."
             }
@@ -204,22 +208,84 @@ impl Levels {
     }
 }
 
-fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mode {
-    let find = |name| settings.iter().find(|setting| setting.name() == name);
-    let (add, remove) = match (find(ADD), find(REMOVE)) {
-        (None, None) => return Mode::List,
-        (Some(add), Some(remove)) if add.editable() && remove.editable() => (add, remove),
-        _ => return Mode::Blocked("The owner does not allow changing which profiles this yard adds or removes. Profiles cannot be changed here."),
+fn mode(
+    profiles: &[Profile],
+    selection: &Selection,
+    settings: Result<&[Setting], String>,
+    newer: bool,
+) -> Mode {
+    let blocked = |reason: &str| Mode::Blocked(reason.into());
+    let settings = match settings {
+        Ok(settings) => settings,
+        // Without them a full list could replace choices that are not shown.
+        Err(reason) => {
+            return Mode::Blocked(format!(
+                "Profiles cannot be changed without the settings of this yard.\n{reason}"
+            ))
+        }
     };
+    let unreadable = || {
+        blocked("The owner does not report which profiles this yard adds or removes itself. Profiles cannot be changed here.")
+    };
+    let unknown = || {
+        if newer {
+            blocked(UNKNOWN)
+        } else {
+            unreadable()
+        }
+    };
+    // A level that Veranda does not know decides about a profile; no change may override it.
+    if profiles
+        .iter()
+        .flat_map(Profile::provenance)
+        .any(|level| matches!(level.action(), SelectionAction::Unknown(_)))
+    {
+        return unknown();
+    }
+    let find = |name| settings.iter().find(|setting| setting.name() == name);
+    let refused = || {
+        blocked("The owner does not allow changing the profiles of this yard. Profiles cannot be changed here.")
+    };
+    // Every setting that a change would write.
+    let written = |settings: &[&Setting]| {
+        let changes = settings.iter().map(|setting| {
+            match setting_change(setting, "yard") {
+                // The change is a list of names.
+                SettingChange::Allowed if setting.value_type() != "name-list" => {
+                    SettingChange::Unknown
+                }
+                change => change,
+            }
+        });
+        let changes: Vec<_> = changes.collect();
+        if changes.contains(&SettingChange::Refused) {
+            Err(refused())
+        } else if changes.contains(&SettingChange::Unknown) {
+            Err(unknown())
+        } else {
+            Ok(())
+        }
+    };
+    let (add, remove) = match (find(ADD), find(REMOVE)) {
+        (None, None) => {
+            return find(LIST).map_or_else(unreadable, |list| {
+                written(&[list]).map_or_else(|blocked| blocked, |()| Mode::List)
+            })
+        }
+        (Some(add), Some(remove)) => (add, remove),
+        _ => return refused(),
+    };
+    if let Err(blocked) = written(&[add, remove]) {
+        return blocked;
+    }
     if selection
         .provenance()
         .iter()
         .any(|level| level.scope() == "command" && level.status() != "unset")
     {
-        return Mode::Blocked("The owner session was started with a fixed profile list, which overrides every saved choice. Profiles cannot be changed here.");
+        return blocked("The owner session was started with a fixed profile list, which overrides every saved choice. Profiles cannot be changed here.");
     }
     let own = |scope: &str, role: &str| scope == "yard" && role == LOCAL_ROLE;
-    let unreadable = Mode::Blocked("The owner does not report which profiles this yard adds or removes itself. Profiles cannot be changed here.");
     let mut lists = [vec![], vec![]];
     for (setting, names) in [add, remove].into_iter().zip(&mut lists) {
         let Some(level) = setting
@@ -227,14 +293,14 @@ fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mo
             .iter()
             .find(|level| own(level.scope(), level.role()))
         else {
-            return unreadable;
+            return unreadable();
         };
         *names = match (level.value(), level.status()) {
             (Some(value), _) => words(value),
             // The owner reports an empty setting as overridden, without a value.
             (None, "unset" | "overridden") => vec![],
             // A value above the contract's size limit is in effect but left out.
-            _ => return unreadable,
+            _ => return unreadable(),
         };
     }
     let [add, remove] = lists;
@@ -251,7 +317,7 @@ fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mo
                     .any(|name| name == profile.name())
         })
     {
-        return unreadable;
+        return unreadable();
     }
     let mut base = vec![];
     for profile in profiles {
@@ -262,19 +328,19 @@ fn mode(profiles: &[Profile], selection: &Selection, settings: &[Setting]) -> Mo
                 // A value that was withheld must not be overwritten as if it were empty.
                 SelectionAction::Add if own => {
                     if !add.iter().any(|name| name == profile.name()) {
-                        return unreadable;
+                        return unreadable();
                     }
                 }
                 SelectionAction::Remove if own => {
                     if !remove.iter().any(|name| name == profile.name()) {
-                        return unreadable;
+                        return unreadable();
                     }
                 }
                 SelectionAction::Default | SelectionAction::List | SelectionAction::Add => {
                     below = true;
                 }
                 SelectionAction::Excluded | SelectionAction::Remove => below = false,
-                SelectionAction::Unknown(_) => return unreadable,
+                SelectionAction::Unknown(_) => return unknown(),
             }
         }
         if below {

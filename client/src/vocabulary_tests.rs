@@ -1,4 +1,5 @@
-use crate::compatibility::CONTRACT_MINIMUM;
+use crate::compatibility::{CONTRACT_MINIMUM, MINIMUM_RELEASE};
+use crate::functions::Function;
 use crate::vocabulary::{
     Capability, ErrorCode, EventName, Method, CONTRACT_REVISION, PROTOCOL_VERSION,
 };
@@ -44,6 +45,7 @@ fn generated_vocabulary_matches_vendored_contract() {
     }
     for cap in Capability::ALL {
         assert_eq!(Capability::parse(cap.as_str()), Some(*cap));
+        assert_eq!(manifest["capabilities"][cap.as_str()]["since"], cap.since());
     }
     for method in Method::ALL {
         assert_eq!(Method::parse(method.as_str()), Some(*method));
@@ -83,33 +85,31 @@ fn compatibility_names_known_contract_and_capabilities() {
     );
     assert_eq!(
         policy["contract"],
-        serde_json::json!({"revision": CONTRACT_REVISION, "minimumRevision": CONTRACT_MINIMUM})
+        serde_json::json!({
+            "revision": CONTRACT_REVISION,
+            "minimumRevision": CONTRACT_MINIMUM,
+            "minimumRelease": MINIMUM_RELEASE
+        })
     );
+    // The supported releases are the locked ones; the oldest is the previous one.
+    let locked: Value = serde_json::from_str(include_str!("../../dev/engines.json")).unwrap();
+    let release = |engine: &Value| {
+        let version = engine["version"].as_str().unwrap();
+        let numbers = version.split('.').map(|part| part.parse::<u32>().unwrap());
+        (numbers.collect::<Vec<_>>(), version.to_owned())
+    };
+    let engines = locked["engines"].as_array().unwrap().iter().map(release);
+    assert_eq!(engines.min().unwrap().1, MINIMUM_RELEASE);
     assert_eq!(policy["productVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        policy["requiredCapabilities"],
-        serde_json::json!(["owner-inventory-v1"])
-    );
-    let mut sets = vec![policy["requiredCapabilities"].as_array().unwrap()];
-    sets.extend(
-        policy["featureCapabilities"]
-            .as_object()
-            .unwrap()
-            .values()
-            .map(|v| v.as_array().unwrap()),
-    );
-    for set in sets {
-        for cap in set {
-            assert!(Capability::parse(cap.as_str().unwrap()).is_some(), "{cap}");
+    // The table in functions.rs is what the client uses; this file publishes it.
+    let mut features = serde_json::Map::new();
+    for function in Function::ALL.iter().copied() {
+        let needs: Vec<_> = function.needs().iter().map(|need| need.as_str()).collect();
+        if function == Function::Inventory {
+            assert_eq!(policy["requiredCapabilities"], serde_json::json!(needs));
+        } else {
+            features.insert(function.key().into(), serde_json::json!(needs));
         }
     }
-    let expected = serde_json::json!({
-        "yardDetails": ["profile-list-v1", "settings-list-v1"],
-        "hostSettings": ["settings-list-v1", "host-sync-status-v1"],
-        "operations": ["operation-exact-plan-v1", "operation-steps-v1"],
-        "sessions": ["session-prepare-v1"],
-        "yardCreation": ["yard-bootstrap-v1", "profile-list-v1", "operation-exact-plan-v1", "operation-steps-v1"],
-        "orderedEvents": ["ordered-events"]
-    });
-    assert_eq!(policy["featureCapabilities"], expected);
+    assert_eq!(policy["featureCapabilities"], Value::Object(features));
 }

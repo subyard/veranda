@@ -1,5 +1,7 @@
 //! Editor lifetime follows deliberate selection, never background inventory freshness.
 use crate::state::Scope;
+use veranda_lib::client::{HostSyncStatus, Provenance, Setting};
+use veranda_lib::functions::{Function, Subyard, UNKNOWN};
 use veranda_lib::local_fleet::YardReadiness;
 #[derive(Default)]
 pub struct FormLifetime {
@@ -18,6 +20,90 @@ impl FormLifetime {
         }
         self.key = Some((generation, scope.clone()));
         true
+    }
+}
+/// Whether the controls for reviewed changes work, and the text for the disabled ones if the
+/// host does not offer such changes.
+pub struct Gate {
+    pub open: bool,
+    pub reason: Option<String>,
+}
+impl Gate {
+    pub fn new(subyard: &Subyard, function: Function, ready: bool) -> Self {
+        let reason = subyard.offers(function).err().map(|answer| answer.text);
+        Self {
+            open: ready && reason.is_none(),
+            reason,
+        }
+    }
+}
+/// Whether a setting can be changed at one level. Every editor of settings asks this.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettingChange {
+    Allowed,
+    /// The owner keeps it, or Veranda excludes its type.
+    Refused,
+    /// Its type, kind, application or the state of a level is one that Veranda does not know, so
+    /// sending a value back could change it.
+    Unknown,
+}
+pub fn setting_change(setting: &Setting, level: &str) -> SettingChange {
+    let excluded = matches!(
+        setting.value_type(),
+        "absolute-path" | "regular-file" | "executable"
+    );
+    let states = setting.provenance().iter().map(Provenance::status);
+    if !setting.editable() || !setting.scopes().contains(&level) || excluded {
+        SettingChange::Refused
+    } else if [setting.value_type(), setting.kind(), setting.application()]
+        .into_iter()
+        .chain(states)
+        .any(|value| value == "unknown")
+    {
+        SettingChange::Unknown
+    } else {
+        SettingChange::Allowed
+    }
+}
+/// How one setting is shown for a host or yard.
+pub struct SettingAccess {
+    pub editable: bool,
+    /// Why it is read-only, if an update of Veranda would change that.
+    pub note: Option<&'static str>,
+}
+pub fn setting_access(setting: &Setting, scope: &Scope, subyard: &Subyard) -> SettingAccess {
+    let level = if scope.yard.is_some() { "yard" } else { "host" };
+    let change = setting_change(setting, level);
+    SettingAccess {
+        note: (change == SettingChange::Unknown && subyard.newer()).then_some(UNKNOWN),
+        editable: change == SettingChange::Allowed,
+    }
+}
+/// Why the synchronization actions are disabled, if they are.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SyncNotes {
+    pub git: Option<&'static str>,
+    pub credentials: Option<&'static str>,
+}
+pub fn sync_notes(sync: &HostSyncStatus, subyard: &Subyard) -> SyncNotes {
+    let note = |known: bool, text| match (known, subyard.newer()) {
+        (true, _) => None,
+        (false, true) => Some(UNKNOWN),
+        (false, false) => Some(text),
+    };
+    let automation = note(
+        sync.automation() == "manual",
+        "Sync actions are disabled because the owner reports an unknown automation policy.",
+    );
+    SyncNotes {
+        git: automation.or(note(
+            sync.registration() != "unknown",
+            "Git actions are disabled because the owner reports an unknown registration.",
+        )),
+        credentials: automation.or(note(
+            sync.credentials().state() != "unknown",
+            "Sync now is disabled because the owner reports an unknown credential state.",
+        )),
     }
 }
 /// Presentation preserves owner ordering and invisible names; it does not decide policy.
@@ -287,5 +373,79 @@ mod profile_tests {
             .remember(scope.clone(), PROFILE_SELECTION.into(), boundary + "a")
             .is_err());
         assert_eq!(state.encode().unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use veranda_lib::vocabulary::CONTRACT_REVISION;
+
+    fn subyard(revision: u32) -> Subyard {
+        Subyard::new("0.44.0", revision, vec![])
+    }
+
+    #[test]
+    fn a_disabled_control_has_a_text_only_if_the_host_does_not_offer_its_function() {
+        let needs = Function::Changes.needs().iter();
+        let all: Vec<_> = needs.map(|need| need.as_str().to_owned()).collect();
+        let complete = Subyard::new("0.43.0", CONTRACT_REVISION, all);
+        for ready in [true, false] {
+            let gate = Gate::new(&complete, Function::Changes, ready);
+            assert_eq!((gate.open, gate.reason), (ready, None));
+            let gate = Gate::new(&subyard(CONTRACT_REVISION), Function::Changes, ready);
+            assert!(!gate.open);
+            assert_eq!(
+                gate.reason.as_deref(),
+                Some("This server does not offer this.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_setting_that_is_not_understood_is_read_only_and_names_the_update_of_veranda() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/fixtures/settings-list.json"
+        ))
+        .unwrap();
+        let yard = Scope {
+            connection: None,
+            yard: Some("default".into()),
+        };
+        let access = |change: Value, revision| {
+            let mut setting = fixture["result"]["settings"][0].clone();
+            for (field, value) in change.as_object().unwrap() {
+                setting[field] = value.clone();
+            }
+            let setting: Setting = serde_json::from_value(setting).unwrap();
+            let access = setting_access(&setting, &yard, &subyard(revision));
+            (access.editable, access.note)
+        };
+        let newer = CONTRACT_REVISION + 1;
+        assert_eq!(access(json!({}), newer), (true, None));
+        let levels = |status| json!([{"scope": "yard", "role": "scalar settings", "status": status, "value": "1"}]);
+        assert_eq!(
+            access(json!({"provenance": levels("overridden")}), newer),
+            (true, None)
+        );
+        for unknown in [
+            json!({"type": "future"}),
+            json!({"kind": "future"}),
+            json!({"application": "future"}),
+            json!({"provenance": levels("future")}),
+        ] {
+            assert_eq!(access(unknown.clone(), CONTRACT_REVISION), (false, None));
+            assert_eq!(access(unknown, newer), (false, Some(UNKNOWN)));
+        }
+        // An update of Veranda does not change what the owner keeps to itself.
+        for change in [
+            json!({"type": "future", "editable": false}),
+            json!({"type": "future", "scopes": ["host"]}),
+            json!({"type": "executable"}),
+            json!({"type": "executable", "application": "future"}),
+        ] {
+            assert_eq!(access(change, newer), (false, None));
+        }
     }
 }

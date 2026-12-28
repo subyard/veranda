@@ -22,6 +22,8 @@ checks explain why it does not.
 - `orca://pair` links do nothing. `orca-ide environment add` works with the app open or closed, without a
   question. It also succeeds for an unreachable server, so the result needs its own check. The link is
   visible to other local users during the call; a successful call uses it up, a failed one does not.
+- Decided: Veranda passes the link itself, with one button. Other local users can see it for a few seconds;
+  that is accepted. After a failed call Veranda says that the link is still valid.
 - Orca lists every `Host` of `~/.ssh/config` as a server of its own; `Match originalhost NAME` avoids it.
 - Veranda must not call the `yard` command line or copy the engine's naming rules as a workaround.
 

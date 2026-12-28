@@ -52,7 +52,9 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
         return None
     if 'Connected' in labels and any('Observed:' in name for name in labels):
         return {'kind': 'gtk-controllable-fleet'}
-    if any(re.match(r'^[a-z][a-z0-9_]*: \S', name or '') for name in labels):
+    # A failed connection has a code; a Subyard that is not admitted has the text of its page.
+    if any(re.match(r'^([a-z][a-z0-9_]*: \S|Needs Subyard \S+ or newer\. |This server )', name or '')
+           for name in labels):
         return {'kind': 'gtk-controllable-actionable-owner-error'}
     return None
 

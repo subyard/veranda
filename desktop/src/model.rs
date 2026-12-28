@@ -1,5 +1,6 @@
 use crate::state::StateKey;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
+use veranda_lib::functions::{Subyard, Unavailable};
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
 
 /// Stable owner identity for native session preparation; names are display text.
@@ -31,6 +32,18 @@ impl Host {
         self.error
             .as_ref()
             .is_some_and(|error| error.code == "ssh_host_key_changed")
+    }
+    /// Set while Veranda does not admit the Subyard of this host: what its page says instead.
+    pub fn refused(&self) -> Option<&Unavailable> {
+        self.error.as_ref()?.unavailable.as_ref()
+    }
+    fn failure(error: &NativeError) -> String {
+        if error.unavailable.is_some() {
+            // The page of the host says it.
+            String::new()
+        } else {
+            error.summary()
+        }
     }
     fn reading(&self) -> &'static str {
         if self.error.is_none() && self.snapshot.is_some() {
@@ -120,6 +133,11 @@ impl Model {
         )
     }
 
+    /// What the Subyard of a connection reported, if it was read.
+    pub fn subyard(&self, connection: &Option<String>) -> Option<&Subyard> {
+        let host = self.hosts.iter().find(|h| h.connection == *connection)?;
+        Some(&host.snapshot.as_ref()?.subyard)
+    }
     /// A yard outside the inventory, such as one being created, has only a name.
     pub fn state_key_for(
         &self,
@@ -176,7 +194,7 @@ impl Model {
             }
             Err(error) => {
                 // Retain the last authoritative view, visibly marked unavailable.
-                host.status = error.summary();
+                host.status = Host::failure(&error);
                 host.fresh = false;
                 host.error = Some(error);
             }
@@ -249,9 +267,12 @@ impl Model {
         host.status = match link {
             Link::Reconnecting => host.error.as_ref().map_or_else(
                 || "Reconnecting…".into(),
-                |error| format!("Reconnecting…\n{}", error.summary()),
+                |error| {
+                    let text = format!("Reconnecting…\n{}", Host::failure(error));
+                    text.trim_end().into()
+                },
             ),
-            Link::Failed(error) => host.error.insert(error).summary(),
+            Link::Failed(error) => Host::failure(host.error.insert(error)),
         };
     }
 
@@ -416,6 +437,7 @@ fn name_and_id(yard: &LocalYard) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veranda_lib::compatibility::{admit, Protocol};
     use veranda_lib::local_fleet::{LocalOwnerHost, LocalProject};
     fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
         LocalFleetSnapshot {
@@ -438,7 +460,7 @@ mod tests {
                 }],
             },
             connection_id: connection,
-            capabilities: vec![],
+            subyard: Default::default(),
             veranda_version: None,
         }
     }
@@ -449,6 +471,44 @@ mod tests {
             destination: "dev@example".into(),
             auth_label: "SSH agent".into(),
         }
+    }
+    #[test]
+    fn a_refused_subyard_answers_for_the_whole_host_until_a_read_succeeds() {
+        let refusal = |revision| {
+            let protocol = Protocol {
+                version: 1,
+                min: 1,
+                max: 1,
+            };
+            admit("test", "0.38.0", protocol, &[], Some(revision)).unwrap_err()
+        };
+        let mut model = Model::new(vec![remote()]);
+        model.update(&None, Ok(fleet(None)));
+        model.initialize(None);
+        let connection = Some("remote".to_owned());
+        model.update(&connection, Ok(fleet(connection.clone())));
+        model.select(connection.clone(), Some("default".into()));
+        model.update(&connection, Err(refusal(5)));
+        // The host and its last known yards stay in the navigator, and so does the selection.
+        assert_eq!(model.host().connection, connection);
+        assert!(model.yard().is_some());
+        let text = |model: &Model| model.host().refused().map(|answer| answer.text.clone());
+        let old = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
+        assert_eq!(text(&model).as_deref(), Some(old));
+        assert_eq!(model.host().status, "");
+        model.link(&connection, Link::Reconnecting);
+        assert_eq!(model.host().status, "Reconnecting…");
+        model.link(&connection, Link::Failed(refusal(8)));
+        assert!(text(&model).unwrap().ends_with("Update Veranda."));
+        // Any other failure is a connection error.
+        let lost = NativeError::new("disconnected", "Lost.");
+        model.link(&connection, Link::Failed(lost));
+        assert_eq!(text(&model), None);
+        assert_eq!(model.host().status, "disconnected: Lost.");
+        model.update(&connection, Err(refusal(5)));
+        model.update(&connection, Ok(fleet(connection.clone())));
+        assert_eq!(text(&model), None);
+        assert_eq!(model.host().status, "Connected");
     }
     #[test]
     fn project_sessions_use_ids_even_when_labels_are_other_ids_or_unicode() {

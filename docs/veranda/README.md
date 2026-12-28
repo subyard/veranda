@@ -125,10 +125,11 @@ from the owner; the UI never becomes a second desired-state authority.
 inapplicable check displays `Unavailable` or `Not applicable`. Reading status never starts a stopped
 yard. Only confirmed owner data supplies profile details and descriptions.
 
-An engine outside the window, an incompatible profile/RPC schema, or a missing required capability
-shows an actionable error before affected mutations. The message includes the Veranda version, the
-supported engine lines and the owner's Subyard version, and says whether to update Veranda or
-install a supported Subyard release on the owner. The UI does not migrate an unknown schema or fall back to
+When the versions of Subyard and Veranda differ, everything that both know works. A section or block
+that the owner does not offer stays in its place and says whether Subyard or Veranda needs an update; a
+single button is disabled with the same text. An engine that is not admitted keeps its host in the
+navigator, and the page of the host is that text. The rules are in
+[Functions and versions](../development.md#functions-and-versions). The UI does not migrate an unknown schema or fall back to
 parsing human CLI output.
 
 ## Diagnostics

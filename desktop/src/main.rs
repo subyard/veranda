@@ -1,16 +1,17 @@
 mod navigation;
 mod pages;
+mod placeholder;
 mod rows;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk::{Application, ApplicationWindow, Orientation};
-use rows::{set_text, ListKey, ListRow, NavigationKey, NavigationRow, OutcomeRow, Rows};
+use rows::{allow, set_text, ListKey, ListRow, NavigationKey, NavigationRow, OutcomeRow, Rows};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
-use subyard_veranda::presentation::{readiness_detail, readiness_summary};
+use subyard_veranda::presentation::{readiness_detail, readiness_summary, Gate};
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
@@ -18,6 +19,7 @@ use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
 use veranda_lib::client::product_version;
+use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::LocalYard;
 
 struct View {
@@ -35,6 +37,8 @@ struct View {
     navigation_visibility: navigation::Visibility,
     heading: gtk::Label,
     status: gtk::Label,
+    /// In place of every page of a host whose Subyard is not admitted.
+    refused: placeholder::Placeholder,
     detail: gtk::Label,
     list: gtk::Box,
     list_page: gtk::StackPage,
@@ -117,15 +121,17 @@ impl View {
         ) else {
             return None;
         };
+        let list = details.profiles().value().ok()?;
         let mut state = self.state.borrow_mut();
         let form = ProfileForm::new(
-            details.profiles(),
-            details.selection(),
-            details.settings(),
+            &list.profiles,
+            &list.selection,
+            details.settings().value().map(Vec::as_slice),
+            details.subyard().newer(),
             &state,
             &key,
         );
-        let converted = form.convert(details.selection(), &mut state, &key);
+        let converted = form.convert(&list.selection, &mut state, &key);
         let settled = form.settle(&mut state, &key);
         drop(state);
         if converted.is_some() || settled {
@@ -184,15 +190,13 @@ impl View {
     /// Sessions of projects use owner descriptors; the rows contain names only.
     fn render_project_actions(&self, enabled: bool) {
         let model = self.model.borrow();
-        let offered = model.host().snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot
-                .capabilities
-                .iter()
-                .any(|cap| cap == "session-prepare-v1")
-        });
-        let enabled = enabled && self.flow.borrow().is_none();
+        let Some(snapshot) = &model.host().snapshot else {
+            return;
+        };
+        let ready = enabled && self.flow.borrow().is_none();
+        let gate = Gate::new(&snapshot.subyard, Function::Sessions, ready);
         for (_, row) in self.list_rows.borrow().iter() {
-            row.set_actions(offered, enabled);
+            row.set_actions(&gate);
         }
     }
     fn open_project(&self, id: &str, kind: &str) {
@@ -237,18 +241,19 @@ impl View {
             );
             true
         } else {
+            let model = self.model.borrow();
             self.pages.unavailable(
                 &self.stack,
                 generation,
                 &scope,
                 "Details unavailable. Select an available owner or Refresh.",
                 self.state_writable.get(),
+                model.host().snapshot.as_ref().map(|read| &read.subyard),
             );
-            let model = self.model.borrow();
             if let Some(snapshot) = &model.host().snapshot {
                 self.pages.render_actions(
                     &scope,
-                    &snapshot.capabilities,
+                    &snapshot.subyard,
                     model.host().fresh,
                     self.state_writable.get(),
                     &self.callback(),
@@ -395,9 +400,17 @@ impl View {
             OperationPhase::Running,
             OperationPhase::Cancelling,
         ]));
-        pages
-            .cancel
-            .set_sensitive(shown(&[OperationPhase::Running]));
+        let model = self.model.borrow();
+        let subyard = operation.and_then(|operation| model.subyard(&operation.scope.connection));
+        let gate = subyard.map_or(
+            Gate {
+                open: true,
+                reason: None,
+            },
+            |subyard| Gate::new(subyard, Function::Cancellation, true),
+        );
+        drop(model);
+        allow(&pages.cancel, &gate, shown(&[OperationPhase::Running]));
         let outcomes = self.render_outcomes(operation);
         pages.operation.set_visible(!text.is_empty() || outcomes);
     }
@@ -649,6 +662,10 @@ impl View {
             self.list_page.set_name(list_name);
         }
         self.stack.set_visible_child_name(&model.selection.tab);
+        let refused = model.host().refused().map(|answer| answer.text.as_str());
+        self.refused.show(refused);
+        self.switcher.set_visible(refused.is_none());
+        self.stack.set_visible(refused.is_none());
         drop(model);
         self.render_details();
         self.render_operation();
@@ -1167,12 +1184,14 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let list_scroll = gtk::ScrolledWindow::builder().child(&list_content).build();
     let list_page = stack.add_titled(&list_scroll, Some("Yards"), "Yards");
     let pages = pages::Pages::new(&stack);
-    list_content.append(&pages.creation);
+    list_content.append(&pages.creation.root);
     overview.append(&pages.actions);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 16);
     workspace_content.set_vexpand(true);
     workspace_content.append(&heading);
     workspace_content.append(&status);
+    let refused = placeholder::Placeholder::new();
+    workspace_content.append(&refused.label);
     workspace_content.append(&switcher);
     workspace_content.append(&pages.operation);
     workspace_content.append(&stack);
@@ -1197,6 +1216,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         navigation,
         heading,
         status,
+        refused,
         detail,
         list,
         list_page,
@@ -1402,7 +1422,7 @@ fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
                         }
                     }
                     let mut model = Model::new(connections);
-                    model.update(&None, local);
+                    model.update(&None, *local);
                     if let Some((connection, result)) = remote.map(|remote| *remote) {
                         model.update(&connection, result);
                     }

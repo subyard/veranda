@@ -38,6 +38,11 @@ def generate(manifest):
             gates = [f'Self::{identifier(name, entry)}' for name, entry in entries.items()
                      if entry.get("group") == "release-gate"]
             lines += ["pub fn is_release_gate(self) -> bool {", "matches!(self, " + " | ".join(gates) + ")", "}"]
+        if kind == "Capability":
+            lines += ["/// The first contract revision that has the capability.",
+                      "pub const fn since(self) -> u32 {", "match self {"]
+            lines += [f'Self::{identifier(name, entry)} => {int(entry["since"])},' for name, entry in entries.items()]
+            lines += ["}", "}"]
         lines += ["}"]
     return subprocess.run(["rustfmt", "+stable", "--edition", "2021", "--emit", "stdout"],
                           input="\n".join(lines) + "\n", text=True,

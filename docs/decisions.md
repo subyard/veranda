@@ -19,6 +19,12 @@ Current decisions only. Change an entry in place when a decision changes.
 - Supported are the current and the previous Subyard release. The minimum contract revision is that
   of the previous release and moves with each release. A function that the previous release lacks
   says that Subyard needs an update.
+- Subyard and Veranda may have different versions. Everything that both know works; every other place
+  says which of the two needs the update. One table of functions decides this, by capability and
+  contract revision. Nothing is hidden because of a version, and one missing function or failed read
+  leaves the rest of the page.
+- An engine that is not admitted keeps its host in the navigator with the same answer for the whole host.
+- A value, type or state that Veranda does not know is read-only. It is never sent back or replaced.
 - An older Veranda admits newer engines, with no upper bound. Subyard removes a capability no
   earlier than two minor lines after it is deprecated.
 

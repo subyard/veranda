@@ -102,6 +102,22 @@ impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
         }
         self.dialog.present(Some(parent));
     }
+    /// For a button inside it, which must not keep it alive.
+    pub fn closer(&self) -> impl Fn() + 'static {
+        let dialog = self.dialog.downgrade();
+        let (state, next) = (self.state.clone(), self.next.clone());
+        move || {
+            if let Some(dialog) = dialog.upgrade() {
+                let (state, next) = (state.clone(), next.clone());
+                let popup = Self {
+                    dialog,
+                    state,
+                    next,
+                };
+                popup.close();
+            }
+        }
+    }
     /// Closes it once; nothing happens if it is closed. libadwaita 1.5 aborts for a dialog that
     /// was closed one frame before it opened, came back by itself and is closed again.
     pub fn close(&self) {

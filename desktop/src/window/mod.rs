@@ -1,5 +1,6 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
+mod bottom;
 mod connect;
 mod create;
 mod environments;
@@ -1546,7 +1547,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         }),
         press(Window::press),
     );
-    page.add_bottom_bar(&operations.root);
+    page.add_bottom_bar(&bottom::scrolling(&operations.root));
     page.add_bottom_bar(&narrow);
 
     let content = adw::NavigationPage::new(&page, "Veranda");

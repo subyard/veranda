@@ -192,8 +192,8 @@ they are built only there.
 - The broker answers only a helper of the same user, with the token of an open session that runs an
   operation, and the same question at most three times after the last start of an operation. Dropping a
   `Question` cancels the operations that it named; the engine then ends the helper, which the computer does
-  not count as a failed try. A helper that still waits for a later operation makes a new `Question`. Only
-  a helper without an operation to cancel is told that nobody answers.
+  not count as a failed try. A helper that outlives its operations is told that nobody answers: a later
+  operation asks with a helper of its own. A closed dialog is no try.
 - A helper of another version gets no answer. `Client::password_problem` then says that Veranda was
   updated while it was open, so ask it again when an operation is refused.
 - Each start removes the sockets and directories of windows that were killed.
@@ -215,7 +215,8 @@ in front; its `Reply` is the only way of a typed value, so no event or command o
 [`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
 field is new for every question. GTK hands the text of a hidden field, and every change of it, to accessibility
 clients (4.18 for `AdwPasswordEntryRow`, 4.14 also for `GtkText`), so the field holds only dots and what is typed
-goes to `Typed`. Only the button that shows the password puts it into the field. The outcome of a stream arrives as
+goes to `Typed`, which refuses an edit that is longer than the answer may be. Only the button that shows the
+password puts it into the field, without a copy that stays in memory; GTK keeps its own as it does for any field. The outcome of a stream arrives as
 an ordinary operation event. The intent of a server operation is saved at the confirmation and removed again when
 its dialog ends without an answer, because then nothing was sent.
 
@@ -225,6 +226,9 @@ Measured with Subyard 0.43.0 on Ubuntu 24.04:
   answer counts as one failed try, a cancelled operation does not.
 - One wrong password on a server counts twice towards locking the account. A server that also asks for a code
   refuses in the same way as for a wrong password, and it reports nothing between the password and the end.
+- After a cancel Subyard ends the helper a few milliseconds before the operation. A helper kept alive on purpose
+  outlives the operation. An operation confirmed in between then asks with its own helper and has all its tries.
+  Subyard refuses an operation that was planned before or during another one that still runs.
 - Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
 - The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
 

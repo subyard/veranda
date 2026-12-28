@@ -490,9 +490,8 @@ pub(super) mod linux {
             let answer = window.rpc.wait(call, Duration::from_secs(5));
             assert_eq!(answer.unwrap_err().code, "cancelled");
         }
-        // An answer would count as a failed try; the engine ends the helper instead.
-        helper.waits();
-        drop(helper);
+        // The engine ends a helper before its operation; this one is left over.
+        assert_eq!(helper.rest(), [0]);
         window.silent();
     }
 
@@ -731,13 +730,17 @@ pub(super) mod linux {
         drop(asked);
         let ended = window.rpc.wait(named, Duration::from_secs(5));
         assert_eq!(ended.unwrap_err().code, "cancelled");
-        // This helper still waits, so it does for the other one, which is named now.
+        // Its helper is left over. The other operation asks with one of its own.
+        assert_eq!(helper.rest(), [0]);
+        window.silent();
+        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
+        let mut own = window.helper(PROMPT);
         let again = window.asked();
         assert_ne!(again.id, first);
         assert_eq!(again.operations, ["operation-later"]);
+        assert!(!again.repeated);
         assert!(again.reply.send(secret(VALUE)).is_ok());
-        assert_eq!(helper.rest(), answered(VALUE.as_bytes()));
-        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
+        assert_eq!(own.rest(), answered(VALUE.as_bytes()));
         window.rpc.cancel("operation-later").unwrap();
         let _ = window.rpc.wait(later, Duration::from_secs(5));
     }
@@ -746,13 +749,15 @@ pub(super) mod linux {
     fn a_dialog_whose_operations_ended_cancels_no_other() {
         let window = Window::new("manager-cancel");
         let named = window.execute("operation-1");
-        let _helper = window.helper(PROMPT);
+        let mut helper = window.helper(PROMPT);
         let asked = window.asked();
         let _later = window.execute("operation-later");
         window.rpc.cancel("operation-1").unwrap();
         let _ = window.rpc.wait(named, Duration::from_secs(5));
         drop(asked);
-        assert_eq!(window.asked().operations, ["operation-later"]);
+        assert_eq!(helper.rest(), [0]);
+        window.silent();
+        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
     }
 
     #[test]
@@ -871,5 +876,50 @@ pub(super) mod linux {
         let errors = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{text}{errors}");
         assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_helper_that_outlives_its_operation_takes_no_answer_of_another() {
+        let window = Window::new("manager-cancel");
+        let first = window.execute("operation-1");
+        let mut old = window.helper(PROMPT);
+        let dialog = window.asked();
+        // Both ask at the same time, before anybody has noticed the end of the first one.
+        let _second = window.execute("operation-2");
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(first, Duration::from_secs(5));
+        let mut own = window.helper(PROMPT);
+        assert_eq!(old.rest(), [0]);
+        let mut events = vec![window.events.recv().unwrap(), window.events.recv().unwrap()];
+        events.sort_by_key(|event| matches!(event, Event::Asked(_)));
+        assert!(matches!(events[0], Event::Closed(id) if id == dialog.id));
+        let Event::Asked(next) = events.remove(1) else {
+            panic!("no question of its own");
+        };
+        assert_eq!(next.operations, ["operation-2"]);
+        assert!(!next.repeated);
+        assert!(next.reply.send(secret(VALUE)).is_ok());
+        assert_eq!(own.rest(), answered(VALUE.as_bytes()));
+        window.silent();
+    }
+
+    #[test]
+    fn a_closed_dialog_uses_no_try_of_another_operation() {
+        let window = Window::new("manager-cancel");
+        let cancelled = window.execute("operation-1");
+        let _second = window.execute("operation-2");
+        let helper = window.helper(PROMPT);
+        let dialog = window.asked();
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(cancelled, Duration::from_secs(5));
+        drop(helper);
+        assert_eq!(window.closed(), dialog.id);
+        drop(dialog);
+        for _ in 0..3 {
+            let mut helper = window.helper(PROMPT);
+            assert!(window.asked().reply.send(secret(VALUE)).is_ok());
+            assert_eq!(helper.rest()[0], 1);
+        }
+        assert_eq!(window.helper(PROMPT).rest(), [0], "used up");
     }
 }

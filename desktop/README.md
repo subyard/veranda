@@ -207,6 +207,8 @@ for check in \
   a_server_that_did_not_say_it_needs_a_password_can_still_get_one \
   a_plan_that_cannot_get_the_password_is_not_confirmed \
   a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note \
+  the_hidden_field_shows_as_many_characters_as_are_sent \
+  both_messages_of_the_bar_are_complete_or_scroll \
   the_password_dialog_fits_the_narrowest_window; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \

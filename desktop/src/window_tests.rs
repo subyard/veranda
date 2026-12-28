@@ -4540,6 +4540,156 @@ fn a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_hidden_field_shows_as_many_characters_as_are_sent() {
+    let right = invented();
+    let fixture = Fixture::open(&["default"]);
+    fixture.asks(NEEDED, &[(PROMPT, &right)]);
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.asked("Administrator password of this computer");
+    let text: gtk::Text = fixture.field().delegate().and_downcast().unwrap();
+    let paste = |value: &str| {
+        text.clipboard().set_text(value);
+        text.emit_paste_clipboard();
+        fixture.pump(Duration::from_millis(300));
+    };
+    // What would be sent, as the button beside the field shows it.
+    let holds = |value: &str| {
+        let dots = "●".repeat(value.chars().count());
+        assert_eq!(text.text(), dots);
+        text.set_visibility(true);
+        assert_eq!(text.text(), value);
+        text.set_visibility(false);
+        assert_eq!(text.text(), dots);
+    };
+    let too_long = || fixture.shows("That is too long for this field.");
+    // GTK itself would take a part of so many dots.
+    let long = "p".repeat(22_500);
+    paste(&long);
+    assert!(too_long());
+    holds("");
+    // Composed characters come as one text; the second one is a letter and its accent.
+    text.emit_insert_at_cursor("aé");
+    text.emit_insert_at_cursor("e\u{301}z");
+    assert!(!too_long());
+    holds("aée\u{301}z");
+    // An edit that is too long leaves also the selection that it would replace.
+    text.select_region(1, 3);
+    paste(&long);
+    assert!(too_long());
+    holds("aée\u{301}z");
+    text.select_region(1, 4);
+    paste("bü");
+    assert!(!too_long());
+    holds("abüz");
+    // The button keeps the cursor and both ends of the selection.
+    for (start, end) in [(1, 3), (3, 1), (2, 2)] {
+        text.select_region(start, end);
+        for shown in [true, false] {
+            text.set_visibility(shown);
+            assert_eq!(text.position(), end);
+            let bounds = (start != end).then_some((1, 3));
+            assert_eq!(text.selection_bounds(), bounds);
+        }
+    }
+    // The same rules while it is shown.
+    text.set_visibility(true);
+    text.select_region(1, 3);
+    paste(&long);
+    assert!(too_long());
+    assert_eq!(text.text(), "abüz");
+    text.select_region(1, 3);
+    paste("ß");
+    assert_eq!(text.text(), "aßz");
+    text.set_visibility(false);
+    holds("aßz");
+    // Only the edit that is refused is undone, not the one before it.
+    text.set_position(-1);
+    text.emit_backspace();
+    paste(&long);
+    assert!(too_long());
+    holds("aß");
+    // A field that came to differ is emptied, whatever the reason.
+    text.buffer().insert_text(1, "x");
+    assert!(fixture.shows("The field was emptied because of an error."));
+    holds("");
+    paste(&long);
+    paste("wrong");
+    text.select_region(0, -1);
+    paste(&right);
+    text.emit_activate();
+    fixture.wait("the run", || {
+        fixture.dialogs() == 0 && fixture.requested("operation.execute") == 1
+    });
+    fixture.finish();
+    fixture.nowhere(&right);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn both_messages_of_the_bar_are_complete_or_scroll() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page().starts_with("user@owner.test / ")
+    });
+    fixture.execute();
+    fixture.set("crash", "");
+    fixture.wait("an unknown outcome", || fixture.shows("Outcome unknown"));
+    fixture.unset("crash");
+    fixture.wait("the reconnected owner", || {
+        let stop = fixture.button("Stop…");
+        fixture.connected() && stop.is_some_and(|stop| stop.is_sensitive())
+    });
+    fixture.execute();
+    fixture.finish();
+    let window = fixture.window();
+    let lines = || {
+        let widgets = fixture.widgets().into_iter();
+        let texts = widgets.filter_map(|one| one.downcast::<gtk::Label>().ok());
+        let of_bar = |label: &gtk::Label| {
+            let mut above = std::iter::successors(label.parent(), |one| one.parent());
+            above.any(|one| one.has_css_class("operation")) && label.wraps()
+        };
+        texts.filter(of_bar).collect::<Vec<_>>()
+    };
+    let mut wrapped = false;
+    for (width, height) in [(1100, 780), (910, 780), (700, 780), (360, 780), (360, 300)] {
+        window.set_default_size(width, height);
+        fixture.wait("the size", || (window.width() - width).abs() < 20);
+        fixture.pump(Duration::from_millis(500));
+        let lines = lines();
+        assert_eq!(lines.len(), 4);
+        for line in &lines {
+            let (_, needed, ..) = line.measure(gtk::Orientation::Vertical, line.width());
+            assert!(line.height() >= needed, "{width}: {}", line.text());
+            wrapped |= line.layout().line_count() > 1;
+        }
+        let scroll = lines[0].ancestor(gtk::ScrolledWindow::static_type());
+        let scroll: gtk::ScrolledWindow = scroll.and_downcast().unwrap();
+        let place = scroll.vadjustment();
+        if height > 500 {
+            assert!(place.upper() <= place.page_size(), "{width} has room");
+        }
+        // How high it is does not depend on whether the page says how wide it is.
+        let bar = scroll.parent().unwrap();
+        let measured = |size| bar.measure(gtk::Orientation::Vertical, size).1;
+        assert_eq!(measured(-1), measured(bar.width()));
+        assert_eq!(bar.height().min(measured(-1)), scroll.height());
+        // The last line can be reached.
+        place.set_value(place.upper());
+        fixture.pump(Duration::from_millis(100));
+        let last = lines[3].compute_bounds(&scroll).unwrap();
+        assert!(last.y() + last.height() <= scroll.height() as f32 + 1.0);
+        let inside = scroll.compute_bounds(&window).unwrap();
+        assert!(inside.y() + inside.height() <= window.height() as f32 + 1.0);
+    }
+    assert!(wrapped);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn the_password_dialog_fits_the_narrowest_window() {
     let fixture = Fixture::open(&["default"]);
     let steps: Vec<_> = (0..7)

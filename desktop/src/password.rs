@@ -2,6 +2,7 @@
 //! after a refusal. The widgets only show it.
 use std::collections::VecDeque;
 use std::fmt;
+use std::ops::Range;
 use std::time::Instant;
 use veranda_lib::askpass::{Asks, Problem, Question, Reply, Unfit};
 use veranda_lib::client::{OperationPlan, Step};
@@ -305,6 +306,7 @@ impl Dialog {
             "Veranda hands it to the system and does not keep it.".into(),
         );
         Self {
+            title: other.as_deref().map_or(dialog.title, title),
             label: match other {
                 None => dialog.label,
                 Some(_) => "Answer for this computer".into(),
@@ -353,49 +355,110 @@ impl Dialog {
     }
 }
 
+/// Of another question than the one for the password, which comes in the words of the computer.
+fn title(question: &str) -> &'static str {
+    let question = question.to_lowercase();
+    let code = ["code", "one-time", "otp", "token", "passcode"];
+    if code.iter().any(|word| question.contains(word)) {
+        "Code needed"
+    } else {
+        "Answer needed"
+    }
+}
+
 /// What is typed into the hidden field. The field itself holds only dots: GTK gives its text, and
 /// each change of it, to every program that asks for accessible objects.
-#[derive(Default)]
-pub struct Typed(Option<Secret>);
+pub struct Typed {
+    bytes: Secret,
+    limit: usize,
+    /// What the edit that is under way has removed, and from where: a selection is removed before
+    /// its replacement comes.
+    removed: Option<(usize, Secret)>,
+}
 impl Typed {
-    /// Positions count characters, as those of the field do.
-    pub fn insert(&mut self, at: usize, new: &str) {
-        self.replace(at, at, new);
+    /// For an answer of at most `limit` bytes.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            bytes: Secret::new(vec![]),
+            limit,
+            removed: None,
+        }
+    }
+    /// Positions count characters, as those of the field do. An edit that is too long changes
+    /// nothing: the error is the range that the field gets back, which it has removed already.
+    pub fn insert(&mut self, at: usize, new: &str) -> Result<(), Range<usize>> {
+        if self.bytes.len() + new.len() <= self.limit {
+            self.replace(at, at, new);
+            return Ok(());
+        }
+        let Some((start, old)) = self.removed.take() else {
+            return Err(at..at);
+        };
+        let old = readable(&old);
+        self.replace(start, start, old);
+        Err(start..start + old.chars().count())
     }
     pub fn remove(&mut self, start: usize, end: usize) {
+        let text = readable(&self.bytes);
+        let part = &text[byte(text, start)..byte(text, end.max(start))];
+        self.removed = Some((start, Secret::new(part.into())));
         self.replace(start, end, "");
     }
-    /// Only for a field that the user made readable.
-    pub fn readable(&self) -> &str {
-        let bytes = self.0.as_ref().map_or(&[][..], Secret::expose);
-        std::str::from_utf8(bytes).unwrap_or_default()
+    /// The edit is complete.
+    pub fn edited(&mut self) {
+        self.removed = None;
     }
-    pub fn dots(&self) -> String {
-        dots(self.readable())
+    pub fn clear(&mut self) {
+        self.bytes = Secret::new(vec![]);
+        self.removed = None;
+    }
+    /// How many characters the field must have.
+    pub fn count(&self) -> usize {
+        readable(&self.bytes).chars().count()
+    }
+    /// What the field shows of this range, with a zero byte behind it. It is overwritten when it
+    /// is dropped, as the text itself is.
+    pub fn shown(&self, range: Range<usize>, plain: bool) -> Secret {
+        let text = readable(&self.bytes);
+        let part = &text[byte(text, range.start)..byte(text, range.end)];
+        let dots = if plain { String::new() } else { dots(part) };
+        let part = if plain { part } else { &dots };
+        let mut bytes = Vec::with_capacity(part.len() + 1);
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0);
+        Secret::new(bytes)
     }
     /// A copy to send. The field keeps its content until its dialog ends.
     pub fn secret(&self) -> Secret {
-        Secret::new(self.readable().as_bytes().to_vec())
+        Secret::new(self.bytes.expose().to_vec())
     }
     fn replace(&mut self, start: usize, end: usize, new: &str) {
-        let old = self.readable();
-        let byte = |at: usize| {
-            old.char_indices()
-                .nth(at)
-                .map_or(old.len(), |(byte, _)| byte)
-        };
-        let (before, after) = (&old[..byte(start)], &old[byte(end.max(start))..]);
+        let old = readable(&self.bytes);
+        let (before, after) = (&old[..byte(old, start)], &old[byte(old, end.max(start))..]);
         // One allocation, so that nothing of it is left behind.
         let mut bytes = Vec::with_capacity(before.len() + new.len() + after.len());
         for part in [before, new, after] {
             bytes.extend_from_slice(part.as_bytes());
         }
-        self.0 = Some(Secret::new(bytes));
+        self.bytes = Secret::new(bytes);
     }
+}
+fn readable(bytes: &Secret) -> &str {
+    std::str::from_utf8(bytes.expose()).unwrap_or_default()
+}
+/// Where the character with this number starts.
+fn byte(text: &str, at: usize) -> usize {
+    let mut characters = text.char_indices();
+    characters.nth(at).map_or(text.len(), |(byte, _)| byte)
 }
 pub fn dots(text: &str) -> String {
     "●".repeat(text.chars().count())
 }
+
+/// An edit that would be longer than an answer may be.
+pub const TOO_LONG: &str = "That is too long for this field. Nothing was changed.";
+/// The field did not show what would be sent.
+pub const EMPTIED: &str = "The field was emptied because of an error. Enter the answer again.";
 
 /// Beside the field while its content cannot be sent.
 pub fn unfit(unfit: Unfit) -> &'static str {
@@ -433,6 +496,10 @@ impl Queue {
         self.entries
             .front()
             .map(|entry| (&entry.key, &entry.dialog))
+    }
+    /// How many bytes the answer to that can have.
+    pub fn limit(&self) -> usize {
+        self.entries.front().map_or(0, |entry| entry.reply.limit())
     }
     /// Whether this operation waits for an answer.
     pub fn asks_for(&self, operation: &str) -> bool {

@@ -4,6 +4,8 @@ use super::note::Note;
 use super::operation_bar::{fill, noted};
 use super::rows::*;
 use super::*;
+use gtk::glib::translate::ToGlibPtr;
+use std::ops::Range;
 use std::time::Instant;
 use subyard_veranda::operation::{Closed, Showing};
 use subyard_veranda::password::{self, Dialog, Key, Told, Typed};
@@ -22,7 +24,7 @@ pub struct PasswordDialog {
     /// text was shown.
     field: RefCell<Option<Field>>,
     explained: gtk::Label,
-    error: Note,
+    error: Rc<Note>,
     go_on: gtk::Button,
     /// What it asks for.
     key: RefCell<Option<Key>>,
@@ -60,8 +62,8 @@ impl PasswordDialog {
             buttons.append(button);
         }
         dialog.set_default_widget(Some(&go_on));
-        let shown = dialog.clone();
-        cancel.connect_clicked(move |_| shown.close());
+        let close = dialog.closer();
+        cancel.connect_clicked(move |_| close());
         Self {
             dialog,
             title,
@@ -71,7 +73,7 @@ impl PasswordDialog {
             fields,
             field: RefCell::default(),
             explained,
-            error,
+            error: Rc::new(error),
             go_on,
             key: RefCell::default(),
             showing: RefCell::default(),
@@ -81,7 +83,8 @@ impl PasswordDialog {
 
     /// Shows the first question that waits. Another one takes a new dialog, so that nobody types
     /// the rest of one password into the field of another host.
-    fn follow(&self, parent: &impl IsA<gtk::Widget>, front: Option<(&Key, &Dialog)>) {
+    fn follow(&self, parent: &impl IsA<gtk::Widget>, questions: &Queue) {
+        let front = questions.front();
         if self.key.borrow().as_ref() == front.map(|(key, _)| key) {
             return;
         }
@@ -99,13 +102,13 @@ impl PasswordDialog {
         // Otherwise it is shown as soon as the last one is gone.
         if self.showing.borrow_mut().show(count) {
             *self.key.borrow_mut() = Some(key.clone());
-            let field = self.set(dialog);
+            let field = self.set(dialog, questions.limit());
             self.dialog.set_focus(Some(&field));
             self.dialog.present(parent);
             field.grab_focus();
         }
     }
-    fn set(&self, dialog: &Dialog) -> adw::PasswordEntryRow {
+    fn set(&self, dialog: &Dialog, limit: usize) -> adw::PasswordEntryRow {
         set_text(&self.title, dialog.title);
         set_text(&self.intro, &dialog.intro);
         let steps = dialog.steps.iter();
@@ -116,7 +119,7 @@ impl PasswordDialog {
         self.question.set_visible(!question.is_empty());
         set_text(&self.explained, &dialog.note);
         self.error.say(dialog.error.unwrap_or_default());
-        let field = Field::new(&dialog.label);
+        let field = Field::new(&dialog.label, limit, &self.error);
         let row = field.row.clone();
         self.fields.append(&row);
         *self.field.borrow_mut() = Some(field);
@@ -145,10 +148,18 @@ impl PasswordDialog {
 /// The hidden field. What is typed goes to [`Typed`]; GTK gets as many dots.
 struct Field {
     row: adw::PasswordEntryRow,
-    typed: Rc<RefCell<Typed>>,
+    held: Rc<Held>,
+}
+struct Held {
+    typed: RefCell<Typed>,
+    /// Set while the field gets its dots, or the text that its button shows.
+    own: Cell<bool>,
+    note: Rc<Note>,
+    /// The note is about the last edit.
+    noted: Cell<bool>,
 }
 impl Field {
-    fn new(label: &str) -> Self {
+    fn new(label: &str, limit: usize, note: &Rc<Note>) -> Self {
         let row = adw::PasswordEntryRow::builder()
             .use_markup(false)
             .title(label)
@@ -157,51 +168,122 @@ impl Field {
         let text: gtk::Text = row.delegate().and_downcast().expect("the row has a text");
         // It would bring dots back that stand for nothing.
         text.set_enable_undo(false);
-        let typed = Rc::new(RefCell::new(Typed::default()));
-        // Set while the field gets its dots, or the text that its button shows.
-        let own = Rc::new(Cell::new(false));
-        let (keep, quiet) = (typed.clone(), own.clone());
+        let held = Rc::new(Held {
+            typed: RefCell::new(Typed::new(limit)),
+            own: Cell::new(false),
+            note: note.clone(),
+            noted: Cell::new(false),
+        });
+        let to = held.clone();
         text.connect_insert_text(move |text, new, position| {
-            if quiet.get() {
-                return;
-            }
-            let at = usize::try_from(*position).unwrap_or(usize::MAX);
-            keep.borrow_mut().insert(at, new);
-            if !readable(text) {
-                text.stop_signal_emission_by_name("insert-text");
-                quiet.set(true);
-                text.insert_text(&password::dots(new), position);
-                quiet.set(false);
+            if !to.own.get() {
+                to.insert(text, new, position);
             }
         });
-        let (keep, quiet) = (typed.clone(), own.clone());
+        let to = held.clone();
         text.connect_delete_text(move |_, start, end| {
-            if !quiet.get() {
-                let at = |position| usize::try_from(position).unwrap_or(usize::MAX);
-                keep.borrow_mut().remove(at(start), at(end));
+            if !to.own.get() {
+                to.typed.borrow_mut().remove(place(start), place(end));
+                to.accepted();
             }
         });
-        let keep = typed.clone();
-        text.connect_visibility_notify(move |text| {
-            let content = if readable(text) {
-                keep.borrow().readable().to_owned()
-            } else {
-                keep.borrow().dots()
-            };
-            let position = text.position();
-            own.set(true);
-            text.set_text(&content);
-            own.set(false);
-            text.set_position(position);
+        let to = held.clone();
+        // Once for a whole edit, also if it replaces a selection.
+        text.connect_changed(move |text| {
+            if !to.own.get() {
+                to.settle(text);
+            }
         });
-        Self { row, typed }
+        let to = held.clone();
+        text.connect_visibility_notify(move |text| to.swap(text));
+        Self { row, held }
     }
     fn typed(&self) -> Secret {
-        self.typed.borrow().secret()
+        self.held.typed.borrow().secret()
+    }
+}
+impl Held {
+    fn insert(&self, text: &gtk::Text, new: &str, position: &mut i32) {
+        let inserted = self.typed.borrow_mut().insert(place(*position), new);
+        match inserted {
+            // GTK inserts it.
+            Ok(()) if readable(text) => self.accepted(),
+            Ok(()) => {
+                text.stop_signal_emission_by_name("insert-text");
+                self.own.set(true);
+                text.insert_text(&password::dots(new), position);
+                self.own.set(false);
+                self.accepted();
+                self.settle(text);
+            }
+            Err(back) => {
+                text.stop_signal_emission_by_name("insert-text");
+                *position = i32::try_from(back.start).unwrap_or(-1);
+                self.own.set(true);
+                self.put(text, back, position);
+                self.own.set(false);
+                self.say(password::TOO_LONG);
+                self.settle(text);
+            }
+        }
+        *position = (*position).min(i32::from(text.text_length()));
+    }
+    /// The button shows the text or hides it. The cursor and the selection stay.
+    fn swap(&self, text: &gtk::Text) {
+        let cursor = text.position();
+        let other = text
+            .selection_bounds()
+            .map_or(cursor, |(start, end)| start + end - cursor);
+        self.own.set(true);
+        text.set_text("");
+        let all = 0..self.typed.borrow().count();
+        self.put(text, all, &mut 0);
+        self.own.set(false);
+        text.select_region(other, cursor);
+        self.settle(text);
+    }
+    fn put(&self, text: &gtk::Text, range: Range<usize>, position: &mut i32) {
+        let shown = self.typed.borrow().shown(range, readable(text));
+        let length = i32::try_from(shown.len() - 1).unwrap_or(0);
+        let field = text.upcast_ref::<gtk::Editable>();
+        // The safe call would make a copy and free it as it is.
+        // SAFETY: the text has this length and a zero byte behind it, and outlives the call.
+        unsafe {
+            gtk::ffi::gtk_editable_insert_text(
+                field.to_glib_none().0,
+                shown.expose().as_ptr().cast(),
+                length,
+                position,
+            );
+        }
+    }
+    /// The edit is complete. The field must show as many characters as would be sent.
+    fn settle(&self, text: &gtk::Text) {
+        self.typed.borrow_mut().edited();
+        if usize::from(text.text_length()) != self.typed.borrow().count() {
+            self.typed.borrow_mut().clear();
+            self.own.set(true);
+            text.set_text("");
+            self.own.set(false);
+            self.say(password::EMPTIED);
+        }
+    }
+    fn say(&self, what: &str) {
+        self.note.say(what);
+        self.noted.set(true);
+    }
+    fn accepted(&self) {
+        if self.noted.take() {
+            self.note.say("");
+        }
     }
 }
 fn readable(text: &gtk::Text) -> bool {
     text.property("visibility")
+}
+/// GTK says -1 for the end.
+fn place(position: i32) -> usize {
+    usize::try_from(position).unwrap_or(usize::MAX)
 }
 
 impl Window {
@@ -228,8 +310,7 @@ impl Window {
             let asks = id.is_some_and(|id| self.questions.borrow().asks_for(id));
             operation.root.asking = asks && operation.submitted();
         }
-        self.password
-            .follow(&self.window, self.questions.borrow().front());
+        self.password.follow(&self.window, &self.questions.borrow());
         self.render_operation();
     }
 

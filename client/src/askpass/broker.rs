@@ -271,7 +271,7 @@ struct Served {
 }
 #[derive(Default)]
 struct Asked {
-    /// Since the last start of an operation.
+    /// Answers since the last start of an operation. A closed dialog is no try.
     times: u32,
     /// The operations that the last answered dialog named. While one runs, its answer was wrong.
     answered: Vec<String>,
@@ -400,6 +400,7 @@ impl Broker {
                 if let Some(asked) =
                     session.and_then(|session| session.asked.get_mut(&waiting.prompt))
                 {
+                    asked.times += 1;
                     asked.answered = waiting.operations;
                 }
                 send(&stream, Some(&value));
@@ -410,7 +411,7 @@ impl Broker {
                     .as_ref()
                     .map_or_else(Vec::new, |session| session.operations.running());
                 named.retain(|operation| running.contains(operation));
-                // If only others run, the helper waits for them, and the thread asks again.
+                // The engine ends the helper before the operation. The thread ends one that is left.
                 let asked = session.is_some_and(|session| session.operations.cancel(named));
                 if asked && !running.is_empty() {
                     waiting[place].shown = false;
@@ -427,7 +428,7 @@ impl Broker {
         let mut arriving: Vec<Arriving> = vec![];
         let mut paused: Option<Instant> = None;
         loop {
-            self.ask_again();
+            self.end_left_over();
             let (closed, stopped, cancelling, waiting) = {
                 let mut inner = lock(&self.inner);
                 let waiting: Vec<_> = inner
@@ -546,40 +547,25 @@ impl Broker {
             (self.ask)(Event::Asked(question));
         }
     }
-    /// The dialog of these helpers was closed and its operations have ended, but the helper still
-    /// waits, so it does for operations that the dialog did not name.
-    fn ask_again(self: &Arc<Self>) {
+    /// Ends helpers whose operations are over. The engine asks only for an operation that this
+    /// client had started before, so such a helper never waits for a later one, which gets its own.
+    fn end_left_over(&self) {
         let mut inner = lock(&self.inner);
         if inner.quiet || inner.stopped {
             return;
         }
-        let mut questions = vec![];
-        for place in 0..inner.waiting.len() {
-            let waiting = &inner.waiting[place];
-            let Some(session) = inner.sessions.get(&waiting.token) else {
-                continue;
-            };
-            let running = session.operations.running();
-            let named = |operation| waiting.operations.contains(operation);
-            if waiting.shown
-                || running.is_empty()
-                || running.iter().any(named)
-                || session.operations.ending()
-            {
-                continue;
-            }
-            inner.last += 1;
-            let id = inner.last;
-            let waiting = &mut inner.waiting[place];
-            waiting.id = id;
-            waiting.operations = running;
-            waiting.shown = true;
-            questions.push(self.question(&inner, &inner.waiting[place]));
-        }
-        drop(inner);
-        for question in questions {
-            (self.ask)(Event::Asked(question));
-        }
+        let Inner {
+            sessions, waiting, ..
+        } = &*inner;
+        let over = |one: &&Waiting| {
+            sessions.get(&one.token).is_some_and(|session| {
+                let running = session.operations.running();
+                !session.operations.ending()
+                    && !one.operations.iter().any(|named| running.contains(named))
+            })
+        };
+        let over: Vec<_> = waiting.iter().filter(over).map(|one| one.id).collect();
+        inner.end(|waiting| over.contains(&waiting.id));
     }
     fn question(self: &Arc<Self>, inner: &Inner, waiting: &Waiting) -> Question {
         let (broker, id) = (Arc::downgrade(self), waiting.id);
@@ -622,7 +608,6 @@ fn judge(inner: &mut Inner, question: &Wire) -> Verdict {
     if asked.times == TRIES {
         return Verdict::Refuse;
     }
-    asked.times += 1;
     let repeated = operations.iter().any(|one| asked.answered.contains(one));
     Verdict::Show(operations, repeated)
 }

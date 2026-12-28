@@ -91,6 +91,10 @@ impl Reply {
             take: Some(Box::new(take)),
         }
     }
+    /// How many bytes an answer may have.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
     pub fn check(&self, value: &Secret) -> Result<(), Unfit> {
         let bytes = value.expose();
         if bytes.is_empty() {

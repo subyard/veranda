@@ -1,4 +1,5 @@
 //! What an operation looks like: the bar at the bottom, the plan under review and the details.
+use super::bottom::bottom;
 use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
@@ -116,6 +117,7 @@ impl OperationBar {
             }
         }
         let root = gtk::Box::new(Orientation::Vertical, 0);
+        root.set_visible(false);
         root.append(&unknown.root);
         root.append(&current.root);
         Self {
@@ -132,6 +134,8 @@ impl OperationBar {
         }
     }
     pub fn set(&self, unknown: Option<&Bar>, current: Option<&Bar>, free: bool) {
+        self.root
+            .set_visible(unknown.is_some() || current.is_some());
         self.unknown.set(unknown, free);
         self.current.set(current, free);
     }
@@ -158,7 +162,7 @@ pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
     let buttons = gtk::Box::new(Orientation::Horizontal, 12);
     buttons.set_halign(gtk::Align::End);
     buttons.add_css_class("operation");
-    page.add_bottom_bar(&buttons);
+    page.add_bottom_bar(&bottom(&buttons));
     page.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
     let dialog = adw::Dialog::builder()
         .title(title)

@@ -284,6 +284,13 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     let text = dialog.question.as_deref();
     assert_eq!(text, Some("One-time password (OATH) for `tester':"));
     assert_eq!(dialog.label, "Answer for this computer");
+    assert_eq!(dialog.title, "Code needed");
+    let titled = |asks| Dialog::local(&question(&["one"], asks, false), &[]).title;
+    assert_eq!(
+        titled(Asks::Other("Favourite colour?".into())),
+        "Answer needed"
+    );
+    assert_eq!(titled(Asks::Password), "Administrator password needed");
     let empty = Dialog::local(&question(&["one"], Asks::Other("".into()), false), &[]);
     assert_eq!((empty.question, empty.label), (None, dialog.label));
     let server = Dialog::server(
@@ -621,20 +628,50 @@ fn a_dialog_of_a_server_ends_with_its_stream() {
 
 #[test]
 fn what_is_typed_is_kept_by_characters_and_shown_as_dots() {
-    let mut typed = Typed::default();
-    assert_eq!((typed.readable(), typed.secret().is_empty()), ("", true));
-    typed.insert(0, "grün");
-    typed.insert(3, "€x");
-    assert_eq!(
-        (typed.readable(), typed.dots().as_str()),
-        ("grü€xn", "●●●●●●")
-    );
+    let mut typed = Typed::new(20);
+    let shown = |typed: &Typed, plain: bool| {
+        let shown = typed.shown(0..typed.count(), plain);
+        let (zero, text) = shown.expose().split_last().unwrap();
+        assert_eq!(*zero, 0);
+        String::from_utf8(text.to_vec()).unwrap()
+    };
+    assert_eq!((shown(&typed, true).as_str(), typed.count()), ("", 0));
+    assert_eq!(typed.insert(0, "grün"), Ok(()));
+    assert_eq!(typed.insert(3, "€x"), Ok(()));
+    assert_eq!(shown(&typed, true), "grü€xn");
+    assert_eq!(shown(&typed, false), "●●●●●●");
+    assert_eq!(typed.shown(2..4, true).expose(), "ü€\0".as_bytes());
     typed.remove(2, 5);
     assert_eq!(typed.secret().expose(), "grn".as_bytes());
     // Beyond the end, as GTK says "until the end".
     typed.remove(1, usize::MAX);
-    typed.insert(usize::MAX, "!");
-    assert_eq!(typed.readable(), "g!");
-    typed.remove(0, usize::MAX);
-    assert!(typed.secret().is_empty());
+    assert_eq!(typed.insert(usize::MAX, "!"), Ok(()));
+    assert_eq!(shown(&typed, true), "g!");
+    typed.clear();
+    assert!(typed.secret().is_empty() && typed.count() == 0);
+}
+
+#[test]
+fn an_edit_that_is_too_long_changes_nothing() {
+    let mut typed = Typed::new(8);
+    assert_eq!(typed.insert(0, "123456789"), Err(0..0));
+    assert_eq!(typed.insert(0, "abcü"), Ok(()));
+    typed.edited();
+    // Bytes count: these are four characters of the same number as fit.
+    assert_eq!(typed.insert(4, "üüüü"), Err(4..4));
+    assert_eq!(typed.insert(4, "xyz"), Ok(()));
+    typed.edited();
+    // GTK removes a selection before its replacement comes.
+    typed.remove(1, 4);
+    assert_eq!(typed.insert(1, "1234567"), Err(1..4));
+    typed.edited();
+    assert_eq!(typed.secret().expose(), "abcüxyz".as_bytes());
+    // What an edit before this one removed does not come back.
+    typed.remove(0, 2);
+    typed.edited();
+    assert_eq!(typed.insert(0, "123456789"), Err(0..0));
+    assert_eq!(typed.secret().expose(), "cüxyz".as_bytes());
+    typed.remove(0, 2);
+    assert_eq!(typed.insert(0, "ab"), Ok(()));
+    assert_eq!(typed.secret().expose(), b"abxyz");
 }

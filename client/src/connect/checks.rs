@@ -4,9 +4,10 @@
 //! no other check offers what cannot work then.
 use super::herdr::{self, Entry, Linked, Owned};
 use super::keys::{Access, ComputerKey, Listed};
-use super::orca::{self, Reach};
-use super::route::{EarlierServers, Login, Route, Server};
+use super::orca::{self, Reach, Server};
+use super::route::{EarlierServers, Login, Recorded, Route};
 use super::Running;
+use crate::local_fleet::NativeError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Id {
@@ -49,7 +50,7 @@ pub enum Repair {
     /// `Herdr::remove`, then `Routes::forget_earlier_route` with the route of these facts.
     RemoveMachine(Owned),
     /// `Orca::remove`, then `Routes::forget_earlier_server`.
-    RemoveServer(Server),
+    RemoveServer(Recorded),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +62,8 @@ pub struct Check {
     pub repair: Option<Repair>,
     /// The repair of the second place that it can be.
     pub other: Option<Repair>,
-    /// The name of the entry that the user made for this yard in the app.
+    /// The name in the app of the entry that this is about, if it is one that the user made or a server
+    /// to remove.
     pub entry: Option<String>,
 }
 fn passed(id: Id) -> Check {
@@ -100,7 +102,7 @@ pub struct HerdrFacts<'a> {
     pub listed: Option<&'a Listed>,
     pub route: Option<&'a Route>,
     /// The answer of `Route::login` for this route.
-    pub login: Option<&'a Login>,
+    pub login: Option<&'a Result<Login, NativeError>>,
     /// The answer of `Herdr::linked` for this route and login.
     pub linked: Option<&'a Result<Linked, herdr::Failed>>,
     /// Why the last `Herdr::connect` failed, if it did.
@@ -110,6 +112,8 @@ pub struct HerdrFacts<'a> {
 }
 
 const UNREADABLE: &str = "Veranda could not read all its files about earlier yards.";
+const NOT_CURRENT: &str =
+    "Another window has changed the way to the yard, or it cannot be read. Check again.";
 const NOT_ASKED: &str = "Herdr on this computer was not asked.";
 
 pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
@@ -122,7 +126,14 @@ pub fn herdr(facts: &HerdrFacts) -> Vec<Check> {
         projects_visible(&known, facts.projects),
         no_old_machine(facts),
     ];
-    waiting(facts.running, checks)
+    let mut checks = waiting(facts.running, checks);
+    // `Herdr::connect` refuses while nobody knows whether the app runs.
+    if facts.running == Running::Unknown {
+        for check in &mut checks {
+            check.repair.take_if(|repair| *repair == Repair::Connect);
+        }
+    }
+    checks
 }
 
 fn running(running: Running) -> Check {
@@ -173,8 +184,10 @@ fn waiting(running: Running, checks: Vec<Check>) -> Vec<Check> {
 
 fn key_accepted(facts: &HerdrFacts) -> Check {
     let id = Id::KeyAccepted;
-    if matches!(facts.login, Some(Login::Accepted { .. } | Login::NoHerdr)) {
-        return passed(id);
+    match facts.login {
+        Some(Ok(Login::Accepted { .. } | Login::NoHerdr)) => return passed(id),
+        Some(Err(_)) => return unknown(id, NOT_CURRENT, None),
+        _ => {}
     }
     let fingerprint = facts
         .route
@@ -190,7 +203,7 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
     let access = facts
         .listed
         .map_or(Access::Unknown, |listed| listed.access(fingerprint));
-    let refused = facts.login == Some(&Login::KeyRefused);
+    let refused = matches!(facts.login, Some(Ok(Login::KeyRefused)));
     match access {
         Access::Stale => failed(
             id,
@@ -230,22 +243,23 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
     }
 }
 
-fn address_reachable(login: Option<&Login>, route: Option<&Route>) -> Check {
+fn address_reachable(login: Option<&Result<Login, NativeError>>, route: Option<&Route>) -> Check {
     let id = Id::AddressReachable;
     match login {
         // The yard has proved its host key before it looks at the key of this computer.
-        Some(Login::Accepted { .. } | Login::NoHerdr | Login::KeyRefused) => passed(id),
-        Some(Login::Unreachable) => failed(
+        Some(Ok(Login::Accepted { .. } | Login::NoHerdr | Login::KeyRefused)) => passed(id),
+        Some(Err(_)) => unknown(id, NOT_CURRENT, None),
+        Some(Ok(Login::Unreachable)) => failed(
             id,
             "Nothing answers at the SSH address of the yard.",
             Repair::Connect,
         ),
-        Some(Login::OtherHostKey) => failed(
+        Some(Ok(Login::OtherHostKey)) => failed(
             id,
             "The yard has another SSH key than before. It was probably created anew.",
             Repair::Connect,
         ),
-        Some(Login::ServerRefused) => Check {
+        Some(Ok(Login::ServerRefused)) => Check {
             other: Some(Repair::Reconcile),
             ..failed(
                 id,
@@ -253,7 +267,7 @@ fn address_reachable(login: Option<&Login>, route: Option<&Route>) -> Check {
                 Repair::Reconnect,
             )
         },
-        Some(Login::Unknown) => unknown(id, "The login gave no clear answer.", None),
+        Some(Ok(Login::Unknown)) => unknown(id, "The login gave no clear answer.", None),
         None => unknown(
             id,
             "This was not tried yet.",
@@ -276,7 +290,9 @@ fn machine_known(facts: &HerdrFacts) -> Check {
         Some(Err(_)) => return unknown(id, "Herdr on this computer gave no clear answer.", None),
         None => return unknown(id, NOT_ASKED, None),
     };
-    let logged_in = matches!(facts.login, Some(Login::Accepted { .. }));
+    let logged_in = matches!(facts.login, Some(Ok(Login::Accepted { .. })));
+    // `Herdr::connect` refuses after any other login. What repairs the login is at its own check.
+    let connect = (logged_in || facts.login.is_none()).then_some(Repair::Connect);
     let other_agent =
         |failed: Option<&herdr::Failed>| logged_in && failed == Some(&herdr::Failed::NeedsLogin);
     let check = match linked {
@@ -297,16 +313,19 @@ fn machine_known(facts: &HerdrFacts) -> Check {
         Linked::Earlier(_) => failed(
             id,
             "Herdr on this computer has only the yard that was here before.",
-            Repair::Connect,
+            connect,
         ),
         // `hc` keeps no entry that it could not add.
         Linked::Absent | Linked::Unresolved(None) if other_agent(facts.refused) => {
             failed(id, herdr::OTHER_AGENT, Repair::EndHerdrService)
         }
+        Linked::Absent if matches!(facts.login, Some(Ok(Login::NoHerdr))) => {
+            failed(id, "The yard has no Herdr.", None)
+        }
         Linked::Absent => failed(
             id,
             "Herdr on this computer does not list the yard.",
-            Repair::Connect,
+            connect,
         ),
         Linked::Unresolved(Some(_)) => unknown(
             id,
@@ -316,7 +335,7 @@ fn machine_known(facts: &HerdrFacts) -> Check {
         Linked::Unresolved(None) => unknown(
             id,
             "Herdr lists other machines. Veranda cannot tell whether one of them is this yard.",
-            Repair::Connect,
+            connect,
         ),
     };
     let entry = match linked {
@@ -384,7 +403,7 @@ pub struct OrcaFacts<'a> {
     /// The answer of [`orca::port_answers`].
     pub port: Option<bool>,
     /// `Routes::orca`
-    pub own: Option<&'a Server>,
+    pub own: Option<&'a Recorded>,
     /// `Routes::earlier_orca`
     pub earlier: Option<&'a EarlierServers>,
     pub servers: Option<&'a Result<Vec<Server>, orca::Failed>>,
@@ -436,7 +455,7 @@ fn server_known(facts: &OrcaFacts) -> Check {
     let missing = "Orca on this computer does not have the yard.";
     let own = facts
         .own
-        .map(|own| servers.iter().any(|server| server.id == own.id));
+        .map(|own| servers.iter().any(|server| server.id == own.id()));
     match (own, facts.reach) {
         (Some(true), Some(Reach::Connected)) => passed(id),
         (Some(true), Some(Reach::Refused)) => failed(
@@ -470,15 +489,19 @@ fn no_old_server(facts: &OrcaFacts) -> Check {
         return unknown(id, "Orca on this computer was not asked.", None);
     };
     let known = facts.earlier.map_or(&[][..], |earlier| &earlier.servers);
-    let old = servers
-        .iter()
-        .find(|server| known.iter().any(|earlier| earlier.id == server.id));
+    let old = servers.iter().find_map(|server| {
+        let earlier = known.iter().find(|earlier| earlier.id() == server.id)?;
+        Some((server, earlier))
+    });
     match old {
-        Some(server) => failed(
-            id,
-            "Orca still has the yard that had this name before.",
-            Repair::RemoveServer(server.clone()),
-        ),
+        Some((server, earlier)) => Check {
+            entry: Some(server.name.clone()),
+            ..failed(
+                id,
+                "Orca still has the yard that had this name before.",
+                Repair::RemoveServer(earlier.clone()),
+            )
+        },
         None if servers.is_empty() => passed(id),
         None if !facts.earlier.is_some_and(|earlier| earlier.complete) => {
             unknown(id, UNREADABLE, None)

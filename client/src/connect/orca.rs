@@ -3,7 +3,7 @@
 //! The link gives access to the yard. It passes from the protected stream to Orca in one call and is
 //! never shown, logged, stored or part of an error. Orca takes it only as an argument, so other
 //! users of this computer can see it for the length of that call; this is accepted.
-use super::route::{Routes, Server};
+use super::route::{Recorded, Routes};
 use super::tool::{self, After, Failure, Ran};
 use super::{valid_name, YardRef};
 use crate::client::OperationPlan;
@@ -50,6 +50,13 @@ impl Pairing {
     }
 }
 
+/// A server that Orca lists, whoever added it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failed {
     /// `orca-ide` is not on this computer.
@@ -81,13 +88,7 @@ struct Fault {
 }
 #[derive(Deserialize)]
 struct Listed {
-    environments: Vec<Saved>,
-}
-/// Orca sends more about a server than the entry of Veranda keeps.
-#[derive(Deserialize)]
-struct Saved {
-    id: String,
-    name: String,
+    environments: Vec<Server>,
 }
 
 /// The answer to `add`. Its other members are skipped, not kept.
@@ -96,7 +97,7 @@ struct Saved {
 struct Added {
     #[serde(default)]
     updated_existing: bool,
-    environment: Saved,
+    environment: Server,
 }
 /// The answer to `status` about a saved server. The one about Orca on this computer has the same
 /// form and another kind of target.
@@ -108,7 +109,7 @@ struct Status {
 #[derive(Deserialize)]
 struct Target {
     kind: String,
-    /// The name that was asked for.
+    /// The selector that was asked for.
     environment: Option<String>,
 }
 #[derive(Deserialize)]
@@ -127,7 +128,7 @@ pub struct Plan {
 pub enum Paired {
     /// Orca saved the server. That it is reachable needs [`Orca::reach`]; until then the link may
     /// still be valid.
-    Added(Server),
+    Added(Recorded),
     /// No link was issued and nothing changed.
     Unchanged(NativeError),
     /// The yard may have restarted Orca, and no link arrived. Read the apps of the yard again.
@@ -187,7 +188,7 @@ impl Plan {
             Err(error) => return Paired::NotAdded(error),
         };
         match self.routes.set_orca(&self.yard, server.clone()) {
-            Ok(()) => Paired::Added(server),
+            Ok(server) => Paired::Added(server),
             Err(error) => Paired::NotNoted(server, error),
         }
     }
@@ -226,14 +227,7 @@ impl Orca {
                 ok: true,
                 result: Some(listed),
                 ..
-            }) if ran.code == Some(0) => Ok(listed
-                .environments
-                .into_iter()
-                .map(|server| Server {
-                    id: server.id,
-                    name: server.name,
-                })
-                .collect()),
+            }) if ran.code == Some(0) => Ok(listed.environments),
             _ => Err(Failed::Unclear),
         }
     }
@@ -245,7 +239,7 @@ impl Orca {
         name: &str,
         link: Secret,
         before: &[Server],
-        own: Option<&Server>,
+        own: Option<&Recorded>,
     ) -> Result<Option<Server>, Failed> {
         let bytes = link.expose();
         if !(1..=MAX_LINK).contains(&bytes.len())
@@ -298,25 +292,28 @@ impl Orca {
         // Orca renews a server that it has already and keeps its name. Then its own answer has to
         // name the server that Veranda noted for this yard.
         let renewed = added.filter(|added| {
-            added.updated_existing && own.is_some_and(|own| own.id == added.environment.id)
+            added.updated_existing && own.is_some_and(|own| own.id() == added.environment.id)
         });
-        Ok(renewed.and_then(|added| current(&after, &added.environment.id).cloned()))
+        Ok(renewed.and_then(|added| by_id(&after, &added.environment.id).cloned()))
     }
 
-    /// Asks under the name that the server has now, which the user can change in Orca.
-    pub fn reach(&self, server: &Server) -> Reach {
-        let now = || current(&self.servers().ok()?, &server.id).cloned();
-        let Some(asked) = now() else {
-            return Reach::Unknown;
+    /// Asks by the ID, because the user can change every name in Orca.
+    pub fn reach(&self, server: &Recorded) -> Reach {
+        let there = || {
+            let servers = self.servers();
+            servers.is_ok_and(|servers| by_id(&servers, server.id()).is_some())
         };
-        let Ok(ran) = self.run(&["status", "--environment", &asked.name]) else {
+        if !there() {
+            return Reach::Unknown;
+        }
+        let Ok(ran) = self.run(&["status", "--environment", server.id()]) else {
             return Reach::Unknown;
         };
         let Some(answer) = ran.json::<Answer<Status>>() else {
             return Reach::Unknown;
         };
-        // Still the same server under this name, or the answer is about another one.
-        if now().as_ref() != Some(&asked) {
+        // Without the server the ID could have meant another one by its name.
+        if !there() {
             return Reach::Unknown;
         }
         let code = answer.error.and_then(|error| error.code);
@@ -325,7 +322,7 @@ impl Orca {
                 if answer.ok
                     && ran.code == Some(0)
                     && status.target.kind == "environment"
-                    && status.target.environment.as_ref() == Some(&asked.name)
+                    && status.target.environment.as_deref() == Some(server.id())
                     && status.runtime.reachable =>
             {
                 Reach::Connected
@@ -338,15 +335,14 @@ impl Orca {
 
     /// Removes one server from Orca on this computer, whatever its name is now. The yard keeps
     /// accepting it until its access is removed there, which Subyard does not offer yet.
-    pub fn remove(&self, server: &Server) -> Result<(), Failed> {
-        let listed = |servers: &[Server]| servers.iter().any(|listed| listed.id == server.id);
+    pub fn remove(&self, server: &Recorded) -> Result<(), Failed> {
+        let listed = |servers: &[Server]| servers.iter().any(|listed| listed.id == server.id());
         let servers = self.servers()?;
         if !listed(&servers) {
             return Ok(());
         }
-        // Two servers can have one name, and then this could be the other one.
-        let now = current(&servers, &server.id).ok_or(Failed::Unclear)?;
-        self.run(&["environment", "rm", "--environment", &now.name])?;
+        by_id(&servers, server.id()).ok_or(Failed::Unclear)?;
+        self.run(&["environment", "rm", "--environment", server.id()])?;
         if listed(&self.servers()?) {
             Err(Failed::Unclear)
         } else {
@@ -360,12 +356,11 @@ fn named<'a>(servers: &'a [Server], name: &str) -> Option<&'a Server> {
     let mut named = servers.iter().filter(|server| server.name == name);
     named.next().filter(|_| named.next().is_none())
 }
-/// The server with this ID, if no other one has its name.
-fn current<'a>(servers: &'a [Server], id: &str) -> Option<&'a Server> {
+/// The server with this ID. Orca looks for a name if it has no server with the ID, so none if another
+/// server has the ID as its name: it would be meant once this one is gone.
+fn by_id<'a>(servers: &'a [Server], id: &str) -> Option<&'a Server> {
     let server = servers.iter().find(|server| server.id == id)?;
-    // `status` and `environment rm` take an ID for a name too.
-    let other = |other: &Server| other.id == server.name;
-    named(servers, &server.name).filter(|_| !servers.iter().any(other))
+    (!servers.iter().any(|other| other.name == id)).then_some(server)
 }
 /// At most 32 characters, as [`valid_name`] wants it.
 fn unique(name: &str) -> Result<String, NativeError> {

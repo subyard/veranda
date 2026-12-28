@@ -208,6 +208,9 @@ pub enum Connected {
     NotRunning(Running),
     /// The yard did not let this computer in, so Herdr was not asked.
     NoLogin(Login),
+    /// The saved way is another one now or cannot be read, so Herdr was not told to add it. Read it
+    /// again.
+    NotCurrent(NativeError),
     Failed(Failed),
 }
 
@@ -266,20 +269,25 @@ impl Herdr {
         if running != Running::Yes {
             return Connected::NotRunning(running);
         }
-        self.connect_as(route, name, route.login())
+        match route.login() {
+            Ok(login) => self.connect_as(route, name, login),
+            Err(error) => Connected::NotCurrent(error),
+        }
     }
     pub(super) fn connect_as(&self, route: &Route, name: &str, login: Login) -> Connected {
         if !valid_name(name) {
             return Connected::NameInvalid;
         }
-        let Login::Accepted { core: Some(core) } = login else {
+        let Login::Accepted { core } = login else {
             return Connected::NoLogin(login);
         };
+        // A yard that does not tell the ID of its Herdr has let this computer in all the same.
+        let core = core.as_deref();
         let machines = match self.machines() {
             Ok(machines) => machines,
             Err(error) => return Connected::Failed(error),
         };
-        let found = linked(&machines, Some(route), Some(&core));
+        let found = linked(&machines, Some(route), core);
         if !matches!(found, Linked::Absent | Linked::Unresolved(None)) {
             return Connected::Is {
                 linked: found,
@@ -288,6 +296,10 @@ impl Herdr {
         }
         if machines.iter().any(|machine| machine.name == name) {
             return Connected::NameTaken;
+        }
+        // Herdr reads the file too.
+        if let Err(error) = route.current() {
+            return Connected::NotCurrent(error);
         }
         let add = ["machine", "add", "--name", name, "--via", route.via()];
         let error = match self.run(&add, ADD) {
@@ -304,7 +316,7 @@ impl Herdr {
         let Ok(machines) = self.machines() else {
             return Connected::Failed(error);
         };
-        match linked(&machines, Some(route), Some(&core)) {
+        match linked(&machines, Some(route), core) {
             Linked::Absent | Linked::Unresolved(None) => Connected::Failed(error),
             linked => Connected::Is {
                 added: error != Failed::AlreadyAdded

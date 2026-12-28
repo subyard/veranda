@@ -12,6 +12,7 @@
 //! user's file as a server, does not see them.
 use super::herdr::Owned;
 use super::keys::{ComputerKey, Holder};
+use super::orca::Server;
 use super::tool::{self, After, Failure};
 use super::{Endpoint, YardRef};
 use crate::connections::{
@@ -24,7 +25,7 @@ use crate::ssh;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const CONFIG: &str = "ssh_config";
 const KNOWN_HOSTS: &str = "known_hosts-";
@@ -46,7 +47,7 @@ struct Entry {
     yard: YardKey,
     name: String,
     ssh: Option<Way>,
-    orca: Option<Server>,
+    orca: Option<Recorded>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -127,12 +128,22 @@ fn generated(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A server that Veranda added to Orca.
+/// A server that Veranda added to Orca. It comes only from the record of Veranda, and only such a one
+/// can be removed. One that Orca merely lists is a [`Server`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Server {
-    pub id: String,
-    pub name: String,
+pub struct Recorded {
+    id: String,
+    name: String,
+}
+impl Recorded {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+    /// Its name when Veranda added it. The user can have changed it in Orca since.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// What a yard accepted or refused.
@@ -159,6 +170,7 @@ pub enum Login {
 /// their records are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
+    routes: Routes,
     directory: PathBuf,
     way: Way,
     /// What Herdr runs and shows as the target of the machine.
@@ -172,13 +184,13 @@ pub struct Route {
 /// The servers that Veranda added to Orca for the earlier yards of a name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EarlierServers {
-    pub servers: Vec<Server>,
+    pub servers: Vec<Recorded>,
     /// Whether every entry could be read. If not, there can be more.
     pub complete: bool,
 }
 
 /// The files of Veranda for the apps of this computer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Routes {
     directory: PathBuf,
 }
@@ -399,8 +411,8 @@ impl Routes {
         let (earlier, complete) = self.earlier(yard)?;
         let earlier = earlier
             .into_iter()
-            .filter_map(|(directory, entry)| Route::new(directory, entry.ssh?).ok());
-        let route = Route::new(self.yard(&yard.host, &yard.yard)?, way)?;
+            .filter_map(|(directory, entry)| Route::new(self, directory, entry.ssh?).ok());
+        let route = Route::new(self, self.yard(&yard.host, &yard.yard)?, way)?;
         Ok(Some(Route {
             earlier: earlier.collect(),
             complete,
@@ -425,7 +437,7 @@ impl Routes {
         }
     }
     /// Removes the note about this server of the yard, after [`super::orca::Orca::remove`].
-    pub fn forget_server(&self, yard: &YardRef, server: &Server) -> Result<(), NativeError> {
+    pub fn forget_server(&self, yard: &YardRef, server: &Recorded) -> Result<(), NativeError> {
         let directory = self.yard(&yard.host, &yard.yard)?;
         self.take(|| Ok(vec![directory]), |entry| take_server(entry, server))
     }
@@ -433,7 +445,7 @@ impl Routes {
     pub fn forget_earlier_server(
         &self,
         yard: &YardRef,
-        server: &Server,
+        server: &Recorded,
     ) -> Result<(), NativeError> {
         self.take(
             || {
@@ -467,7 +479,7 @@ impl Routes {
     }
 
     /// The server that Veranda added to Orca for this yard.
-    pub fn orca(&self, yard: &YardRef) -> Result<Option<Server>, NativeError> {
+    pub fn orca(&self, yard: &YardRef) -> Result<Option<Recorded>, NativeError> {
         Ok(self.find(yard)?.and_then(|entry| entry.orca))
     }
     /// The same for the earlier yards of this name.
@@ -479,11 +491,15 @@ impl Routes {
             complete,
         })
     }
-    pub(crate) fn set_orca(&self, yard: &YardRef, server: Server) -> Result<(), NativeError> {
+    /// Notes a server that Orca has just confirmed.
+    pub(crate) fn set_orca(&self, yard: &YardRef, server: Server) -> Result<Recorded, NativeError> {
+        let Server { id, name } = server;
+        let server = Recorded { id, name };
         self.change(yard, |entry| {
-            entry.orca = Some(server);
+            entry.orca = Some(server.clone());
             Ok(())
-        })
+        })?;
+        Ok(server)
     }
 }
 
@@ -491,7 +507,7 @@ fn named(entry: Option<&Entry>) -> Vec<String> {
     let way = entry.and_then(|entry| entry.ssh.as_ref());
     way.map(Way::named).unwrap_or_default()
 }
-fn take_server(entry: &mut Entry, server: &Server) -> bool {
+fn take_server(entry: &mut Entry, server: &Recorded) -> bool {
     entry.orca.take_if(|own| own.id == server.id).is_some()
 }
 
@@ -579,7 +595,7 @@ pub(super) fn random() -> Result<String, NativeError> {
 fn changed() -> NativeError {
     NativeError::new(
         "app_entry_changed",
-        "This entry has changed since it was shown. Nothing was removed. Look at it again.",
+        "This entry has changed since it was shown. Nothing was done with it. Read it again.",
     )
 }
 fn damaged() -> NativeError {
@@ -590,8 +606,9 @@ fn damaged() -> NativeError {
 }
 
 impl Route {
-    fn new(directory: PathBuf, way: Way) -> Result<Self, NativeError> {
+    fn new(routes: &Routes, directory: PathBuf, way: Way) -> Result<Self, NativeError> {
         Ok(Self {
+            routes: routes.clone(),
             via: command(&directory, &way.alias)?,
             directory,
             way,
@@ -616,12 +633,37 @@ impl Route {
         self.complete
     }
 
+    /// When the file of this way was written; `app_entry_changed` if it has another way by now. `ssh`
+    /// and Herdr read the file and not this value, so what they do counts for this way only if
+    /// this gives the same before and after. The time tells a file that was replaced and put back.
+    pub(super) fn current(&self) -> Result<SystemTime, NativeError> {
+        if !self.directory.exists() {
+            return Err(changed());
+        }
+        let _lock = lock_private_root(&self.routes.directory)?;
+        let entry = self.routes.read(&self.directory)?;
+        if entry.and_then(|entry| entry.ssh).as_ref() != Some(&self.way) {
+            return Err(changed());
+        }
+        let file = std::fs::symlink_metadata(self.directory.join(CONFIG));
+        file.and_then(|file| file.modified()).map_err(|_| damaged())
+    }
+
     /// Logs in once and reads the ID of the Herdr service from its file. To ask the service itself
-    /// would start it, also after the user has turned it off.
-    pub fn login(&self) -> Login {
+    /// would start it, also after the user has turned it off. An error says nothing about the yard:
+    /// another window has changed the way, so read it again.
+    pub fn login(&self) -> Result<Login, NativeError> {
         self.login_by(Command::new("ssh"), LOGIN)
     }
-    pub(super) fn login_by(&self, mut ssh: Command, limit: Duration) -> Login {
+    pub(super) fn login_by(&self, ssh: Command, limit: Duration) -> Result<Login, NativeError> {
+        let before = self.current()?;
+        let login = self.ask(ssh, limit);
+        if self.current()? != before {
+            return Err(changed());
+        }
+        Ok(login)
+    }
+    fn ask(&self, mut ssh: Command, limit: Duration) -> Login {
         #[derive(Deserialize)]
         struct Core {
             id: String,

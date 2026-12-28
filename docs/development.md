@@ -348,12 +348,14 @@ replaces or removes an entry that it was not asked to.
   exactly these forms are cleaned up. An empty file is damaged, not absent. Forgetting compares
   the whole record that the user was shown under the lock. The hop through the server is made from saved data and
   uses the pin of the saved connection, so it ends when that connection is removed.
-  The login of a check only reads the ID of Herdr in the yard; it starts nothing there.
+  The login of a check only reads the ID of Herdr in the yard; it starts nothing there. It counts only for the
+  way that it tried: if another window replaced the file meanwhile, the answer is `app_entry_changed`.
 - `herdr::linked` alone decides whose an entry of Herdr is and whether it is connected. The recorded command as
   target makes an entry `Owned`, and `Herdr::remove` takes nothing else. Remove first, then forget the record.
 - `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
   change their list decides whether it happened. A server of
-  Orca is known by its ID; a new one by the name that Veranda made for it alone.
+  Orca is addressed by its ID, never by a name, and only one from the record of Veranda (`Recorded`) can be
+  removed; a new one is known by the name that Veranda made for it alone.
 - The pairing link goes from the protected stream through a pipe to a shell that becomes `orca-ide`, because
   `std::process::Command` does not overwrite its arguments. This constant script is the only exception from the
   rule against shells. Other users of the computer see the link for the length of the call. The process group

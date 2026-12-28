@@ -8,3 +8,10 @@
 .navigator button { min-width: 20px; min-height: 20px; padding: 2px; }
 .tabs { padding: 0 6px 6px; }
 .operation { padding: 8px 12px; }
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: bold;
+  background: alpha(currentColor, 0.1);
+}

@@ -115,6 +115,10 @@ jobs:
             a_plan_ends_with_its_time_and_can_be_asked_for_again \
             an_answer_counts_only_for_the_inventory_it_was_asked_with \
             a_late_press_sends_nothing_from_a_page_that_was_replaced \
+            a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
+            settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
+            environments_are_turned_on_together_and_set_up_one_by_one \
+            a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
             storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
             review_again_asks_for_the_same_yard_at_the_press_and_never_later \
             a_plan_without_anything_to_weigh_shows_no_warning_and_keeps_the_focus \

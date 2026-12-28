@@ -329,6 +329,10 @@ impl AppState {
             .retain(|draft| &draft.scope != scope || !done(&draft.field, &draft.value));
         self.drafts.len() != before
     }
+    /// Drops the drafts of these fields. Returns whether there were any.
+    pub fn forget(&mut self, scope: &StateKey, fields: &[String]) -> bool {
+        self.settle(scope, |field, _| fields.iter().any(|gone| gone == field))
+    }
     /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
     pub fn forget_drafts(&mut self, connection: &str) {
         self.drafts

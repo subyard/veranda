@@ -31,6 +31,8 @@ struct Grace {
     operation: Duration,
     terminate: Duration,
 }
+/// How long an owner may plan. A real yard took up to 39 seconds.
+pub(crate) const PLAN_LIMIT: Duration = Duration::from_secs(90);
 const GRACE: Grace = Grace {
     idle: Duration::from_millis(500),
     operation: Duration::from_secs(210),
@@ -735,6 +737,20 @@ impl RpcClient {
         Ok(())
     }
 
+    /// Ends the local wait for an operation with `cancelled`. A later answer is dropped.
+    pub(crate) fn abandon(&self, operation_id: &str) {
+        let pending = self.engine.shared.pending.lock();
+        pending
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, request| {
+                let ends = request.operation_id == operation_id;
+                if ends {
+                    let _ = request.sender.try_send(Err(cancelled()));
+                }
+                !ends
+            });
+    }
+
     pub fn cancel(&self, operation_id: &str) -> Result<(), NativeError> {
         self.require(Function::Cancellation)?;
         if !identity(operation_id) {
@@ -1075,6 +1091,9 @@ fn owner_fault(error: &Fault, shared: &Shared, method: &str, request: &str) -> N
     fault
 }
 
+pub(crate) fn cancelled() -> NativeError {
+    public_fault(ErrorCode::Cancelled.as_str())
+}
 fn public_fault(code: &str) -> NativeError {
     let (code, message) = match ErrorCode::parse(code) {
         Some(ErrorCode::PlanStale) | Some(ErrorCode::PlanBindingInvalid) => (

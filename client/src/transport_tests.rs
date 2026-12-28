@@ -224,6 +224,13 @@ while True:
         reply(request, error='owner_context_changed')
         continue
     if mode.startswith('manager'):
+        if method == 'operation.plan' and mode == 'manager-holds-plan':
+            held_requests[operation] = request
+            continue
+        if method == 'operation.plan' and mode == 'manager-deaf-plan':
+            # Reads nothing until it is released, then answers late.
+            while not os.path.exists(os.path.join(os.path.dirname(pid_file), 'release')):
+                time.sleep(0.01)
         if method == 'operation.plan':
             exact = fixture('operation-exact')['result']
             exact['plan']['operationId'] = operation

@@ -110,6 +110,7 @@ impl Window {
         self.navigator.list.set_sensitive(false);
         self.refresh.set_sensitive(false);
         self.creation.close();
+        self.settings.dialog.dialog.close();
         self.set_title(title, "");
         self.split.set_show_content(true);
         self.render();

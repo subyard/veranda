@@ -124,6 +124,75 @@ struct Running {
     session: Arc<Session>,
 }
 
+/// Ends one planning from another thread. Each plan needs a new one.
+#[derive(Default)]
+pub struct PlanCancel(Mutex<Planning>);
+/// Whichever comes first decides under the lock: a cancellation or the end of the planning.
+enum Planning {
+    /// With the request that the owner has not answered, once it was sent.
+    Waiting(Option<(Weak<Session>, String)>),
+    Cancelled,
+    Ended,
+}
+impl Default for Planning {
+    fn default() -> Self {
+        Self::Waiting(None)
+    }
+}
+impl PlanCancel {
+    /// Whether the planning is cancelled. After its end this does nothing and returns `false`: the
+    /// execution of the plan has the same operation. Never waits for the owner; the planning stops
+    /// waiting for its answer at once, also if the owner cannot be told.
+    pub fn cancel(&self) -> bool {
+        let mut state = self.state();
+        if matches!(*state, Planning::Ended) {
+            return false;
+        }
+        let before = std::mem::replace(&mut *state, Planning::Cancelled);
+        drop(state);
+        if let Planning::Waiting(Some((session, operation))) = before {
+            if let Some(session) = session.upgrade() {
+                session.rpc.abandon(&operation);
+                let _ = session.rpc.cancel(&operation);
+            }
+        }
+        true
+    }
+    /// Ends the planning, unless it was cancelled before.
+    fn end(&self) -> Result<(), NativeError> {
+        let mut state = self.state();
+        if matches!(*state, Planning::Cancelled) {
+            return Err(transport::cancelled());
+        }
+        *state = Planning::Ended;
+        Ok(())
+    }
+    /// What a planning that failed reports.
+    fn failed(&self, error: NativeError) -> NativeError {
+        self.end().err().unwrap_or(error)
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, Planning> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Queues the request under the lock, so that a cancellation cannot overtake it.
+    fn begin(
+        &self,
+        session: &Arc<Session>,
+        operation: &str,
+        parameters: Value,
+    ) -> Result<transport::Call, NativeError> {
+        let mut state = self.state();
+        if !matches!(*state, Planning::Waiting(None)) {
+            return Err(transport::cancelled());
+        }
+        let call = session.rpc.begin("operation.plan", operation, parameters)?;
+        *state = Planning::Waiting(Some((Arc::downgrade(session), operation.into())));
+        Ok(call)
+    }
+}
+
 /// Automatic reconnects of one connection after consecutive failures.
 struct Backoff {
     failures: u32,
@@ -1207,6 +1276,28 @@ impl Client {
         command: String,
         arguments: Vec<String>,
     ) -> Result<OperationPlan, NativeError> {
+        self.plan_until(connection, yard, command, arguments, &PlanCancel::default())
+    }
+    /// Plans and waits for at most `PLAN_LIMIT`. Another thread can end it with `cancel`.
+    pub fn plan_until(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        cancel: &PlanCancel,
+    ) -> Result<OperationPlan, NativeError> {
+        self.plan_unless(connection, yard, command, arguments, cancel)
+            .map_err(|error| cancel.failed(error))
+    }
+    fn plan_unless(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        cancel: &PlanCancel,
+    ) -> Result<OperationPlan, NativeError> {
         // Command authorization and target assessment remain authoritative on the owner.
         if !transport::identity(&command)
             || arguments.len() > 64
@@ -1245,8 +1336,8 @@ impl Client {
             let _ = self.snapshot(&session)?;
         }
         self.expire_plans();
-        let mut plans = self.plans.lock().map_err(|_| unavailable())?;
-        if plans.len() >= MAX_PLANS {
+        // Not held while the owner plans: that takes long, and other operations go on.
+        if self.plans.lock().map_err(|_| unavailable())?.len() >= MAX_PLANS {
             return Err(capacity());
         }
         let operation_id = format!("operation-{}", random_id()?);
@@ -1256,14 +1347,9 @@ impl Client {
         if let Some(yard) = target_yard {
             parameters["targetYard"] = json!(yard);
         }
-        let raw = session
-            .rpc
-            .call(
-                "operation.plan",
-                &operation_id,
-                parameters,
-                Duration::from_secs(30),
-            )
+        let raw = cancel
+            .begin(&session, &operation_id, parameters)
+            .and_then(|call| session.rpc.wait(call, transport::PLAN_LIMIT))
             .inspect_err(|error| {
                 if context_changed(error) {
                     self.renew(&session, Instant::now(), Duration::ZERO);
@@ -1283,10 +1369,6 @@ impl Client {
                     return Err(error);
                 }
             };
-        if epoch != session.epoch.load(Ordering::Acquire) {
-            let _ = session.rpc.discard(&operation_id);
-            return Err(expired());
-        }
         let owner_expiry = time::OffsetDateTime::parse(
             &exact.expires_at,
             &time::format_description::well_known::Rfc3339,
@@ -1304,7 +1386,7 @@ impl Client {
         let plan = OperationPlan {
             plan_id: random_id()?,
             digest: exact.digest,
-            operation_id,
+            operation_id: operation_id.clone(),
             summary: exact.plan.command,
             confirmation: exact.plan.confirmation,
             consequences: exact.plan.consequences,
@@ -1318,6 +1400,20 @@ impl Client {
             session: session.rpc.ended(),
             cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
         };
+        // Whatever ends the session or its trust takes this lock or closes the session first.
+        let mut plans = self.plans.lock().map_err(|_| unavailable())?;
+        let admitted = if epoch != session.epoch.load(Ordering::Acquire) || session.rpc.is_closed()
+        {
+            Err(expired())
+        } else if plans.len() >= MAX_PLANS {
+            Err(capacity())
+        } else {
+            cancel.end()
+        };
+        if let Err(error) = admitted {
+            let _ = session.rpc.discard(&operation_id);
+            return Err(error);
+        }
         plans.insert(
             plan.plan_id.clone(),
             HeldPlan {

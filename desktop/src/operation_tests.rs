@@ -83,7 +83,7 @@ fn execute_is_decided_once_and_consumes_the_review() {
 
     let mut op = reviewing();
     op.phase = Phase::Planning;
-    assert!(op.request_discard().is_none());
+    assert!(op.request_discard().is_none() && op.cancel_planning());
     op.phase = Phase::Review;
     assert!(op.pending_discard());
     assert_eq!(confirm(&mut op), None);
@@ -396,9 +396,9 @@ fn nonretryable_nonstart_finishes_and_drops_the_review() {
 fn refused_deferred_discard_returns_to_an_ordinary_review() {
     let mut op = reviewing();
     op.phase = Phase::Planning;
-    assert!(op.request_discard().is_none());
+    assert!(op.cancel_planning());
     op.phase = Phase::Review;
-    assert!(op.pending_discard());
+    assert!(op.pending_discard() && !op.cancel_planning());
     assert_eq!(op.request_discard(), Some(&"plan-1"));
     op.discard_refused();
     assert_eq!(op.bar().unwrap().detail, BUSY_DISCARD);
@@ -519,4 +519,27 @@ fn the_password_is_promised_only_as_far_as_the_plan_says() {
     ] {
         assert_eq!(password(plan.as_ref(), "atlas"), text);
     }
+}
+
+#[test]
+fn a_planning_that_takes_long_says_so_and_can_be_cancelled_the_whole_time() {
+    let mut op = reviewing();
+    op.phase = Phase::Planning;
+    let first = op.bar().unwrap();
+    assert_eq!(first.buttons, [(Button::Cancel, None)]);
+    assert!(!op.takes_long(op.request + 1), "another request");
+    assert_eq!(op.bar().unwrap(), first);
+    assert!(op.takes_long(op.request));
+    let long = op.bar().unwrap();
+    assert!(long.detail.contains("can take a minute"));
+    assert_eq!(long.buttons, first.buttons);
+    assert!(op.cancel_planning());
+    let bar = op.bar().unwrap();
+    assert!(bar.title.starts_with("Cancelling: "));
+    assert_eq!(bar.buttons, [(Button::Cancel, Some(String::new()))]);
+
+    // A timer that comes after the plan changes nothing.
+    let mut op = reviewing();
+    let bar = op.bar();
+    assert!(!op.takes_long(op.request) && op.bar() == bar);
 }

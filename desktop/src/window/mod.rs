@@ -1,15 +1,18 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
 mod connect;
+mod environments;
 mod navigator;
 mod operation_bar;
 mod operations;
 mod overview;
 mod popup;
 pub mod rows;
+mod settings;
 use action::{Action, Callback};
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
+use environments::EnvironmentsPage;
 use gtk::Orientation;
 use gtk::{gio, glib};
 use navigator::Navigator;
@@ -18,9 +21,13 @@ pub use overview::clamped;
 use overview::Overview;
 use popup::Popup;
 use rows::{icon_button, set_name, set_row, set_text};
+use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::Duration;
+use subyard_veranda::checks::Known;
 use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
@@ -34,12 +41,15 @@ use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
-use veranda_lib::client::{product_version, SlowParts};
+use veranda_lib::client::{product_version, PlanCancel, SlowParts};
 use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
+use veranda_lib::protocol::ReadinessFreshness;
 
 struct Window {
     probe: Probe,
+    settings: Rc<SettingsPage>,
+    environments: EnvironmentsPage,
     pages: crate::pages::Pages,
     weak: RefCell<Weak<Window>>,
     /// The last answers for a page, with what they stand on. Only `known` reads them.
@@ -50,6 +60,10 @@ struct Window {
     /// The slow parts of a page, which arrive after its details.
     slow: RefCell<Option<(Basis, SlowParts)>>,
     operation: RefCell<Option<Operation>>,
+    /// Ends the planning of the operation.
+    planning: RefCell<Option<Arc<PlanCancel>>>,
+    /// How often the checks of a yard are still asked for after a change, until they are about it.
+    recheck: Cell<u8>,
     bar: OperationBar,
     plan: PlanDialog,
     about_operation: DetailsDialog,
@@ -167,6 +181,10 @@ impl Menu {
     }
 }
 
+/// A host can tell of a change before the checks of a yard are repeated there.
+const RECHECKS: u8 = 3;
+const RECHECK_AFTER: Duration = Duration::from_secs(10);
+
 /// What a stored answer says about the open object, and whether it is about now.
 fn known<'a, T>(model: &Model, stored: &'a Option<(Basis, T)>) -> Option<(bool, &'a T)> {
     let (basis, answer) = stored.as_ref()?;
@@ -238,6 +256,24 @@ impl Window {
         }
     }
 
+    /// Asks for the checks of a yard again after an operation, a few times, while the host says
+    /// itself that its answer is older than the change.
+    fn recheck_later(&self, basis: &Basis, current: bool) {
+        let left = if current { 0 } else { self.recheck.get() };
+        self.recheck.set(left.saturating_sub(1));
+        if left == 0 {
+            return;
+        }
+        let (weak, basis) = (self.weak.borrow().clone(), basis.clone());
+        glib::timeout_add_local_once(RECHECK_AFTER, move || {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                if view.model.borrow().standing(&basis) == Standing::Current {
+                    view.worker.borrow().slow_parts(basis);
+                }
+            }
+        });
+    }
+
     fn save_state(&self) {
         if !self.state_writable.get() {
             return;
@@ -253,14 +289,20 @@ impl Window {
             .save_state(revision, self.state.borrow().clone());
     }
 
-    /// Brings the profile drafts in line with fresh details, so that settled ones end.
-    /// Returns what to tell the user about it.
-    fn settle_profiles(&self, details: &Details) -> Option<&'static str> {
-        let (Details::Yard(details), Some(key), true) = (
-            details,
-            self.model.borrow().state_key(),
-            self.state_writable.get(),
-        ) else {
+    /// Brings the drafts in line with fresh details, so that settled ones end. Returns what to
+    /// tell the user about it.
+    fn settle_drafts(&self, details: &Details) -> Option<&'static str> {
+        let (Some(key), true) = (self.model.borrow().state_key(), self.state_writable.get()) else {
+            return None;
+        };
+        let settled = details.settings().value().is_ok_and(|settings| {
+            let mut state = self.state.borrow_mut();
+            subyard_veranda::settings::settle(settings, &self.scope(), &mut state, &key)
+        });
+        if settled {
+            self.save_state();
+        }
+        let Details::Yard(details) = details else {
             return None;
         };
         let list = details.profiles().value().ok()?;
@@ -336,30 +378,62 @@ impl Window {
     }
 
     fn render_pages(&self) {
-        let scope = self.scope();
-        let generation = self.model.borrow().generation;
-        let key = self.model.borrow().state_key();
+        let model = self.model.borrow();
+        let scope = model.scope();
+        let key = model.state_key();
+        let state = self.state.borrow();
+        let gates = self.gates(&model);
         let details = self.details.borrow();
-        let details_basis = details.as_ref().map(|(basis, _)| basis.clone());
-        let current = known(&self.model.borrow(), &details)
-            .and_then(|(current, details)| details.as_ref().ok().filter(|_| current));
-        if let (Some(details), Some(key)) = (current, &key) {
+        let basis = details.as_ref().map(|(basis, _)| basis.clone());
+        let (current, answer) = known(&model, &details).unzip();
+        let current = current.unwrap_or(false);
+        let asked = failure(model.host()).is_none() && !(current && matches!(answer, Some(Err(_))));
+        let answer = answer.and_then(|answer| answer.as_ref().ok());
+        let callback = self.callback(basis);
+        let object = Object {
+            generation: model.generation,
+            scope: &scope,
+            host: &model.host().label,
+            key: key.as_ref(),
+            state: &state,
+            writable: self.state_writable.get(),
+            changes: &gates.changes,
+            subyard: answer.map(Details::subyard),
+        };
+        let settings = Known {
+            part: answer.map(Details::settings),
+            current,
+            asked,
+        };
+        self.settings.render(&object, settings, callback.clone());
+        if scope.yard.is_some() {
+            let profiles = Known {
+                part: match answer {
+                    Some(Details::Yard(details)) => Some(details.profiles()),
+                    _ => None,
+                },
+                current,
+                asked,
+            };
+            self.environments
+                .render(&object, profiles, settings.part, callback.clone());
+        }
+        if let (Some(details), Some(key), true) = (answer, &key, current) {
             self.pages.render(
                 crate::pages::PageContext {
-                    generation,
+                    generation: model.generation,
                     scope: &scope,
                     key,
-                    state: &self.state.borrow(),
+                    state: &state,
                 },
                 details,
-                &self.gates(&self.model.borrow()).changes,
+                &gates.changes,
                 self.state_writable.get(),
-                self.callback(details_basis),
+                callback,
             );
         } else {
-            let model = self.model.borrow();
             self.pages.unavailable(
-                generation,
+                model.generation,
                 &scope,
                 self.state_writable.get(),
                 model.host().snapshot.as_ref().map(|read| &read.subyard),
@@ -598,6 +672,8 @@ impl Window {
             .borrow()
             .save(self.model.borrow().selection.clone());
         self.creation.close();
+        self.settings.dialog.dialog.close();
+        self.recheck.set(0);
         if let Some(old) = self.toast.take() {
             old.dismiss();
         }
@@ -693,6 +769,10 @@ impl Window {
         }
         self.navigator.stop();
         self.creation.close();
+        self.settings.dialog.dialog.close();
+        if let Some(planning) = &*self.planning.borrow() {
+            planning.cancel();
+        }
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
         self.actions
@@ -745,6 +825,7 @@ impl Window {
                     });
                 if changed {
                     self.state.borrow_mut().outcome(id, &event.state);
+                    self.recheck.set(RECHECKS);
                     self.save_state();
                     self.render();
                 }
@@ -860,7 +941,7 @@ impl Window {
                     return;
                 }
                 let details = result.as_ref().ok();
-                let notice = details.and_then(|details| self.settle_profiles(details));
+                let notice = details.and_then(|details| self.settle_drafts(details));
                 *self.details.borrow_mut() = Some((basis, result));
                 self.render();
                 if let Some(notice) = notice {
@@ -876,6 +957,8 @@ impl Window {
                     if let Ok(answer) = part.value() {
                         let mut model = self.model.borrow_mut();
                         model.readiness(&scope.connection, yard, answer);
+                        drop(model);
+                        self.recheck_later(&basis, answer.freshness == ReadinessFreshness::Current);
                     }
                 }
                 *self.slow.borrow_mut() = Some((basis, *parts));
@@ -1001,6 +1084,16 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         first.title(),
         first.icon(true),
     );
+    let settings = SettingsPage::new();
+    let environments = EnvironmentsPage::new();
+    let pages_of: [(_, &gtk::Widget); 2] = [
+        (Section::Settings, settings.root.upcast_ref()),
+        (Section::Environments, environments.root.upcast_ref()),
+    ];
+    for (section, page) in pages_of {
+        let title = section.title();
+        stack.add_titled_with_icon(page, Some(title), title, section.icon(true));
+    }
     let pages = crate::pages::Pages::new(&stack);
     let title = adw::WindowTitle::new("Veranda", "");
     let refresh = icon_button("veranda-refresh-symbolic", names::REFRESH);
@@ -1117,6 +1210,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
             operations.fold(&point);
+            environments.fold(&point);
         }
         window.add_breakpoint(point);
     }
@@ -1146,6 +1240,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
 
     let view = Rc::new(Window {
         probe,
+        settings,
+        environments,
         pages,
         weak: RefCell::new(Weak::new()),
         details: RefCell::new(None),
@@ -1154,6 +1250,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         state_revision: Cell::new(0),
         slow: RefCell::new(None),
         operation: RefCell::new(None),
+        planning: RefCell::new(None),
+        recheck: Cell::new(0),
         bar: operations,
         plan: PlanDialog::new(),
         about_operation: DetailsDialog::new(),
@@ -1252,11 +1350,14 @@ impl Window {
             view.asked_from_here();
         });
         let weak = self.weak.borrow().clone();
-        self.creation.connect_closed(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.asked_from_here();
-            }
-        });
+        for dialog in [&self.creation, &self.settings.dialog.dialog] {
+            let weak = weak.clone();
+            dialog.connect_closed(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.asked_from_here();
+                }
+            });
+        }
         self.on_click(&self.add_remote, |view| view.open_remote(false));
         self.on_click(&self.assess, Self::assess_remote);
         self.on_click(&self.accept, Self::accept_remote);

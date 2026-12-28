@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Removal, SlowParts, VerandaEvent, YardDetails,
+    Part, PlanCancel, Removal, Setting, SlowParts, VerandaEvent, YardDetails,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
@@ -111,6 +111,12 @@ impl Details {
             Self::Yard(details) => details.subyard(),
         }
     }
+    pub fn settings(&self) -> &Part<Vec<Setting>> {
+        match self {
+            Self::Host(details) => details.settings(),
+            Self::Yard(details) => details.settings(),
+        }
+    }
 }
 
 pub enum OwnerCommand {
@@ -119,6 +125,7 @@ pub enum OwnerCommand {
         scope: Scope,
         command: String,
         arguments: Vec<String>,
+        cancel: Arc<PlanCancel>,
     },
     Execute {
         request: u64,
@@ -588,10 +595,17 @@ impl Worker {
                             scope,
                             command,
                             arguments,
+                            cancel,
                         } => Update::Planned {
                             request,
                             result: native
-                                .plan(scope.connection, scope.yard, command, arguments)
+                                .plan_until(
+                                    scope.connection,
+                                    scope.yard,
+                                    command,
+                                    arguments,
+                                    &cancel,
+                                )
                                 .map(Box::new),
                         },
                         OwnerCommand::Execute {
@@ -939,6 +953,10 @@ impl Worker {
         false
     }
 
+    /// Asks only for the slow parts of a page again.
+    pub fn slow_parts(&self, basis: Basis) {
+        self.slow.0.ask(basis);
+    }
     pub fn details(&self, basis: Basis) {
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();

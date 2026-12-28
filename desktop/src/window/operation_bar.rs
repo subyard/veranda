@@ -126,7 +126,8 @@ impl OperationBar {
     }
 }
 
-fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
+/// A dialog with a header, content that scrolls, and room for buttons.
+pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
     let page = adw::ToolbarView::new();
     page.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     content.set_margin_start(18);
@@ -149,25 +150,6 @@ fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
         .child(&page)
         .build();
     (Popup::new(dialog), buttons)
-}
-fn heading(class: &str) -> gtk::Label {
-    let label = text(class);
-    label.set_accessible_role(gtk::AccessibleRole::Heading);
-    label
-}
-fn text(class: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .css_classes([class])
-        .build()
-}
-fn list() -> gtk::ListBox {
-    gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build()
 }
 fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
     while let Some(old) = list.first_child() {
@@ -208,7 +190,7 @@ impl PlanDialog {
         let head = gtk::Box::new(Orientation::Vertical, 6);
         head.append(&title);
         head.append(&origin);
-        let fact_list = list();
+        let fact_list = boxed();
         let facts = std::array::from_fn(|_| {
             let fact = row();
             fact.add_css_class("property");
@@ -218,8 +200,8 @@ impl PlanDialog {
         let warning = text("warning");
         let happens = heading("heading");
         happens.set_text("What will happen");
-        let consequences = list();
-        let detail_list = list();
+        let consequences = boxed();
+        let detail_list = boxed();
         let details = expander("Details");
         detail_list.append(&details);
         let once = text("dim-label");
@@ -400,9 +382,9 @@ impl DetailsDialog {
         let content = gtk::Box::new(Orientation::Vertical, 18);
         let title = heading("title-2");
         let body = text("body");
-        let rows = list();
+        let rows = boxed();
         let outcomes = Group::new("Outcomes");
-        let support_list = list();
+        let support_list = boxed();
         let support = expander("Details for support");
         let code = row();
         code.set_subtitle_selectable(true);

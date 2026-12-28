@@ -4,8 +4,9 @@
 //! (`ENVIRONMENT_PROFILES`) replaces everything below its level. `ENVIRONMENT_PROFILES_ADD` and
 //! `ENVIRONMENT_PROFILES_REMOVE` change what the lower levels decided and the full list of their
 //! own level; at one level, remove wins. Veranda writes those two in the yard's own settings.
-use crate::presentation::{profile_selection, setting_change, toggle_profile, SettingChange};
+use crate::settings::{change as setting_change, Change as SettingChange, LOCAL_ROLE};
 use crate::state::{AppState, StateKey, PROFILE_DRAFT, PROFILE_SELECTION};
+use crate::status::Icon;
 use veranda_lib::client::{Profile, Selection, Setting};
 use veranda_lib::functions::UNKNOWN;
 use veranda_lib::protocol::SelectionAction;
@@ -13,10 +14,6 @@ use veranda_lib::protocol::SelectionAction;
 pub const LIST: &str = "ENVIRONMENT_PROFILES";
 const ADD: &str = "ENVIRONMENT_PROFILES_ADD";
 const REMOVE: &str = "ENVIRONMENT_PROFILES_REMOVE";
-/// The role of the settings that `config set --scope yard --local` writes. The yard also has
-/// Git settings, a lower level of the same scope.
-const LOCAL_ROLE: &str = "scalar settings";
-
 /// Settings with their own surface on the Profiles page.
 pub fn is_profile_setting(name: &str) -> bool {
     matches!(name, LIST | ADD | REMOVE)
@@ -41,6 +38,8 @@ enum Mode {
 /// The profile switches of one yard with the user's draft.
 pub struct ProfileForm {
     chosen: Vec<String>,
+    /// The same without the draft.
+    saved: Vec<String>,
     mode: Mode,
     names: Vec<String>,
 }
@@ -49,6 +48,7 @@ impl Default for ProfileForm {
     fn default() -> Self {
         Self {
             chosen: vec![],
+            saved: vec![],
             mode: Mode::List,
             names: vec![],
         }
@@ -92,14 +92,27 @@ impl ProfileForm {
                 .cloned()
                 .collect(),
         };
+        let saved = match &mode {
+            Mode::List if selection.present() => selection.requested().to_vec(),
+            Mode::List | Mode::Blocked(_) => selection.effective().to_vec(),
+            Mode::Levels(levels) => names
+                .iter()
+                .filter(|name| levels.on(name))
+                .cloned()
+                .collect(),
+        };
         Self {
             chosen,
+            saved,
             mode,
             names,
         }
     }
     pub fn selected(&self, name: &str) -> bool {
         self.chosen.iter().any(|chosen| chosen == name)
+    }
+    fn saved(&self, name: &str) -> bool {
+        self.saved.iter().any(|saved| saved == name)
     }
     pub fn blocked(&self) -> Option<&str> {
         match &self.mode {
@@ -172,18 +185,6 @@ impl ProfileForm {
             })
         })
     }
-    /// How a change is saved, for the page.
-    pub fn note(&self) -> &str {
-        match &self.mode {
-            Mode::List => {
-                "A change saves the full list for this yard and takes effect after Apply settings."
-            }
-            Mode::Levels(_) => {
-                "A change is saved for this yard only and takes effect after Apply settings."
-            }
-            Mode::Blocked(reason) => reason,
-        }
-    }
 }
 
 impl Levels {
@@ -220,12 +221,12 @@ fn mode(
         // Without them a full list could replace choices that are not shown.
         Err(reason) => {
             return Mode::Blocked(format!(
-                "Profiles cannot be changed without the settings of this yard.\n{reason}"
+                "Environments cannot be changed without the settings of this yard. {reason}"
             ))
         }
     };
     let unreadable = || {
-        blocked("The owner does not report which profiles this yard adds or removes itself. Profiles cannot be changed here.")
+        blocked("This server does not say which environments the yard itself turns on or off, so they cannot be changed here.")
     };
     let unknown = || {
         if newer {
@@ -243,9 +244,7 @@ fn mode(
         return unknown();
     }
     let find = |name| settings.iter().find(|setting| setting.name() == name);
-    let refused = || {
-        blocked("The owner does not allow changing the profiles of this yard. Profiles cannot be changed here.")
-    };
+    let refused = || blocked("This server does not allow changing the environments of this yard.");
     // Every setting that a change would write.
     let written = |settings: &[&Setting]| {
         let changes = settings.iter().map(|setting| {
@@ -283,7 +282,7 @@ fn mode(
         .iter()
         .any(|level| level.scope() == "command" && level.status() != "unset")
     {
-        return blocked("The owner session was started with a fixed profile list, which overrides every saved choice. Profiles cannot be changed here.");
+        return blocked("Subyard was started with a fixed list of environments, which hides every saved choice. They cannot be changed here.");
     }
     let own = |scope: &str, role: &str| scope == "yard" && role == LOCAL_ROLE;
     let mut lists = [vec![], vec![]];
@@ -350,8 +349,152 @@ fn mode(
     Mode::Levels(Levels { add, remove, base })
 }
 
+/// Keeps the order of the host and names that it does not list.
+fn profile_selection(
+    state: &AppState,
+    scope: &StateKey,
+    present: bool,
+    requested: &[String],
+    effective: &[String],
+) -> Vec<String> {
+    if let Some(value) = state.value(scope, PROFILE_SELECTION) {
+        // AppState validates the list before admitting it.
+        return value.split_whitespace().map(str::to_owned).collect();
+    }
+    let mut chosen = if present { requested } else { effective }.to_vec();
+    for draft in &state.drafts {
+        if &draft.scope == scope {
+            if let Some(name) = draft.field.strip_prefix(PROFILE_DRAFT) {
+                match draft.value.as_str() {
+                    "true" => toggle_profile(&mut chosen, name, true),
+                    "false" => toggle_profile(&mut chosen, name, false),
+                    _ => (),
+                }
+            }
+        }
+    }
+    chosen
+}
+fn toggle_profile(chosen: &mut Vec<String>, name: &str, active: bool) {
+    if !active {
+        chosen.retain(|value| value != name);
+    } else if !chosen.iter().any(|value| value == name) {
+        chosen.push(name.into());
+    }
+}
+
 fn words(value: &str) -> Vec<String> {
     value.split_whitespace().map(str::to_owned).collect()
+}
+
+/// What a list row says about one environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentRow {
+    pub name: String,
+    pub detail: String,
+    /// The tick, with the draft of the user.
+    pub on: bool,
+    /// The tick can be changed.
+    pub free: bool,
+    /// What the host found in the running yard.
+    pub state: (Icon, &'static str),
+    /// The button that sets it up in the yard.
+    pub setup: Option<&'static str>,
+}
+
+/// The environments of a yard in the order of the host. `current` tells that nothing changed
+/// since they were read.
+pub fn rows(profiles: &[Profile], form: &ProfileForm, current: bool) -> Vec<EnvironmentRow> {
+    let row = |profile: &Profile| {
+        let (name, used) = (profile.name(), profile.effective());
+        let on = form.selected(name);
+        let detail = if !profile.eligible() {
+            match profile.eligibility() {
+                "exclusive-role" | "dedicated-role-required" => {
+                    "Only for a yard that was created with it."
+                }
+                "lifecycle-only" => "Cannot be turned on by itself.",
+                _ => "Not available for this yard.",
+            }
+            .into()
+        } else if on != form.saved(name) {
+            format!("Will be turned {}.", if on { "on" } else { "off" })
+        } else if !on {
+            "Off.".into()
+        } else {
+            turned_on(profile)
+        };
+        let state = if !profile.eligible() {
+            (Icon::Stopped, "Not available")
+        } else if !used {
+            (Icon::Stopped, "Off")
+        } else if !current {
+            (Icon::Unknown, "being checked")
+        } else {
+            convergence(profile)
+        };
+        let setup = match profile.convergence() {
+            "changes-required" => Some("Set up…"),
+            "current" => Some("Set up again…"),
+            _ => None,
+        };
+        EnvironmentRow {
+            name: name.into(),
+            detail,
+            on,
+            free: profile.eligible() && form.blocked().is_none(),
+            state,
+            setup: setup.filter(|_| used && profile.eligible() && profile.provisionable()),
+        }
+    };
+    profiles.iter().map(row).collect()
+}
+/// Who turned it on: the last level that says so wins.
+fn turned_on(profile: &Profile) -> String {
+    let levels = profile.provenance().iter().rev();
+    let mut deciding = levels.filter(|level| {
+        matches!(
+            level.action(),
+            SelectionAction::Add | SelectionAction::List | SelectionAction::Default
+        )
+    });
+    match deciding.next() {
+        Some(level) if *level.action() == SelectionAction::Default => {
+            "Turned on by default.".into()
+        }
+        Some(level) => format!("Turned on for {}.", reach(level.scope())),
+        None => "Turned on.".into(),
+    }
+}
+fn convergence(profile: &Profile) -> (Icon, &'static str) {
+    match (profile.convergence(), profile.diagnostic()) {
+        ("current", _) => (Icon::Ok, "Ready"),
+        ("changes-required", _) => (Icon::Attention, "Needs setup"),
+        ("not-applicable", _) => (Icon::Info, "Nothing to set up"),
+        (_, Some("yard-not-running" | "yard-unavailable")) => {
+            (Icon::Stopped, "Known when the yard runs")
+        }
+        _ => (Icon::Unknown, "Not known"),
+    }
+}
+
+/// "+android −github" for what a draft changes; None if it changes nothing.
+pub fn difference(profiles: &[Profile], form: &ProfileForm) -> Option<String> {
+    let changed = profiles.iter().filter_map(|profile| {
+        let on = form.selected(profile.name());
+        let sign = if on { '+' } else { '−' };
+        (on != form.saved(profile.name())).then(|| format!("{sign}{}", profile.name()))
+    });
+    let changed: Vec<_> = changed.collect();
+    (!changed.is_empty()).then(|| changed.join(" "))
+}
+/// The fields that hold the draft of a selection.
+pub fn drafts(state: &AppState, key: &StateKey) -> Vec<String> {
+    let own = state.drafts.iter().filter(|draft| {
+        draft.scope == *key
+            && (draft.field == PROFILE_SELECTION || draft.field.starts_with(PROFILE_DRAFT))
+    });
+    own.map(|draft| draft.field.clone()).collect()
 }
 
 fn reach(scope: &str) -> &str {
@@ -404,3 +547,140 @@ pub fn hidden_choices(profiles: &[Profile]) -> Option<String> {
 #[cfg(test)]
 #[path = "profiles_tests.rs"]
 mod tests;
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::state::{AppState, StateKey, PROFILE_SELECTION};
+    use veranda_lib::local_fleet::YardKey;
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).into()).collect()
+    }
+    #[test]
+    fn ordered_intent_survives_hidden_catalog_entries_refresh_and_restart() {
+        let scope = StateKey {
+            connection: None,
+            host: "owner".into(),
+            yard: Some(YardKey::Name("default".into())),
+        };
+        let mut state = AppState::default();
+        let requested = names(&["hidden", "a", "a", "filtered"]);
+        assert_eq!(
+            profile_selection(&state, &scope, true, &requested, &names(&["a"])),
+            requested
+        );
+        assert!(profile_selection(&state, &scope, true, &[], &names(&["default"])).is_empty());
+        assert_eq!(
+            profile_selection(&state, &scope, false, &[], &names(&["default"])),
+            names(&["default"])
+        );
+        state
+            .remember(scope.clone(), "profile:orphan".into(), "true".into())
+            .unwrap();
+        state
+            .remember(scope.clone(), "profile:filtered".into(), "false".into())
+            .unwrap();
+        let mut chosen = profile_selection(&state, &scope, true, &requested, &[]);
+        assert_eq!(chosen, names(&["hidden", "a", "a", "orphan"]));
+        toggle_profile(&mut chosen, "a", true); // Existing duplicates survive checking.
+        assert_eq!(chosen, names(&["hidden", "a", "a", "orphan"]));
+        toggle_profile(&mut chosen, "a", false);
+        toggle_profile(&mut chosen, "new", true);
+        assert_eq!(chosen, names(&["hidden", "orphan", "new"]));
+        state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), chosen.join(" "))
+            .unwrap();
+        let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert_eq!(
+            profile_selection(&restored, &scope, false, &[], &names(&["changed-default"])),
+            chosen
+        );
+        state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), "".into())
+            .unwrap();
+        assert!(profile_selection(&state, &scope, false, &[], &names(&["default"])).is_empty());
+    }
+    #[test]
+    fn legacy_consolidation_is_atomic_at_storage_limit_and_preserves_other_scopes() {
+        let scope = StateKey {
+            connection: None,
+            host: "owner".into(),
+            yard: Some(YardKey::Name("default".into())),
+        };
+        let other = StateKey {
+            connection: None,
+            host: "owner".into(),
+            yard: Some(YardKey::Name("other".into())),
+        };
+        let mut state = AppState::default();
+        state
+            .remember(other.clone(), "profile:orphan".into(), "true".into())
+            .unwrap();
+        state
+            .remember(scope.clone(), "setting:LABEL".into(), "keep".into())
+            .unwrap();
+        for i in 0..126 {
+            state
+                .remember(scope.clone(), format!("profile:p{i}"), "true".into())
+                .unwrap();
+        }
+        let before = state.encode().unwrap();
+        assert!(state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), "bad/name".into())
+            .is_err());
+        assert_eq!(state.encode().unwrap(), before);
+        let chosen = profile_selection(&state, &scope, true, &[], &[]);
+        state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), chosen.join(" "))
+            .unwrap();
+        assert_eq!(state.drafts.len(), 3);
+        assert_eq!(state.value(&other, "profile:orphan"), Some("true"));
+        assert_eq!(state.value(&scope, "setting:LABEL"), Some("keep"));
+        let before = state.encode().unwrap();
+        for value in ["password=secret".to_string(), vec!["a"; 4097].join(" ")] {
+            assert!(state
+                .remember(scope.clone(), PROFILE_SELECTION.into(), value)
+                .is_err());
+            assert_eq!(state.encode().unwrap(), before);
+        }
+    }
+    #[test]
+    fn long_ordered_drafts_fit_the_original_text_budget_without_json_overhead() {
+        let scope = StateKey {
+            connection: None,
+            host: "owner".into(),
+            yard: Some(YardKey::Name("default".into())),
+        };
+        for chosen in [vec!["a".to_owned(); 1025], vec!["legacy".to_owned(); 1000]] {
+            let mut state = AppState::default();
+            state
+                .remember(scope.clone(), PROFILE_SELECTION.into(), chosen.join(" "))
+                .unwrap();
+            let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+            let mut edited = profile_selection(&restored, &scope, true, &[], &[]);
+            assert_eq!(edited, chosen);
+            toggle_profile(&mut edited, &chosen[0], true);
+            assert_eq!(edited, chosen);
+            toggle_profile(&mut edited, "new", true);
+            assert_eq!(&edited[..chosen.len()], &chosen);
+            state
+                .remember(scope.clone(), PROFILE_SELECTION.into(), edited.join(" "))
+                .unwrap();
+            let restored = AppState::decode(&state.encode().unwrap()).unwrap();
+            assert_eq!(
+                profile_selection(&restored, &scope, false, &[], &names(&["changed"])),
+                edited
+            );
+        }
+        let mut state = AppState::default();
+        let boundary = vec!["a"; 4096].join(" ") + " "; // Exactly8192 bytes, all valid names.
+        assert_eq!(boundary.len(), 8192);
+        state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), boundary.clone())
+            .unwrap();
+        let before = state.encode().unwrap();
+        assert!(state
+            .remember(scope.clone(), PROFILE_SELECTION.into(), boundary + "a")
+            .is_err());
+        assert_eq!(state.encode().unwrap(), before);
+    }
+}

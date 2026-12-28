@@ -1812,6 +1812,122 @@ fn owner_expiry_format_is_validated_and_held_deadline_never_exceeds_five_minutes
 }
 
 #[test]
+fn a_long_planning_can_be_cancelled_and_holds_nothing_else_up() {
+    let fixture = ManagerFixture::new("manager-holds-plan");
+    let cancel = PlanCancel::default();
+    let plan = |cancel: &PlanCancel| {
+        let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
+        let planned = fixture
+            .client
+            .plan_until(None, None, "config".into(), arguments, cancel);
+        planned.err().unwrap().code
+    };
+    thread::scope(|scope| {
+        let planning = scope.spawn(|| plan(&cancel));
+        while !matches!(*cancel.state(), Planning::Waiting(Some(_))) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (done, waits) = mpsc::channel();
+        let client = fixture.client.clone();
+        thread::spawn(move || done.send(client.discard("other").is_err()));
+        assert_eq!(waits.recv_timeout(Duration::from_secs(2)), Ok(true));
+        assert!(!planning.is_finished());
+        assert!(cancel.cancel());
+        assert_eq!(planning.join().unwrap(), "cancelled");
+    });
+    assert_eq!(plan(&cancel), "cancelled");
+    assert!(fixture.client.plans.lock().unwrap().is_empty());
+}
+
+/// The execution of a plan has the operation of its planning.
+#[test]
+fn a_cancellation_after_the_planning_leaves_the_execution_alone() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    let cancel = PlanCancel::default();
+    let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
+    let plan = fixture
+        .client
+        .plan_until(None, None, "config".into(), arguments, &cancel)
+        .unwrap();
+    let started = fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    assert!(!cancel.cancel());
+    // The owner has read everything that was sent before this.
+    assert_eq!(fixture.stats()["executes"], 1);
+    assert_eq!(outcome(&fixture, &started.operation_id), None);
+    assert!(!fixture.client.running.lock().unwrap().is_empty());
+    fixture.client.cancel(&started.operation_id).unwrap();
+    let ended = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ended.state, "cancelled");
+}
+
+#[test]
+fn a_cancellation_ends_the_wait_even_if_the_owner_cannot_be_told() {
+    let fixture = ManagerFixture::new("manager-deaf-plan");
+    let cancel = PlanCancel::default();
+    let rpc = &fixture.session.rpc;
+    thread::scope(|scope| {
+        let planning = scope.spawn(|| {
+            let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
+            let client = &fixture.client;
+            client.plan_until(None, None, "config".into(), arguments, &cancel)
+        });
+        while !matches!(*cancel.state(), Planning::Waiting(Some(_))) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // More than a pipe holds, so that the writer stands still and the queue fills up.
+        let filler = json!({"filler": "x".repeat(400_000)});
+        rpc.begin("synthetic.stats", "", filler).unwrap();
+        let mut refused = 0;
+        while refused < 20 {
+            match rpc.cancel("operation-other") {
+                Ok(()) => refused = 0,
+                Err(error) => {
+                    assert_eq!(error.code, "request_capacity");
+                    refused += 1;
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        let asked = Instant::now();
+        assert!(cancel.cancel());
+        let error = planning.join().unwrap().err().unwrap();
+        assert_eq!(error.code, "cancelled");
+        assert!(asked.elapsed() < Duration::from_secs(2));
+    });
+    // The owner now answers the plan. Nobody can execute it, and the session goes on.
+    fixture.owner.release();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rpc
+        .call("synthetic.stats", "", json!({}), Duration::from_secs(5))
+        .is_err()
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(fixture.client.plans.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_cancelled_planning_says_so_whatever_else_went_wrong() {
+    let fault = || NativeError::new("plan_failed", "Fixed text.");
+    let cancel = PlanCancel::default();
+    assert!(cancel.cancel() && cancel.cancel());
+    assert_eq!(cancel.failed(fault()).code, "cancelled");
+    let ended = PlanCancel::default();
+    assert_eq!(ended.failed(fault()).code, "plan_failed");
+    assert!(!ended.cancel());
+    assert_eq!(ended.failed(fault()).code, "plan_failed");
+}
+
+#[test]
+fn every_planning_may_take_as_long_as_a_real_yard_needs() {
+    assert!(transport::PLAN_LIMIT >= Duration::from_secs(90));
+}
+
+#[test]
 fn outgoing_plan_arguments_keep_the_original_64_item_limit() {
     let fixture = ManagerFixture::new("manager");
     let error = fixture

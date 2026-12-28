@@ -36,12 +36,7 @@ pub struct Place<'a> {
 impl Task {
     pub fn new(command: &str, arguments: &[String], place: Place<'_>) -> Self {
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let on = on(place.host);
-        let object = match place.yard {
-            Some(yard) => format!("yard {yard} {on}"),
-            None if place.host == crate::wording::names::LOCAL => "this computer".into(),
-            None => place.host.to_owned(),
-        };
+        let object = object(place);
         let this = if place.yard.is_some() {
             "this yard"
         } else {
@@ -183,6 +178,19 @@ impl Task {
         }
     }
 
+    /// A saved note has the command alone, so its title says only what is true of every use of it.
+    pub fn noted(command: &str, place: Place<'_>) -> Self {
+        let mut task = Self::new(command, &[], place);
+        let object = object(place);
+        task.title = match command {
+            "init" => format!("Create {object} or apply its settings"),
+            "provision" => format!("Set up an environment in {object}"),
+            "config" => format!("A change of the settings of {object}"),
+            _ => return task,
+        };
+        task
+    }
+
     /// Whether it can be undone, as the host says it, with the way that Veranda has for it. The
     /// second text warns: about what is final, and about what the host does not say or Veranda
     /// does not know. The latter is never told as a fact.
@@ -202,6 +210,14 @@ impl Task {
             }
         };
         (format!("{undo} {}", self.way_back), None)
+    }
+}
+
+fn object(place: Place<'_>) -> String {
+    match place.yard {
+        Some(yard) => format!("yard {yard} {}", on(place.host)),
+        None if place.host == crate::wording::names::LOCAL => "this computer".into(),
+        None => place.host.to_owned(),
     }
 }
 
@@ -380,5 +396,26 @@ mod tests {
             let worst = "Subyard does not say whether this can be undone.";
             assert_eq!(undo(unknown), ("Subyard does not say.".into(), Some(worst)));
         }
+    }
+
+    #[test]
+    fn a_saved_note_claims_nothing_that_its_command_does_not_say() {
+        let title = |command: &str, yard| {
+            let host = "atlas";
+            let new = false;
+            Task::noted(command, Place { host, yard, new }).title
+        };
+        let yard = Some("web");
+        assert_eq!(title("start", yard), "Start yard web on atlas");
+        assert_eq!(
+            title("init", yard),
+            "Create yard web on atlas or apply its settings"
+        );
+        assert_eq!(
+            title("provision", yard),
+            "Set up an environment in yard web on atlas"
+        );
+        assert_eq!(title("config", None), "A change of the settings of atlas");
+        assert_eq!(title("keys", None), "Share the secrets of atlas now");
     }
 }

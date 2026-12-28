@@ -141,6 +141,16 @@ while True:
         while os.path.exists(path('hold-details')): time.sleep(0.01)
     if method == 'settings.list' and os.path.exists(path('persist')):
         with open(path('persist')) as source: result['settings'][1]['value'] = source.read()
+    # Further settings and environments, each as the members that differ from the first one.
+    for listed, part in (('settings.list', 'settings'), ('profile.list', 'profiles')):
+        if method == listed and os.path.exists(path(part)):
+            with open(path(part)) as source: more = json.load(source)
+            named = [has['name'] for has in more]
+            result[part] = [has for has in result[part] if has['name'] not in named] + [
+                dict(result[part][0], **has) for has in more]
+    if method == 'settings.list' and os.path.exists(path('without')):
+        with open(path('without')) as source: gone = source.read()
+        result['settings'] = [has for has in result['settings'] if has['name'] != gone]
     if remote and 'hostId' in result: result['hostId'] = 'remote-owner'
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
     if method == 'settings.list' and os.path.exists(path('wrong-yard')): result['yardName'] = 'another'
@@ -148,6 +158,10 @@ while True:
     reply(request, result)
 for thread in threads: thread.join()
 "#;
+
+/// Two of the settings.
+const PORT: &str = "Host port for SSH connections to the yard";
+const LINKS: &str = "Integration data kept on the host when the yard is rebuilt";
 
 /// How the bar starts to tell of a yard that was stopped.
 const DONE: &str = "Stopped yard ";
@@ -304,13 +318,17 @@ impl Fixture {
         self.text().contains(text)
     }
     fn button(&self, name: &str) -> Option<gtk::Button> {
+        self.buttons(name).into_iter().next()
+    }
+    fn buttons(&self, name: &str) -> Vec<gtk::Button> {
         self.widgets()
             .into_iter()
             .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
-            .find(|button| {
+            .filter(|button| {
                 let label = button.label().map(|label| label.replace('_', ""));
                 label.as_deref() == Some(name) || button.widget_name() == name
             })
+            .collect()
     }
     fn row(&self, title: &str) -> adw::ActionRow {
         self.widgets()
@@ -510,6 +528,49 @@ impl Fixture {
             requests.contains("rpc.negotiate")
         });
     }
+    /// Opens one setting of the open object.
+    fn edit(&self, title: &str) {
+        self.stack().set_visible_child_name("Settings");
+        let all = || {
+            let mut widgets = self.widgets().into_iter();
+            widgets.find_map(|widget| {
+                let toggle = widget.downcast::<gtk::ToggleButton>().ok()?;
+                let label = toggle.label()?;
+                (label.starts_with("All ") && toggle.is_sensitive()).then_some(toggle)
+            })
+        };
+        self.wait("the settings", || all().is_some());
+        all().unwrap().set_active(true);
+        self.wait(title, || self.shows(title));
+        ActionRowExt::activate(&self.row(title));
+        self.wait("the setting", || self.shows("Where the value comes from"));
+    }
+    /// The host reports which environments the yard turns on and off itself.
+    fn environments(&self) {
+        self.set(
+            "settings",
+            r#"[{"name": "ENVIRONMENT_PROFILES", "type": "name-list", "value": "sample", "application": "yard init"}]"#,
+        );
+        self.refresh();
+    }
+    fn check(&self, name: &str) -> gtk::CheckButton {
+        let row = self.row(name);
+        let check = row.activatable_widget().and_downcast();
+        check.expect("the row has a tick")
+    }
+    /// Closes the dialog on the screen.
+    fn leave(&self) {
+        self.find::<adw::Dialog>().close();
+        self.wait("the closed dialog", || self.dialogs() == 0);
+    }
+    fn dialogs(&self) -> usize {
+        let widgets = self.widgets().into_iter();
+        widgets.filter(|widget| widget.is::<adw::Dialog>()).count()
+    }
+    /// Whether any button of this name can be used.
+    fn is_open(&self, name: &str) -> bool {
+        self.buttons(name).iter().any(WidgetExt::is_sensitive)
+    }
     fn stored(&self, file: &str) -> String {
         let mut text = String::new();
         for entry in fs::read_dir(self.root.join("state")).unwrap() {
@@ -686,16 +747,10 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
 fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
     let fixture = Fixture::open(&["default"]);
     let stack = fixture.stack();
-    stack.set_visible_child_name("Settings");
-    let editor = || {
-        fixture
-            .widgets()
-            .into_iter()
-            .find_map(|widget| widget.downcast::<gtk::TextView>().ok())
-    };
-    fixture.wait("a settings editor", || editor().is_some());
-    let draft = editor().unwrap();
-    draft.buffer().set_text("2300");
+    fixture.edit(PORT);
+    let line = || fixture.find::<adw::EntryRow>();
+    line().set_text("2300");
+    fixture.leave();
     stack.set_visible_child_name("Overview");
     let count = |method: &str| {
         let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
@@ -712,13 +767,9 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
         fixture.pump(Duration::from_millis(1500));
         assert_eq!(count("rpc.negotiate"), 1);
         assert!(!fixture.shows("Connection lost"));
-        stack.set_visible_child_name("Settings");
-        fixture.wait("the same editor", || editor().as_ref() == Some(&draft));
-        let buffer = draft.buffer();
-        assert_eq!(
-            buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
-            "2300"
-        );
+        fixture.edit(PORT);
+        assert_eq!(line().text(), "2300");
+        fixture.leave();
         assert!(fixture.stored("desktop").contains("2300"));
         stack.set_visible_child_name("Overview");
     };
@@ -755,14 +806,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     let fixture = Fixture::open(&["default"]);
-    let find = || fixture.widgets().into_iter();
     let stack = fixture.stack();
-    let editors = || find().filter_map(|widget| widget.downcast::<gtk::TextView>().ok());
-    let editor = || editors().next();
-    let written = |index| {
-        let buffer = editors().nth(index).unwrap().buffer();
-        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
-    };
     let tab = |name: &str| stack.set_visible_child_name(name);
     let reason = |name: &str| {
         let button = fixture.button(name).unwrap();
@@ -784,10 +828,9 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
             0
         }
     };
-    tab("Settings");
-    fixture.wait("a settings editor", || editor().is_some());
-    editor().unwrap().buffer().set_text("2300");
-    assert!(written(1).contains(".fixture/sessions"));
+    fixture.edit(PORT);
+    fixture.find::<adw::EntryRow>().set_text("2300");
+    fixture.leave();
     tab("Overview");
 
     // Older: the settings, sessions and live updates wait for Subyard, the rest works.
@@ -802,10 +845,10 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     );
     tab("Settings");
     fixture.wait("the placeholder", || fixture.shows(old));
-    assert!(editor().is_none() && fixture.button("Review set").is_none());
+    assert!(!fixture.shows(PORT));
     tab("Environments");
     fixture.wait("the reason", || {
-        fixture.shows("Profiles cannot be changed without the settings of this yard.")
+        fixture.shows("Environments cannot be changed without the settings of this yard.")
     });
     tab("Overview");
     fixture.plan("Stop…");
@@ -819,12 +862,17 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     settled("Open default-one in VS Code");
     assert_eq!(reason("Stop…"), (false, Some(new.into())));
     assert_eq!(tabs(), 3);
-    tab("Settings");
-    fixture.wait("the editor", || editor().is_some());
+    fixture.edit(PORT);
+    assert_eq!(fixture.find::<adw::EntryRow>().text(), "2300");
     fixture.wait("the reason", || {
-        reason("Review set") == (false, Some(new.into()))
+        reason("Review change") == (false, Some(new.into()))
     });
-    assert_eq!((&*written(0), &*written(1)), ("2300", "changed meanwhile"));
+    fixture.leave();
+    fixture.edit(LINKS);
+    let buffer = fixture.find::<gtk::TextView>().buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+    assert_eq!(text, "changed meanwhile");
+    fixture.leave();
     assert!(!fixture.stored("desktop").contains("changed meanwhile"));
     tab("Overview");
     fixture.select(0);
@@ -1164,22 +1212,24 @@ fn an_answer_counts_only_for_the_inventory_it_was_asked_with() {
             fixture.shows("Settings: being checked") && fixture.shows("Problems: being checked")
         });
         assert!(!fixture.shows(old));
-        for (tab, button) in [
-            ("Settings", "Review set"),
-            ("Environments", "Review profile selection"),
-        ] {
+        for tab in ["Settings", "Environments"] {
             stack.set_visible_child_name(tab);
-            fixture.wait(tab, || fixture.button(button).is_some());
-            assert!(!fixture.button(button).unwrap().is_sensitive(), "{button}");
+            fixture.wait(tab, || fixture.shows("being checked"));
+            assert!(fixture.button("Review change").is_some());
+            assert!(!fixture.is_open("Review change"), "{tab}");
         }
     };
-    stack.set_visible_child_name("Settings");
-    fixture.wait("the form", || {
-        let set = fixture.button("Review set");
-        set.is_some_and(|set| set.is_sensitive())
+    fixture.environments();
+    stack.set_visible_child_name("Environments");
+    fixture.wait("the environments", || {
+        fixture.shows("Turned on for this yard.")
     });
-    let draft: gtk::TextView = fixture.find();
-    draft.buffer().set_text("2300");
+    fixture.check("sample").set_active(false);
+    fixture.wait("the form", || fixture.is_open("Review change"));
+    fixture.edit(PORT);
+    let draft: adw::EntryRow = fixture.find();
+    draft.set_text("2300");
+    assert!(fixture.is_open("Review change"));
 
     // The user reads again, without any change on the host, and the details take their time.
     fixture.set("hold-details", "");
@@ -1209,16 +1259,189 @@ fn an_answer_counts_only_for_the_inventory_it_was_asked_with() {
     fixture.unset("hold-reads");
     stack.set_visible_child_name("Settings");
     fixture.wait("the form for the last inventory", || {
-        let set = fixture.button("Review set");
-        set.is_some_and(|set| set.is_sensitive())
+        fixture.is_open("Review change")
     });
     // One change can be reported twice, so there can be more than one further read.
     assert!(fixture.requested("settings.list") > 1);
-    let buffer = draft.buffer();
-    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-    assert!(draft.is_mapped() && text == "2300");
+    assert!(draft.is_mapped() && draft.text() == "2300");
+    fixture.leave();
     stack.set_visible_child_name("Overview");
     fixture.wait("the same results", || fixture.shows(old));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped() {
+    let fixture = Fixture::open(&["default", "work"]);
+    let line = || fixture.find::<adw::EntryRow>();
+    let saved = |value| fixture.stored("desktop").contains(value);
+    fixture.edit(PORT);
+    assert_eq!(line().text(), "2222");
+    // The value comes from elsewhere, so that it can be saved for this yard as it is.
+    assert!(fixture.is_open("Review change") && !fixture.is_open("Discard draft"));
+    line().set_text("2300");
+    fixture.wait("the draft", || saved("2300"));
+    fixture.leave();
+    assert!(fixture.shows("not saved yet"));
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / work" && fixture.connected()
+    });
+    fixture.edit(PORT);
+    assert_eq!(line().text(), "2222");
+    fixture.leave();
+    assert!(!fixture.shows("not saved yet"));
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    // The host has another value now. The draft stays, and the review is made with it.
+    fixture.set("settings", r#"[{"name": "SSH_PORT", "value": "2230"}]"#);
+    fixture.refresh();
+    fixture.edit(PORT);
+    fixture.wait("the new value", || fixture.shows("this computer: 2230"));
+    assert_eq!(line().text(), "2300");
+    fixture.click("Review change");
+    fixture.wait("the plan", || fixture.button("Save change").is_some());
+    assert_eq!(fixture.dialogs(), 1);
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.dialogs() == 0);
+    assert!(saved("2300"), "a discarded plan leaves the draft");
+
+    // Writing the old value again or dropping the draft ends it.
+    fixture.edit(PORT);
+    line().set_text("2230");
+    fixture.wait("no draft", || {
+        !saved("2300") && !fixture.is_open("Discard draft")
+    });
+    line().set_text("2301");
+    fixture.click("Discard draft");
+    fixture.wait("the value in force", || line().text() == "2230");
+    fixture.wait("no draft", || !saved("2301"));
+
+    // A setting that the host does not have any more takes its dialog with it.
+    fixture.set("without", "SSH_PORT");
+    fixture.refresh();
+    fixture.wait("the closed dialog", || fixture.dialogs() == 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set(
+        "settings",
+        r#"[{"name": "CPU", "summary": "Processor cores", "owner": "yard-resources", "type": "string", "value": "6", "provenance": [
+              {"scope": "default", "role": "shipped", "status": "overridden", "value": "2"},
+              {"scope": "yard", "role": "scalar settings", "status": "effective", "value": "6"}]},
+            {"name": "NEST", "summary": "Containers inside", "owner": "yard-security", "type": "boolean", "value": "1"},
+            {"name": "NEWER", "summary": "Of a later release", "type": "hologram"}]"#,
+    );
+    fixture.refresh();
+    fixture.stack().set_visible_child_name("Settings");
+    fixture.wait("the changed one", || fixture.shows("Processor cores"));
+    assert!(!fixture.shows(PORT) && !fixture.shows("Containers inside"));
+    let search: gtk::SearchEntry = fixture.find();
+    search.grab_focus();
+    let focus = fixture.focus();
+    search.set_text("inside");
+    fixture.wait("the hint", || {
+        fixture.shows("No changed setting matches “inside”. All settings have 1 that does.")
+    });
+    let toggles = || {
+        let widgets = fixture.widgets().into_iter();
+        let toggles = widgets.filter_map(|widget| widget.downcast::<gtk::ToggleButton>().ok());
+        let labels = toggles.filter_map(|toggle| Some((toggle.label()?.to_string(), toggle)));
+        labels.collect::<std::collections::HashMap<_, _>>()
+    };
+    toggles()["All 6"].set_active(true);
+    fixture.wait("the match", || fixture.shows("Containers inside"));
+    // The focus and the text stay while the page is read again.
+    fixture.refresh();
+    assert_eq!((fixture.focus(), &*search.text()), (focus, "inside"));
+    assert!(fixture.shows("Containers inside") && !fixture.shows("Processor cores"));
+    search.set_text("");
+
+    // Yes and no are words, and another choice is a change.
+    fixture.edit("Containers inside");
+    let choice: adw::ComboRow = fixture.find();
+    assert_eq!(choice.selected(), 0);
+    choice.set_selected(1);
+    assert!(fixture.is_open("Review change") && fixture.is_open("Discard draft"));
+    fixture.leave();
+
+    fixture.edit("Of a later release");
+    assert!(fixture.button("Review change").is_none());
+    fixture.leave();
+
+    fixture.edit("Processor cores");
+    assert!(!fixture.is_open("Review change"), "this is saved already");
+    assert!(fixture.shows("Reset goes back to 2 from: Built-in default"));
+    fixture.click("Reset");
+    fixture.wait("the plan", || {
+        fixture.shows("Reset a setting of yard default on this computer?")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn environments_are_turned_on_together_and_set_up_one_by_one() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set(
+        "profiles",
+        r#"[{"name": "sample", "convergence": "changes-required"}, {"name": "locked", "effective": false, "eligible": false, "eligibility": "dedicated-role-required"}]"#,
+    );
+    fixture.environments();
+    fixture.stack().set_visible_child_name("Environments");
+    fixture.wait("the environments", || fixture.shows("Needs setup"));
+    assert!(fixture.button("Review change").is_none());
+    assert!(!fixture.check("locked").is_sensitive());
+    fixture.check("resource-only").set_active(true);
+    fixture.check("sample").set_active(false);
+    fixture.wait("the change", || {
+        fixture.shows("Selection changed: +resource-only −sample.")
+    });
+    // Another read keeps the ticks.
+    fixture.refresh();
+    assert!(!fixture.check("sample").is_active() && fixture.check("resource-only").is_active());
+    fixture.click("Discard draft");
+    fixture.wait("the saved selection", || {
+        fixture.check("sample").is_active() && fixture.button("Review change").is_none()
+    });
+    fixture.check("sample").set_active(false);
+    fixture.click("Review change");
+    fixture.wait("the plan", || {
+        fixture.shows("Change the environments of yard default on this computer?")
+    });
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.dialogs() == 0);
+    fixture.check("sample").set_active(true);
+    fixture.click("Set up sample");
+    fixture.wait("the plan for the setup", || {
+        fixture.shows("Set up sample in yard default on this computer?")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_planning_can_be_cancelled_and_the_next_one_follows_at_once() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("hold-plan", "");
+    fixture.set("requests", "");
+    fixture.click("Stop…");
+    fixture.wait("the planning", || {
+        fixture.requested("operation.plan") == 1 && fixture.is_open("Cancel")
+    });
+    fixture.click("Cancel");
+    // Nothing waits for the host.
+    fixture.wait("the end", || fixture.button("Cancel").is_none());
+    assert!(!fixture.shows("Not possible now"));
+    fixture.unset("hold-plan");
+    fixture.pump(Duration::from_millis(300));
+    assert!(!fixture.reviewing(), "the late answer is dropped");
+    fixture.plan("Stop…");
+    assert_eq!(fixture.requested("operation.plan"), 2);
+    assert_eq!(fixture.requested("operation.execute"), 0);
 }
 
 #[test]
@@ -1226,13 +1449,10 @@ fn an_answer_counts_only_for_the_inventory_it_was_asked_with() {
 fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
     let fixture = Fixture::open(&["default"]);
     let stack = fixture.stack();
-    stack.set_visible_child_name("Settings");
-    let ready = || {
-        let set = fixture.button("Review set");
-        set.is_some_and(|set| set.is_sensitive())
-    };
+    fixture.edit(PORT);
+    fixture.find::<adw::EntryRow>().set_text("2300");
+    let ready = || fixture.is_open("Review change");
     fixture.wait("the form", ready);
-    fixture.find::<gtk::TextView>().buffer().set_text("2300");
     fixture.set("hold-reads", "");
     fixture.set("hold-details", "");
     fixture.set("requests", "");
@@ -1240,7 +1460,7 @@ fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
     fixture.wait("the read", || fixture.requested("owner.inventory") == 1);
     // The keyboard presses it now, and it answers a moment later.
     assert!(ready());
-    fixture.button("Review set").unwrap().emit_activate();
+    fixture.button("Review change").unwrap().emit_activate();
     fixture.unset("hold-reads");
     fixture.wait("the reason", || {
         fixture.shows("The host is being read. Ask again in a moment.")
@@ -1249,7 +1469,7 @@ fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
     fixture.unset("hold-details");
     fixture.wait("the form", ready);
     assert_eq!(fixture.requested("operation.plan"), 0);
-    fixture.click("Review set");
+    fixture.click("Review change");
     fixture.wait("the plan", || fixture.button("Save change").is_some());
     fixture.click("Discard");
     fixture.wait("the discard", || fixture.button("Discard").is_none());
@@ -1277,26 +1497,28 @@ fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason() {
     let fixture = Fixture::open(&["default"]);
-    fixture.set("plan-seconds", "1");
+    // Another program updated Subyard, so that this plan is refused.
+    fixture.set("release", "2");
     fixture.click("Stop…");
-    fixture.wait("the end", || fixture.button("Review again").is_some());
-    fixture.stack().set_visible_child_name("Settings");
-    let draft: gtk::TextView = fixture.find();
-    fixture.wait("the form", || draft.is_mapped() && draft.is_sensitive());
-    draft.buffer().set_text("2300");
+    fixture.wait("the refusal", || fixture.is_open("Review again"));
+    fixture.wait("the next session", || fixture.is_open("Stop…"));
+    fixture.edit(PORT);
+    let draft: adw::EntryRow = fixture.find();
+    draft.set_text("2300");
     let file = fixture.root.join("state/desktop.json");
     fixture.wait("the draft", || fixture.stored("desktop").contains("2300"));
     // Another program writes there.
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, format!("{text} ")).unwrap();
-    draft.buffer().set_text("2301");
+    draft.set_text("2301");
     fixture.wait("the closed editor", || !draft.is_sensitive());
-    assert!(!fixture.button("Review set").unwrap().is_sensitive());
+    assert!(!fixture.button("Review change").unwrap().is_sensitive());
     let reason = "Veranda cannot save on this computer";
     let told = || {
         let text = fixture.text();
         text.lines().filter(|line| line.contains(reason)).count()
     };
+    fixture.leave();
     let before = told();
     fixture.set("requests", "");
     fixture.click("Review again");

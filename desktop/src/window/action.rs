@@ -9,6 +9,8 @@ use veranda_lib::local_fleet::YardKey;
 pub enum Action {
     /// Save a draft of the open object.
     Draft(String, String),
+    /// Drop drafts of the open object.
+    Forget(Vec<String>),
     Plan(Scope, String, Vec<String>),
     Session(Option<String>, String, bool),
     /// Start or stop a yard of the selected host.
@@ -16,6 +18,8 @@ pub enum Action {
     /// Open a project of the selected yard.
     Project(String, &'static str),
     Open(Section),
+    /// Show one setting of the open object.
+    Setting(String),
     Select(YardKey),
     Create,
     Error(String),

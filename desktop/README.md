@@ -33,31 +33,23 @@ descriptors; a missing htop returns an error of the host, and its terminal remai
 Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
 Creation targets a connected host; selecting an unknown yard never creates it.
 
-Profiles show requested and effective `ENVIRONMENT_PROFILES`, selection presence,
-owner reasons, source groups and layer provenance separately
-from observed convergence: `current` is Applied, `changes-required` is Changes
-required, `unknown` is Unknown and `not-applicable` is N/A. Checkboxes edit a
-nonsecret draft; Review selection prepares one config plan for this yard, which takes
-effect after Apply settings. Provision is a separate reviewed operation.
-If `settings.list` offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan
-changes only the switched profiles in these two settings of the yard and saves no full list. The
-switches are disabled with the reason if one of the settings is missing or read-only, if the owner
-leaves out its value or the levels of the profiles, or if a profile list of the owner session
-overrides them. A draft ends when the owner lists the profile in the drafted state. The page names
-the choices for this host or all hosts that a saved full list hides. Without the two settings the
-plan saves the full list: ordered whole-list drafts preserve hidden names, duplicates and explicit
-empty selections across refresh and restart. After an update to an engine with the two settings
-such a draft becomes one draft per switched profile; newer drafts win, and if the drafts have no room
-for it, it is dropped with a message. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
-provided by the owner. Settings display typed
-availability, effective/default values, allowed scopes and provenance. Public
-editable scalar values have scoped Set/Unset review; protected path/file/executable
-values and credentials are excluded. A setting is read-only if its type, kind, application or
-the state of one of its levels is unknown. Profile selection has its own surface.
-Future enum values display as unknown in profiles, settings, yard kind/role, sync and
-plan targets; unknown object members are ignored. What a host does not offer because of its version
-says which side needs an update, as [Functions and versions](../docs/development.md#functions-and-versions)
-describes.
+Settings lists the changed values first and finds the others by name, description or value. A row opens a
+dialog with the levels that the value comes from, the winning one on top, and an editor that fits its type.
+`Review change` prepares one plan that saves the value for this yard or this host; Reset removes it there.
+What the host keeps to itself, paths and executables are read-only, and so is a setting whose type, kind,
+application or level Veranda does not know.
+
+Environments turns the toolchains of a yard on and off together with one plan, which takes effect after
+Apply settings. The state on the right is what the host found in the running yard; `Set up…` is a plan of its
+own. If the host offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan changes only
+the switched environments and saves no full list. The page names the choices for this host or all hosts that a
+saved full list hides, and says why nothing can be switched where the host leaves out what is needed for it.
+The rules are in [`profiles.rs`](src/profiles.rs).
+
+What the user writes is kept as a draft for this yard or host until the host has it, across refreshes and
+restarts. Writing the value in force again ends it. Future enum values display as unknown; unknown object members are
+ignored. What a host does not offer because of its version says which side needs an update, as
+[Functions and versions](../docs/development.md#functions-and-versions) describes.
 
 Repository has separate cached configuration Git and REDACTED credential sections.
 Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
@@ -72,6 +64,8 @@ unknown target can still be confirmed because the confirmation choice comes from
 `confirmation` field. The plan works once. Closing the dialog or Discard releases it, and after its
 time is over the same plan can be asked for again. The dialog opens only if focus did not move since
 the plan was requested; otherwise the bar at the bottom of the window offers Review.
+
+A plan can take most of a minute. The bar says so, and Cancel ends the wait at once.
 
 The bar stays while the user moves between objects. It shows one operation and, on a line of its own,
 the outcomes that are unknown. Cancellation waits for the outcome that the host reports. Connection
@@ -147,6 +141,10 @@ for check in \
   a_plan_ends_with_its_time_and_can_be_asked_for_again \
   an_answer_counts_only_for_the_inventory_it_was_asked_with \
   a_late_press_sends_nothing_from_a_page_that_was_replaced \
+  a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
+  settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
+  environments_are_turned_on_together_and_set_up_one_by_one \
+  a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
   storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
   review_again_asks_for_the_same_yard_at_the_press_and_never_later \
   a_plan_without_anything_to_weigh_shows_no_warning_and_keeps_the_focus \

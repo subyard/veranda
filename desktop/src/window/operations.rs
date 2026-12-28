@@ -1,6 +1,6 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use subyard_veranda::operation::{causes, unknown_bar, Ask, Button, Closed};
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
@@ -12,6 +12,8 @@ pub(super) const GONE: &str =
 const REMOVED: &str = "This server was removed from Veranda.";
 const LOST: &str =
     "The server was removed from Veranda, so its state cannot be read from here any more.";
+/// Planning takes 4 seconds for a small change and up to 39 for the settings of a yard.
+const LONG_PLANNING: Duration = Duration::from_secs(10);
 const BUSY: &str = "Veranda is still waiting for another answer. Try again in a moment.";
 const OPENED: &str = "Opened. Ask again when it is read.";
 pub(super) const READING: &str = "The host is being read. Ask again in a moment.";
@@ -66,6 +68,30 @@ impl Window {
                     }
                 }
                 self.save_state();
+                self.render_details();
+            }
+            Action::Forget(fields) => {
+                // As for a draft.
+                if !self.state_writable.get() {
+                    return;
+                }
+                let key = self.model.borrow().state_key();
+                let gone = key.is_some_and(|key| self.state.borrow_mut().forget(&key, &fields));
+                if gone {
+                    self.save_state();
+                    self.render_details();
+                }
+            }
+            Action::Setting(name) => {
+                let generation = self.model.borrow().generation;
+                let dialog = &self.settings.dialog;
+                dialog.choose(generation, &self.scope(), name);
+                self.render_pages();
+                if dialog.ready() {
+                    dialog.present(&self.window);
+                } else {
+                    self.notice(READING);
+                }
             }
             Action::Power(yard, command) => {
                 let connection = self.scope().connection;
@@ -143,11 +169,13 @@ impl Window {
             .checked_add(1)
             .expect("operation request exhausted");
         self.next_request.set(request);
+        let cancel = Arc::new(PlanCancel::default());
         if !self.worker.borrow().owner(OwnerCommand::Plan {
             request,
             scope: scope.clone(),
             command: command.clone(),
             arguments: arguments.clone(),
+            cancel: cancel.clone(),
         }) {
             return Err(BUSY.into());
         }
@@ -182,9 +210,30 @@ impl Window {
                 .as_ref(),
         );
         *self.operation.borrow_mut() = Some(operation);
+        *self.planning.borrow_mut() = Some(cancel);
+        self.wait_for_plan(request);
         self.creation.close();
+        self.settings.dialog.dialog.close();
         self.render_operation();
         Ok(())
+    }
+
+    /// A plan can take most of a minute. After a while the bar says that this is expected.
+    fn wait_for_plan(&self, request: u64) {
+        let weak = self.weak.borrow().clone();
+        glib::timeout_add_local_once(LONG_PLANNING, move || {
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            let mut operation = view.operation.borrow_mut();
+            let waits = operation
+                .as_mut()
+                .is_some_and(|operation| operation.takes_long(request));
+            drop(operation);
+            if waits {
+                view.render_operation();
+            }
+        });
     }
 
     /// Asks for the same plan once more, for the same object. That is decided now and never later:
@@ -513,7 +562,7 @@ impl Window {
                 };
                 Unresolved {
                     id: note.operation_id.clone(),
-                    title: Task::new(&note.command, &[], place).title,
+                    title: Task::noted(&note.command, place).title,
                     key: note.scope.clone(),
                     known: model.knows(&note.scope.connection),
                 }
@@ -651,7 +700,12 @@ impl Window {
         let Some(operation) = operations.as_mut() else {
             return;
         };
-        if let Some(operation_id) = operation.cancel_target().map(str::to_owned) {
+        if operation.cancel_planning() {
+            // If the plan is made already, it is discarded when it arrives.
+            if let Some(planning) = &*self.planning.borrow() {
+                planning.cancel();
+            }
+        } else if let Some(operation_id) = operation.cancel_target().map(str::to_owned) {
             if self.worker.borrow().owner(OwnerCommand::Cancel {
                 request: operation.request,
                 operation_id,
@@ -680,7 +734,14 @@ impl Window {
         match update {
             Update::Planned { request, result } => {
                 let mut operations = self.operation.borrow_mut();
-                if let Some(operation) = operations
+                let given_up = operations.as_ref().is_some_and(|operation| {
+                    operation.awaits(request, OperationPhase::Planning)
+                        && operation.discard_requested
+                });
+                if given_up && result.is_err() {
+                    // Nothing was planned, as the user wanted.
+                    operations.take();
+                } else if let Some(operation) = operations
                     .as_mut()
                     .filter(|operation| operation.awaits(request, OperationPhase::Planning))
                 {

@@ -32,8 +32,9 @@ GTK-free library, tested without a display:
 | `status.rs` | `HostState`, `YardState` and how they follow from the model |
 | `sections.rs` | `Section`, which sections an object has, `Gates` |
 | `checks.rs` | the checks of an Overview |
-| `settings.rs` | rows of Settings, Environments, Repository and Keys; plan arguments; lifetime of a form |
-| `profiles.rs` | the rule for environments: draft, selection, plan |
+| `settings.rs` | rows, levels and editor of a setting; its plan arguments and its draft |
+| `repository.rs` | what Repository and Keys and secrets say |
+| `profiles.rs` | rows of Environments; the rule for them: draft, selection, plan |
 | `navigator.rs` | rows, filter and folding of the navigator |
 | `search.rs` | results of the search |
 | `operation.rs` | phases of an operation; `Bar` and `Review` |
@@ -46,6 +47,7 @@ GTK binary:
 | --- | --- |
 | `main.rs` | application and its actions |
 | `window/mod.rs` | `Window`: frame, `render`, `apply(update)`, selection, reads, closing |
+| `window/action.rs` | what the controls of a page ask for |
 | `window/operations.rs` | `impl Window`: plan, execute, discard, cancel, operation events |
 | `window/operation_bar.rs` | bar, plan dialog, list of unknown outcomes |
 | `window/connect.rs` | connect page, key review, removal |
@@ -170,6 +172,10 @@ row, and a refresh keeps both; a list view offers none of this, and the number o
 - "Review again" is decided at the press and never later. Nothing waits for a read.
 - The clock of the desktop stands still while the computer sleeps, so the button can outlive the plan; the owner
   then refuses it and changes nothing. This is an accepted limit.
+- Planning takes up to a minute on a real yard. `PlanCancel` ends the wait from the thread of the window, also if
+  the host does not listen; a plan that comes all the same is discarded.
+- After an operation the checks of the yard are read again up to three times, ten seconds apart, while the host
+  says itself that they are older than the change.
 - Execution is single-use. The button is sensitive only while the plan is current; otherwise the dialog says why.
 - A definite "not submitted" returns to the review with the same plan. Lost transport after that is unknown.
 - 32 unknown outcomes block new operations; their list stays reachable then.
@@ -178,7 +184,8 @@ row, and a refresh keeps both; a list view offers none of this, and the number o
 ## Drafts
 
 - Saved on each change by scope and field, never rewritten by a refresh, never a secret.
-- An editor reads the draft, or else the value, when it opens. "Discard" removes the draft.
+- An editor reads the draft, or else the value, when it opens. "Discard draft" removes it, and so does writing the
+  value in force again. Closing the dialog keeps it.
 - Storage that cannot be written disables editing and execution, with one banner. The whole window is rendered when
   that changes.
 

@@ -156,6 +156,56 @@ pub fn set_row(row: &adw::ActionRow, title: &str, subtitle: &str) {
         row.set_subtitle(subtitle);
     }
 }
+/// The mark of a row that opens something.
+pub fn next() -> gtk::Image {
+    let next = gtk::Image::from_icon_name("veranda-next-symbolic");
+    next.set_accessible_role(gtk::AccessibleRole::Presentation);
+    next
+}
+pub fn entry_row() -> adw::EntryRow {
+    adw::EntryRow::builder().use_markup(false).build()
+}
+pub fn combo_row() -> adw::ComboRow {
+    adw::ComboRow::builder()
+        .use_markup(false)
+        .title("New value")
+        .build()
+}
+pub fn boxed() -> gtk::ListBox {
+    gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build()
+}
+pub fn text(class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes([class])
+        .build()
+}
+pub fn quiet_text(said: &str) -> gtk::Label {
+    let label = text("dim-label");
+    label.set_text(said);
+    label
+}
+pub fn heading(class: &str) -> gtk::Label {
+    let label = text(class);
+    label.set_accessible_role(gtk::AccessibleRole::Heading);
+    label
+}
+/// The title of a section, and the returned line that says what it is about.
+pub fn page_head(page: &gtk::Box, title: &str) -> gtk::Label {
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let heading = heading("title-1");
+    heading.set_text(title);
+    let about = quiet_text("");
+    head.append(&heading);
+    head.append(&about);
+    page.append(&head);
+    about
+}
 pub fn expander(title: &str) -> adw::ExpanderRow {
     adw::ExpanderRow::builder()
         .use_markup(false)
@@ -230,10 +280,7 @@ impl<K: PartialEq, W: Row> Group<K, W> {
         count.add_css_class("dim-label");
         head.append(&label);
         head.append(&count);
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
+        let list = boxed();
         list.update_property(&[gtk::accessible::Property::Label(title)]);
         root.append(&head);
         root.append(&list);

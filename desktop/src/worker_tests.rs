@@ -172,6 +172,7 @@ fn reopen_actor() {
     };
     for index in 0..40 {
         assert!(worker.owner(OwnerCommand::Plan {
+            cancel: Default::default(),
             request: index,
             scope: scope.clone(),
             command: "config".into(),
@@ -253,6 +254,7 @@ fn reopen_actor() {
         }
     };
     assert!(worker.owner(OwnerCommand::Plan {
+        cancel: Default::default(),
         request: 1,
         scope: scope.clone(),
         command: "config".into(),

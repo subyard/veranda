@@ -74,6 +74,8 @@ pub struct Operation<P = OperationPlan> {
     pub plan: Option<P>,
     pub operation_id: Option<String>,
     pub discard_requested: bool,
+    /// The host prepares the plan for some time already.
+    pub long: bool,
     /// Why the session that reviewed and runs it cannot cancel it.
     pub cancellation: Option<String>,
     /// The plan can be confirmed before this moment, in whatever phase it passes.
@@ -109,6 +111,7 @@ impl<P> Operation<P> {
             plan: None,
             operation_id: None,
             discard_requested: false,
+            long: false,
             cancellation: None,
             deadline: None,
             note: None,
@@ -185,17 +188,21 @@ impl<P> Operation<P> {
             self.finish(Outcome::NotSubmitted(error.clone()));
         }
     }
-    /// Returns the plan a Discard request must name now. While planning, the
-    /// discard is deferred until the plan arrives.
+    /// The user wants no plan any more. Returns whether one was being made. If it arrives all the
+    /// same, it is discarded.
+    pub fn cancel_planning(&mut self) -> bool {
+        let planning = self.phase == Phase::Planning;
+        self.discard_requested |= planning;
+        planning
+    }
+    /// Returns whether the plan of this request is still being made.
+    pub fn takes_long(&mut self, request: u64) -> bool {
+        self.long |= self.awaits(request, Phase::Planning);
+        self.long
+    }
+    /// The plan that a Discard request must name now.
     pub fn request_discard(&mut self) -> Option<&P> {
-        match self.phase {
-            Phase::Planning => {
-                self.discard_requested = true;
-                None
-            }
-            Phase::Review => self.plan.as_ref(),
-            _ => None,
-        }
+        self.plan.as_ref().filter(|_| self.phase == Phase::Review)
     }
     /// A deferred discard that must be sent now that the plan is under review.
     pub fn pending_discard(&self) -> bool {
@@ -627,15 +634,19 @@ impl<P> Operation<P> {
         match self.phase {
             Phase::Planning if self.discard_requested => bar(
                 Icon::Busy,
-                task.title.clone(),
-                "The plan is discarded as soon as it arrives. Nothing is changed.",
-                vec![(Button::Discard, Some(String::new()))],
+                format!("Cancelling: {}", task.title),
+                "Nothing was changed. This can take a few seconds.",
+                vec![(Button::Cancel, Some(String::new()))],
             ),
             Phase::Planning => bar(
                 Icon::Busy,
                 task.title.clone(),
-                "The host is preparing the plan. Nothing is changed yet.",
-                free(&[Button::Discard]),
+                if self.long {
+                    "The host is still preparing the plan, which can take a minute. Nothing is changed yet."
+                } else {
+                    "The host is preparing the plan. Nothing is changed yet."
+                },
+                free(&[Button::Cancel]),
             ),
             Phase::Expired => bar(
                 Icon::Attention,

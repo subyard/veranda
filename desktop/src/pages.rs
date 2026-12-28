@@ -5,14 +5,12 @@ use crate::window::rows::allow;
 use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use subyard_veranda::presentation::{setting_access, sync_notes, FormLifetime, SettingAccess};
-use subyard_veranda::profiles::{hidden_choices, is_profile_setting, ProfileForm};
+use subyard_veranda::repository::{sync_notes, FormLifetime};
 use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
-use veranda_lib::client::{HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
+use veranda_lib::client::{HostSyncStatus, Profile};
 use veranda_lib::functions::{Function, Subyard};
 
 #[derive(Clone, Copy)]
@@ -24,21 +22,6 @@ pub struct PageContext<'a> {
     pub state: &'a AppState,
 }
 
-struct SettingRow {
-    root: gtk::Box,
-    fact: gtk::Label,
-    editor: gtk::TextView,
-    /// The user wrote the text; otherwise it is the owner's value and follows it.
-    draft: Rc<Cell<bool>>,
-    set: gtk::Button,
-    unset: gtk::Button,
-}
-struct ProfileRow {
-    root: gtk::Box,
-    fact: gtk::Label,
-    check: gtk::CheckButton,
-    provision: gtk::Button,
-}
 struct Creation {
     entry: gtk::Entry,
     preset: gtk::DropDown,
@@ -64,39 +47,11 @@ struct Changes<'a> {
 #[derive(Default)]
 struct Forms {
     lifetime: FormLifetime,
-    settings: HashMap<String, SettingRow>,
-    profiles: HashMap<String, ProfileRow>,
-    selected: Rc<RefCell<ProfileForm>>,
-    selection: Option<gtk::Label>,
-    apply_profiles: Option<gtk::Button>,
     creation: Option<Creation>,
     synchronization: Option<Synchronization>,
 }
 /// Facts and actions end with a failed read; editors keep their drafts.
 impl Forms {
-    fn profiles_unavailable(&self, mutable: bool) {
-        if let Some(selection) = &self.selection {
-            selection
-                .set_text("Effective profile selection: Unavailable. Draft selection retained.");
-        }
-        for row in self.profiles.values() {
-            row.fact.set_text("Observed convergence: Unavailable");
-            row.check.set_sensitive(mutable);
-            row.provision.set_sensitive(false);
-        }
-        if let Some(button) = &self.apply_profiles {
-            button.set_sensitive(false);
-        }
-    }
-    fn settings_unavailable(&self, mutable: bool) {
-        for (name, row) in &self.settings {
-            row.fact
-                .set_text(&format!("{name} · Unavailable. Draft retained."));
-            row.editor.set_sensitive(mutable);
-            row.set.set_sensitive(false);
-            row.unset.set_sensitive(false);
-        }
-    }
     fn creation_unavailable(&self, mutable: bool) {
         if let Some(creation) = &self.creation {
             creation.entry.set_sensitive(mutable);
@@ -120,15 +75,10 @@ impl Forms {
 
 pub struct Pages {
     pub creation: Block,
-    profiles: Block,
-    settings: Block,
     sync: Block,
     forms: RefCell<Forms>,
     updating: Rc<Cell<bool>>,
     sender: Sender,
-}
-fn column() -> gtk::Box {
-    gtk::Box::new(Orientation::Vertical, 12)
 }
 fn clear(column: &gtk::Box) {
     while let Some(child) = column.first_child() {
@@ -151,31 +101,12 @@ fn button(column: &gtk::Box, title: &str, callback: &Callback, action: Action) -
     column.append(&button);
     button
 }
-fn buffer_text(buffer: &gtk::TextBuffer) -> String {
-    let (start, end) = buffer.bounds();
-    buffer.text(&start, &end, true).into()
-}
 fn plan(scope: &Scope, command: &str, args: &[&str]) -> Action {
     Action::Plan(
         scope.clone(),
         command.into(),
         args.iter().map(|s| (*s).into()).collect(),
     )
-}
-fn provenance(values: &[Provenance]) -> String {
-    values
-        .iter()
-        .map(|p| {
-            format!(
-                "{} · {} · {}: {}",
-                p.scope(),
-                p.role(),
-                p.status(),
-                p.value().unwrap_or("Unavailable")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 fn entry(
     column: &gtk::Box,
@@ -198,44 +129,16 @@ fn entry(
     });
     entry
 }
-fn setting_fact(setting: &Setting) -> String {
-    format!("{} · {} · {}\nEffective: {}\nDefault: {}\nApplication: {} · Owner: {}\nAvailable scopes: {}\nOptional: {} · Range: {}…{} · Choices: {}\n{}", setting.name(), setting.kind(), setting.value_type(), if setting.value_available() { setting.value().unwrap_or("") } else { "Unavailable" }, setting.default().unwrap_or("Unavailable"), setting.application(), setting.owner(), setting.scopes().join(", "), setting.optional(), setting.minimum(), setting.maximum(), setting.choices().join(", "), provenance(setting.provenance()))
-}
-fn profile_fact(profile: &Profile) -> String {
-    let convergence = match profile.convergence() {
-        "current" => "Applied",
-        "changes-required" => "Changes required",
-        "not-applicable" => "N/A",
-        _ => "Unknown",
-    };
-    format!(
-        "Requested: {} · Effective: {}\nReason: {} · Source: {}\nObserved convergence: {convergence}\nEligibility: {}\n{}\nDescriptor version: {}\nResources: {}",
-        profile.requested(), profile.effective(), profile.reason(), profile.source_group(),
-        profile.eligibility(),
-        profile.diagnostic().unwrap_or(""),
-        profile.descriptor_version().unwrap_or("Unavailable"),
-        profile.resources().join(", ")
-    )
-}
 impl Pages {
     /// Adds the sections after the Overview.
     pub fn new(stack: &adw::ViewStack) -> Self {
-        let profiles = Block::new();
-        let settings = Block::new();
         let sync = Block::new();
-        for (section, block) in [
-            (Section::Settings, &settings),
-            (Section::Environments, &profiles),
-            (Section::Repository, &sync),
-        ] {
-            let scroll = crate::window::clamped(&block.root);
-            let title = section.title();
-            stack.add_titled_with_icon(&scroll, Some(title), title, section.icon(true));
-        }
+        let scroll = crate::window::clamped(&sync.root);
+        let section = Section::Repository;
+        let title = section.title();
+        stack.add_titled_with_icon(&scroll, Some(title), title, section.icon(true));
         Self {
             creation: Block::new(),
-            profiles,
-            settings,
             sync,
             forms: RefCell::new(Forms::default()),
             updating: Rc::new(Cell::new(false)),
@@ -247,8 +150,6 @@ impl Pages {
         if forms.lifetime.change(generation, scope) {
             // Deliberate navigation alone replaces form widgets. Same-scope
             // refresh never detaches an editor or writes its text buffer.
-            clear(&self.profiles.content);
-            clear(&self.settings.content);
             clear(&self.sync.content);
             clear(&self.creation.content);
             let lifetime = std::mem::take(&mut forms.lifetime);
@@ -268,13 +169,9 @@ impl Pages {
     ) {
         self.context(generation, scope);
         let forms = self.forms.borrow();
-        forms.profiles_unavailable(mutable);
-        forms.settings_unavailable(mutable);
         forms.creation_unavailable(mutable);
         forms.synchronization_unavailable(mutable);
         for (section, function) in [
-            (&self.profiles, Function::Profiles),
-            (&self.settings, Function::Settings),
             (&self.sync, Function::Synchronization),
             (&self.creation, Function::YardCreation),
         ] {
@@ -309,30 +206,8 @@ impl Pages {
         self.updating.set(true);
         let mut forms = self.forms.borrow_mut();
         match details {
-            Details::Yard(details) => {
-                let settings = details.settings().value().map(Vec::as_slice);
-                match self.profiles.part(details.profiles()) {
-                    Some(list) => {
-                        self.profiles(&mut forms, &context, list, settings, &changes, &callback);
-                    }
-                    None => forms.profiles_unavailable(mutable),
-                }
-                self.settings(
-                    &mut forms,
-                    &context,
-                    details.settings(),
-                    &changes,
-                    &callback,
-                );
-            }
+            Details::Yard(_) => {}
             Details::Host(details) => {
-                self.settings(
-                    &mut forms,
-                    &context,
-                    details.settings(),
-                    &changes,
-                    &callback,
-                );
                 let creation = subyard.offers(Function::YardCreation);
                 if let Err(answer) = creation {
                     self.creation.unavailable(&answer.text);
@@ -351,259 +226,6 @@ impl Pages {
             }
         }
         self.updating.set(false);
-    }
-    fn profiles(
-        &self,
-        forms: &mut Forms,
-        context: &PageContext<'_>,
-        list: &Profiles,
-        settings: Result<&[Setting], String>,
-        changes: &Changes<'_>,
-        callback: &Callback,
-    ) {
-        let (scope, state, key) = (context.scope, context.state, context.key);
-        let (profiles, reported) = (&list.profiles, &list.selection);
-        let selection = forms
-            .selection
-            .get_or_insert_with(|| label(&self.profiles.content, ""));
-        let present = reported.present();
-        selection.set_text(&format!(
-            "Requested profile selection: {}\nEffective profile selection: {}\nSelection present: {present}{}\n{}",
-            reported.requested().join(" "),
-            reported.effective().join(" "),
-            if present { "" } else { " (absent; editing owner defaults)" },
-            provenance(reported.provenance())
-        ));
-        let current: BTreeSet<_> = profiles.iter().map(|p| p.name().to_owned()).collect();
-        let form = ProfileForm::new(
-            profiles,
-            reported,
-            settings,
-            changes.subyard.newer(),
-            state,
-            key,
-        );
-        let mut text = selection.text().to_string();
-        for line in hidden_choices(profiles)
-            .iter()
-            .map(String::as_str)
-            .chain([form.note()])
-        {
-            text.push('\n');
-            text.push_str(line);
-        }
-        selection.set_text(&text);
-        let blocked = form.blocked().is_some();
-        *forms.selected.borrow_mut() = form;
-        forms.profiles.retain(|name, row| {
-            if current.contains(name) || row.check.has_focus() {
-                true
-            } else {
-                self.profiles.content.remove(&row.root);
-                false
-            }
-        });
-        for (name, row) in &forms.profiles {
-            if !current.contains(name) {
-                row.fact.set_text("Profile unavailable");
-                row.check.set_sensitive(false);
-                row.provision.set_sensitive(false);
-            }
-        }
-        for profile in profiles {
-            if !forms.profiles.contains_key(profile.name()) {
-                let root = column();
-                let check = gtk::CheckButton::with_label(profile.name());
-                check.set_active(forms.selected.borrow().selected(profile.name()));
-                let chosen = forms.selected.clone();
-                let name = profile.name().to_owned();
-                let cb = callback.clone();
-                let updating = self.updating.clone();
-                check.connect_toggled(move |check| {
-                    if updating.get() {
-                        return;
-                    }
-                    let (field, value) = chosen.borrow_mut().toggle(&name, check.is_active());
-                    cb(Action::Draft(field, value));
-                });
-                root.append(&check);
-                let fact = label(&root, "");
-                let provision = button(
-                    &root,
-                    "Review _provision",
-                    callback,
-                    plan(scope, "provision", &[profile.name()]),
-                );
-                self.profiles.content.append(&root);
-                forms.profiles.insert(
-                    profile.name().into(),
-                    ProfileRow {
-                        root,
-                        fact,
-                        check,
-                        provision,
-                    },
-                );
-            }
-            let row = &forms.profiles[profile.name()];
-            row.fact.set_text(&profile_fact(profile));
-            row.check
-                .set_sensitive(changes.mutable && !blocked && profile.eligible());
-            row.provision.set_visible(profile.provisionable());
-            let usable = profile.provisionable() && profile.eligible();
-            allow(&row.provision, changes.gate, usable);
-            if !row.check.has_focus() {
-                row.check
-                    .set_active(forms.selected.borrow().selected(profile.name()));
-            }
-        }
-        if forms.apply_profiles.is_none() {
-            let apply = gtk::Button::with_mnemonic("Review profile _selection");
-            let cb = callback.clone();
-            let scope = scope.clone();
-            let chosen = forms.selected.clone();
-            apply.connect_clicked(move |_| {
-                let change = chosen.borrow().change();
-                cb(match change {
-                    Some(arguments) => Action::Plan(scope.clone(), "config".into(), arguments),
-                    None => Action::Error(
-                        "The yard already has this profile selection. Nothing to review.".into(),
-                    ),
-                })
-            });
-            self.profiles.content.append(&apply);
-            forms.apply_profiles = Some(apply);
-        }
-        allow(
-            forms.apply_profiles.as_ref().unwrap(),
-            changes.gate,
-            !blocked,
-        );
-    }
-    fn settings(
-        &self,
-        forms: &mut Forms,
-        context: &PageContext<'_>,
-        settings: &Part<Vec<Setting>>,
-        changes: &Changes<'_>,
-        callback: &Callback,
-    ) {
-        let Some(settings) = self.settings.part(settings) else {
-            forms.settings_unavailable(changes.mutable);
-            return;
-        };
-        let scope = context.scope;
-        let state = context.state;
-        let current: BTreeSet<_> = settings.iter().map(|s| s.name()).collect();
-        // A removed focused editor remains a visibly unavailable local draft.
-        // Unfocused removed rows can be retired, keeping the cache bounded.
-        forms.settings.retain(|name, row| {
-            if current.contains(name.as_str()) || row.editor.has_focus() {
-                true
-            } else {
-                self.settings.content.remove(&row.root);
-                false
-            }
-        });
-        for (name, row) in &forms.settings {
-            if !current.contains(name.as_str()) {
-                row.fact
-                    .set_text(&format!("{name} · Unavailable. Draft retained."));
-                row.set.set_sensitive(false);
-                row.unset.set_sensitive(false);
-            }
-        }
-        for setting in settings {
-            if is_profile_setting(setting.name()) {
-                continue;
-            }
-            if !forms.settings.contains_key(setting.name()) {
-                let root = column();
-                let fact = label(&root, "");
-                let editor = gtk::TextView::new();
-                editor.set_wrap_mode(gtk::WrapMode::WordChar);
-                editor.set_accepts_tab(false);
-                editor.set_height_request(72);
-                editor.set_top_margin(8);
-                editor.set_bottom_margin(8);
-                let field = format!("setting:{}", setting.name());
-                let saved = state.value(context.key, &field);
-                let draft = Rc::new(Cell::new(saved.is_some()));
-                editor.buffer().set_text(saved.unwrap_or_default());
-                editor.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Draft {}",
-                    setting.name()
-                ))]);
-                let cb = callback.clone();
-                let updating = self.updating.clone();
-                let written = draft.clone();
-                editor.buffer().connect_changed(move |buffer| {
-                    if updating.get() {
-                        return;
-                    }
-                    written.set(true);
-                    cb(Action::Draft(field.clone(), buffer_text(buffer)))
-                });
-                root.append(&editor);
-                let actions = gtk::Box::new(Orientation::Horizontal, 8);
-                let set = gtk::Button::with_mnemonic("Review _set");
-                let text = editor.clone();
-                let name = setting.name().to_owned();
-                let scope2 = scope.clone();
-                let cb = callback.clone();
-                let level = if scope.yard.is_some() { "yard" } else { "host" };
-                set.connect_clicked(move |_| {
-                    let value = buffer_text(&text.buffer());
-                    cb(plan(
-                        &scope2,
-                        "config",
-                        &["set", &name, &value, "--scope", level, "--local"],
-                    ));
-                });
-                actions.append(&set);
-                let unset = button(
-                    &actions,
-                    "Review _unset",
-                    callback,
-                    plan(
-                        scope,
-                        "config",
-                        &["unset", setting.name(), "--scope", level, "--local"],
-                    ),
-                );
-                root.append(&actions);
-                self.settings.content.append(&root);
-                forms.settings.insert(
-                    setting.name().into(),
-                    SettingRow {
-                        root,
-                        fact,
-                        editor,
-                        draft,
-                        set,
-                        unset,
-                    },
-                );
-            }
-            let row = &forms.settings[setting.name()];
-            let SettingAccess { editable, note } = setting_access(setting, scope, changes.subyard);
-            let mut fact = setting_fact(setting);
-            if let Some(line) = note {
-                fact.push('\n');
-                fact.push_str(line);
-            }
-            row.fact.set_text(&fact);
-            let value = setting.value().unwrap_or("");
-            if !row.draft.get() && buffer_text(&row.editor.buffer()) != value {
-                row.editor.buffer().set_text(value);
-            }
-            row.editor.set_visible(editable);
-            row.editor.set_sensitive(changes.mutable);
-            for button in [&row.set, &row.unset] {
-                button.set_visible(editable);
-                allow(button, changes.gate, editable);
-            }
-        }
     }
     fn create(
         &self,
@@ -886,41 +508,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn future_profile_values_are_visible_as_unknown() {
-        let mut fixture: Value = serde_json::from_str(include_str!(
-            "../../contract/yard-rpc/v1/fixtures/profile-list.json"
-        ))
-        .unwrap();
-        let value = &mut fixture["result"]["profiles"][0];
-        value["convergence"] = json!("future-convergence");
-        value["eligibility"] = json!("future-eligibility");
-        value["diagnostic"] = json!("future-diagnostic");
-        value["descriptorVersion"] = json!(2);
-        let profile: Profile = serde_json::from_value(value.clone()).unwrap();
-        let fact = profile_fact(&profile);
-        assert!(fact.contains("Observed convergence: Unknown"));
-        assert!(fact.contains("Eligibility: unknown\nunknown"));
-        assert!(fact.contains("Descriptor version: unknown"));
-        assert!(!fact.contains("future-"));
-    }
-
-    #[test]
-    fn future_setting_types_are_visible_as_unknown() {
-        let mut fixture: Value = serde_json::from_str(include_str!(
-            "../../contract/yard-rpc/v1/fixtures/settings-list.json"
-        ))
-        .unwrap();
-        let value = &mut fixture["result"]["settings"][0];
-        for field in ["kind", "type", "application"] {
-            value[field] = json!("future-value");
-        }
-        let setting: Setting = serde_json::from_value(value.clone()).unwrap();
-        let fact = setting_fact(&setting);
-        assert!(fact.contains("SSH_PORT · unknown · unknown"));
-        assert!(fact.contains("Application: unknown"));
-        assert!(!fact.contains("future-"));
     }
 }

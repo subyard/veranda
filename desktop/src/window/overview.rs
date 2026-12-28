@@ -31,8 +31,7 @@ impl CheckRow {
     fn new(sender: &Sender) -> Self {
         let row = row();
         let icon = image(Icon::Info);
-        let next = gtk::Image::from_icon_name("veranda-next-symbolic");
-        next.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let next = next();
         row.add_prefix(&icon);
         row.add_suffix(&next);
         let target = Rc::new(Cell::new(None::<Section>));
@@ -238,17 +237,7 @@ pub struct Overview {
 impl Overview {
     pub fn new() -> Self {
         let sender = Sender::default();
-        let text = |class: &str| {
-            let label = gtk::Label::builder()
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .build();
-            label.add_css_class(class);
-            label
-        };
-        let title = text("title-1");
-        title.set_accessible_role(gtk::AccessibleRole::Heading);
+        let title = heading("title-1");
         let icon = image(Icon::Unknown);
         let state = text("heading");
         state.set_wrap(false);
@@ -297,10 +286,7 @@ impl Overview {
         no_projects.set_text("No projects in this yard yet.");
         projects.root.append(&no_projects);
         let details = expander("Details");
-        let detail_list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
+        let detail_list = boxed();
         detail_list.append(&details);
 
         let page = gtk::Box::new(Orientation::Vertical, 24);

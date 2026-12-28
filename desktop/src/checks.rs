@@ -2,6 +2,7 @@
 //! unknown value is never shown as a good one, and a check without data is not made up: "in order"
 //! needs a word that is known to be good, and everything else that comes stays unknown.
 use crate::sections::Section;
+use crate::settings::{belongs, changed};
 use crate::status::Icon;
 use crate::wording::{list, plural, problem};
 use veranda_lib::client::{HostSyncStatus, Part, Profiles, Setting, SyncPeer};
@@ -584,23 +585,13 @@ fn found_rows(facts: &YardFacts, found: Found) -> Vec<Check> {
     rows
 }
 
-/// Whether the value comes from anywhere but Subyard itself; `None` if the host does not say it.
-fn changed(setting: &Setting) -> Option<bool> {
-    let mut effective = setting
-        .provenance()
-        .iter()
-        .filter(|level| level.status() == "effective")
-        .peekable();
-    effective.peek()?;
-    Some(effective.any(|level| level.role() != "shipped"))
-}
-
 fn changed_settings(settings: &[Setting]) -> Check {
     let check = |state, text: &str| {
         Check::new("settings", state, format!("Settings: {text}"))
             .detail("Ports, limits and tools of this yard")
     };
-    let changed: Vec<_> = settings.iter().map(changed).collect();
+    let listed = settings.iter().filter(|setting| belongs(setting, "yard"));
+    let changed: Vec<_> = listed.map(changed).collect();
     let count = |wanted| changed.iter().filter(|changed| **changed == wanted).count();
     match (count(Some(true)), count(None)) {
         (0, 0) => check(CheckState::Info, "all at their defaults"),

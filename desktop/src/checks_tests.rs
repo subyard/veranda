@@ -16,6 +16,9 @@ fn fixture(name: &str) -> Value {
 fn read<T: serde::de::DeserializeOwned>(value: Value) -> Part<T> {
     Part::Read(serde_json::from_value(value).unwrap())
 }
+fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
 fn unavailable<T>(function: Function) -> Part<T> {
     let old = Subyard::new("0.42.1", CONTRACT_REVISION - 1, vec![]);
     Part::Unavailable(old.offers(function).unwrap_err())
@@ -27,6 +30,7 @@ fn yard(readiness: Option<Value>) -> LocalYard {
 }
 fn problems_of(yard: &LocalYard, readiness: Option<&Part<Readiness>>) -> Vec<Check> {
     problems(&YardFacts {
+        asked: false,
         host: "atlas",
         yard,
         yards: 1,
@@ -244,13 +248,13 @@ fn secrets_name_a_conflict_before_a_failed_exchange() {
 #[test]
 fn the_network_is_described_only_if_it_is_applied() {
     let mut value = fixture("network-status");
-    let host = host_network(&read(value.clone()));
+    let host = host_network(&parsed(value.clone()));
     assert_eq!(host.state, CheckState::Unknown);
     assert_eq!(host.detail.as_deref(), Some("beta could not be read"));
     value["convergence"] = json!("converged");
-    let sentence = |value: &Value, yard: &str| yard_network(&read(value.clone()), yard).sentence;
+    let sentence = |value: &Value, yard: &str| yard_network(&parsed(value.clone()), yard).sentence;
     assert_eq!(
-        host_network(&read(value.clone())).sentence,
+        host_network(&parsed(value.clone())).sentence,
         "Network: yards are separated, 1 link"
     );
     assert_eq!(
@@ -268,10 +272,11 @@ fn the_network_is_described_only_if_it_is_applied() {
         ("later", CheckState::Unknown),
     ] {
         value["convergence"] = json!(word);
-        assert_eq!(host_network(&read(value.clone())).state, state);
-        assert_eq!(yard_network(&read(value.clone()), "alpha").state, state);
+        assert_eq!(host_network(&parsed(value.clone())).state, state);
+        assert_eq!(yard_network(&parsed(value.clone()), "alpha").state, state);
     }
-    let missing = host_network(&unavailable(Function::Network));
+    let missing = unavailable::<Network>(Function::Network);
+    let missing = part(Some(&missing), true, ("network", "Network"), host_network).unwrap();
     assert_eq!(missing.sentence, "Network: not available");
 }
 
@@ -302,6 +307,7 @@ fn a_host_lists_its_checks_in_order_and_the_network_from_two_yards_on() {
     let mut yards = vec![yard(None)];
     let ids = |yards: &[LocalYard]| -> Vec<String> {
         host_checks(&HostFacts {
+            asked: false,
             local: true,
             subyard: &subyard,
             yards,
@@ -318,6 +324,7 @@ fn a_host_lists_its_checks_in_order_and_the_network_from_two_yards_on() {
     assert_eq!(ids(&yards)[4], "network");
     let newer = Subyard::new("0.99.0", CONTRACT_REVISION + 1, vec![]);
     let checks = host_checks(&HostFacts {
+        asked: false,
         local: false,
         subyard: &newer,
         yards: &yards,
@@ -326,4 +333,39 @@ fn a_host_lists_its_checks_in_order_and_the_network_from_two_yards_on() {
     });
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[1].state, CheckState::Attention);
+}
+
+#[test]
+fn what_is_on_its_way_keeps_its_place_and_concludes_nothing() {
+    let old = yard(Some(json!({"freshness":"stale","findings":3,"unknown":0})));
+    let mut facts = YardFacts {
+        asked: true,
+        host: "atlas",
+        yard: &old,
+        yards: 2,
+        readiness: None,
+        settings: None,
+        profiles: None,
+        network: None,
+    };
+    let waiting = yard_checks(&facts);
+    let checking = |check: &&Check| check.state == CheckState::Checking;
+    assert_eq!(waiting.iter().filter(checking).count(), 4);
+    let ids = |checks: &[Check]| -> Vec<_> {
+        let own = checks.iter().filter(|check| !check.nested);
+        own.map(|check| check.id.clone()).collect()
+    };
+    let readiness = read(fixture("yard-readiness"));
+    let settings = read(fixture("settings-list")["settings"].clone());
+    let network = read(fixture("network-status"));
+    facts.readiness = Some(&readiness);
+    facts.settings = Some(&settings);
+    facts.network = Some(&network);
+    let mut answered = ids(&yard_checks(&facts));
+    assert_eq!(answered, ids(&waiting), "no row moves");
+    // Without a question nothing is on its way.
+    facts.asked = false;
+    facts.profiles = None;
+    answered.retain(|id| id != "environments");
+    assert_eq!(ids(&yard_checks(&facts)), answered);
 }

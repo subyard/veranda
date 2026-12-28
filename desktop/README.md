@@ -65,23 +65,25 @@ use the owner's existing config/keys exact plans. Reads never fetch Git. Credent
 add/import/rotate and secret payloads are outside the desktop interface. Unknown automation policies
 disable Connect, Pull, Push and Sync now and show the reason.
 
-An operation review displays the owner's summary, confirmation policy, expiry,
-consequences and exact steps including dependencies and verification. A plan with an unknown
-target can still be confirmed because the confirmation choice comes from the closed
-`confirmation` field. Execute consumes the native plan once; Discard releases it. Cancellation waits for an owner
-outcome. Connection loss or interrupted execution remains Unknown, never success.
-Definite pre-admission execution rejection is typed as Not submitted and releases
-its interrupted-intent record; admitted work with transport loss remains Unknown.
-The review text takes focus, so that it is read out, only if focus did not move since
-the plan was requested; Execute never takes focus by itself.
-The operation panel survives navigation. Review plans and trust capabilities are
-never persisted or reused after restart.
+A plan opens in a dialog with its three facts (can be undone, what it changes or interrupts, administrator password),
+the consequences as the host reports them, and the exact steps under Details. The confirming button
+is named by the action, for example "Stop yard", and never takes focus by itself. A plan with an
+unknown target can still be confirmed because the confirmation choice comes from the closed
+`confirmation` field. The plan works once. Closing the dialog or Discard releases it, and after its
+time is over the same plan can be asked for again. The dialog opens only if focus did not move since
+the plan was requested; otherwise the bar at the bottom of the window offers Review.
+
+The bar stays while the user moves between objects. It shows one operation and, on a line of its own,
+the outcomes that are unknown. Cancellation waits for the outcome that the host reports. Connection
+loss or interrupted execution remains Unknown, never success. A rejection before admission is typed
+as Not submitted and releases its interrupted-intent record; admitted work with transport loss
+remains Unknown. Review plans and trust capabilities are never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
 bounded private `desktop.json`, keyed by connection, owner host ID and yard ID; a yard whose owner
 sends no ID is keyed by its name. State in an older format is discarded. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
-mutations until reopen. Each unknown outcome stays in the operation panel
+mutations until reopen. Each unknown outcome stays in the bar
 until the user dismisses it; dismissing never retries, and a retry needs an
 authoritative refresh and a fresh plan. At 32 unknown outcomes one must be dismissed
 before another operation starts. Draft text uses GTK text widgets, including
@@ -97,7 +99,9 @@ pending read/detail/state requests coalesce and owner commands have bounded admi
 Use current stable Rust selected by [`rust-toolchain.toml`](../rust-toolchain.toml),
 `pkg-config`, and system GTK4 and libadwaita development files
 (`libgtk-4-dev` and `libadwaita-1-dev` on Debian/Ubuntu). The desktop needs GTK 4.10
-and libadwaita 1.5 or newer; Ubuntu 24.04 has 4.14 and 1.5. Build output stays outside the source directory:
+and libadwaita 1.5 or newer; Ubuntu 24.04 has 4.14 and 1.5. libadwaita asks the desktop portal for
+the colour scheme at the start; a portal that does not answer delays the window by up to 25 seconds.
+Build output stays outside the source directory:
 
 ```sh
 CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo.toml --locked
@@ -133,7 +137,9 @@ checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda -
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
-  a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+  a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
+  a_plan_ends_with_its_time_and_can_be_asked_for_again \
+  a_page_does_not_wait_for_its_slow_checks \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
   an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
   a_finished_operation_is_read_without_live_updates_and_the_open_yard \

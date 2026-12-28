@@ -1,7 +1,12 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
 use crate::state::{Scope, StateKey};
+use crate::status::Icon;
+use crate::task::Task;
+use crate::wording::plural;
 use veranda_lib::client::{retryable_not_submitted, OperationPlan};
 use veranda_lib::local_fleet::NativeError;
+use veranda_lib::plan_facts::Privilege;
+use veranda_lib::protocol::{PlanRecovery, RootAuthorization, RootUse};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -14,13 +19,27 @@ pub enum Phase {
     Finished,
 }
 
-/// Shown when the single owner-command slot refuses a request.
-pub const OWNER_BUSY_EXECUTE: &str =
-    "Another owner request is queued. Review remains available; try again after it finishes.";
-pub const OWNER_BUSY_DISCARD: &str = "Another owner request is queued. The plan was not discarded and remains under review; discard it again after that request finishes.";
-pub const OWNER_BUSY_CANCEL: &str = "Another owner request is queued. Cancellation was not sent; try again after that request finishes.";
+/// How an operation ended. A discarded plan leaves nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    NotPlanned(NativeError),
+    NotSubmitted(NativeError),
+    /// The session that made the plan was lost or renewed during the review.
+    ReviewEnded,
+    Completed,
+    Cancelled,
+    Failed(NativeError),
+    /// Kept in the saved notes, which show it.
+    Unknown,
+}
 
-const EXECUTING: &str = "The owner is executing the reviewed plan…";
+/// Shown when the single owner-command slot refuses a request.
+pub const BUSY_EXECUTE: &str =
+    "Veranda is still waiting for another answer. Nothing was started: try again in a moment.";
+pub const BUSY_DISCARD: &str =
+    "Veranda is still waiting for another answer. The plan was not discarded: try again in a moment.";
+pub const BUSY_CANCEL: &str =
+    "Veranda is still waiting for another answer. Nothing was cancelled: try again in a moment.";
 
 /// The plan type is generic only so the state transitions can be unit tested
 /// without an owner; the desktop always uses the default.
@@ -30,36 +49,75 @@ pub struct Operation<P = OperationPlan> {
     /// Whose yard the plan was requested for; its name may pass to another one.
     pub key: Option<StateKey>,
     pub command: String,
+    pub arguments: Vec<String>,
+    pub task: Task,
     pub phase: Phase,
     pub plan: Option<P>,
     pub operation_id: Option<String>,
-    pub text: String,
     pub discard_requested: bool,
     /// Why the session that reviewed and runs it cannot cancel it.
     pub cancellation: Option<String>,
-    review_text: Option<String>,
+    /// The time of the plan is over.
+    pub expired: bool,
+    /// What was refused last, while the operation stays where it is.
+    pub note: Option<String>,
+    pub outcome: Option<Outcome>,
+    /// Until when the plan can be confirmed and when it was, on the clock of this computer.
+    pub valid_until: String,
+    pub started: String,
+    /// The steps of the plan, which is gone once it runs.
+    pub steps: Vec<Step>,
+}
+
+/// One step of a plan, for the details.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub title: String,
+    pub text: String,
 }
 
 impl<P> Operation<P> {
-    pub fn planning(request: u64, scope: Scope, command: String) -> Self {
+    pub fn planning(
+        request: u64,
+        scope: Scope,
+        command: String,
+        arguments: Vec<String>,
+        task: Task,
+    ) -> Self {
         Self {
             request,
             scope,
             key: None,
             command,
+            arguments,
+            task,
             phase: Phase::Planning,
             plan: None,
             operation_id: None,
-            text: "Preparing the exact owner plan…".into(),
             discard_requested: false,
             cancellation: None,
-            review_text: None,
+            expired: false,
+            note: None,
+            outcome: None,
+            valid_until: String::new(),
+            started: String::new(),
+            steps: vec![],
         }
+    }
+    fn finish(&mut self, outcome: Outcome) {
+        self.plan = None;
+        self.note = None;
+        self.discard_requested = false;
+        self.phase = Phase::Finished;
+        self.outcome = Some(outcome);
+    }
+    pub fn not_planned(&mut self, error: NativeError) {
+        self.finish(Outcome::NotPlanned(error));
     }
     /// The reviewed plan Execute may submit. Decide this before admitting the
     /// execute request, so an admitted request always leaves the Review phase.
     pub fn executable_review(&self) -> Option<&P> {
-        if self.phase != Phase::Review || self.discard_requested {
+        if self.phase != Phase::Review || self.discard_requested || self.expired {
             return None;
         }
         self.plan.as_ref()
@@ -69,9 +127,15 @@ impl<P> Operation<P> {
         P: Clone,
     {
         let plan = self.executable_review()?.clone();
-        self.review_text.get_or_insert_with(|| self.text.clone());
+        self.note = None;
         self.phase = Phase::Starting;
         Some(plan)
+    }
+    /// The time of the plan is over. Returns whether a review was waiting for it.
+    pub fn expire(&mut self) -> bool {
+        let waiting = self.phase == Phase::Review && !self.expired;
+        self.expired |= waiting;
+        waiting
     }
     /// Drops a review whose plan can no longer be executed. Returns whether it did; an
     /// operation in any other phase stays as it is.
@@ -79,33 +143,23 @@ impl<P> Operation<P> {
         if self.phase != Phase::Review || !self.plan.as_ref().is_some_and(ended) {
             return false;
         }
-        self.plan = None;
-        self.review_text = None;
-        self.discard_requested = false;
-        self.phase = Phase::Finished;
-        self.text = "Plan discarded. Prepare a fresh plan to continue.\nThe connection to the owner was lost or renewed during the review.".into();
+        self.finish(Outcome::ReviewEnded);
         true
     }
     pub fn execution_started(&mut self, id: String) {
         self.plan = None;
-        self.review_text = None;
         self.operation_id = Some(id);
         self.phase = Phase::Running;
-        self.text = EXECUTING.into();
     }
     pub fn execution_not_submitted(&mut self, error: &NativeError) {
-        let message = format!("Not submitted · {}", error.summary());
         if retryable_not_submitted(error) && self.plan.is_some() {
             self.phase = Phase::Review;
-            self.text = format!(
-                "{}\n\n{message}\nTry Execute again to submit this same reviewed plan.",
-                self.review_text.as_deref().unwrap_or_default()
-            );
+            self.note = Some(format!(
+                "Nothing was started: Veranda could not save on this computer. Try again. ({})",
+                error.code
+            ));
         } else {
-            self.plan = None;
-            self.review_text = None;
-            self.phase = Phase::Finished;
-            self.text = message;
+            self.finish(Outcome::NotSubmitted(error.clone()));
         }
     }
     /// Returns the plan a Discard request must name now. While planning, the
@@ -114,7 +168,6 @@ impl<P> Operation<P> {
         match self.phase {
             Phase::Planning => {
                 self.discard_requested = true;
-                self.text = "Waiting for the owner plan before discarding it…".into();
                 None
             }
             Phase::Review => self.plan.as_ref(),
@@ -127,14 +180,14 @@ impl<P> Operation<P> {
     }
     pub fn discard_admitted(&mut self) {
         self.plan = None;
-        self.review_text = None;
+        self.note = None;
         self.phase = Phase::Discarding;
         self.discard_requested = false;
     }
     /// A refused discard leaves an ordinary review the user can act on again.
-    pub fn discard_refused(&mut self) -> &'static str {
+    pub fn discard_refused(&mut self) {
         self.discard_requested = false;
-        OWNER_BUSY_DISCARD
+        self.note = Some(BUSY_DISCARD.into());
     }
     pub fn cancel_target(&self) -> Option<&str> {
         if self.phase != Phase::Running {
@@ -144,23 +197,20 @@ impl<P> Operation<P> {
     }
     pub fn cancel_admitted(&mut self) {
         self.phase = Phase::Cancelling;
-        self.text = "Requesting owner cancellation…".into();
+        self.note = None;
     }
     /// The answer to an admitted cancellation. If it was not sent, the operation just runs on.
     pub fn cancel_answered(&mut self, result: Result<(), NativeError>) {
-        self.text = match result {
-            Ok(()) => "Cancellation requested. Waiting for the owner outcome…".into(),
-            Err(error) => {
-                self.phase = Phase::Running;
-                format!(
-                    "{EXECUTING}\nCancellation was not sent · {}",
-                    error.summary()
-                )
-            }
-        };
+        if let Err(error) = result {
+            self.phase = Phase::Running;
+            self.note = Some(format!(
+                "It was not cancelled and runs on. ({})",
+                error.code
+            ));
+        }
     }
-    pub fn cancel_refused(&self) -> &'static str {
-        OWNER_BUSY_CANCEL
+    pub fn cancel_refused(&mut self) {
+        self.note = Some(BUSY_CANCEL.into());
     }
     /// Handed to the owner without a known outcome yet.
     pub fn submitted(&self) -> bool {
@@ -172,211 +222,357 @@ impl<P> Operation<P> {
     pub fn busy(&self) -> bool {
         self.phase != Phase::Finished
     }
-    pub fn terminal(&mut self, id: &str, outcome: &str, message: &str) -> bool {
+    /// Takes the final word of the owner. Returns whether it was one for this operation.
+    pub fn terminal(&mut self, id: &str, outcome: &str, error: Option<&NativeError>) -> bool {
         if self.operation_id.as_deref() != Some(id) || !self.submitted() {
             return false;
         }
-        if matches!(outcome, "completed" | "cancelled" | "failed" | "unknown") {
-            self.plan = None;
-            self.review_text = None;
-            self.phase = Phase::Finished;
-            self.text = format!("{outcome}: {message}");
-            true
-        } else {
-            false
-        }
+        let outcome = match outcome {
+            "completed" => Outcome::Completed,
+            "cancelled" => Outcome::Cancelled,
+            "failed" => Outcome::Failed(
+                error
+                    .cloned()
+                    .unwrap_or_else(|| NativeError::new("failed", "The host did not say why.")),
+            ),
+            "unknown" => Outcome::Unknown,
+            _ => return false,
+        };
+        self.finish(outcome);
+        true
     }
 }
 
 impl Operation<OperationPlan> {
-    pub fn reviewed(&mut self, request: u64, plan: OperationPlan) -> bool {
+    pub fn reviewed(&mut self, request: u64, plan: OperationPlan, valid_until: String) -> bool {
         if self.request != request || self.phase != Phase::Planning {
             return false;
         }
         self.operation_id = Some(plan.operation_id.clone());
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
-        self.text = format!(
-            "{}\nConfirmation: {}\nExpires: {}\n{}",
-            plan.summary(),
-            plan.confirmation(),
-            plan.expires_at(),
-            plan.consequences().join("\n")
-        );
-        self.text.push_str(&format!("\nTarget: {}", plan.target()));
-        for step in plan.steps() {
-            self.text.push_str(&format!("\n\n{} · {} · {}\nObserved: {}\nDesired: {}\nPreconditions: {}\nDepends on: {}\nVerify: {}\n{}", step.id(), step.target(), step.decision(), step.observed(), step.desired(), step.preconditions().join("; "), step.depends_on().join(", "), step.verify(), step.consequence().unwrap_or("")));
-        }
+        self.valid_until = valid_until;
+        self.steps = plan
+            .steps()
+            .iter()
+            .map(|step| {
+                let mut text = vec![format!("{} → {}", step.observed(), step.desired())];
+                text.extend(step.consequence().map(str::to_owned));
+                for (label, values) in [
+                    ("Before", step.preconditions()),
+                    ("After", step.depends_on()),
+                ] {
+                    if !values.is_empty() {
+                        text.push(format!("{label}: {}", values.join("; ")));
+                    }
+                }
+                text.push(format!("Verify: {}", step.verify()));
+                Step {
+                    title: format!("{} · {} · {}", step.id(), step.decision(), step.target()),
+                    text: text.join("\n"),
+                }
+            })
+            .collect();
         self.phase = Phase::Review;
         self.plan = Some(plan);
         true
     }
+
+    /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
+    pub fn review(&self, obstacle: Option<&str>) -> Option<Review> {
+        let plan = self.plan.as_ref().filter(|_| self.phase == Phase::Review)?;
+        let assessment = plan.assessment();
+        let recovery = assessment.map(|assessment| &assessment.recovery);
+        let deliberate = plan.confirmation() == "prompt-default-no";
+        let destructive = match assessment {
+            Some(assessment) => {
+                assessment.effect == "destruction"
+                    || assessment.recovery == PlanRecovery::Irreversible
+            }
+            None => deliberate,
+        };
+        let mut consequences = plan.consequences().to_vec();
+        if consequences.is_empty() {
+            consequences = plan
+                .steps()
+                .iter()
+                .filter_map(|step| step.consequence().map(str::to_owned))
+                .collect();
+        }
+        Some(Review {
+            heading: format!("{}?", self.task.title),
+            origin: format!(
+                "Checked by {} · valid until {}",
+                self.task.host, self.valid_until
+            ),
+            facts: [
+                ("Can be undone", self.task.undo(recovery).into()),
+                ("Changes", self.task.changes.clone()),
+                (
+                    "Administrator password",
+                    password(plan.privilege(), &self.task.host),
+                ),
+            ],
+            consequences,
+            classes: assessment.map(|assessment| assessment.classes()),
+            digest: plan.digest.clone(),
+            confirm: self.task.confirm,
+            destructive,
+            deliberate: deliberate || destructive,
+            obstacle: if self.expired {
+                Some("This plan is no longer valid. Review a new one.".into())
+            } else {
+                obstacle.map(str::to_owned).or_else(|| self.note.clone())
+            },
+            executable: obstacle.is_none() && self.executable_review().is_some(),
+            again: self.expired,
+        })
+    }
+}
+
+fn password(privilege: Option<&Privilege>, host: &str) -> String {
+    let Some(privilege) = privilege else {
+        return "may be asked".into();
+    };
+    match (&privilege.root, &privilege.authorization) {
+        (RootUse::None, _) => "not needed".into(),
+        (_, Some(RootAuthorization::Ready)) => {
+            format!("not asked: {host} gives administrator rights without one")
+        }
+        (_, Some(RootAuthorization::Unavailable)) => {
+            format!("needed, but {host} has no way to ask for it")
+        }
+        (RootUse::Required, _) => "needed".into(),
+        _ => "may be asked".into(),
+    }
+}
+
+/// What the plan dialog shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub heading: String,
+    pub origin: String,
+    pub facts: [(&'static str, String); 3],
+    /// In the words of the host.
+    pub consequences: Vec<String>,
+    pub classes: Option<String>,
+    pub digest: String,
+    pub confirm: &'static str,
+    pub destructive: bool,
+    /// The host asks to decide deliberately: the first focus is on the safe button.
+    pub deliberate: bool,
+    /// What the user has to know before confirming, or why that is not possible.
+    pub obstacle: Option<String>,
+    pub executable: bool,
+    /// Only a new plan helps.
+    pub again: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Review,
+    ReviewAgain,
+    Discard,
+    Details,
+    Cancel,
+    Refresh,
+    Dismiss,
+}
+impl Button {
+    pub const ALL: [Self; 7] = [
+        Self::Review,
+        Self::ReviewAgain,
+        Self::Discard,
+        Self::Details,
+        Self::Cancel,
+        Self::Refresh,
+        Self::Dismiss,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::ReviewAgain => "Review again",
+            Self::Discard => "Discard",
+            Self::Details => "Details",
+            Self::Cancel => "Cancel",
+            Self::Refresh => "Refresh state",
+            Self::Dismiss => "Dismiss",
+        }
+    }
+}
+
+/// One line of the bar at the bottom of the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bar {
+    pub icon: Icon,
+    pub title: String,
+    pub detail: String,
+    /// Each with the reason if it cannot be used now; an empty one needs no words.
+    pub buttons: Vec<(Button, Option<String>)>,
+}
+
+impl<P> Operation<P> {
+    /// None where nothing is left to say, and for an unknown outcome, which has its own line.
+    pub fn bar(&self) -> Option<Bar> {
+        let task = &self.task;
+        let free = |buttons: &[Button]| buttons.iter().map(|button| (*button, None)).collect();
+        let bar = |icon, title: String, detail: &str, buttons| {
+            let detail = self.note.as_deref().unwrap_or(detail).to_owned();
+            Some(Bar {
+                icon,
+                title,
+                detail,
+                buttons,
+            })
+        };
+        let cancel = |reason: Option<&str>| {
+            vec![
+                (Button::Details, None),
+                (Button::Cancel, reason.map(str::to_owned)),
+            ]
+        };
+        let runs = format!(
+            "Started {} · the host reports when it finishes",
+            self.started
+        );
+        match self.phase {
+            Phase::Planning if self.discard_requested => bar(
+                Icon::Busy,
+                task.title.clone(),
+                "The plan is discarded as soon as it arrives. Nothing is changed.",
+                vec![(Button::Discard, Some(String::new()))],
+            ),
+            Phase::Planning => bar(
+                Icon::Busy,
+                task.title.clone(),
+                "The host is preparing the plan. Nothing is changed yet.",
+                free(&[Button::Discard]),
+            ),
+            Phase::Review if self.expired => bar(
+                Icon::Attention,
+                task.title.clone(),
+                "The plan is no longer valid. Nothing was changed.",
+                free(&[Button::ReviewAgain, Button::Discard]),
+            ),
+            Phase::Review => bar(
+                Icon::Info,
+                task.title.clone(),
+                &format!("Waits for your review · valid until {}", self.valid_until),
+                free(&[Button::Review, Button::Discard]),
+            ),
+            Phase::Starting => bar(
+                Icon::Busy,
+                format!("{}…", task.doing),
+                &runs,
+                cancel(Some(self.cancellation.as_deref().unwrap_or_default())),
+            ),
+            Phase::Running => bar(
+                Icon::Busy,
+                format!("{}…", task.doing),
+                &runs,
+                cancel(self.cancellation.as_deref()),
+            ),
+            Phase::Cancelling => bar(
+                Icon::Busy,
+                format!("Cancelling: {}", task.title),
+                "Waiting for the answer of the host. The operation may still complete.",
+                cancel(Some(self.cancellation.as_deref().unwrap_or_default())),
+            ),
+            Phase::Discarding => None,
+            Phase::Finished => match self.outcome.as_ref()? {
+                Outcome::Unknown => None,
+                Outcome::Completed => bar(
+                    Icon::Ok,
+                    task.done.clone(),
+                    "The host checked the result.",
+                    free(&[Button::Dismiss]),
+                ),
+                Outcome::Cancelled => bar(
+                    Icon::Info,
+                    format!("Cancelled: {}", task.title),
+                    "What was done before the cancellation stays.",
+                    free(&[Button::Dismiss]),
+                ),
+                Outcome::Failed(_) => bar(
+                    Icon::Error,
+                    format!("Failed: {}", task.title),
+                    "Nothing was repeated.",
+                    free(&[Button::Details, Button::Dismiss]),
+                ),
+                Outcome::NotPlanned(_) => bar(
+                    Icon::Error,
+                    format!("Not possible now: {}", task.title),
+                    "The host gave no plan. Nothing was changed.",
+                    free(&[Button::Details, Button::ReviewAgain, Button::Dismiss]),
+                ),
+                Outcome::NotSubmitted(_) => bar(
+                    Icon::Error,
+                    format!("Not started: {}", task.title),
+                    "Nothing was sent to the host.",
+                    free(&[Button::Details, Button::ReviewAgain, Button::Dismiss]),
+                ),
+                Outcome::ReviewEnded => bar(
+                    Icon::Attention,
+                    format!("Not started: {}", task.title),
+                    "The connection was lost or renewed during the review. Nothing was changed.",
+                    free(&[Button::ReviewAgain, Button::Dismiss]),
+                ),
+            },
+        }
+    }
+
+    /// Why it did not work, for the details of a failure.
+    pub fn failure(&self) -> Option<&NativeError> {
+        match self.outcome.as_ref()? {
+            Outcome::NotPlanned(error) | Outcome::NotSubmitted(error) | Outcome::Failed(error) => {
+                Some(error)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The line for outcomes that nobody knows. They stay until the user dismisses them.
+pub fn unknown_bar(titles: &[String]) -> Option<Bar> {
+    let title = match titles {
+        [] => return None,
+        [title] => format!("Outcome unknown: {title}"),
+        titles => format!("Outcome unknown of {}", plural(titles.len(), "operation")),
+    };
+    Some(Bar {
+        icon: Icon::Unknown,
+        title,
+        detail: "Nothing was repeated. Refresh to see the current state.".into(),
+        buttons: vec![(Button::Details, None), (Button::Refresh, None)],
+    })
+}
+
+/// The causes that a user reads. A command of the host is not an answer.
+pub fn causes(error: &NativeError) -> Vec<(String, Option<String>)> {
+    let Some(refusals) = &error.refusals else {
+        return vec![(error.message.clone(), None)];
+    };
+    let mut causes: Vec<_> = refusals
+        .items
+        .iter()
+        .map(|refusal| {
+            let own = refusal.source.as_str() != "host";
+            let next = match (&refusal.next, &refusal.command) {
+                (Some(next), _) if own => format!("Next: {next}"),
+                (None, None) => return (refusal.text.clone(), None),
+                _ => "This needs a step that Veranda does not offer yet.".into(),
+            };
+            (refusal.text.clone(), Some(next))
+        })
+        .collect();
+    if refusals.omitted > 0 || refusals.incomplete {
+        causes.push((
+            "The host has further causes that it did not send.".into(),
+            None,
+        ));
+    }
+    causes
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn late_results_and_interrupted_operations_never_become_success() {
-        let mut op: Operation = Operation::planning(
-            1,
-            Scope {
-                connection: None,
-                yard: None,
-            },
-            "init".into(),
-        );
-        op.operation_id = Some("operation-1".into());
-        op.phase = Phase::Running;
-        assert!(!op.terminal("operation-2", "completed", "wrong owner"));
-        assert!(!op.terminal("operation-1", "running", "progress"));
-        assert!(op.terminal("operation-1", "unknown", "Connection lost."));
-        assert_eq!(op.phase, Phase::Finished);
-        assert!(op.text.starts_with("unknown:"));
-        assert!(!op.terminal("operation-1", "completed", "late hint"));
-        assert!(op.take_review().is_none());
-    }
-
-    fn reviewing() -> Operation<&'static str> {
-        let mut op = Operation::planning(
-            1,
-            Scope {
-                connection: None,
-                yard: None,
-            },
-            "init".into(),
-        );
-        op.phase = Phase::Review;
-        op.plan = Some("plan-1");
-        op.operation_id = Some("operation-1".into());
-        op
-    }
-
-    #[test]
-    fn execute_is_decided_before_admission_and_consumes_the_review() {
-        let mut op = reviewing();
-        assert_eq!(op.executable_review(), Some(&"plan-1"));
-        assert_eq!(op.take_review(), Some("plan-1"));
-        assert_eq!(op.phase, Phase::Starting);
-        assert!(op.executable_review().is_none());
-
-        let mut op = reviewing();
-        op.phase = Phase::Planning;
-        assert!(op.request_discard().is_none());
-        op.phase = Phase::Review;
-        assert!(op.pending_discard());
-        assert!(op.executable_review().is_none());
-        assert!(op.take_review().is_none());
-        assert_eq!(op.phase, Phase::Review);
-    }
-
-    #[test]
-    fn only_a_review_ends_with_its_session() {
-        let mut op = reviewing();
-        assert!(!op.withdraw_review(|_| false));
-        assert_eq!(op.executable_review(), Some(&"plan-1"));
-        assert!(op.withdraw_review(|_| true));
-        assert_eq!(op.phase, Phase::Finished);
-        assert!(op.plan.is_none() && !op.busy());
-        assert!(op.text.starts_with("Plan discarded.") && op.text.contains("renewed"));
-
-        for phase in [
-            Phase::Planning,
-            Phase::Starting,
-            Phase::Running,
-            Phase::Cancelling,
-            Phase::Discarding,
-            Phase::Finished,
-        ] {
-            let mut op = reviewing();
-            op.phase = phase;
-            assert!(!op.withdraw_review(|_| true));
-            assert_eq!(op.phase, phase);
-            assert!(op.plan.is_some() && op.text.starts_with("Preparing"));
-        }
-    }
-
-    #[test]
-    fn retryable_nonstart_restores_the_same_review_and_admits_only_one_retry() {
-        for code in ["connection_store_busy", "connection_store_io"] {
-            let mut op = reviewing();
-            op.text = "Exact reviewed summary and consequences".into();
-            assert_eq!(op.take_review(), Some("plan-1"));
-            assert!(op.take_review().is_none());
-            for _ in 0..2 {
-                op.execution_not_submitted(&NativeError::new(code, "Try again."));
-                assert_eq!(op.phase, Phase::Review);
-                assert_eq!(op.operation_id.as_deref(), Some("operation-1"));
-                assert_eq!(op.executable_review(), Some(&"plan-1"));
-                assert_eq!(op.request_discard(), Some(&"plan-1"));
-                assert!(op.text.contains("Try Execute again"));
-                assert_eq!(op.text.matches("Exact reviewed summary").count(), 1);
-                assert_eq!(op.text.matches("Not submitted").count(), 1);
-                assert_eq!(op.take_review(), Some("plan-1"));
-                assert!(op.take_review().is_none());
-            }
-            op.execution_started("operation-1".into());
-            assert!(op.take_review().is_none());
-            assert_eq!(op.phase, Phase::Running);
-            assert!(op.plan.is_none());
-            assert_eq!(op.cancel_target(), Some("operation-1"));
-        }
-    }
-
-    #[test]
-    fn nonretryable_nonstart_finishes_and_drops_the_review() {
-        for code in ["plan_stale", "connection_changed", "desktop_state_changed"] {
-            let mut op = reviewing();
-            assert!(op.take_review().is_some());
-            op.execution_not_submitted(&NativeError::new(code, "Prepare a new plan."));
-            assert_eq!(op.phase, Phase::Finished);
-            assert!(op.plan.is_none());
-            assert!(op.executable_review().is_none());
-            assert!(op.take_review().is_none());
-            assert!(op.text.starts_with("Not submitted"));
-        }
-    }
-
-    #[test]
-    fn refused_deferred_discard_returns_to_an_ordinary_review() {
-        let mut op = reviewing();
-        op.phase = Phase::Planning;
-        assert!(op.request_discard().is_none());
-        op.phase = Phase::Review;
-        assert!(op.pending_discard());
-        assert_eq!(op.request_discard(), Some(&"plan-1"));
-        assert_eq!(op.discard_refused(), OWNER_BUSY_DISCARD);
-        assert!(!op.pending_discard());
-        assert_eq!(op.phase, Phase::Review);
-        assert_eq!(op.executable_review(), Some(&"plan-1"));
-        assert_eq!(op.request_discard(), Some(&"plan-1"));
-        op.discard_admitted();
-        assert_eq!(op.phase, Phase::Discarding);
-        assert!(op.plan.is_none() && !op.discard_requested);
-        assert!(op.executable_review().is_none());
-    }
-
-    #[test]
-    fn cancellation_targets_only_a_running_operation_and_reports_refusal() {
-        let mut op = reviewing();
-        assert!(op.cancel_target().is_none() && !op.submitted());
-        assert!(op.take_review().is_some());
-        assert!(op.cancel_target().is_none() && op.submitted());
-        op.phase = Phase::Running;
-        assert_eq!(op.cancel_target(), Some("operation-1"));
-        assert_eq!(op.cancel_refused(), OWNER_BUSY_CANCEL);
-        assert_eq!(op.phase, Phase::Running);
-        op.cancel_admitted();
-        assert_eq!(op.phase, Phase::Cancelling);
-        assert!(op.cancel_target().is_none() && op.submitted());
-        op.cancel_answered(Ok(()));
-        assert_eq!(op.phase, Phase::Cancelling);
-        // A request that was not sent leaves an operation that can be cancelled again.
-        op.cancel_answered(Err(NativeError::new("request_capacity", "Retry.")));
-        assert_eq!(op.phase, Phase::Running);
-        assert!(op.text.starts_with(EXECUTING) && op.text.contains("request_capacity: Retry."));
-        assert_eq!(op.cancel_target(), Some("operation-1"));
-        op.cancel_admitted();
-        assert!(op.terminal("operation-1", "cancelled", ""));
-        assert!(!op.submitted());
-    }
-}
+#[path = "operation_tests.rs"]
+mod tests;

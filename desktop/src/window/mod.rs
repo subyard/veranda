@@ -1,6 +1,7 @@
 //! The window: its frame, what it shows and how it follows the worker.
 mod connect;
 mod navigator;
+mod operation_bar;
 mod operations;
 mod overview;
 pub mod rows;
@@ -9,26 +10,28 @@ use adw::{Application, ApplicationWindow};
 use gtk::Orientation;
 use gtk::{gio, glib};
 use navigator::Navigator;
+use operation_bar::{DetailsDialog, OperationBar, OutcomeRow, PlanDialog};
 pub use overview::clamped;
 use overview::Overview;
-use rows::{allow, icon_button, set_name, set_text, OutcomeRow, Rows};
+use rows::{icon_button, set_name, set_row, set_text};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
-use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
+use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
 use subyard_veranda::presentation::Gate;
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::sections::Section;
 use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
-use subyard_veranda::status::{failure, HostState};
+use subyard_veranda::status::{failure, yard_state, HostState, YardState};
+use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
-use veranda_lib::client::product_version;
+use veranda_lib::client::{product_version, SlowParts};
 use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::{LocalYard, YardKey};
 
@@ -40,7 +43,16 @@ struct Window {
     state: RefCell<AppState>,
     state_writable: Cell<bool>,
     state_revision: Cell<u64>,
+    /// The slow parts of a page, which arrive after its details.
+    slow: RefCell<Option<(u64, Scope, u64, SlowParts)>>,
     operation: RefCell<Option<Operation>>,
+    bar: OperationBar,
+    plan: PlanDialog,
+    about_operation: DetailsDialog,
+    /// The details show an operation that runs.
+    watching: Cell<bool>,
+    /// Says that nothing can be saved.
+    storage: adw::Banner,
     next_request: Cell<u64>,
     window: ApplicationWindow,
     toasts: adw::ToastOverlay,
@@ -78,14 +90,15 @@ struct Window {
     cancel: gtk::Button,
     flow: RefCell<Option<Flow>>,
     next_flow: Cell<u64>,
-    outcome_rows: RefCell<Rows<String, OutcomeRow>>,
     /// The controls that last had the focus in the navigator and in the content.
     used: [glib::WeakRef<gtk::Widget>; 2],
     /// The control that lost focus because a refresh disabled it.
     lost_focus: glib::WeakRef<gtk::Widget>,
     /// What had focus when the user requested a plan.
     plan_focus: glib::WeakRef<gtk::Widget>,
-    close_question: RefCell<Option<gio::Cancellable>>,
+    /// The dialog that the plan was requested from. It closes for the plan.
+    plan_from: glib::WeakRef<gtk::Widget>,
+    close_question: RefCell<Option<adw::AlertDialog>>,
     /// A connection removal is being reviewed or carried out.
     removing: Cell<bool>,
     model: RefCell<Model>,
@@ -249,9 +262,8 @@ impl Window {
             return;
         }
         if let Some(before) = before {
-            // Execute never gets focus by itself, so its review does.
-            if before == self.pages.execute {
-                self.focus_review();
+            if self.plan.open() {
+                self.plan.keep_focus();
                 return;
             }
             self.lost_focus.set(Some(&before));
@@ -585,26 +597,28 @@ impl Window {
         if self.close_question.borrow().is_some() {
             return;
         }
-        let question = gtk::AlertDialog::builder()
-            .modal(true)
-            .message("An owner operation is still running")
-            .detail("Keep the window open to let it finish. Or cancel the operation: the window closes when the owner reports the outcome, which can take a few minutes.")
-            .buttons(["Keep window open", "Cancel operation and close"])
-            .default_button(0)
-            .cancel_button(0)
-            .build();
-        let cancellable = gio::Cancellable::new();
-        *self.close_question.borrow_mut() = Some(cancellable.clone());
+        let question = adw::AlertDialog::new(
+            Some("An operation is still running"),
+            Some("Keep the window open to let it finish. Or cancel it: the window closes when the host reports the outcome, which can take a few minutes."),
+        );
+        question.add_responses(&[
+            ("keep", "Keep window open"),
+            ("cancel", "Cancel operation and close"),
+        ]);
+        question.set_response_appearance("cancel", adw::ResponseAppearance::Destructive);
+        question.set_close_response("keep");
+        *self.close_question.borrow_mut() = Some(question.clone());
         let weak = self.weak.borrow().clone();
-        question.choose(Some(&self.window), Some(&cancellable), move |answer| {
+        question.connect_response(None, move |_, answer| {
             let Some(view) = weak.upgrade() else {
                 return;
             };
-            view.close_question.take();
-            if answer == Ok(1) {
+            let asked = view.close_question.take().is_some();
+            if asked && answer == "cancel" {
                 view.close();
             }
         });
+        question.present(Some(&self.window));
     }
 
     /// The window stays open to show an outcome that arrived during the question.
@@ -612,9 +626,9 @@ impl Window {
         if self.close_question.borrow().is_none() || self.executing() {
             return;
         }
-        let question = self.close_question.borrow().clone();
+        let question = self.close_question.take();
         if let Some(question) = question {
-            question.cancel();
+            question.force_close();
         }
     }
 
@@ -631,7 +645,9 @@ impl Window {
             .iter()
             .for_each(|action| self.enable(action, false));
         self.remote_panel.set_sensitive(false);
-        self.pages.operation.set_sensitive(false);
+        self.bar.root.set_sensitive(false);
+        self.plan.dialog.force_close();
+        self.about_operation.dialog.force_close();
         if self.flow.borrow().is_some() {
             self.cancel_remote();
         }
@@ -670,24 +686,12 @@ impl Window {
                     .borrow_mut()
                     .as_mut()
                     .is_some_and(|operation| {
-                        operation.terminal(id, &event.state, event.message.as_deref().unwrap_or(""))
+                        operation.terminal(id, &event.state, event.error.as_ref())
                     });
                 if changed {
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.save_state();
                     self.render();
-                } else if self.operation.borrow().as_ref().is_some_and(|operation| {
-                    operation.operation_id.as_ref() == Some(id)
-                        && matches!(
-                            operation.phase,
-                            OperationPhase::Running | OperationPhase::Cancelling
-                        )
-                }) {
-                    self.pages.operation_text.set_text(&format!(
-                        "{}: {}",
-                        event.state,
-                        event.message.as_deref().unwrap_or("")
-                    ));
                 }
             }
         }
@@ -736,8 +740,7 @@ impl Window {
                         self.state_writable.set(true);
                     }
                     Err(error) => {
-                        self.pages.operation.set_visible(true);
-                        self.pages.operation_text.set_text(&error.summary());
+                        self.trouble(&error.summary());
                     }
                 }
                 let mut model = Model::new(connections);
@@ -829,6 +832,23 @@ impl Window {
                             self.render_details();
                         }
                     }
+                }
+            }
+            Update::Slow {
+                generation,
+                scope,
+                invalidation,
+                parts,
+            } => {
+                let current = self.current(generation, &scope)
+                    && self
+                        .worker
+                        .borrow()
+                        .read_is_current(&scope.connection, invalidation);
+                // Otherwise the page is read again and asks for them once more.
+                if current {
+                    *self.slow.borrow_mut() = Some((generation, scope, invalidation, *parts));
+                    self.render();
                 }
             }
             Update::StateSaved {
@@ -981,14 +1001,13 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     refused.label.set_margin_start(18);
     refused.label.set_margin_end(18);
     refused.label.set_margin_top(18);
-    pages.operation.set_margin_start(18);
-    pages.operation.set_margin_end(18);
-    pages.operation.set_margin_top(12);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
+    let storage = rows::banner();
+    storage.set_title(operations::NOT_SAVED);
+    workspace_content.append(&storage);
     workspace_content.append(&banner);
     workspace_content.append(&cause);
     workspace_content.append(&refused.label);
-    workspace_content.append(&pages.operation);
     workspace_content.append(&stack);
     let remote_panel = gtk::Box::new(Orientation::Vertical, 8);
     remote_panel.set_margin_start(24);
@@ -1024,10 +1043,28 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     body.append(&remote_panel);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&body));
+    let shared = Rc::new(RefCell::new(Weak::<Window>::new()));
     let page = adw::ToolbarView::new();
     page.add_top_bar(&bar);
     page.add_top_bar(&tabs);
     page.set_content(Some(&toasts));
+    let press = |act: fn(&Window, Button)| {
+        let view = shared.clone();
+        move |button| {
+            let view: Option<Rc<Window>> = view.borrow().upgrade();
+            if let Some(view) = view {
+                act(&view, button);
+            }
+        }
+    };
+    let operations = OperationBar::new(
+        press(|view, button| match button {
+            Button::Details => view.show_unknown(),
+            _ => view.press(button),
+        }),
+        press(Window::press),
+    );
+    page.add_bottom_bar(&operations.root);
     page.add_bottom_bar(&narrow);
 
     let content = adw::NavigationPage::new(&page, "Veranda");
@@ -1049,6 +1086,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         point.add_setter(&narrow, "reveal", Some(&true.to_value()));
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
+            operations.fold(&point);
         }
         window.add_breakpoint(point);
     }
@@ -1083,7 +1121,13 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         state: RefCell::new(AppState::default()),
         state_writable: Cell::new(false),
         state_revision: Cell::new(0),
+        slow: RefCell::new(None),
         operation: RefCell::new(None),
+        bar: operations,
+        plan: PlanDialog::new(),
+        about_operation: DetailsDialog::new(),
+        watching: Cell::new(false),
+        storage,
         next_request: Cell::new(0),
         window: window.clone(),
         toasts,
@@ -1116,10 +1160,10 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         cancel,
         flow: RefCell::new(None),
         next_flow: Cell::new(0),
-        outcome_rows: RefCell::default(),
         used: Default::default(),
         lost_focus: glib::WeakRef::new(),
         plan_focus: glib::WeakRef::new(),
+        plan_from: glib::WeakRef::new(),
         close_question: RefCell::new(None),
         removing: Cell::new(false),
         model: RefCell::new(Model::new(vec![])),
@@ -1129,6 +1173,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         closed: Cell::new(false),
     });
     *view.weak.borrow_mut() = Rc::downgrade(&view);
+    *shared.borrow_mut() = Rc::downgrade(&view);
     view.connect_signals();
     glib::spawn_future_local(async move {
         let mut started = false;
@@ -1164,9 +1209,32 @@ impl Window {
     }
 
     fn connect_signals(&self) {
-        self.on_click(&self.pages.execute, Self::execute_operation);
-        self.on_click(&self.pages.discard, Self::discard_operation);
-        self.on_click(&self.pages.cancel, Self::cancel_operation);
+        self.on_click(&self.plan.confirm, Self::execute_operation);
+        self.on_click(&self.plan.discard, Self::discard_operation);
+        self.on_click(&self.plan.again, Self::replan);
+        self.on_click(&self.about_operation.refresh, Self::refresh_unknown);
+        // Closing the plan discards it. It also closes by itself when it is confirmed or lost.
+        let weak = self.weak.borrow().clone();
+        self.plan.dialog.connect_closed(move |_| {
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            let reviewing = view
+                .operation
+                .borrow()
+                .as_ref()
+                .is_some_and(|operation| operation.phase == OperationPhase::Review);
+            if reviewing {
+                view.discard_operation();
+            }
+            view.asked_from_here();
+        });
+        let weak = self.weak.borrow().clone();
+        self.creation.connect_closed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.asked_from_here();
+            }
+        });
         self.on_click(&self.add_remote, |view| view.open_remote(false));
         self.on_click(&self.assess, Self::assess_remote);
         self.on_click(&self.accept, Self::accept_remote);

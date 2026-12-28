@@ -257,6 +257,12 @@ impl AppState {
         *self = next;
         Ok(())
     }
+    /// Operations that nobody knows the outcome of.
+    pub fn unknown(&self) -> impl DoubleEndedIterator<Item = &OperationNote> {
+        self.operations
+            .iter()
+            .filter(|note| note.outcome == "unknown")
+    }
     pub fn intent(&mut self, note: OperationNote) -> Result<(), NativeError> {
         let mut next = self.clone();
         if next

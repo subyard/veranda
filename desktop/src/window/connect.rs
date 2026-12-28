@@ -26,9 +26,7 @@ impl Window {
         if self.operation.borrow().as_ref().is_some_and(|operation| {
             operation.busy() && operation.scope.connection.as_ref() == Some(&connection)
         }) {
-            self.notice(
-                "Finish or discard the current owner operation before removing this connection.",
-            );
+            self.notice("Finish or discard the current operation on this server first.");
             return;
         }
         self.removing.set(true);
@@ -37,24 +35,29 @@ impl Window {
     }
 
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
-        let question = gtk::AlertDialog::builder()
-            .modal(true)
-            .message(format!("Remove {}?", removal.connection().destination))
-            .detail(removal.consequences().join("\n"))
-            .buttons(["Keep connection", "Remove"])
-            .default_button(0)
-            .cancel_button(0)
-            .build();
+        let question = adw::AlertDialog::new(
+            Some(&format!("Remove {}?", removal.connection().destination)),
+            Some(&removal.consequences().join("\n")),
+        );
+        question.add_responses(&[("keep", "Keep server"), ("remove", "Remove server")]);
+        question.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        question.set_close_response("keep");
         let weak = self.weak.borrow().clone();
         let token = removal.id().to_owned();
-        question.choose(Some(&self.window), gio::Cancellable::NONE, move |answer| {
-            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+        let answered = Cell::new(false);
+        question.connect_response(None, move |_, answer| {
+            // The buttons work while the dialog fades out, but the review answers once.
+            if answered.replace(true) {
                 return;
-            };
-            view.worker
-                .borrow()
-                .remove(connection, token, answer == Ok(1));
+            }
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                let remove = answer == "remove";
+                view.worker
+                    .borrow()
+                    .remove(connection.clone(), token.clone(), remove);
+            }
         });
+        question.present(Some(&self.window));
     }
 
     pub(super) fn finish_removal(&self) {

@@ -2908,16 +2908,18 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 9] {
     }
     let yard = client.yard(None, "default".into()).unwrap();
     let host = client.host(None).unwrap();
+    let yard_slow = client.slow_parts(None, Some("default".into())).unwrap();
+    let host_slow = client.slow_parts(None, None).unwrap();
     [
         ("yard profiles", shown(&yard.profiles)),
         ("yard settings", shown(&yard.settings)),
         ("yard status", shown(&yard.diagnostics)),
-        ("yard problems", shown(&yard.readiness)),
-        ("yard network", shown(&yard.network)),
+        ("yard problems", shown(&yard_slow.readiness.unwrap())),
+        ("yard network", shown(&yard_slow.network)),
         ("host settings", shown(&host.settings)),
         ("host sync", shown(&host.sync)),
         ("host presets", shown(&host.profiles)),
-        ("host network", shown(&host.network)),
+        ("host network", shown(&host_slow.network)),
     ]
 }
 
@@ -2986,10 +2988,13 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
             }
             let manager = ManagerFixture::new(&format!("manager-{cause}-{method}"));
             without_reopening(&manager);
-            let error = if method == "host.sync.status" {
-                manager.client.host(None).err()
-            } else {
-                manager.client.yard(None, "default".into()).err()
+            let yard = || Some("default".to_owned());
+            let error = match method {
+                "host.sync.status" => manager.client.host(None).err(),
+                "yard.readiness" | "network.status" => {
+                    manager.client.slow_parts(None, yard()).err()
+                }
+                _ => manager.client.yard(None, "default".into()).err(),
             };
             assert_eq!(error.unwrap().code, code, "{cause} {method}");
         }

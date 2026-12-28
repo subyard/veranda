@@ -237,10 +237,12 @@ fn unused_plan_members_cannot_reject_a_plan() {
     ] {
         let mut value = fixture("operation-exact");
         value["plan"]["confirmationRequest"] = unused.clone();
-        value["plan"]["assessment"] = unused;
+        value["plan"]["assessment"] = unused.clone();
+        value["plan"]["privilege"] = unused;
         let plan = decode::<ExactPlan>(value).unwrap();
         plan.validate("selection-1", "config").unwrap();
         assert_eq!(plan.plan.confirmation, "prompt-default-yes");
+        assert_eq!((plan.plan.privilege, plan.plan.assessment), (None, None));
     }
 }
 

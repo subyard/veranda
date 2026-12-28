@@ -145,6 +145,12 @@ pub enum YardState {
     /// A word that Veranda does not know, as the host sent it.
     Unknown(String),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Power {
+    pub start: bool,
+    pub stop: bool,
+    pub create: bool,
+}
 impl YardState {
     pub fn label(&self) -> String {
         match self {
@@ -166,13 +172,13 @@ impl YardState {
             Self::Unknown(_) => Icon::Unknown,
         }
     }
-    /// Whether Start and Stop are offered. With an unknown state the host decides.
-    pub fn power(&self) -> (bool, bool) {
-        match self {
-            Self::Running | Self::Waiting => (false, true),
-            Self::Stopped => (true, false),
-            Self::NotCreated | Self::Working(_) => (false, false),
-            Self::Unknown(_) => (true, true),
+    /// The actions that a page offers. Both are there while the state is unknown, and none while
+    /// Veranda changes it.
+    pub fn power(&self) -> Power {
+        Power {
+            start: matches!(self, Self::Stopped | Self::Unknown(_)),
+            stop: matches!(self, Self::Running | Self::Waiting | Self::Unknown(_)),
+            create: *self == Self::NotCreated,
         }
     }
 }
@@ -277,14 +283,20 @@ mod tests {
             assert_eq!(yard_state(&yard, None), state);
         }
         assert_eq!(yard_state(&yard, None).label(), "Unknown: Frozen");
-        assert_eq!(yard_state(&yard, None).power(), (true, true));
+        let power = yard_state(&yard, None).power();
+        assert!(power.start && power.stop && !power.create);
+        let create = Power {
+            create: true,
+            ..Power::default()
+        };
+        assert_eq!(YardState::NotCreated.power(), create);
         assert_eq!(YardState::Unknown("UNKNOWN".into()).label(), "Unknown");
         yard.state = "Running".into();
         yard.waiting_for_addresses = vec!["ipv4".into()];
         assert_eq!(yard_state(&yard, None), YardState::Waiting);
         let stopping = yard_state(&yard, Some(working("stop")));
         assert_eq!(stopping.label(), "Stopping…");
-        assert_eq!(stopping.power(), (false, false));
+        assert_eq!(stopping.power(), Power::default());
     }
 
     #[test]

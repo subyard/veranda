@@ -7,3 +7,4 @@
 .navigator row.host { margin-top: 8px; font-weight: bold; }
 .navigator button { min-width: 20px; min-height: 20px; padding: 2px; }
 .tabs { padding: 0 6px 6px; }
+.operation { padding: 8px 12px; }

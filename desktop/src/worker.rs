@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Removal, VerandaEvent, YardDetails,
+    Removal, SlowParts, VerandaEvent, YardDetails,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
@@ -63,6 +63,13 @@ pub enum Update {
         scope: Scope,
         invalidation: u64,
         result: Result<Details, NativeError>,
+    },
+    /// The parts that take longer, some time after the details that they belong to.
+    Slow {
+        generation: u64,
+        scope: Scope,
+        invalidation: u64,
+        parts: Box<SlowParts>,
     },
     StateSaved {
         revision: u64,
@@ -283,6 +290,57 @@ struct Pending {
     stopped: bool,
 }
 
+/// Reads the slow parts on a thread of its own, so that they hold up neither the page nor what
+/// the user does next. Only the last page that was asked for counts.
+#[derive(Default)]
+struct SlowQueue {
+    wanted: Mutex<Wanted>,
+    wake: Condvar,
+}
+#[derive(Default)]
+struct Wanted {
+    page: Option<(u64, Scope, u64)>,
+    stopped: bool,
+}
+impl SlowQueue {
+    fn ask(&self, generation: u64, scope: Scope, invalidation: u64) {
+        self.wanted.lock().unwrap().page = Some((generation, scope, invalidation));
+        self.wake.notify_one();
+    }
+    fn stop(&self) {
+        self.wanted.lock().unwrap().stopped = true;
+        self.wake.notify_one();
+    }
+    fn run(&self, native: &Client, replies: &Sender<Update>) {
+        loop {
+            let (generation, scope, invalidation) = {
+                let mut wanted = self.wanted.lock().unwrap();
+                loop {
+                    if wanted.stopped {
+                        return;
+                    }
+                    if let Some(page) = wanted.page.take() {
+                        break page;
+                    }
+                    wanted = self.wake.wait(wanted).unwrap();
+                }
+            };
+            let parts = native
+                .slow_parts(scope.connection.clone(), scope.yard.clone())
+                .unwrap_or_else(|error| SlowParts::failed(scope.yard.is_some(), &error));
+            let update = Update::Slow {
+                generation,
+                scope,
+                invalidation,
+                parts: Box::new(parts),
+            };
+            if replies.send_blocking(update).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 enum TrustCommand {
     AssessRemoval {
         connection: String,
@@ -402,6 +460,7 @@ pub struct Worker {
     updates: Sender<Update>,
     /// Ends with the last saved desktop document.
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
+    slow: (Arc<SlowQueue>, Option<JoinHandle<()>>),
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
     probe: Probe,
@@ -426,6 +485,10 @@ impl Worker {
         let native = client.clone();
         let replies = updates.clone();
         let invalidations = events.clone();
+        let slow = Arc::new(SlowQueue::default());
+        let (queue, slow_client, slow_replies) = (slow.clone(), client.clone(), updates.clone());
+        let slow_thread = thread::spawn(move || queue.run(&slow_client, &slow_replies));
+        let slow_parts = slow.clone();
         let thread = thread::spawn(move || {
             let mut document = native.desktop_document();
             let state = document
@@ -745,6 +808,7 @@ impl Worker {
                         .lock()
                         .unwrap()
                         .finished(&scope.connection, result.is_err());
+                    let page = result.is_ok().then(|| scope.clone());
                     if replies
                         .send_blocking(Update::Details {
                             generation,
@@ -755,6 +819,9 @@ impl Worker {
                         .is_err()
                     {
                         break;
+                    }
+                    if let Some(scope) = page {
+                        slow_parts.ask(generation, scope, invalidation);
                     }
                 }
                 if let Some(selection) = save {
@@ -779,6 +846,7 @@ impl Worker {
                 client,
                 updates,
                 thread: Some(thread),
+                slow: (slow, Some(slow_thread)),
                 cancellation: None,
                 operation_events,
                 probe,
@@ -963,8 +1031,13 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
+        self.slow.0.stop();
+        let slow = self.slow.1.take();
         thread::spawn(move || {
             native.shutdown();
+            if let Some(slow) = slow {
+                let _ = slow.join();
+            }
             if let Some(cancellation) = cancellation {
                 let _ = cancellation.join();
             }

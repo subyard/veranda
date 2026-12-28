@@ -200,6 +200,14 @@ fn on_this_clock(raw: &str, clock: &str) -> String {
     text.map_or_else(|_| raw.into(), Into::into)
 }
 
+/// The time of day that much later.
+pub fn clock(later: std::time::Duration) -> String {
+    let time = glib::DateTime::now_local()
+        .and_then(|now| now.add_seconds(later.as_secs_f64()))
+        .and_then(|time| time.format("%H:%M"));
+    time.map_or_else(|_| "unknown".into(), Into::into)
+}
+
 /// A titled list whose rows survive a refresh.
 pub struct Group<K, W> {
     pub root: gtk::Box,
@@ -237,40 +245,5 @@ impl<K: PartialEq, W: Row> Group<K, W> {
     }
     pub fn update(&self, keys: Vec<K>, create: impl Fn(&K) -> W) {
         self.rows.borrow_mut().update(&self.list, keys, create);
-    }
-}
-
-/// One unknown outcome, kept until the user dismisses it.
-pub struct OutcomeRow {
-    root: gtk::Widget,
-    label: gtk::Label,
-    pub dismiss: gtk::Button,
-}
-impl Row for OutcomeRow {
-    fn root(&self) -> &gtk::Widget {
-        &self.root
-    }
-}
-impl OutcomeRow {
-    pub fn new(name: &str) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let label = gtk::Label::new(None);
-        label.set_xalign(0.0);
-        label.set_wrap(true);
-        label.set_selectable(true);
-        label.set_hexpand(true);
-        let dismiss = gtk::Button::with_label("Dismiss");
-        dismiss.set_valign(gtk::Align::Center);
-        dismiss.update_property(&[gtk::accessible::Property::Label(name)]);
-        root.append(&label);
-        root.append(&dismiss);
-        Self {
-            root: root.upcast(),
-            label,
-            dismiss,
-        }
-    }
-    pub fn set(&self, text: &str) {
-        set_text(&self.label, text);
     }
 }

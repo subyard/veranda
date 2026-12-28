@@ -9,6 +9,7 @@ use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
 use crate::network::Network;
+use crate::plan_facts::{PlanAssessment, Privilege};
 use crate::protocol::*;
 use crate::readiness::Readiness;
 use crate::sessions::{self, Descriptor, Launch};
@@ -67,7 +68,7 @@ pub struct VerandaEvent {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Why an automatic reconnect failed.
+    /// Why an automatic reconnect or an operation failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1100,10 +1101,6 @@ impl Client {
             },
         )
     }
-    fn network_part(&self, session: &Session) -> Result<Part<Network>, NativeError> {
-        let (function, method) = (Function::Network, "network.status");
-        self.part(session, function, method, ("", ""), Network::accept)
-    }
     pub fn yard(
         &self,
         connection: Option<String>,
@@ -1123,15 +1120,36 @@ impl Client {
                 ("/context/yardName", &session.current_yard),
                 |status: YardStatus| status.facts(),
             )?,
-            readiness: self.part(
+            subyard: session.rpc.subyard.clone(),
+        })
+    }
+    /// The parts of a page that the owner has to look up first, so they can take seconds.
+    pub fn slow_parts(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+    ) -> Result<SlowParts, NativeError> {
+        let of_yard = yard.is_some();
+        let session = self.session(SessionKey { connection, yard })?;
+        let readiness = match of_yard {
+            false => None,
+            true => Some(self.part(
                 &session,
                 Function::YardChecks,
                 "yard.readiness",
                 ("", ""),
                 Readiness::accept,
+            )?),
+        };
+        Ok(SlowParts {
+            readiness,
+            network: self.part(
+                &session,
+                Function::Network,
+                "network.status",
+                ("", ""),
+                Network::accept,
             )?,
-            network: self.network_part(&session)?,
-            subyard: session.rpc.subyard.clone(),
         })
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
@@ -1178,7 +1196,6 @@ impl Client {
             settings,
             diagnostics,
             sync,
-            network: self.network_part(&session)?,
             subyard,
         })
     }
@@ -1280,10 +1297,10 @@ impl Client {
             let _ = session.rpc.discard(&operation_id);
             return Err(expired());
         }
-        let expires = Instant::now()
-            + Duration::try_from(remaining)
-                .map_err(|_| transport::invalid())?
-                .min(Duration::from_secs(300));
+        let valid_for = Duration::try_from(remaining)
+            .map_err(|_| transport::invalid())?
+            .min(Duration::from_secs(300));
+        let expires = Instant::now() + valid_for;
         let plan = OperationPlan {
             plan_id: random_id()?,
             digest: exact.digest,
@@ -1292,8 +1309,11 @@ impl Client {
             confirmation: exact.plan.confirmation,
             consequences: exact.plan.consequences,
             expires_at: exact.expires_at,
+            valid_for,
             steps: exact.plan.steps,
             target: exact.plan.target,
+            privilege: exact.plan.privilege,
+            assessment: exact.plan.assessment,
             session: session.rpc.ended(),
             cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
         };
@@ -1436,6 +1456,7 @@ impl Client {
                 Ok(value) => reconnect_required(value),
                 Err(error) => context_changed(error),
             };
+            let failure = result.as_ref().err().cloned();
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
                     Ok(()) => ("completed", "The owner verified the operation.".to_string()),
@@ -1462,7 +1483,7 @@ impl Client {
                 operation_id: Some(held.plan.operation_id),
                 state: state.into(),
                 message: Some(message),
-                error: None,
+                error: failure.filter(|_| state == "failed"),
                 snapshot: None,
             });
             // It may have changed anything of its owner, and this session can be out of the
@@ -2388,16 +2409,28 @@ pub struct YardDetails {
     profiles: Part<Profiles>,
     settings: Part<Vec<Setting>>,
     diagnostics: Part<Vec<Fact>>,
-    readiness: Part<Readiness>,
-    network: Part<Network>,
     subyard: Subyard,
+}
+/// What [`Client::slow_parts`] read.
+pub struct SlowParts {
+    /// Only for a yard.
+    pub readiness: Option<Part<Readiness>>,
+    pub network: Part<Network>,
+}
+impl SlowParts {
+    /// Both parts could not be read for the same reason.
+    pub fn failed(yard: bool, error: &NativeError) -> Self {
+        Self {
+            readiness: yard.then(|| Part::Failed(error.clone())),
+            network: Part::Failed(error.clone()),
+        }
+    }
 }
 pub struct HostDetails {
     profiles: Part<Vec<Profile>>,
     settings: Part<Vec<Setting>>,
     diagnostics: Vec<Fact>,
     sync: Part<HostSyncStatus>,
-    network: Part<Network>,
     subyard: Subyard,
 }
 
@@ -2518,6 +2551,10 @@ struct OwnerPlan {
     consequences: Vec<String>,
     steps: Vec<Step>,
     confirmed: bool,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    privilege: Option<Privilege>,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    assessment: Option<PlanAssessment>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2600,8 +2637,12 @@ pub struct OperationPlan {
     confirmation: String,
     consequences: Vec<String>,
     expires_at: String,
+    #[serde(skip)]
+    valid_for: Duration,
     steps: Vec<Step>,
     target: PlanTarget,
+    privilege: Option<Privilege>,
+    assessment: Option<PlanAssessment>,
     #[serde(skip)]
     session: transport::Ended,
     /// Why the operation cannot be cancelled: another session of the owner can differ.
@@ -2951,12 +2992,6 @@ impl YardDetails {
     pub fn diagnostics(&self) -> &Part<Vec<Fact>> {
         &self.diagnostics
     }
-    pub fn readiness(&self) -> &Part<Readiness> {
-        &self.readiness
-    }
-    pub fn network(&self) -> &Part<Network> {
-        &self.network
-    }
     pub fn subyard(&self) -> &Subyard {
         &self.subyard
     }
@@ -2974,9 +3009,6 @@ impl HostDetails {
     }
     pub fn sync(&self) -> &Part<HostSyncStatus> {
         &self.sync
-    }
-    pub fn network(&self) -> &Part<Network> {
-        &self.network
     }
     pub fn subyard(&self) -> &Subyard {
         &self.subyard
@@ -3153,6 +3185,17 @@ impl OperationPlan {
     }
     pub fn expires_at(&self) -> &str {
         &self.expires_at
+    }
+    /// How long the plan could be executed when it arrived. A longer time of the owner is cut.
+    pub fn valid_for(&self) -> Duration {
+        self.valid_for
+    }
+    /// Whether it uses root on the host; `None` if the plan does not say.
+    pub fn privilege(&self) -> Option<&Privilege> {
+        self.privilege.as_ref()
+    }
+    pub fn assessment(&self) -> Option<&PlanAssessment> {
+        self.assessment.as_ref()
     }
     pub fn steps(&self) -> &[Step] {
         &self.steps

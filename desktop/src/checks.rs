@@ -18,6 +18,8 @@ pub enum CheckState {
     Attention,
     Problem,
     Unknown,
+    /// The answer is on its way.
+    Checking,
 }
 impl CheckState {
     pub fn icon(self) -> Icon {
@@ -27,6 +29,7 @@ impl CheckState {
             Self::Attention => Icon::Attention,
             Self::Problem => Icon::Error,
             Self::Unknown => Icon::Unknown,
+            Self::Checking => Icon::Busy,
         }
     }
     /// For those who do not see the icon.
@@ -37,6 +40,7 @@ impl CheckState {
             Self::Attention => "Needs attention",
             Self::Problem => "Problem",
             Self::Unknown => "Unknown",
+            Self::Checking => "Being checked",
         }
     }
 }
@@ -105,8 +109,28 @@ fn answer<'a, T>(part: &'a Part<T>, id: &str, title: &str) -> Result<&'a T, Chec
     }
 }
 
+/// The place of a part that was asked for and did not answer yet.
+fn checking(id: &str, title: &str) -> Check {
+    Check::new(id, CheckState::Checking, format!("{title}: being checked"))
+}
+
+/// The answer to a part, or its place while the answer is on its way.
+fn part<'a, T>(
+    part: Option<&'a Part<T>>,
+    asked: bool,
+    (id, title): (&str, &str),
+    say: impl FnOnce(&'a T) -> Check,
+) -> Option<Check> {
+    match part {
+        Some(part) => Some(answer(part, id, title).map_or_else(|missing| missing, say)),
+        None => asked.then(|| checking(id, title)),
+    }
+}
+
 /// What the Overview of a host knows. The parts are missing until they were read once.
 pub struct HostFacts<'a> {
+    /// Missing parts were asked for and are on their way.
+    pub asked: bool,
     pub local: bool,
     pub subyard: &'a Subyard,
     pub yards: &'a [LocalYard],
@@ -150,9 +174,13 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
             }
             Err(missing) => checks.push(missing.opens(Section::Repository)),
         }
+    } else if facts.asked {
+        checks.push(checking("shared-settings", "Shared settings").opens(Section::Repository));
+        checks.push(checking("secrets", "Secrets").opens(Section::Repository));
     }
     if facts.yards.len() > 1 {
-        checks.extend(facts.network.map(host_network));
+        let name = ("network", "Network");
+        checks.extend(part(facts.network, facts.asked, name, host_network));
     }
     checks
 }
@@ -265,11 +293,7 @@ fn network_fault(network: &Network) -> Option<Check> {
     }
 }
 
-fn host_network(part: &Part<Network>) -> Check {
-    let network = match answer(part, "network", "Network") {
-        Ok(network) => network,
-        Err(missing) => return missing,
-    };
+fn host_network(network: &Network) -> Check {
     network_fault(network).unwrap_or_else(|| {
         let text = if network.isolation.applied {
             let ways = network.links.len() + network.ports.len() + network.services.len();
@@ -290,6 +314,8 @@ fn host_network(part: &Part<Network>) -> Check {
 
 /// What the Overview of a yard knows. The parts are missing until they were read once.
 pub struct YardFacts<'a> {
+    /// Missing parts were asked for and are on their way.
+    pub asked: bool,
     /// The label of its host.
     pub host: &'a str,
     pub yard: &'a LocalYard,
@@ -310,26 +336,19 @@ pub fn yard_checks(facts: &YardFacts) -> Vec<Check> {
         Check::new("projects", CheckState::Info, text).detail("Listed below")
     }];
     checks.extend(problems(facts));
-    if let Some(settings) = facts.settings {
-        checks.push(
-            answer(settings, "settings", "Settings")
-                .map_or_else(|missing| missing, |settings| changed_settings(settings))
-                .opens(Section::Settings),
-        );
-    }
-    if let Some(profiles) = facts.profiles {
-        checks.push(
-            answer(profiles, "environments", "Environments")
-                .map_or_else(|missing| missing, environments)
-                .opens(Section::Environments),
-        );
-    }
+    let named = ("settings", "Settings");
+    let settings = part(facts.settings, facts.asked, named, |settings| {
+        changed_settings(settings)
+    });
+    checks.extend(settings.map(|check| check.opens(Section::Settings)));
+    let named = ("environments", "Environments");
+    let profiles = part(facts.profiles, facts.asked, named, environments);
+    checks.extend(profiles.map(|check| check.opens(Section::Environments)));
     if facts.yards > 1 {
-        checks.extend(
-            facts
-                .network
-                .map(|network| yard_network(network, &facts.yard.name)),
-        );
+        let named = ("network", "Network");
+        checks.extend(part(facts.network, facts.asked, named, |network| {
+            yard_network(network, &facts.yard.name)
+        }));
     }
     checks
 }
@@ -361,8 +380,13 @@ fn problems(facts: &YardFacts) -> Vec<Check> {
     let (freshness, observed) = match (part, &facts.yard.readiness) {
         (Some(readiness), _) => (&readiness.freshness, readiness.observed_at.as_ref()),
         (None, Some(readiness)) => (&readiness.freshness, readiness.observed_at.as_ref()),
+        (None, None) if facts.asked => return vec![checking("problems", "Problems")],
         (None, None) => return vec![],
     };
+    let waits = facts.asked && facts.readiness.is_none();
+    if waits && *freshness != ReadinessFreshness::Current {
+        return vec![checking("problems", "Problems")];
+    }
     if *freshness == ReadinessFreshness::Absent {
         return vec![check(CheckState::Unknown, "not checked yet")];
     }
@@ -512,11 +536,7 @@ fn environments(profiles: &Profiles) -> Check {
     }
 }
 
-fn yard_network(part: &Part<Network>, yard: &str) -> Check {
-    let network = match answer(part, "network", "Network") {
-        Ok(network) => network,
-        Err(missing) => return missing,
-    };
+fn yard_network(network: &Network, yard: &str) -> Check {
     network_fault(network).unwrap_or_else(|| {
         let linked: Vec<_> = network.linked(yard).collect();
         let text = match (network.isolation.applied, linked.is_empty()) {

@@ -5,9 +5,14 @@ use crate::pages::{Action, Callback};
 use subyard_veranda::checks::{
     host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, YardFacts,
 };
-use subyard_veranda::status::{failure, hides_yards, host_state, shown, yard_state, Icon};
+use subyard_veranda::status::{
+    failure, hides_yards, host_state, shown, yard_state, Icon, Power as Can,
+};
 use subyard_veranda::wording::{self, plural};
 use veranda_lib::local_fleet::YardKey;
+
+/// Opens the plan that creates a yard which Subyard only knows by its settings.
+const CREATE: &str = "Create…";
 
 /// The callback of the last render. The widgets are made once and send through it.
 #[derive(Clone, Default)]
@@ -74,22 +79,33 @@ impl CheckRow {
     }
 }
 
-/// Start and Stop. Both are there while the state is unknown, none while Veranda changes it.
+/// The actions on the state of a yard.
 struct Power {
     root: gtk::Box,
     start: gtk::Button,
     stop: gtk::Button,
+    create: gtk::Button,
 }
 impl Power {
-    fn new(start: gtk::Button, stop: gtk::Button) -> Self {
+    fn new(start: gtk::Button, stop: gtk::Button, create: gtk::Button) -> Self {
         let root = gtk::Box::new(Orientation::Horizontal, 8);
         root.set_valign(gtk::Align::Center);
         root.append(&start);
         root.append(&stop);
-        Self { root, start, stop }
+        root.append(&create);
+        Self {
+            root,
+            start,
+            stop,
+            create,
+        }
     }
     fn connect(&self, sender: &Sender, yard: impl Fn() -> Option<YardKey> + Clone + 'static) {
-        for (button, command) in [(&self.start, "start"), (&self.stop, "stop")] {
+        for (button, command) in [
+            (&self.start, "start"),
+            (&self.stop, "stop"),
+            (&self.create, "init"),
+        ] {
             let (sender, yard) = (sender.clone(), yard.clone());
             button.connect_clicked(move |_| {
                 if let Some(yard) = yard() {
@@ -98,11 +114,15 @@ impl Power {
             });
         }
     }
-    fn set(&self, (start, stop): (bool, bool), gate: &Gate) {
-        self.start.set_visible(start);
-        self.stop.set_visible(stop);
-        allow(&self.start, gate, true);
-        allow(&self.stop, gate, true);
+    fn set(&self, can: Can, gate: &Gate) {
+        for (button, shown) in [
+            (&self.start, can.start),
+            (&self.stop, can.stop),
+            (&self.create, can.create),
+        ] {
+            button.set_visible(shown);
+            allow(button, gate, true);
+        }
     }
 }
 
@@ -132,7 +152,7 @@ impl YardLine {
         let start = gtk::Button::with_label("Start");
         let stop = gtk::Button::from_icon_name("veranda-power-symbolic");
         stop.add_css_class("flat");
-        let power = Power::new(start, stop);
+        let power = Power::new(start, stop, gtk::Button::with_label(CREATE));
         let yard = key.clone();
         power.connect(sender, move || Some(yard.clone()));
         row.add_suffix(&power.root);
@@ -256,7 +276,9 @@ impl Overview {
             set_name(&button, text);
             button
         };
-        let power = Power::new(button("Start"), button("Stop…"));
+        let create = gtk::Button::with_label(CREATE);
+        create.add_css_class("suggested-action");
+        let power = Power::new(button("Start"), button("Stop…"), create);
         power.root.set_valign(gtk::Align::Start);
         let yard = Rc::new(RefCell::new(None::<YardKey>));
         let current = yard.clone();
@@ -393,6 +415,12 @@ impl Window {
             .as_ref()
             .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
             .map(|(.., details)| details);
+        let slow = self.slow.borrow();
+        let slow = slow
+            .as_ref()
+            .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
+            .map(|(.., parts)| parts);
+        let asked = !failed && self.details_error.borrow().is_none();
         let free = host.fresh && self.flow.borrow().is_none();
         let gate = |function, ready| {
             host.snapshot.as_ref().map_or(
@@ -417,7 +445,7 @@ impl Window {
                 &format!("{} · {}", wording::kind(yard), wording::on(&host.label)),
             );
             *page.yard.borrow_mut() = Some(yard.key());
-            let power = if failed { (false, false) } else { now.power() };
+            let power = if failed { Can::default() } else { now.power() };
             page.power.set(power, &changes);
             page.projects
                 .update(yard.projects.iter().map(|p| p.id.clone()).collect(), |id| {
@@ -454,13 +482,14 @@ impl Window {
             page.set_details(facts);
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
             checks = yard_checks(&YardFacts {
+                asked,
                 host: &host.label,
                 yard,
                 yards: snapshot.owner.yards.len(),
-                readiness: known.map(|details| details.readiness()),
+                readiness: slow.and_then(|parts| parts.readiness.as_ref()),
                 settings: known.map(|details| details.settings()),
                 profiles: known.map(|details| details.profiles()),
-                network: known.map(|details| details.network()),
+                network: slow.map(|parts| &parts.network),
             });
         } else {
             set_text(&page.title, &host.label);
@@ -476,7 +505,7 @@ impl Window {
                 },
             );
             page.yard.take();
-            page.power.set((false, false), &changes);
+            page.power.set(Can::default(), &changes);
             let snapshot = host.snapshot.as_ref().filter(|_| !hidden);
             let yards = snapshot.map_or(&[][..], |snapshot| &snapshot.owner.yards);
             page.yards
@@ -496,7 +525,8 @@ impl Window {
                 set_text(&line.problems, &plural(problems, "problem"));
                 set_name(&line.power.start, &format!("Start {}", yard.name));
                 set_name(&line.power.stop, &format!("Stop {}", yard.name));
-                let power = if failed { (false, false) } else { now.power() };
+                set_name(&line.power.create, &format!("Create {}", yard.name));
+                let power = if failed { Can::default() } else { now.power() };
                 line.power.set(power, &changes);
             }
             page.yards.set_count(yards.len());
@@ -524,11 +554,12 @@ impl Window {
                     facts.push(("Live updates".into(), answer.text));
                 }
                 checks = host_checks(&HostFacts {
+                    asked,
                     local,
                     subyard: &snapshot.subyard,
                     yards,
                     sync: known.map(|details| details.sync()),
-                    network: known.map(|details| details.network()),
+                    network: slow.map(|parts| &parts.network),
                 });
             }
             page.set_details(facts);

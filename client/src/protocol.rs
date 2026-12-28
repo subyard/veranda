@@ -98,6 +98,12 @@ open_enum!(Automation { Manual => "manual" });
 open_enum!(SyncRegistration { Configured => "configured", NotConfigured => "not-configured", Broken => "broken" });
 open_enum!(CredentialState { Available => "available", Unavailable => "unavailable" });
 open_enum!(PlanTarget { LocalController => "local-controller", LocalOwner => "local-owner", RemoteOwner => "remote-owner" });
+open_enum!(RootUse { None => "none", Required => "required", Conditional => "conditional" });
+open_enum!(RootAuthorization { Ready => "ready", Prompt => "prompt", Unavailable => "unavailable" });
+open_enum!(PlanRecovery {
+    NotNeeded => "not-needed", Reversible => "reversible", Recreatable => "recreatable",
+    Irreversible => "irreversible"
+});
 open_enum!(RefusalSource { Config => "config", ReleaseGate => "release-gate", Host => "host" });
 open_enum!(SessionKind { Shell => "shell", Resources => "resources", Vscode => "vscode" });
 open_enum!(SessionScope { Yard => "yard", Host => "host" });

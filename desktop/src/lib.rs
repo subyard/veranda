@@ -10,5 +10,6 @@ pub mod remote;
 pub mod sections;
 pub mod state;
 pub mod status;
+pub mod task;
 pub mod wording;
 pub mod worker;

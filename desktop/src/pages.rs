@@ -141,14 +141,6 @@ pub struct Pages {
     profiles: Block,
     settings: Block,
     sync: Block,
-    pub operation: gtk::Box,
-    pub operation_text: gtk::Label,
-    operation_scroll: gtk::ScrolledWindow,
-    pub outcomes: gtk::Box,
-    pub outcomes_scroll: gtk::ScrolledWindow,
-    pub execute: gtk::Button,
-    pub discard: gtk::Button,
-    pub cancel: gtk::Button,
     forms: RefCell<Forms>,
     updating: Rc<Cell<bool>>,
 }
@@ -257,46 +249,11 @@ impl Pages {
             let title = section.title();
             stack.add_titled_with_icon(&scroll, Some(title), title, section.icon(true));
         }
-        let operation = column();
-        let operation_text = gtk::Label::new(None);
-        operation_text.set_xalign(0.0);
-        operation_text.set_wrap(true);
-        operation_text.set_selectable(true);
-        let scroll = gtk::ScrolledWindow::builder()
-            .child(&operation_text)
-            .max_content_height(220)
-            .propagate_natural_height(true)
-            .build();
-        operation.append(&scroll);
-        let outcomes = column();
-        let outcomes_scroll = gtk::ScrolledWindow::builder()
-            .child(&outcomes)
-            .max_content_height(220)
-            .propagate_natural_height(true)
-            .build();
-        let row = gtk::Box::new(Orientation::Horizontal, 12);
-        let execute = gtk::Button::with_mnemonic("_Execute reviewed plan");
-        let discard = gtk::Button::with_mnemonic("_Discard plan");
-        let cancel = gtk::Button::with_mnemonic("Cancel _operation");
-        row.append(&execute);
-        row.append(&discard);
-        row.append(&cancel);
-        operation.append(&row);
-        operation.append(&outcomes_scroll);
-        operation.set_visible(false);
         Self {
             creation: Block::new(),
             profiles,
             settings,
             sync,
-            operation,
-            operation_text,
-            operation_scroll: scroll,
-            outcomes,
-            outcomes_scroll,
-            execute,
-            discard,
-            cancel,
             forms: RefCell::new(Forms::default()),
             updating: Rc::new(Cell::new(false)),
         }
@@ -342,10 +299,6 @@ impl Pages {
                 _ => section.available(),
             }
         }
-    }
-    pub fn set_operation_text(&self, text: &str) {
-        crate::window::rows::set_text(&self.operation_text, text);
-        self.operation_scroll.set_visible(!text.is_empty());
     }
     pub fn render(
         &self,

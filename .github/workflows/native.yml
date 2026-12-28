@@ -105,7 +105,9 @@ jobs:
           for check in \
             refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
             a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
-            a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+            a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
+            a_plan_ends_with_its_time_and_can_be_asked_for_again \
+            a_page_does_not_wait_for_its_slow_checks \
             an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
             an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
             a_finished_operation_is_read_without_live_updates_and_the_open_yard \

@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod functions;
 pub mod local_fleet;
 pub mod network;
+pub mod plan_facts;
 pub mod protocol;
 pub mod readiness;
 pub mod refusals;

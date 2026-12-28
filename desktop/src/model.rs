@@ -146,14 +146,29 @@ impl Model {
         })
     }
 
-    /// The host ID alone may be shared by two owners.
-    pub fn owner_name(&self, key: &StateKey) -> String {
-        let label = self
-            .hosts
-            .iter()
-            .find(|host| host.connection == key.connection)
-            .map_or("connection removed", |host| &host.label);
-        format!("{} ({label})", key.host)
+    pub fn yard_of(&self, connection: &Option<String>, name: &str) -> Option<&LocalYard> {
+        let host = self.hosts.iter().find(|h| h.connection == *connection)?;
+        host.yard_named(name)
+    }
+
+    /// The name of a host for the user.
+    pub fn label(&self, connection: &Option<String>) -> &str {
+        let mut hosts = self.hosts.iter();
+        hosts
+            .find(|host| host.connection == *connection)
+            .map_or("a removed server", |host| &host.label)
+    }
+
+    /// The host and yard that a saved note is about, by the names that they have now. A yard that
+    /// is gone and was known by its ID has none.
+    pub fn note_place(&self, key: &StateKey) -> (String, Option<String>) {
+        let yard = key.yard.as_ref().map(|yard| match yard {
+            YardKey::Name(name) => name.clone(),
+            YardKey::Id(_) => self
+                .yard_name(&key.connection, yard)
+                .unwrap_or_else(|| "that is gone".into()),
+        });
+        (self.label(&key.connection).to_owned(), yard)
     }
 
     fn select_yard(&mut self, yard: Option<(String, Option<String>)>) {
@@ -622,14 +637,10 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(state.value(&other, "setting:LABEL"), None);
         }
-        assert_eq!(
-            model.owner_name(&model.state_key_for(&None, None).unwrap()),
-            "host (This computer)"
-        );
-        assert_eq!(
-            model.owner_name(&model.state_key_for(&remote, None).unwrap()),
-            "host (dev@example)"
-        );
+        for (connection, label) in [(None, "This computer"), (remote, "dev@example")] {
+            let key = model.state_key_for(&connection, None).unwrap();
+            assert_eq!(model.note_place(&key), (label.into(), None));
+        }
     }
     #[test]
     fn restores_an_available_remote_and_its_section() {

@@ -4,7 +4,7 @@ use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::operation::{Bar, Button, Review, Step};
+use subyard_veranda::operation::{Bar, Button, Closed, Review, Showing, Step};
 use subyard_veranda::presentation::Gate;
 use subyard_veranda::status::Icon;
 
@@ -186,6 +186,7 @@ pub struct PlanDialog {
     title: gtk::Label,
     origin: gtk::Label,
     facts: [adw::ActionRow; 3],
+    warning: gtk::Label,
     consequences: gtk::ListBox,
     happens: gtk::Label,
     details: adw::ExpanderRow,
@@ -196,6 +197,7 @@ pub struct PlanDialog {
     pub again: gtk::Button,
     /// The request whose plan the lists were made for.
     request: Cell<u64>,
+    showing: RefCell<Showing>,
 }
 impl PlanDialog {
     pub fn new() -> Self {
@@ -212,6 +214,7 @@ impl PlanDialog {
             fact_list.append(&fact);
             fact
         });
+        let warning = text("warning");
         let happens = heading("heading");
         happens.set_text("What will happen");
         let consequences = list();
@@ -223,6 +226,7 @@ impl PlanDialog {
         for part in [
             head.upcast_ref::<gtk::Widget>(),
             fact_list.upcast_ref(),
+            warning.upcast_ref(),
             happens.upcast_ref(),
             consequences.upcast_ref(),
             detail_list.upcast_ref(),
@@ -248,6 +252,7 @@ impl PlanDialog {
             title,
             origin,
             facts,
+            warning,
             consequences,
             happens,
             details,
@@ -257,10 +262,23 @@ impl PlanDialog {
             confirm,
             again,
             request: Cell::new(0),
+            showing: RefCell::default(),
         }
     }
+    /// It shows a plan. While it leaves the screen it does not any more.
     pub fn open(&self) -> bool {
-        self.dialog.parent().is_some()
+        self.showing.borrow().open()
+    }
+    /// Closes it for the program: the plan is not discarded by that.
+    pub fn close(&self) {
+        let leave = self.showing.borrow_mut().leave();
+        if leave {
+            self.dialog.close();
+        }
+    }
+    /// It was closed; the answer says by whom.
+    pub fn closed(&self) -> Closed {
+        self.showing.borrow_mut().closed()
     }
     pub fn set(&self, request: u64, review: &Review, steps: &[Step]) {
         if self.request.replace(request) != request {
@@ -268,6 +286,8 @@ impl PlanDialog {
             for (row, (name, value)) in self.facts.iter().zip(&review.facts) {
                 set_row(row, name, value);
             }
+            set_text(&self.warning, &review.warnings.join("\n"));
+            self.warning.set_visible(!review.warnings.is_empty());
             let consequences = review.consequences.iter();
             fill(
                 &self.consequences,
@@ -276,25 +296,22 @@ impl PlanDialog {
             for old in self.inside.take() {
                 self.details.remove(&old);
             }
-            let classes = review.classes.iter();
-            let facts = classes
-                .map(|classes| ("Classes given by the host", classes.clone()))
-                .chain([("Plan digest", review.digest.clone())])
-                .map(|(title, text)| (title.to_owned(), text));
             let steps = steps
                 .iter()
                 .map(|step| (step.title.clone(), step.text.clone()));
-            let rows = steps.chain(facts).map(|(title, text)| {
-                let row = row();
-                row.set_subtitle_selectable(true);
-                set_row(&row, &title, &text);
-                self.details.add_row(&row);
-                row
-            });
+            let rows = steps
+                .chain(review.said.iter().cloned())
+                .map(|(title, text)| {
+                    let row = row();
+                    row.set_subtitle_selectable(true);
+                    set_row(&row, &title, &text);
+                    self.details.add_row(&row);
+                    row
+                });
             *self.inside.borrow_mut() = rows.collect();
             self.details.set_expanded(false);
             self.confirm.set_label(review.confirm);
-            self.confirm.set_css_classes(&[if review.destructive {
+            self.confirm.set_css_classes(&[if review.guarded {
                 "destructive-action"
             } else {
                 "suggested-action"
@@ -311,14 +328,17 @@ impl PlanDialog {
         self.again.set_visible(review.again);
     }
     /// No key press confirms by accident: the first focus is on a text, or on the safe button.
-    pub fn present(&self, parent: &impl IsA<gtk::Widget>, deliberate: bool) {
-        let first = self.first(deliberate);
+    pub fn present(&self, parent: &impl IsA<gtk::Widget>, request: u64, guarded: bool) {
+        if !self.showing.borrow_mut().show(request) {
+            return;
+        }
+        let first = self.first(guarded);
         self.dialog.set_focus(Some(&first));
         self.dialog.present(Some(parent));
         first.grab_focus();
     }
-    fn first(&self, deliberate: bool) -> gtk::Widget {
-        if deliberate {
+    fn first(&self, guarded: bool) -> gtk::Widget {
+        if guarded {
             self.discard.clone().upcast()
         } else {
             self.facts[0].clone().upcast()
@@ -441,7 +461,7 @@ impl DetailsDialog {
         set_text(&self.title, "Outcome unknown");
         set_text(
             &self.text,
-            "The connection was lost after the host accepted the plan. Veranda does not know whether it was carried out, and it does not send it again. Refresh to read the current state. If something is left to do, review a new plan.",
+            "The connection was lost before the host reported an outcome. Veranda does not know whether the host accepted the plan or carried it out, and it does not send it again. Refresh to read the current state. If something is left to do, review a new plan.",
         );
         self.rows.set_visible(false);
         self.support_list.set_visible(false);

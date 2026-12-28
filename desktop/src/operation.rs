@@ -3,10 +3,11 @@ use crate::state::{Scope, StateKey};
 use crate::status::Icon;
 use crate::task::Task;
 use crate::wording::plural;
+use std::time::Instant;
 use veranda_lib::client::{retryable_not_submitted, OperationPlan};
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::plan_facts::Privilege;
-use veranda_lib::protocol::{PlanRecovery, RootAuthorization, RootUse};
+use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
+use veranda_lib::protocol::{RootAuthorization, RootUse};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -41,13 +42,29 @@ pub const BUSY_DISCARD: &str =
 pub const BUSY_CANCEL: &str =
     "Veranda is still waiting for another answer. Nothing was cancelled: try again in a moment.";
 
+/// The object that was open when a plan was requested: the generation of the selection, and what
+/// it showed.
+pub type Opened = (u64, Option<StateKey>);
+
+/// What the user asked for.
+pub struct Ask {
+    pub request: u64,
+    /// How the object of the plan was addressed.
+    pub scope: Scope,
+    /// Whose plan it is; the name of a yard may pass to another one.
+    pub key: StateKey,
+    pub from: Opened,
+    pub command: String,
+    pub arguments: Vec<String>,
+}
+
 /// The plan type is generic only so the state transitions can be unit tested
 /// without an owner; the desktop always uses the default.
 pub struct Operation<P = OperationPlan> {
     pub request: u64,
     pub scope: Scope,
-    /// Whose yard the plan was requested for; its name may pass to another one.
-    pub key: Option<StateKey>,
+    pub key: StateKey,
+    pub from: Opened,
     pub command: String,
     pub arguments: Vec<String>,
     pub task: Task,
@@ -57,14 +74,16 @@ pub struct Operation<P = OperationPlan> {
     pub discard_requested: bool,
     /// Why the session that reviewed and runs it cannot cancel it.
     pub cancellation: Option<String>,
-    /// The time of the plan is over.
-    pub expired: bool,
+    /// The plan can be confirmed before this moment, in whatever phase it passes.
+    pub deadline: Option<Instant>,
+    /// The same plan is asked for again as soon as its host was read.
+    pub renewing: bool,
     /// What was refused last, while the operation stays where it is.
     pub note: Option<String>,
     pub outcome: Option<Outcome>,
-    /// Until when the plan can be confirmed and when it was, on the clock of this computer.
+    /// The deadline, and when the user confirmed, on the clock of this computer.
     pub valid_until: String,
-    pub started: String,
+    pub confirmed: String,
     /// The steps of the plan, which is gone once it runs.
     pub steps: Vec<Step>,
 }
@@ -77,30 +96,26 @@ pub struct Step {
 }
 
 impl<P> Operation<P> {
-    pub fn planning(
-        request: u64,
-        scope: Scope,
-        command: String,
-        arguments: Vec<String>,
-        task: Task,
-    ) -> Self {
+    pub fn planning(ask: Ask, task: Task) -> Self {
         Self {
-            request,
-            scope,
-            key: None,
-            command,
-            arguments,
+            request: ask.request,
+            scope: ask.scope,
+            key: ask.key,
+            from: ask.from,
+            command: ask.command,
+            arguments: ask.arguments,
             task,
             phase: Phase::Planning,
             plan: None,
             operation_id: None,
             discard_requested: false,
             cancellation: None,
-            expired: false,
+            deadline: None,
+            renewing: false,
             note: None,
             outcome: None,
             valid_until: String::new(),
-            started: String::new(),
+            confirmed: String::new(),
             steps: vec![],
         }
     }
@@ -117,7 +132,7 @@ impl<P> Operation<P> {
     /// The reviewed plan Execute may submit. Decide this before admitting the
     /// execute request, so an admitted request always leaves the Review phase.
     pub fn executable_review(&self) -> Option<&P> {
-        if self.phase != Phase::Review || self.discard_requested || self.expired {
+        if self.phase != Phase::Review || self.discard_requested || self.expired() {
             return None;
         }
         self.plan.as_ref()
@@ -131,11 +146,13 @@ impl<P> Operation<P> {
         self.phase = Phase::Starting;
         Some(plan)
     }
-    /// The time of the plan is over. Returns whether a review was waiting for it.
-    pub fn expire(&mut self) -> bool {
-        let waiting = self.phase == Phase::Review && !self.expired;
-        self.expired |= waiting;
-        waiting
+    /// A review whose time is over, whenever and however it came to be shown.
+    pub fn expired(&self) -> bool {
+        self.phase == Phase::Review && self.deadline.is_some_and(|end| Instant::now() >= end)
+    }
+    /// Whether the same plan can be asked for again.
+    pub fn renewable(&self) -> bool {
+        !self.renewing && (self.expired() || !self.busy())
     }
     /// Drops a review whose plan can no longer be executed. Returns whether it did; an
     /// operation in any other phase stays as it is.
@@ -154,10 +171,12 @@ impl<P> Operation<P> {
     pub fn execution_not_submitted(&mut self, error: &NativeError) {
         if retryable_not_submitted(error) && self.plan.is_some() {
             self.phase = Phase::Review;
-            self.note = Some(format!(
-                "Nothing was started: Veranda could not save on this computer. Try again. ({})",
-                error.code
-            ));
+            self.note = (!self.expired()).then(|| {
+                format!(
+                    "Nothing was started: Veranda could not save on this computer. Try again. ({})",
+                    error.code
+                )
+            });
         } else {
             self.finish(Outcome::NotSubmitted(error.clone()));
         }
@@ -251,12 +270,18 @@ impl Operation<OperationPlan> {
         self.operation_id = Some(plan.operation_id.clone());
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.valid_until = valid_until;
+        self.deadline = Some(plan.deadline());
         self.steps = plan
             .steps()
             .iter()
             .map(|step| {
                 let mut text = vec![format!("{} → {}", step.observed(), step.desired())];
-                text.extend(step.consequence().map(str::to_owned));
+                if step.decision() == "skip" {
+                    // Its other fields promise nothing.
+                    text.insert(0, "Skipped: this step changes nothing.".into());
+                } else {
+                    text.extend(consequence(step));
+                }
                 for (label, values) in [
                     ("Before", step.preconditions()),
                     ("After", step.depends_on()),
@@ -280,24 +305,19 @@ impl Operation<OperationPlan> {
     /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
     pub fn review(&self, obstacle: Option<&str>) -> Option<Review> {
         let plan = self.plan.as_ref().filter(|_| self.phase == Phase::Review)?;
-        let assessment = plan.assessment();
-        let recovery = assessment.map(|assessment| &assessment.recovery);
-        let deliberate = plan.confirmation() == "prompt-default-no";
-        let destructive = match assessment {
-            Some(assessment) => {
-                assessment.effect == "destruction"
-                    || assessment.recovery == PlanRecovery::Irreversible
-            }
-            None => deliberate,
-        };
-        let mut consequences = plan.consequences().to_vec();
-        if consequences.is_empty() {
-            consequences = plan
-                .steps()
-                .iter()
-                .filter_map(|step| step.consequence().map(str::to_owned))
-                .collect();
-        }
+        let expired = self.expired();
+        let judgement = judge(
+            &self.task,
+            &Told {
+                target: plan.target(),
+                confirmation: plan.confirmation(),
+                consequences: plan.consequences(),
+                assessment: plan.assessment(),
+                request: plan.confirmation_request(),
+                steps: plan.steps(),
+                digest: &plan.digest,
+            },
+        );
         Some(Review {
             heading: format!("{}?", self.task.title),
             origin: format!(
@@ -305,27 +325,135 @@ impl Operation<OperationPlan> {
                 self.task.host, self.valid_until
             ),
             facts: [
-                ("Can be undone", self.task.undo(recovery).into()),
-                ("Changes", self.task.changes.clone()),
+                ("Can be undone", judgement.undo),
+                ("Changes", judgement.changes),
                 (
                     "Administrator password",
                     password(plan.privilege(), &self.task.host),
                 ),
             ],
-            consequences,
-            classes: assessment.map(|assessment| assessment.classes()),
-            digest: plan.digest.clone(),
+            warnings: judgement.warnings,
+            consequences: judgement.consequences,
+            said: judgement.said,
             confirm: self.task.confirm,
-            destructive,
-            deliberate: deliberate || destructive,
-            obstacle: if self.expired {
-                Some("This plan is no longer valid. Review a new one.".into())
+            guarded: judgement.guarded,
+            obstacle: if expired {
+                let over = "This plan is no longer valid. Review a new one.";
+                Some(self.note.clone().unwrap_or_else(|| over.into()))
             } else {
                 obstacle.map(str::to_owned).or_else(|| self.note.clone())
             },
             executable: obstacle.is_none() && self.executable_review().is_some(),
-            again: self.expired,
+            again: expired,
         })
+    }
+}
+
+/// What the host says about a plan.
+struct Told<'a> {
+    target: &'a str,
+    confirmation: &'a str,
+    consequences: &'a [String],
+    assessment: Option<&'a PlanAssessment>,
+    request: Option<&'a ConfirmationRequest>,
+    steps: &'a [veranda_lib::client::Step],
+    digest: &'a str,
+}
+/// The same for the user.
+struct Judgement {
+    undo: String,
+    changes: String,
+    warnings: Vec<&'static str>,
+    consequences: Vec<String>,
+    said: Vec<(String, String)>,
+    guarded: bool,
+}
+
+fn judge(task: &Task, told: &Told) -> Judgement {
+    let (undo, lasting) = task.undo(told.assessment.map(|assessment| &assessment.recovery));
+    let deliberate = told.confirmation == "prompt-default-no"
+        || told.request.is_some_and(|request| request.default == "no");
+    let destroys = told
+        .assessment
+        .is_some_and(|assessment| assessment.effect == "destruction");
+    let nothing = changes_nothing(told);
+    let mut consequences: Vec<String> = vec![];
+    let places = [
+        Some(told.consequences),
+        told.assessment
+            .and_then(|said| said.consequences.as_deref()),
+        told.request.and_then(|said| said.consequences.as_deref()),
+    ];
+    // The host may say the same thing in each of these places.
+    for text in places.into_iter().flatten().flatten() {
+        if !text.trim().is_empty() && !consequences.contains(text) {
+            consequences.push(text.clone());
+        }
+    }
+    if consequences.is_empty() {
+        let steps = told.steps.iter().filter(|step| step.decision() != "skip");
+        consequences = steps.filter_map(consequence).collect();
+    }
+    if nothing {
+        let same = "Nothing changes: everything is already as this plan wants it.";
+        consequences.insert(0, same.into());
+    }
+    let mut said = vec![
+        (
+            "Target".to_owned(),
+            format!("{} ({})", task.host, told.target),
+        ),
+        ("Confirmation".into(), policy(told.confirmation).into()),
+    ];
+    let question = told.request.map(|request| request.summary.trim());
+    if let Some(question) = question.filter(|question| !question.is_empty()) {
+        said.push(("Question of the host".into(), question.into()));
+    }
+    if let Some(assessment) = told.assessment {
+        said.push(("Classes given by the host".into(), assessment.classes()));
+    }
+    said.push(("Plan digest".into(), told.digest.into()));
+    let warnings = [
+        lasting,
+        deliberate.then_some("The host asks to decide this deliberately."),
+    ];
+    Judgement {
+        undo,
+        changes: if nothing {
+            "nothing".into()
+        } else {
+            task.changes.clone()
+        },
+        warnings: warnings.into_iter().flatten().collect(),
+        consequences,
+        said,
+        guarded: deliberate || destroys || lasting.is_some(),
+    }
+}
+
+/// What a step does that is not skipped.
+fn consequence(step: &veranda_lib::client::Step) -> Option<String> {
+    let text = step.consequence()?;
+    Some(match step.decision() {
+        "conditional" => format!("Only if it is needed: {text}"),
+        _ => text.into(),
+    })
+}
+
+/// Whether the plan leaves everything as it is. A step that is carried out goes before a word.
+fn changes_nothing(told: &Told) -> bool {
+    let decided = |decision: &str| told.steps.iter().any(|step| step.decision() == decision);
+    match told.assessment.map(|assessment| assessment.changed) {
+        Some(changed) => !changed && !decided("apply"),
+        None => !decided("apply") && !decided("conditional"),
+    }
+}
+
+fn policy(confirmation: &str) -> &'static str {
+    match confirmation {
+        "never" => "The host does not ask for one.",
+        "prompt-default-no" => "The host asks for one and suggests: no.",
+        _ => "The host asks for one and suggests: yes.",
     }
 }
 
@@ -352,19 +480,66 @@ pub struct Review {
     pub heading: String,
     pub origin: String,
     pub facts: [(&'static str, String); 3],
+    pub warnings: Vec<&'static str>,
     /// In the words of the host.
     pub consequences: Vec<String>,
-    pub classes: Option<String>,
-    pub digest: String,
+    /// What else the host says about the plan, for the details.
+    pub said: Vec<(String, String)>,
     pub confirm: &'static str,
-    pub destructive: bool,
-    /// The host asks to decide deliberately: the first focus is on the safe button.
-    pub deliberate: bool,
+    /// It may be final, or the host asks to decide deliberately: the button looks like that, and
+    /// the first focus is on the safe one.
+    pub guarded: bool,
     /// What the user has to know before confirming, or why that is not possible.
     pub obstacle: Option<String>,
     pub executable: bool,
     /// Only a new plan helps.
     pub again: bool,
+}
+
+/// Which request the plan dialog shows, and who closes it. Closing tells of itself at once or
+/// after it left the screen, so the answer must not depend on what the operation is by then.
+#[derive(Debug, Default)]
+pub struct Showing {
+    request: Option<u64>,
+    /// The program closes it and was not told yet.
+    leaving: bool,
+    /// It is to be shown again after that.
+    next: bool,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// The user closed the plan of this request.
+    ByUser(u64),
+    ByProgram,
+    /// The program did, and has another plan to show by now.
+    Again,
+}
+impl Showing {
+    pub fn open(&self) -> bool {
+        self.request.is_some()
+    }
+    /// Returns whether the dialog can be presented now.
+    pub fn show(&mut self, request: u64) -> bool {
+        self.next = self.leaving;
+        if !self.leaving {
+            self.request = Some(request);
+        }
+        !self.leaving
+    }
+    /// Returns whether the dialog has to be closed.
+    pub fn leave(&mut self) -> bool {
+        self.next = false;
+        self.leaving |= self.request.take().is_some();
+        self.leaving
+    }
+    pub fn closed(&mut self) -> Closed {
+        let request = self.request.take();
+        match (std::mem::take(&mut self.leaving), request) {
+            (false, Some(request)) => Closed::ByUser(request),
+            _ if std::mem::take(&mut self.next) => Closed::Again,
+            _ => Closed::ByProgram,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,8 +606,8 @@ impl<P> Operation<P> {
             ]
         };
         let runs = format!(
-            "Started {} · the host reports when it finishes",
-            self.started
+            "Confirmed {} · the host reports when it finishes",
+            self.confirmed
         );
         match self.phase {
             Phase::Planning if self.discard_requested => bar(
@@ -447,7 +622,7 @@ impl<P> Operation<P> {
                 "The host is preparing the plan. Nothing is changed yet.",
                 free(&[Button::Discard]),
             ),
-            Phase::Review if self.expired => bar(
+            Phase::Review if self.expired() => bar(
                 Icon::Attention,
                 task.title.clone(),
                 "The plan is no longer valid. Nothing was changed.",
@@ -532,7 +707,8 @@ impl<P> Operation<P> {
 }
 
 /// The line for outcomes that nobody knows. They stay until the user dismisses them.
-pub fn unknown_bar(titles: &[String]) -> Option<Bar> {
+/// `lost` is why none of them can be looked at again.
+pub fn unknown_bar(titles: &[String], lost: Option<&str>) -> Option<Bar> {
     let title = match titles {
         [] => return None,
         [title] => format!("Outcome unknown: {title}"),
@@ -541,8 +717,14 @@ pub fn unknown_bar(titles: &[String]) -> Option<Bar> {
     Some(Bar {
         icon: Icon::Unknown,
         title,
-        detail: "Nothing was repeated. Refresh to see the current state.".into(),
-        buttons: vec![(Button::Details, None), (Button::Refresh, None)],
+        detail: format!(
+            "Nothing was repeated. {}",
+            lost.unwrap_or("Refresh to see the current state.")
+        ),
+        buttons: vec![
+            (Button::Details, None),
+            (Button::Refresh, lost.map(str::to_owned)),
+        ],
     })
 }
 

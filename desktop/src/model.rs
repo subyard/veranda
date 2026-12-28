@@ -151,6 +151,30 @@ impl Model {
         })
     }
 
+    /// What is open now, for a reply that is only welcome there.
+    pub fn opened(&self) -> crate::operation::Opened {
+        (self.generation, self.state_key())
+    }
+
+    pub fn knows(&self, connection: &Option<String>) -> bool {
+        self.hosts.iter().any(|host| host.connection == *connection)
+    }
+
+    /// How the object of this key is addressed now. A yard keeps its ID when it is renamed; a yard
+    /// that took over a name is another object.
+    pub fn find(&self, key: &StateKey) -> Option<crate::state::Scope> {
+        let yard = match &key.yard {
+            None => None,
+            Some(YardKey::Name(name)) => Some(name.clone()),
+            Some(id) => Some(self.yard_name(&key.connection, id)?),
+        };
+        let found = self.state_key_for(&key.connection, yard.as_deref());
+        (found.as_ref() == Some(key)).then(|| crate::state::Scope {
+            connection: key.connection.clone(),
+            yard,
+        })
+    }
+
     pub fn yard_of(&self, connection: &Option<String>, name: &str) -> Option<&LocalYard> {
         let host = self.hosts.iter().find(|h| h.connection == *connection)?;
         host.yard_named(name)
@@ -486,6 +510,42 @@ pub(crate) mod tests {
             destination: "dev@example".into(),
             auth_label: "SSH agent".into(),
         }
+    }
+    #[test]
+    fn a_key_finds_its_yard_under_another_name_and_never_its_namesake() {
+        let read = |yards: &[(&str, Option<&str>)]| {
+            let mut read = fleet(None);
+            let first = read.owner.yards.remove(0);
+            read.owner.yards = yards
+                .iter()
+                .map(|(name, id)| LocalYard {
+                    name: (*name).into(),
+                    id: id.map(Into::into),
+                    ..first.clone()
+                })
+                .collect();
+            read
+        };
+        let mut model = Model::new(vec![remote()]);
+        model.update(&None, Ok(read(&[("web", Some("a"))])));
+        model.initialize(None);
+        let key = model.state_key_for(&None, Some("web")).unwrap();
+        let new = model.state_key_for(&None, Some("new")).unwrap();
+        let host = model.state_key_for(&None, None).unwrap();
+        let name = |model: &Model, key| model.find(key).map(|scope| scope.yard);
+        assert_eq!(name(&model, &key), Some(Some("web".into())));
+        assert_eq!(name(&model, &new), Some(Some("new".into())));
+        assert_eq!(name(&model, &host), Some(None));
+        model.update(&None, Ok(read(&[("lab", Some("a")), ("web", Some("b"))])));
+        assert_eq!(name(&model, &key), Some(Some("lab".into())));
+        model.update(&None, Ok(read(&[("web", Some("b")), ("new", Some("c"))])));
+        assert_eq!(name(&model, &key), None, "another yard has the name");
+        assert_eq!(name(&model, &new), None, "somebody created it meanwhile");
+        let elsewhere = StateKey {
+            connection: Some("removed".into()),
+            ..host
+        };
+        assert!(!model.knows(&elsewhere.connection) && model.find(&elsewhere).is_none());
     }
     #[test]
     fn a_refused_subyard_answers_for_the_whole_host_until_a_read_succeeds() {

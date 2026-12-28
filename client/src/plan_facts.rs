@@ -1,6 +1,8 @@
 //! What a plan says about itself beyond its steps. Both parts are optional in the contract, and
 //! their words are open: what this client does not know is no promise.
-use crate::protocol::{PlanRecovery, RootAuthorization, RootUse};
+use crate::client::{required, text};
+use crate::protocol::{PlanRecovery, RootAuthorization, RootUse, MAX_ARRAY_ITEMS};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -26,11 +28,50 @@ pub struct Privilege {
 pub struct PlanAssessment {
     pub effect: String,
     pub recovery: PlanRecovery,
+    /// Whether the plan changes anything.
+    pub changed: bool,
     #[serde(default)]
     pub impacts: Option<Vec<String>>,
+    #[serde(default)]
+    pub consequences: Option<Vec<String>>,
+}
+
+/// What the host asks before the plan runs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ConfirmationRequest {
+    pub summary: String,
+    #[serde(default)]
+    pub consequences: Option<Vec<String>>,
+    /// The answer that the host suggests: `yes` or `no`.
+    pub default: String,
+}
+
+const MAX_TEXT: usize = 8192;
+fn sentences(values: Option<&Vec<String>>) -> bool {
+    values.is_none_or(|values| {
+        values.len() <= MAX_ARRAY_ITEMS && values.iter().all(|value| text(value, MAX_TEXT))
+    })
+}
+
+impl ConfirmationRequest {
+    pub(crate) fn valid(&self) -> bool {
+        text(&self.summary, MAX_TEXT)
+            && text(&self.default, MAX_TEXT)
+            && sentences(self.consequences.as_ref())
+    }
 }
 
 impl PlanAssessment {
+    /// The classes are shown, so they follow the rule for the texts of a step.
+    pub(crate) fn valid(&self) -> bool {
+        required(&self.effect, MAX_TEXT)
+            && required(self.recovery.as_str(), MAX_TEXT)
+            && self.impacts.as_ref().is_none_or(|impacts| {
+                impacts.len() <= MAX_ARRAY_ITEMS
+                    && impacts.iter().all(|impact| required(impact, MAX_TEXT))
+            })
+            && sentences(self.consequences.as_ref())
+    }
     /// Every class in one line, for the details of a plan.
     pub fn classes(&self) -> String {
         let impacts = self.impacts.iter().flatten().map(String::as_str);

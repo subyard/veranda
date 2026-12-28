@@ -29,7 +29,7 @@ use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
 use subyard_veranda::status::{failure, yard_state, HostState, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
-use subyard_veranda::worker::{Details, OwnerCommand};
+use subyard_veranda::worker::{Details, OwnerCommand, PageRead};
 use subyard_veranda::worker::{Update, Worker};
 use veranda_lib::client::{product_version, SlowParts};
 use veranda_lib::functions::Function;
@@ -39,14 +39,14 @@ struct Window {
     probe: Probe,
     pages: crate::pages::Pages,
     weak: RefCell<Weak<Window>>,
-    details: RefCell<Option<(u64, Scope, u64, Details)>>,
+    details: RefCell<Option<(PageRead, Details)>>,
+    /// The number of the last read of a page. The answers to earlier ones are dropped.
+    page_read: Cell<u64>,
     state: RefCell<AppState>,
     state_writable: Cell<bool>,
     state_revision: Cell<u64>,
     /// The slow parts of a page, which arrive after its details.
-    slow: RefCell<Option<(u64, Scope, u64, SlowParts)>>,
-    /// They are older than the inventory.
-    slow_old: Cell<bool>,
+    slow: RefCell<Option<(PageRead, SlowParts)>>,
     operation: RefCell<Option<Operation>>,
     bar: OperationBar,
     plan: PlanDialog,
@@ -180,20 +180,36 @@ impl Window {
 
     /// Whether nothing changed since these answers for the open page. A page shows other ones as
     /// they were, but they conclude nothing and nothing can be changed with them.
-    fn details_are_current(&self, generation: u64, scope: &Scope, invalidation: u64) -> bool {
-        self.current(generation, scope)
+    fn details_are_current(&self, read: &PageRead) -> bool {
+        self.current(read.generation, &read.scope)
             && self.model.borrow().host().fresh
             && self
                 .worker
                 .borrow()
-                .read_is_current(&scope.connection, invalidation)
+                .read_is_current(&read.scope.connection, read.invalidation)
+    }
+
+    /// Whether an answer belongs to the last read of the open page.
+    fn awaited(&self, read: &PageRead) -> bool {
+        self.page_read.get() == read.number && self.current(read.generation, &read.scope)
+    }
+
+    /// The slow answers for the page do not count any more, and neither does what is on its way.
+    fn outdate_page(&self) {
+        let number = self.page_read.get();
+        self.page_read
+            .set(number.checked_add(1).expect("page read exhausted"));
     }
 
     fn request_details(&self) {
+        self.outdate_page();
         if self.model.borrow().initialized && self.model.borrow().host().fresh {
-            self.worker
-                .borrow()
-                .details(self.model.borrow().generation, self.scope());
+            self.worker.borrow().details(PageRead {
+                number: self.page_read.get(),
+                generation: self.model.borrow().generation,
+                scope: self.scope(),
+                invalidation: 0,
+            });
         }
     }
 
@@ -298,10 +314,8 @@ impl Window {
         let details = self.details.borrow();
         let current = details
             .as_ref()
-            .filter(|(generation, scope, invalidation, _)| {
-                self.details_are_current(*generation, scope, *invalidation)
-            });
-        if let (Some((_, _, _, details)), Some(key)) = (current, &key) {
+            .filter(|(read, _)| self.details_are_current(read));
+        if let (Some((_, details)), Some(key)) = (current, &key) {
             let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
                 crate::pages::PageContext {
@@ -789,8 +803,8 @@ impl Window {
                         .read_complete(generation, &connection, current, result);
                 match action {
                     ReadAction::Applied => {
-                        // The numbers of the inventory are newer than the problems one by one.
-                        self.slow_old.set(true);
+                        // They were asked for before this inventory.
+                        self.outdate_page();
                         self.render();
                         self.probe.read_finished(&connection, request, || {
                             success
@@ -801,6 +815,7 @@ impl Window {
                                     .read_is_current(&connection, invalidation)
                         });
                         self.request_details();
+                        self.renew_after(&connection);
                     }
                     ReadAction::Retry => self.read(false),
                     ReadAction::Ignored => {}
@@ -813,23 +828,17 @@ impl Window {
                     }
                 }
             }
-            Update::Details {
-                generation,
-                scope,
-                invalidation,
-                result,
-            } => {
-                if self.current(generation, &scope) {
+            Update::Details { read, result } => {
+                if self.awaited(&read) {
                     match result {
                         Ok(details)
                             if self
                                 .worker
                                 .borrow()
-                                .read_is_current(&scope.connection, invalidation) =>
+                                .read_is_current(&read.scope.connection, read.invalidation) =>
                         {
                             let notice = self.settle_profiles(&details);
-                            *self.details.borrow_mut() =
-                                Some((generation, scope, invalidation, details));
+                            *self.details.borrow_mut() = Some((read, details));
                             self.details_error.take();
                             self.render();
                             if let Some(notice) = notice {
@@ -847,27 +856,17 @@ impl Window {
                     }
                 }
             }
-            Update::Slow {
-                generation,
-                scope,
-                invalidation,
-                parts,
-            } => {
-                let current = self.current(generation, &scope)
-                    && self
-                        .worker
-                        .borrow()
-                        .read_is_current(&scope.connection, invalidation);
+            Update::Slow { read, parts } => {
                 // Otherwise the page is read again and asks for them once more.
-                if current {
+                if self.awaited(&read) && self.details_are_current(&read) {
+                    let scope = &read.scope;
                     if let (Some(yard), Some(part)) = (&scope.yard, &parts.readiness) {
                         if let Ok(answer) = part.value() {
                             let mut model = self.model.borrow_mut();
                             model.readiness(&scope.connection, yard, answer);
                         }
                     }
-                    *self.slow.borrow_mut() = Some((generation, scope, invalidation, *parts));
-                    self.slow_old.set(false);
+                    *self.slow.borrow_mut() = Some((read, *parts));
                     self.render();
                 }
             }
@@ -1142,7 +1141,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         state_writable: Cell::new(false),
         state_revision: Cell::new(0),
         slow: RefCell::new(None),
-        slow_old: Cell::new(false),
+        page_read: Cell::new(0),
         operation: RefCell::new(None),
         bar: operations,
         plan: PlanDialog::new(),
@@ -1234,20 +1233,12 @@ impl Window {
         self.on_click(&self.plan.discard, Self::discard_operation);
         self.on_click(&self.plan.again, Self::replan);
         self.on_click(&self.about_operation.refresh, Self::refresh_unknown);
-        // Closing the plan discards it. It also closes by itself when it is confirmed or lost.
         let weak = self.weak.borrow().clone();
         self.plan.dialog.connect_closed(move |_| {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
                 return;
             };
-            let reviewing = view
-                .operation
-                .borrow()
-                .as_ref()
-                .is_some_and(|operation| operation.phase == OperationPhase::Review);
-            if reviewing {
-                view.discard_operation();
-            }
+            view.plan_closed();
             view.asked_from_here();
         });
         let weak = self.weak.borrow().clone();

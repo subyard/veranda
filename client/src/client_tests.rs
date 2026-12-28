@@ -3182,3 +3182,40 @@ fn an_owner_without_cancellation_gets_no_cancel_frame() {
         assert!(unwound.contains("eof"));
     }
 }
+
+#[test]
+fn the_judgement_of_a_plan_is_kept_and_its_words_are_bounded_like_those_of_a_step() {
+    let exact = |assessment: Value, request: Value| {
+        let mut exact = fixture("operation-exact");
+        exact["plan"]["assessment"] = assessment;
+        exact["plan"]["confirmationRequest"] = request;
+        let exact = decode::<ExactPlan>(exact).unwrap();
+        let valid = exact.validate("selection-1", "config").is_ok();
+        (valid, exact.plan)
+    };
+    let assessment = json!({"action": "stop", "effect": "mutation", "changed": false,
+        "recovery": "reversible", "impacts": ["yard-runtime"], "consequences": ["Work ends."]});
+    let request = json!({"summary": "Stop it", "consequences": ["Sessions end."], "default": "no"});
+    let (valid, plan) = exact(assessment.clone(), request.clone());
+    assert!(valid);
+    let kept = plan.assessment.unwrap();
+    assert!(!kept.changed && kept.consequences.unwrap() == ["Work ends."]);
+    assert_eq!(plan.confirmation_request.unwrap().default, "no");
+
+    for (field, value) in [
+        ("effect", json!("a\u{1b}b")),
+        ("effect", json!(" ")),
+        ("recovery", json!("later\n")),
+        ("impacts", json!(["x".repeat(8193)])),
+        ("consequences", json!(["a\u{7}"])),
+    ] {
+        let mut wrong = assessment.clone();
+        wrong[field] = value;
+        assert!(!exact(wrong, request.clone()).0, "{field}");
+    }
+    let wrong = json!({"summary": "a\u{0}", "default": "no"});
+    assert!(!exact(assessment, wrong).0);
+    // A form that is not known says nothing.
+    let (valid, plan) = exact(json!({"effect": "mutation"}), json!("later"));
+    assert!(valid && plan.assessment.is_none() && plan.confirmation_request.is_none());
+}

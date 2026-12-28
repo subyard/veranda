@@ -98,7 +98,8 @@ pending read/detail/state requests coalesce and owner commands have bounded admi
 
 Use current stable Rust selected by [`rust-toolchain.toml`](../rust-toolchain.toml),
 `pkg-config`, and system GTK4 and libadwaita development files
-(`libgtk-4-dev` and `libadwaita-1-dev` on Debian/Ubuntu). The desktop needs GTK 4.10
+(`libgtk-4-dev` and `libadwaita-1-dev` on Debian/Ubuntu). Its icons need `librsvg2-common` and
+`adwaita-icon-theme`, also for the window checks below. The desktop needs GTK 4.10
 and libadwaita 1.5 or newer; Ubuntu 24.04 has 4.14 and 1.5. libadwaita asks the desktop portal for
 the colour scheme at the start; a portal that does not answer delays the window by up to 25 seconds.
 Build output stays outside the source directory:
@@ -139,6 +140,10 @@ for check in \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
   a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
   a_plan_ends_with_its_time_and_can_be_asked_for_again \
+  a_slow_answer_counts_only_for_the_read_it_was_started_for \
+  a_renewed_plan_follows_the_yard_and_waits_for_its_host \
+  a_confirmed_plan_that_was_not_started_stays_under_review_when_its_dialog_is_gone \
+  an_unknown_outcome_is_looked_up_where_it_belongs \
   a_page_does_not_wait_for_its_slow_checks \
   an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
   every_icon_is_drawn_and_known_to_the_check_of_the_package \

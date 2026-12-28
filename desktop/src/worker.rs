@@ -17,6 +17,17 @@ use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 /// The connection of an owner and its first read.
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
 
+/// The exact read of a page that an answer belongs to. A later read of the same page has another
+/// number, so an answer that was slow on its way is never taken for an answer to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageRead {
+    pub number: u64,
+    pub generation: u64,
+    pub scope: Scope,
+    /// What was known of changes on the host when it started; the worker sets it.
+    pub invalidation: u64,
+}
+
 pub enum Update {
     Initialized {
         connections: Vec<ConnectionSummary>,
@@ -59,16 +70,12 @@ pub enum Update {
         result: Result<(), NativeError>,
     },
     Details {
-        generation: u64,
-        scope: Scope,
-        invalidation: u64,
+        read: PageRead,
         result: Result<Details, NativeError>,
     },
     /// The parts that take longer, some time after the details that they belong to.
     Slow {
-        generation: u64,
-        scope: Scope,
-        invalidation: u64,
+        read: PageRead,
         parts: Box<SlowParts>,
     },
     StateSaved {
@@ -77,7 +84,7 @@ pub enum Update {
     },
     Planned {
         request: u64,
-        result: Result<OperationPlan, NativeError>,
+        result: Result<Box<OperationPlan>, NativeError>,
     },
     Executed {
         request: u64,
@@ -281,7 +288,7 @@ struct Pending {
     read: Option<(u64, Option<String>, Option<String>, bool)>,
     /// Belongs to `read` if that is explicit.
     request: Request,
-    details: Option<(u64, Scope)>,
+    details: Option<PageRead>,
     state: Option<(u64, AppState)>,
     owner: Option<OwnerCommand>,
     save: Option<NavigationSelection>,
@@ -299,12 +306,12 @@ struct SlowQueue {
 }
 #[derive(Default)]
 struct Wanted {
-    page: Option<(u64, Scope, u64)>,
+    page: Option<PageRead>,
     stopped: bool,
 }
 impl SlowQueue {
-    fn ask(&self, generation: u64, scope: Scope, invalidation: u64) {
-        self.wanted.lock().unwrap().page = Some((generation, scope, invalidation));
+    fn ask(&self, read: PageRead) {
+        self.wanted.lock().unwrap().page = Some(read);
         self.wake.notify_one();
     }
     fn stop(&self) {
@@ -313,7 +320,7 @@ impl SlowQueue {
     }
     fn run(&self, native: &Client, replies: &Sender<Update>) {
         loop {
-            let (generation, scope, invalidation) = {
+            let read = {
                 let mut wanted = self.wanted.lock().unwrap();
                 loop {
                     if wanted.stopped {
@@ -326,12 +333,10 @@ impl SlowQueue {
                 }
             };
             let parts = native
-                .slow_parts(scope.connection.clone(), scope.yard.clone())
-                .unwrap_or_else(|error| SlowParts::failed(scope.yard.is_some(), &error));
+                .slow_parts(read.scope.connection.clone(), read.scope.yard.clone())
+                .unwrap_or_else(|error| SlowParts::failed(read.scope.yard.is_some(), &error));
             let update = Update::Slow {
-                generation,
-                scope,
-                invalidation,
+                read,
                 parts: Box::new(parts),
             };
             if replies.send_blocking(update).is_err() {
@@ -594,7 +599,9 @@ impl Worker {
                             arguments,
                         } => Update::Planned {
                             request,
-                            result: native.plan(scope.connection, scope.yard, command, arguments),
+                            result: native
+                                .plan(scope.connection, scope.yard, command, arguments)
+                                .map(Box::new),
                         },
                         OwnerCommand::Execute {
                             request,
@@ -792,36 +799,32 @@ impl Worker {
                         break;
                     }
                 }
-                if let Some((generation, scope)) = details {
-                    let invalidation = invalidations.lock().unwrap().version(&scope.connection);
+                if let Some(mut read) = details {
+                    let (connection, yard) = (&read.scope.connection, &read.scope.yard);
+                    read.invalidation = invalidations.lock().unwrap().version(connection);
                     let result = native
-                        .retain_read_scope(scope.connection.clone(), scope.yard.clone())
-                        .and_then(|()| match &scope.yard {
+                        .retain_read_scope(connection.clone(), yard.clone())
+                        .and_then(|()| match yard {
                             Some(yard) => native
-                                .yard(scope.connection.clone(), yard.clone())
+                                .yard(connection.clone(), yard.clone())
                                 .map(|details| Details::Yard(Box::new(details))),
                             None => native
-                                .host(scope.connection.clone())
+                                .host(connection.clone())
                                 .map(|details| Details::Host(Box::new(details))),
                         });
                     invalidations
                         .lock()
                         .unwrap()
-                        .finished(&scope.connection, result.is_err());
-                    let page = result.is_ok().then(|| scope.clone());
+                        .finished(connection, result.is_err());
+                    let slow = result.is_ok().then(|| read.clone());
                     if replies
-                        .send_blocking(Update::Details {
-                            generation,
-                            scope,
-                            invalidation,
-                            result,
-                        })
+                        .send_blocking(Update::Details { read, result })
                         .is_err()
                     {
                         break;
                     }
-                    if let Some(scope) = page {
-                        slow_parts.ask(generation, scope, invalidation);
+                    if let Some(read) = slow {
+                        slow_parts.ask(read);
                     }
                 }
                 if let Some(selection) = save {
@@ -946,11 +949,11 @@ impl Worker {
         false
     }
 
-    pub fn details(&self, generation: u64, scope: Scope) {
+    pub fn details(&self, read: PageRead) {
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if !pending.stopped {
-            pending.details = Some((generation, scope));
+            pending.details = Some(read);
             wake.notify_one();
         }
     }

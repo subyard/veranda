@@ -60,7 +60,8 @@ jobs:
       - name: Install system GTK SDK
         run: |
           bash dev/ci/apt-install.sh --no-install-recommends \
-            libgtk-4-dev libadwaita-1-dev xvfb xauth python3-gi gir1.2-atspi-2.0
+            libgtk-4-dev libadwaita-1-dev librsvg2-common adwaita-icon-theme \
+            xvfb xauth python3-gi gir1.2-atspi-2.0
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
       - name: Check GTK desktop formatting
@@ -107,6 +108,10 @@ jobs:
             a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
             a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
             a_plan_ends_with_its_time_and_can_be_asked_for_again \
+            a_slow_answer_counts_only_for_the_read_it_was_started_for \
+            a_renewed_plan_follows_the_yard_and_waits_for_its_host \
+            a_confirmed_plan_that_was_not_started_stays_under_review_when_its_dialog_is_gone \
+            an_unknown_outcome_is_looked_up_where_it_belongs \
             a_page_does_not_wait_for_its_slow_checks \
             an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
             every_icon_is_drawn_and_known_to_the_check_of_the_package \

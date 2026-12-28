@@ -57,7 +57,11 @@ def changes():
         event.update(sequence=sequence, revision=sequence, operationId='')
         send(event)
 def checks(request):
-    while os.path.exists(path('hold-checks')): time.sleep(0.01)
+    while os.path.exists(path('hold-checks')):
+        time.sleep(0.01)
+        try: os.unlink(path('release-check'))
+        except FileNotFoundError: continue
+        break
     reply(request, fixture('yard-readiness'))
 def plan(request):
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
@@ -66,6 +70,7 @@ def plan(request):
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
         seconds=float(open(path('plan-seconds')).read()) if os.path.exists(path('plan-seconds')) else 60)
+    result['plan']['assessment'] = dict(action='stop', effect='mutation', changed=True, recovery='reversible')
     if os.path.exists(path('deliberate')): result['plan'].update(confirmation='prompt-default-no')
     result['expiresAt'] = expires.isoformat().replace('+00:00', 'Z')
     reply(request, result)
@@ -468,6 +473,21 @@ impl Fixture {
         self.wait("a running operation", || {
             self.button("Cancel")
                 .is_some_and(|cancel| cancel.is_sensitive())
+        });
+    }
+    /// The requests that the owners got since `requests` was set.
+    fn requested(&self, method: &str) -> usize {
+        let requests = fs::read_to_string(self.root.join("requests")).unwrap();
+        requests.lines().filter(|line| *line == method).count()
+    }
+    fn connect(&self) {
+        self.click("Connect a server");
+        let destination: gtk::Entry = self.find();
+        destination.set_text("user@owner.test");
+        self.click("Review host key");
+        self.click("Accept and connect");
+        self.wait("the remote owner", || {
+            self.page() == "user@owner.test" && self.connected()
         });
     }
     /// Another Subyard, by version, contract revision and missing capabilities, answers after the
@@ -950,7 +970,10 @@ fn a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button(
     let stop = fixture.button("Stop…").unwrap();
     fixture.plan("Stop…");
     let fact = fixture.row("Can be undone");
-    assert_eq!(fact.subtitle().as_deref(), Some("yes, start it again"));
+    assert_eq!(
+        fact.subtitle().as_deref(),
+        Some("Yes. To go back, start it again.")
+    );
     assert_eq!(fixture.focus().as_ref(), Some(fact.upcast_ref()));
     let window = fixture.window();
     assert!(window.default_widget().is_none(), "Enter confirms nothing");
@@ -987,6 +1010,27 @@ fn a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button(
     assert_eq!(fixture.page(), "This computer / default");
     fixture.wait("a usable plan", || {
         fixture.button("Stop yard").unwrap().is_sensitive()
+    });
+
+    // The page of another yard has the same button, and the focus is on it.
+    fixture.discard();
+    fixture.set("hold-plan", "");
+    fixture.click("Stop…");
+    fixture.wait("the bar", || {
+        fixture.shows("The host is preparing the plan")
+    });
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
+    assert!(stop.grab_focus());
+    fixture.unset("hold-plan");
+    fixture.wait("the offer", || fixture.shows("Waits for your review"));
+    fixture.pump(Duration::from_millis(100));
+    assert!(!fixture.reviewing() && fixture.page() == "This computer / work");
+    fixture.click("Review");
+    fixture.wait("a usable plan", || {
+        fixture
+            .button("Stop yard")
+            .is_some_and(|stop| stop.is_sensitive())
     });
 
     // The confirming button had the focus when a change disabled it.
@@ -1097,6 +1141,235 @@ fn an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_slow_answer_counts_only_for_the_read_it_was_started_for() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("hold-checks", "");
+    fixture.set("requests", "");
+    fixture.refresh();
+    fixture.wait("the slow question", || {
+        fixture.requested("yard.readiness") == 1
+    });
+    // The user asks again, and the newer inventory knows of more problems.
+    let problems = r#"{"readiness": {"freshness": "current", "findings": 2, "unknown": 0}}"#;
+    fixture.yards_with("yards", &[("default", problems.into())]);
+    fixture.set("requests", "");
+    fixture.refresh();
+    fixture.wait("the newer details", || {
+        fixture.requested("settings.list") == 1 && fixture.state(1) == "Running, 2 problems"
+    });
+    // The answer to the first question comes only now.
+    fixture.set("release-check", "");
+    fixture.wait("the next slow question", || {
+        fixture.requested("yard.readiness") == 1
+    });
+    fixture.pump(Duration::from_millis(200));
+    assert_eq!(fixture.state(1), "Running, 2 problems");
+    assert!(fixture.shows("Problems: being checked"));
+    fixture.unset("hold-checks");
+    fixture.wait("the answer to the last read", || {
+        fixture.shows("Problems: 1 found") && fixture.state(1) == "Running, 1 problem"
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_renewed_plan_follows_the_yard_and_waits_for_its_host() {
+    let fixture = Fixture::open(&["default"]);
+    let show = |name: &str, id: char| {
+        fixture.yards_with("yards", &[("default", yard_id('d')), (name, yard_id(id))]);
+        fixture.refresh();
+    };
+    let expire = || fixture.wait("the end", || fixture.button("Review again").is_some());
+    show("work", 'a');
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
+    fixture.set("plan-seconds", "2");
+    fixture.plan("Stop…");
+    expire();
+
+    // It has another name now: the same yard is asked about.
+    show("lab", 'a');
+    fixture.click("Review again");
+    fixture.wait("the plan for the same yard", || {
+        fixture.reviewing() && fixture.shows("Stop yard lab on this computer?")
+    });
+    expire();
+    // Another yard has its name now: nothing is asked for that one.
+    show("lab", 'b');
+    fixture.set("requests", "");
+    fixture.click("Review again");
+    fixture.wait("the reason", || fixture.shows("Nothing was asked for it"));
+    fixture.pump(Duration::from_millis(100));
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    fixture.click("Dismiss");
+
+    // Another host is open: this one is read first, and then asked once.
+    fixture.select(1);
+    fixture.wait("the yard", || fixture.page() == "This computer / default");
+    fixture.plan("Stop…");
+    expire();
+    fixture.unset("plan-seconds");
+    fixture.connect();
+    fixture.set("requests", "");
+    fixture.set("hold-reads", "");
+    fixture.click("Review again");
+    fixture.wait("the wait", || {
+        fixture.page() == "This computer / default" && fixture.shows("The server is being read")
+    });
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    fixture.unset("hold-reads");
+    fixture.wait("the plan", || {
+        fixture
+            .button("Stop yard")
+            .is_some_and(|stop| stop.is_sensitive())
+    });
+    assert_eq!(fixture.requested("operation.plan"), 1);
+    fixture.discard();
+
+    // The host does not answer: that is said, and nothing is asked for later.
+    fixture.select(3);
+    fixture.wait("the remote owner", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+    fixture.plan("Stop default");
+    fixture.set("ssh-failure", "Connection refused\n");
+    fixture.wait("the lost session", || fixture.shows("lost or renewed"));
+    fixture.select(1);
+    fixture.wait("the local owner", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    fixture.set("requests", "");
+    fixture.click("Review again");
+    fixture.wait("the reason", || {
+        fixture.shows("does not answer now, so no new plan was asked for")
+    });
+    assert_eq!(fixture.requested("operation.plan"), 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_confirmed_plan_that_was_not_started_stays_under_review_when_its_dialog_is_gone() {
+    let fixture = Fixture::open(&["default"]);
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(true);
+    // The first choice makes the directory of the saved state.
+    fixture.select(0);
+    fixture.wait("the host", || fixture.page() == "This computer");
+    fixture.select(1);
+    let lock = fixture.root.join("state/connections.lock");
+    fixture.wait("the saved choice", || {
+        fixture.page() == "This computer / default" && lock.exists() && fixture.connected()
+    });
+    fixture.pump(Duration::from_millis(200));
+    // As a sheet in a narrow window it leaves in another way than as a dialog.
+    for width in [1000, 420] {
+        fixture.window().set_default_size(width, 640);
+        fixture.pump(Duration::from_millis(400));
+        fixture.plan("Stop…");
+        fixture.pump(Duration::from_millis(400));
+        fixture.set("requests", "");
+        // Another program saves in this moment, which refuses at once.
+        let held = fs::File::open(&lock).unwrap();
+        held.lock().unwrap();
+        fixture.click("Stop yard");
+        fixture.wait("the refusal", || fixture.shows("Nothing was started"));
+        fixture.pump(Duration::from_millis(800));
+        assert!(!fixture.reviewing(), "the dialog is gone");
+        assert!(fixture.shows("Nothing was started"));
+        drop(held);
+        fixture.click("Review");
+        fixture.wait("the same plan", || {
+            fixture
+                .button("Stop yard")
+                .is_some_and(|stop| stop.is_sensitive())
+        });
+        for method in ["operation.discard", "operation.plan", "operation.execute"] {
+            assert_eq!(fixture.requested(method), 0, "{method}");
+        }
+        // The user closes it: that discards the plan.
+        fixture.pump(Duration::from_millis(400));
+        fixture.find::<adw::Dialog>().close();
+        fixture.wait("the discard", || {
+            fixture.requested("operation.discard") == 1 && fixture.button("Review").is_none()
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_unknown_outcome_is_looked_up_where_it_belongs() {
+    let fixture = Fixture::open(&["default"]);
+    let unknown = |said: &str| {
+        fixture.set("crash", "");
+        fixture.wait(said, || fixture.shows(said));
+        fixture.unset("crash");
+    };
+    fixture.execute();
+    unknown("Outcome unknown: Stop yard default on this computer");
+    fixture.wait("the reconnected owner", || fixture.connected());
+    fixture.connect();
+    // Another operation runs on the other host: its outcome is awaited, not unknown.
+    fixture.plan("Stop default");
+    fixture.click("Stop yard");
+    fixture.wait("a running operation", || {
+        fixture
+            .button("Cancel")
+            .is_some_and(|cancel| cancel.is_sensitive())
+    });
+
+    // While a server is being connected nothing leads away from that.
+    fixture.click("Connect a server");
+    fixture.click("Details of unknown outcomes");
+    fixture.wait("the details", || {
+        fixture.shows("does not know whether the host accepted the plan")
+    });
+    fixture.set("requests", "");
+    let buttons = fixture.widgets().into_iter().filter_map(|widget| {
+        let button = widget.downcast::<gtk::Button>().ok()?;
+        (button.label().as_deref() == Some("Refresh state")).then_some(button)
+    });
+    let buttons: Vec<_> = buttons.collect();
+    assert_eq!(buttons.len(), 2);
+    for button in buttons {
+        assert!(!button.is_sensitive());
+        button.emit_clicked();
+    }
+    fixture.pump(Duration::from_millis(200));
+    assert_eq!(fixture.requested("owner.inventory"), 0);
+    fixture.find::<adw::Dialog>().close();
+    fixture.pump(Duration::from_millis(400));
+    fixture.click("Cancel");
+    fixture.wait("the page", || fixture.page() == "user@owner.test");
+
+    fixture.click("Refresh state");
+    fixture.wait("the host of the unknown outcome", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+
+    // Only the outcome on a removed server is left: the reason stands in place of the refresh.
+    unknown("Outcome unknown of 2 operations");
+    fixture.click("Details of unknown outcomes");
+    fixture.click("Dismiss");
+    fixture.wait("one outcome", || {
+        fixture.shows("Outcome unknown: Stop yard default on user@owner.test")
+    });
+    fixture.find::<adw::Dialog>().close();
+    fixture.pump(Duration::from_millis(400));
+    fixture.select(2);
+    fixture.wait("the remote owner", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+    fixture.act("remove");
+    fixture.click("Remove server");
+    fixture.wait("the reason", || {
+        fixture.page() == "This computer / default"
+            && fixture.shows("its state cannot be read from here any more")
+    });
+    assert!(!fixture.button("Refresh state").unwrap().is_sensitive());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_plan_ends_with_its_time_and_can_be_asked_for_again() {
     let fixture = Fixture::open(&["default"]);
     fixture.set("plan-seconds", "2");
@@ -1188,18 +1461,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         !fixture.stored("desktop").contains("unknown")
     });
 
-    fixture.click("Connect a server");
-    let destination = fixture
-        .widgets()
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
-        .unwrap();
-    destination.set_text("user@owner.test");
-    fixture.click("Review host key");
-    fixture.click("Accept and connect");
-    fixture.wait("the remote owner", || {
-        fixture.page() == "user@owner.test" && fixture.connected()
-    });
+    fixture.connect();
     // F6 leaves the navigator for the control last used in the page, and a reply that
     // arrives afterwards does not move the focus.
     let used = fixture.button("Stop default").unwrap();

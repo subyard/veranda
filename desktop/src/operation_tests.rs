@@ -1,6 +1,15 @@
 use super::*;
 use crate::task::Place;
+use serde_json::{json, Value};
+use std::time::Duration;
 
+fn key() -> StateKey {
+    StateKey {
+        connection: None,
+        host: "atlas".into(),
+        yard: Some(veranda_lib::local_fleet::YardKey::Name("web".into())),
+    }
+}
 fn operation<P>() -> Operation<P> {
     let scope = Scope {
         connection: None,
@@ -12,13 +21,22 @@ fn operation<P>() -> Operation<P> {
         new: false,
     };
     let task = Task::new("stop", &[], place);
-    Operation::planning(1, scope, "stop".into(), vec![], task)
+    let ask = Ask {
+        request: 1,
+        scope,
+        key: key(),
+        from: (1, Some(key())),
+        command: "stop".into(),
+        arguments: vec![],
+    };
+    Operation::planning(ask, task)
 }
 fn reviewing() -> Operation<&'static str> {
     let mut op = operation();
     op.phase = Phase::Review;
     op.plan = Some("plan-1");
     op.operation_id = Some("operation-1".into());
+    op.deadline = Some(Instant::now() + Duration::from_secs(60));
     op
 }
 fn buttons<P>(op: &Operation<P>) -> Vec<Button> {
@@ -62,14 +80,170 @@ fn execute_is_decided_before_admission_and_consumes_the_review() {
 }
 
 #[test]
-fn a_plan_whose_time_is_over_is_never_executed() {
+fn a_plan_whose_time_is_over_is_never_executed_in_whatever_phase_it_ends() {
+    let over = |op: &mut Operation<&'static str>| op.deadline = Some(Instant::now());
     let mut op = reviewing();
-    assert!(op.expire() && !op.expire());
+    assert!(!op.expired() && !op.renewable());
+    over(&mut op);
+    assert!(op.expired() && op.renewable());
     assert!(op.executable_review().is_none() && op.take_review().is_none());
     assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Discard]);
+
+    // It ends while the confirmed plan is on its way, which then turns out not to be sent.
     let mut op = reviewing();
-    op.phase = Phase::Running;
-    assert!(!op.expire() && !op.expired);
+    assert!(op.take_review().is_some());
+    over(&mut op);
+    assert!(!op.expired() && !op.renewable(), "it may run");
+    op.execution_not_submitted(&NativeError::new("connection_store_busy", "Try again."));
+    assert_eq!(op.phase, Phase::Review);
+    assert!(op.executable_review().is_none() && op.note.is_none());
+    assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Discard]);
+    // It is asked for again once, however often the button is pressed meanwhile.
+    op.renewing = true;
+    assert!(!op.renewable());
+}
+
+#[test]
+fn only_the_user_discards_a_plan_by_closing_its_dialog() {
+    // Closing tells of itself at once, or after another review took the place of the first one.
+    for late in [false, true] {
+        let mut showing = Showing::default();
+        assert!(showing.show(1) && showing.open());
+        assert!(showing.leave() && !showing.open());
+        if late {
+            assert!(!showing.show(2), "it has to leave the screen first");
+            assert_eq!(showing.closed(), Closed::Again);
+        } else {
+            assert_eq!(showing.closed(), Closed::ByProgram);
+        }
+        assert!(showing.show(2));
+        assert_eq!(showing.closed(), Closed::ByUser(2));
+        assert!(!showing.leave(), "there is nothing left to close");
+        assert_eq!(showing.closed(), Closed::ByProgram);
+    }
+}
+
+fn step(decision: &str, consequence: &str) -> Value {
+    json!({"id": decision, "target": "yard web", "observed": "a", "desired": "b",
+        "decision": decision, "verify": "read it", "consequence": consequence})
+}
+fn judged(confirmation: &str, plan: Value) -> Judgement {
+    let assessment = serde_json::from_value(plan["assessment"].clone()).unwrap();
+    let request = serde_json::from_value(plan["confirmationRequest"].clone()).unwrap();
+    let steps: Vec<_> = serde_json::from_value(plan["steps"].clone()).unwrap();
+    let consequences: Option<Vec<_>> =
+        serde_json::from_value(plan["consequences"].clone()).unwrap();
+    let assessment: Option<PlanAssessment> = assessment;
+    let request: Option<ConfirmationRequest> = request;
+    judge(
+        &operation::<()>().task,
+        &Told {
+            target: "local-owner",
+            confirmation,
+            consequences: &consequences.unwrap_or_default(),
+            assessment: assessment.as_ref(),
+            request: request.as_ref(),
+            steps: &steps,
+            digest: "abc",
+        },
+    )
+}
+
+#[test]
+fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
+    let nothing = "Nothing changes: everything is already as this plan wants it.";
+    let assessment = |changed: bool| json!({"action": "stop", "effect": "mutation", "changed": changed, "recovery": "not-needed"});
+    let skipped = json!([step("skip", "The yard stops.")]);
+    for plan in [
+        json!({"steps": skipped, "assessment": assessment(false)}),
+        json!({"steps": skipped}),
+    ] {
+        let shown = judged("never", plan);
+        assert_eq!(shown.consequences, [nothing]);
+        assert_eq!(shown.changes, "nothing");
+        assert!(shown.said.contains(&(
+            "Confirmation".into(),
+            "The host does not ask for one.".into()
+        )));
+    }
+    let mixed = json!([
+        step("skip", "The yard stops."),
+        step("conditional", "A link is made."),
+        step("apply", "A file is written.")
+    ]);
+    // A step that is carried out goes before a word that denies it.
+    for changed in [true, false] {
+        let shown = judged(
+            "prompt-default-yes",
+            json!({"steps": mixed, "assessment": assessment(changed)}),
+        );
+        assert_eq!(
+            shown.consequences,
+            [
+                "Only if it is needed: A link is made.",
+                "A file is written."
+            ]
+        );
+        assert_eq!(shown.changes, "this yard");
+    }
+}
+
+#[test]
+fn everything_that_the_host_says_about_a_plan_is_shown_once() {
+    let plan = json!({
+        "steps": [step("apply", "Stops it.")],
+        "consequences": ["Stops it."],
+        "assessment": {"action": "stop", "effect": "mutation", "changed": true,
+            "recovery": "reversible", "impacts": ["yard-runtime"],
+            "consequences": ["Stops it.", "Work that runs there ends."]},
+        "confirmationRequest": {"summary": "Stop the yard", "default": "yes",
+            "consequences": ["Sessions are closed."]},
+    });
+    let shown = judged("prompt-default-yes", plan.clone());
+    assert_eq!(
+        shown.consequences,
+        [
+            "Stops it.",
+            "Work that runs there ends.",
+            "Sessions are closed."
+        ]
+    );
+    assert_eq!(shown.undo, "Yes. To go back, start it again.");
+    assert!(!shown.guarded && shown.warnings.is_empty());
+    let said: Vec<_> = shown.said.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "atlas (local-owner)",
+            "The host asks for one and suggests: yes.",
+            "Stop the yard",
+            "mutation, reversible, yard-runtime",
+            "abc"
+        ]
+    );
+
+    // Either place can ask for a deliberate decision, and what is not known counts as the worst.
+    let changed = |path: &str, value: &str| {
+        let mut plan = plan.clone();
+        *plan.pointer_mut(path).unwrap() = value.into();
+        judged("prompt-default-yes", plan)
+    };
+    let deliberate = "The host asks to decide this deliberately.";
+    for shown in [
+        judged("prompt-default-no", plan.clone()),
+        changed("/confirmationRequest/default", "no"),
+    ] {
+        assert!(shown.guarded && shown.warnings == [deliberate]);
+    }
+    assert!(changed("/assessment/effect", "destruction").guarded);
+    for recovery in ["irreversible", "later"] {
+        let shown = changed("/assessment/recovery", recovery);
+        assert!(shown.guarded && shown.warnings.len() == 1);
+    }
+    let silent = json!({"steps": [step("apply", "Stops it.")]});
+    let shown = judged("prompt-default-yes", silent);
+    assert!(shown.guarded && shown.undo == "Subyard does not say.");
+    assert_eq!(shown.warnings, ["Expect that this cannot be undone."]);
 }
 
 #[test]
@@ -221,15 +395,21 @@ fn a_failure_says_what_was_reported_without_a_command() {
 
 #[test]
 fn unknown_outcomes_have_one_line_of_their_own() {
-    assert_eq!(unknown_bar(&[]), None);
+    assert_eq!(unknown_bar(&[], None), None);
     let titles = ["Stop yard web on atlas".to_owned(), "Start yard".into()];
-    let bar = unknown_bar(&titles[..1]).unwrap();
+    let bar = unknown_bar(&titles[..1], None).unwrap();
     assert_eq!(bar.title, "Outcome unknown: Stop yard web on atlas");
-    let bar = unknown_bar(&titles).unwrap();
+    let bar = unknown_bar(&titles, None).unwrap();
     assert_eq!(bar.title, "Outcome unknown of 2 operations");
     assert_eq!(
         bar.buttons,
         [(Button::Details, None), (Button::Refresh, None)]
+    );
+    let bar = unknown_bar(&titles, Some("It was removed.")).unwrap();
+    assert_eq!(bar.detail, "Nothing was repeated. It was removed.");
+    assert_eq!(
+        bar.buttons[1],
+        (Button::Refresh, Some("It was removed.".into()))
     );
 }
 

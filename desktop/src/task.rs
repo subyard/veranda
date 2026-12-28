@@ -3,6 +3,8 @@
 use crate::wording::on;
 use veranda_lib::protocol::PlanRecovery;
 
+const NO_WAY_BACK: &str = "Veranda has no button for going back.";
+
 /// The words for one operation: "Stop yard web", said in every tense that the window needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
@@ -16,8 +18,8 @@ pub struct Task {
     pub confirm: &'static str,
     /// What a plan of this kind changes.
     pub changes: String,
-    /// How it is undone, if the host does not say that it cannot be.
-    undo: &'static str,
+    /// How Veranda leads back, if the host says that there is a way.
+    way_back: &'static str,
     /// The host that the plan comes from.
     pub host: String,
 }
@@ -46,7 +48,7 @@ impl Task {
             "this host"
         };
         let say = |title: String, doing: String, done: String| (title, doing, done);
-        let ((title, doing, done), confirm, changes, undo) = match (command, &words[..]) {
+        let ((title, doing, done), confirm, changes, way_back) = match (command, &words[..]) {
             ("start", _) => (
                 say(
                     format!("Start {object}"),
@@ -55,7 +57,7 @@ impl Task {
                 ),
                 "Start yard",
                 this.to_owned(),
-                "yes, stop it again",
+                "To go back, stop it again.",
             ),
             ("stop", _) => (
                 say(
@@ -65,7 +67,7 @@ impl Task {
                 ),
                 "Stop yard",
                 this.into(),
-                "yes, start it again",
+                "To go back, start it again.",
             ),
             ("init", ["--profile", ..]) => creation(&object, place.host),
             ("init", _) if place.new => creation(&object, place.host),
@@ -77,7 +79,7 @@ impl Task {
                 ),
                 "Apply settings",
                 this.into(),
-                "not by itself; change the settings back and apply them again",
+                "To go back, change the settings back and apply them again.",
             ),
             ("provision", [name, ..]) => (
                 say(
@@ -87,7 +89,7 @@ impl Task {
                 ),
                 "Set up",
                 this.into(),
-                "not by itself; what it installs stays in the yard",
+                NO_WAY_BACK,
             ),
             ("config", ["sync", "connect", ..]) => (
                 say(
@@ -97,7 +99,7 @@ impl Task {
                 ),
                 "Connect",
                 "saved settings of this host".into(),
-                "not by itself",
+                NO_WAY_BACK,
             ),
             ("config", ["sync", "pull", ..]) => (
                 say(
@@ -107,7 +109,7 @@ impl Task {
                 ),
                 "Receive",
                 "saved settings of this host".into(),
-                "not by itself; the earlier settings stay in the repository",
+                "The earlier settings stay in the repository. Veranda has no button for going back.",
             ),
             ("config", ["sync", "push", ..]) => (
                 say(
@@ -117,7 +119,7 @@ impl Task {
                 ),
                 "Save to the shared settings",
                 "another service: the Git server".into(),
-                "not by itself; a later change can replace it",
+                "A later change can replace it.",
             ),
             ("config", ["unset", ..]) => (
                 say(
@@ -127,7 +129,7 @@ impl Task {
                 ),
                 "Reset setting",
                 "saved settings".into(),
-                "yes, set it again",
+                "To go back, set it again.",
             ),
             ("config", ["set", name, ..]) if crate::profiles::is_profile_setting(name) => (
                 say(
@@ -137,7 +139,7 @@ impl Task {
                 ),
                 "Save change",
                 "saved settings".into(),
-                "yes, change them back",
+                "To go back, change them back.",
             ),
             ("config", _) => (
                 say(
@@ -147,7 +149,7 @@ impl Task {
                 ),
                 "Save change",
                 "saved settings".into(),
-                "yes, change it back",
+                "To go back, change it back.",
             ),
             ("keys", _) => (
                 say(
@@ -157,7 +159,7 @@ impl Task {
                 ),
                 "Sync now",
                 "the secrets of this host and of the servers it shares them with".into(),
-                "no",
+                NO_WAY_BACK,
             ),
             _ => (
                 say(
@@ -167,7 +169,7 @@ impl Task {
                 ),
                 "Confirm change",
                 this.into(),
-                "not known",
+                NO_WAY_BACK,
             ),
         };
         Self {
@@ -176,18 +178,30 @@ impl Task {
             done,
             confirm,
             changes,
-            undo,
+            way_back,
             host: place.host.into(),
         }
     }
 
-    /// Whether it can be undone. What the host says about the plan goes before the general rule.
-    pub fn undo(&self, recovery: Option<&PlanRecovery>) -> &str {
-        match recovery {
-            Some(PlanRecovery::Irreversible) => "no",
-            Some(PlanRecovery::NotNeeded) => "not needed",
-            _ => self.undo,
-        }
+    /// Whether it can be undone, as the host says it, with the way that Veranda has for it. The
+    /// second text warns: what the host does not say, or what Veranda does not know, counts as
+    /// the worst.
+    pub fn undo(&self, recovery: Option<&PlanRecovery>) -> (String, Option<&'static str>) {
+        let undo = match recovery {
+            Some(PlanRecovery::NotNeeded) => return ("There is nothing to undo.".into(), None),
+            Some(PlanRecovery::Reversible) => "Yes.",
+            Some(PlanRecovery::Recreatable) => "Not itself, but what is lost can be made again.",
+            Some(PlanRecovery::Irreversible) => {
+                return ("No.".into(), Some("This cannot be undone."))
+            }
+            Some(PlanRecovery::Unknown(_)) | None => {
+                return (
+                    "Subyard does not say.".into(),
+                    Some("Expect that this cannot be undone."),
+                )
+            }
+        };
+        (format!("{undo} {}", self.way_back), None)
     }
 }
 
@@ -207,7 +221,7 @@ fn creation(object: &str, host: &str) -> Words {
         ),
         "Create yard",
         format!("{place} and the new yard"),
-        "not by itself; a yard has to be removed",
+        NO_WAY_BACK,
     )
 }
 
@@ -347,13 +361,24 @@ mod tests {
     }
 
     #[test]
-    fn the_host_can_say_that_nothing_undoes_a_plan() {
+    fn whether_it_can_be_undone_is_what_the_host_says() {
         let stop = task("stop", &[], Some("web"), false);
-        assert_eq!(stop.undo(None), "yes, start it again");
+        let undo = |recovery: Option<&str>| {
+            let recovery = recovery.map(|word| PlanRecovery::from(word.to_owned()));
+            stop.undo(recovery.as_ref())
+        };
+        let yes = "Yes. To go back, start it again.";
+        assert_eq!(undo(Some("reversible")), (yes.into(), None));
+        let nothing = "There is nothing to undo.";
+        assert_eq!(undo(Some("not-needed")), (nothing.into(), None));
+        assert!(undo(Some("recreatable")).0.starts_with("Not itself, but"));
         assert_eq!(
-            stop.undo(Some(&PlanRecovery::Unknown("later".into()))),
-            "yes, start it again"
+            undo(Some("irreversible")),
+            ("No.".into(), Some("This cannot be undone."))
         );
-        assert_eq!(stop.undo(Some(&PlanRecovery::Irreversible)), "no");
+        for unknown in [None, Some("later")] {
+            let worst = "Expect that this cannot be undone.";
+            assert_eq!(undo(unknown), ("Subyard does not say.".into(), Some(worst)));
+        }
     }
 }

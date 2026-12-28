@@ -9,7 +9,7 @@ use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
 use crate::network::Network;
-use crate::plan_facts::{PlanAssessment, Privilege};
+use crate::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
 use crate::protocol::*;
 use crate::readiness::Readiness;
 use crate::sessions::{self, Descriptor, Launch};
@@ -1309,11 +1309,12 @@ impl Client {
             confirmation: exact.plan.confirmation,
             consequences: exact.plan.consequences,
             expires_at: exact.expires_at,
-            valid_for,
+            deadline: expires,
             steps: exact.plan.steps,
             target: exact.plan.target,
             privilege: exact.plan.privilege,
             assessment: exact.plan.assessment,
+            confirmation_request: exact.plan.confirmation_request,
             session: session.rpc.ended(),
             cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
         };
@@ -1872,7 +1873,7 @@ fn list_text(value: &str) -> bool {
             .chars()
             .any(|character| character.is_control() && !character.is_whitespace())
 }
-fn required(value: &str, limit: usize) -> bool {
+pub(crate) fn required(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && text(value, limit)
 }
 /// Only a changed registration invalidates a session's bound trust. Other
@@ -2555,6 +2556,8 @@ struct OwnerPlan {
     privilege: Option<Privilege>,
     #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
     assessment: Option<PlanAssessment>,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    confirmation_request: Option<ConfirmationRequest>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2596,6 +2599,16 @@ impl ExactPlan {
                 .consequences
                 .iter()
                 .any(|value| !required(value, 8192))
+            || self
+                .plan
+                .assessment
+                .as_ref()
+                .is_some_and(|assessment| !assessment.valid())
+            || self
+                .plan
+                .confirmation_request
+                .as_ref()
+                .is_some_and(|request| !request.valid())
         {
             return Err(transport::invalid());
         }
@@ -2638,11 +2651,12 @@ pub struct OperationPlan {
     consequences: Vec<String>,
     expires_at: String,
     #[serde(skip)]
-    valid_for: Duration,
+    deadline: Instant,
     steps: Vec<Step>,
     target: PlanTarget,
     privilege: Option<Privilege>,
     assessment: Option<PlanAssessment>,
+    confirmation_request: Option<ConfirmationRequest>,
     #[serde(skip)]
     session: transport::Ended,
     /// Why the operation cannot be cancelled: another session of the owner can differ.
@@ -3186,9 +3200,10 @@ impl OperationPlan {
     pub fn expires_at(&self) -> &str {
         &self.expires_at
     }
-    /// How long the plan could be executed when it arrived. A longer time of the owner is cut.
-    pub fn valid_for(&self) -> Duration {
-        self.valid_for
+    /// Until when the plan can be executed, taken when it arrived. A longer time of the owner is
+    /// cut.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
     }
     /// Whether it uses root on the host; `None` if the plan does not say.
     pub fn privilege(&self) -> Option<&Privilege> {
@@ -3196,6 +3211,10 @@ impl OperationPlan {
     }
     pub fn assessment(&self) -> Option<&PlanAssessment> {
         self.assessment.as_ref()
+    }
+    /// What the owner asks before the plan runs.
+    pub fn confirmation_request(&self) -> Option<&ConfirmationRequest> {
+        self.confirmation_request.as_ref()
     }
     pub fn steps(&self) -> &[Step] {
         &self.steps

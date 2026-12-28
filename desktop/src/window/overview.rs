@@ -400,7 +400,7 @@ impl Window {
         let operation = operation.as_ref().filter(|operation| {
             operation.submitted()
                 && operation.scope.connection == key.0
-                && operation.key.as_ref().map(|key| &key.yard) == Some(&key.1)
+                && operation.key.yard == key.1
         })?;
         key.1.as_ref()?;
         Some(subyard_veranda::status::working(&operation.command))
@@ -419,20 +419,17 @@ impl Window {
         let details = self.details.borrow();
         let known = details
             .as_ref()
-            .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
-            .map(|(generation, asked, invalidation, details)| {
-                let current = self.details_are_current(*generation, asked, *invalidation);
-                (current, details)
-            });
+            .filter(|(read, _)| read.generation == model.generation && read.scope == scope)
+            .map(|(read, details)| (self.details_are_current(read), details));
         let (current, known) = known.unzip();
         let current = current.unwrap_or(false);
         let slow = self.slow.borrow();
         let slow = slow
             .as_ref()
-            .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
-            .map(|(generation, asked, invalidation, parts)| {
-                let current = self.details_are_current(*generation, asked, *invalidation);
-                (current && !self.slow_old.get(), parts)
+            .filter(|(read, _)| read.generation == model.generation && read.scope == scope)
+            .map(|(read, parts)| {
+                // They are as old as the inventory before them, not as the one that is shown.
+                (self.awaited(read) && self.details_are_current(read), parts)
             });
         let (slow_current, slow) = slow.unzip();
         let slow_current = slow_current.unwrap_or(false);

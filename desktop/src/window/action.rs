@@ -21,8 +21,12 @@ pub enum Action {
     /// Show one setting of the open object.
     Setting(String),
     Select(YardKey),
+    /// Name a new yard for the selected host.
     Create,
-    Error(String),
+    /// Name the repository for the settings of the selected host.
+    Repository,
+    /// Ask the Git server for the history of the settings.
+    Look,
 }
 pub type Callback = Rc<dyn Fn(Action)>;
 

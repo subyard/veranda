@@ -96,6 +96,9 @@ fn nonsecret(value: &str) -> bool {
     .iter()
     .any(|marker| lower.contains(marker))
 }
+/// What a new yard is to be named and to start from.
+pub const CREATE_NAME: &str = "create:name";
+pub const CREATE_PRESET: &str = "create:preset";
 pub const PROFILE_SELECTION: &str = "profiles:selection";
 /// One profile switched on or off, followed by its name.
 pub const PROFILE_DRAFT: &str = "profile:";

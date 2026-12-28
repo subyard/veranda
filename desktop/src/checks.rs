@@ -1,15 +1,18 @@
 //! The checks of an Overview: one row per question, answered from what the host reported. An
 //! unknown value is never shown as a good one, and a check without data is not made up: "in order"
 //! needs a word that is known to be good, and everything else that comes stays unknown.
+use crate::network::fault;
+use crate::repository::{exchange, last_look, shared, Exchange, Shared};
 use crate::sections::Section;
 use crate::settings::{belongs, changed};
 use crate::status::Icon;
 use crate::wording::{list, plural, problem};
 use veranda_lib::client::{HostSyncStatus, Part, Profiles, Setting, SyncPeer};
 use veranda_lib::functions::Subyard;
+use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, YardReadiness};
 use veranda_lib::network::Network;
-use veranda_lib::protocol::{NetworkConvergence, ReadinessFreshness, RecordKind, RecordState};
+use veranda_lib::protocol::{ReadinessFreshness, RecordKind, RecordState};
 use veranda_lib::readiness::Readiness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +153,14 @@ impl<T> Clone for Known<'_, T> {
 }
 impl<T> Copy for Known<'_, T> {}
 impl<'a, T> Known<'a, T> {
+    /// The value, or what a page says in its place.
+    pub fn split(self) -> (Option<&'a T>, Option<String>) {
+        match self.part.map(Part::value) {
+            Some(Ok(value)) => (Some(value), None),
+            Some(Err(text)) => (None, Some(text)),
+            None => (None, None),
+        }
+    }
     fn check(self, (id, title): (&str, &str), say: impl FnOnce(&'a T) -> Check) -> Option<Check> {
         let Some(part) = self.part else {
             return self.asked.then(|| checking(id, title));
@@ -167,6 +178,8 @@ pub struct HostFacts<'a> {
     pub subyard: &'a Subyard,
     pub yards: &'a [LocalYard],
     pub sync: Known<'a, HostSyncStatus>,
+    /// What the Git server said when the user asked for it, as long as nothing changed since.
+    pub look: Option<&'a History>,
     pub network: Known<'a, Network>,
 }
 
@@ -199,15 +212,17 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
     };
     let mut checks = vec![connection, subyard];
     let settings = ("shared-settings", "Shared settings");
-    let settings = facts.sync.check(settings, shared_settings);
+    let say = |sync| shared_settings(sync, facts.look);
+    let settings = facts.sync.check(settings, say);
     // One answer has both. If it is missing, one row says so.
     let read = facts.sync.part.is_none_or(|part| part.value().is_ok());
     let secrets = read.then(|| facts.sync.check(("secrets", "Secrets"), secrets));
-    let shared = settings.into_iter().chain(secrets.flatten());
-    checks.extend(shared.map(|check| check.opens(Section::Repository)));
+    checks.extend(settings.map(|check| check.opens(Section::Repository)));
+    checks.extend(secrets.flatten().map(|check| check.opens(Section::Keys)));
     if facts.yards.len() > 1 {
         let named = ("network", "Network");
-        checks.extend(facts.network.check(named, host_network));
+        let network = facts.network.check(named, host_network);
+        checks.extend(network.map(|check| check.opens(Section::Network)));
     }
     if !facts.fresh {
         checks = checks.into_iter().map(Check::pending).collect();
@@ -215,58 +230,47 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
     checks
 }
 
-fn shared_settings(sync: &HostSyncStatus) -> Check {
+fn shared_settings(sync: &HostSyncStatus, look: Option<&History>) -> Check {
     let check = |state, text: &str| {
         Check::new("shared-settings", state, format!("Shared settings: {text}"))
     };
-    let git = match (sync.registration(), sync.git()) {
-        ("not-configured", _) => {
+    let mut check = match shared(sync, look) {
+        Shared::NotSetUp => {
             return check(CheckState::Info, "not set up")
                 .detail("The settings of this host are kept on it only");
         }
-        ("configured", Some(git)) if git.available() => git,
-        ("configured" | "broken", _) => {
+        Shared::Broken => {
             return check(CheckState::Problem, "their copy on this host does not work");
         }
-        _ => return check(CheckState::Unknown, "their state is unknown"),
-    };
-    let fetched = Some(git.last_fetch()).filter(|time| !time.is_empty());
-    let (ahead, behind) = (git.ahead() as usize, git.behind() as usize);
-    let changed = git.staged() + git.unstaged() + git.untracked() > 0 || git.worktree() == "dirty";
-    let (ahead_only, behind_only) = (git.relation() == "ahead", git.relation() == "behind");
-    let mut check =
-        if sync.recovery_required() || git.conflicts() > 0 || git.worktree() == "conflicted" {
-            check(CheckState::Problem, "a change is not finished")
-                .detail("Files in their copy on this host contradict each other")
-        } else if git.relation() == "diverged" || (ahead > 0 && behind > 0) {
-            check(
-                CheckState::Problem,
-                "this host differs from the shared copy",
-            )
-            .detail(format!(
-                "{} made here, {behind} made elsewhere",
-                plural(ahead, "change")
-            ))
-        } else if behind > 0 || behind_only {
+        Shared::Unknown => return check(CheckState::Unknown, "their state is unknown"),
+        Shared::NotCompared => {
+            return check(CheckState::Unknown, "not compared with the shared copy");
+        }
+        Shared::Contradicting => check(CheckState::Problem, "a change is not finished")
+            .detail("Files in their copy on this host contradict each other"),
+        Shared::Interrupted => check(CheckState::Problem, "a change is not finished")
+            .detail("An earlier change was interrupted"),
+        Shared::Differs { ahead, behind } => check(
+            CheckState::Problem,
+            "this host differs from the shared copy",
+        )
+        .detail(format!(
+            "{} made here, {behind} made elsewhere",
+            plural(ahead, "change")
+        )),
+        Shared::Waiting(behind) => {
             let text = match behind {
                 0 => "newer changes are waiting".into(),
                 1 => "1 newer change is waiting".into(),
                 _ => format!("{behind} newer changes are waiting"),
             };
             check(CheckState::Attention, &text)
-        } else if ahead > 0 || ahead_only || changed {
-            check(CheckState::Attention, "changes of this host are not shared")
-        } else if git.relation() == "up-to-date"
-            && git.worktree() == "clean"
-            && !git.upstream().is_empty()
-            && fetched.is_some()
-        {
-            check(CheckState::Ok, "up to date")
-        } else {
-            return check(CheckState::Unknown, "not compared with the shared copy");
-        };
-    // The host answers from its last look at the Git server.
-    check.time = fetched.map(|time| ("As of", When::Text(time.into())));
+        }
+        Shared::NotShared(_) => check(CheckState::Attention, "changes of this host are not shared"),
+        Shared::Same => check(CheckState::Ok, "up to date"),
+    };
+    // Without a look asked for, the host answers from its last one at the Git server.
+    check.time = last_look(sync, look).map(|time| ("As of", When::Text(time.into())));
     check
 }
 
@@ -293,17 +297,17 @@ fn secrets(sync: &HostSyncStatus) -> Check {
     );
     let failing: Vec<_> = peers
         .iter()
-        .filter(|peer| peer.failed())
+        .filter(|peer| exchange(peer) == Exchange::Failed)
         .map(|peer| peer.name())
         .collect();
     let never: Vec<_> = peers
         .iter()
-        .filter(|peer| peer.last_success() <= 0)
+        .filter(|peer| exchange(peer) == Exchange::Never)
         .map(|peer| peer.name())
         .collect();
     let open: Vec<_> = peers
         .iter()
-        .filter(|peer| peer.last_attempt() > peer.last_success() || peer.consecutive_failures() > 0)
+        .filter(|peer| exchange(peer) == Exchange::Open)
         .map(|peer| peer.name())
         .collect();
     if conflicts > 0 {
@@ -328,29 +332,15 @@ fn secrets(sync: &HostSyncStatus) -> Check {
     }
 }
 
-/// Whether the network is applied; `None` if it is, so that the caller says what it is.
 fn network_fault(network: &Network) -> Option<Check> {
-    let check = |state, text: &str| Check::new("network", state, format!("Network: {text}"));
-    match &network.convergence {
-        NetworkConvergence::Converged => None,
-        NetworkConvergence::Drifted => Some(
-            check(
-                CheckState::Attention,
-                "not as it is set for the yards of this host",
-            )
-            .detail("Something else changed it, or a change is not applied yet"),
-        ),
-        _ => {
-            let mut unread: Vec<_> = network.unread.iter().map(|yard| &*yard.yard).collect();
-            unread.dedup();
-            let check = check(CheckState::Unknown, "could not be compared");
-            Some(if unread.is_empty() {
-                check
-            } else {
-                check.detail(format!("{} could not be read", list(&unread)))
-            })
-        }
-    }
+    let (state, text, detail) = fault(network)?;
+    let mut check = Check::new(
+        "network",
+        state,
+        format!("Network: {}", text.trim_start_matches("is ")),
+    );
+    check.detail = detail;
+    Some(check)
 }
 
 fn host_network(network: &Network) -> Check {

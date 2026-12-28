@@ -33,10 +33,15 @@ pub struct Object<'a> {
     pub subyard: Option<&'a Subyard>,
 }
 
+/// The most characters of a value beside its title.
+const VALUE_CHARS: i32 = 24;
+
 struct SettingLine {
     root: gtk::Widget,
     row: adw::ActionRow,
     value: gtk::Label,
+    /// The value in a narrow window: below the title, where it has the whole line.
+    below: gtk::Label,
     changed: gtk::Label,
     draft: gtk::Label,
 }
@@ -49,11 +54,22 @@ impl SettingLine {
     fn new(name: &str, sender: &Sender) -> Self {
         let row = row();
         row.set_activatable(true);
-        let value = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(24)
-            .css_classes(["monospace"])
-            .build();
+        let value = |most| {
+            gtk::Label::builder()
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(most)
+                .xalign(0.0)
+                .css_classes(["monospace"])
+                .build()
+        };
+        let (value, below) = (value(VALUE_CHARS), value(-1));
+        below.set_visible(false);
+        // The text of a row is a box of its own, in which the title comes first.
+        if let Some(text) = find(row.upcast_ref(), &|part| {
+            part.is::<gtk::Box>() && part.has_css_class("title")
+        }) {
+            below.insert_after(&text, text.first_child().as_ref());
+        }
         let badge = |text| {
             gtk::Label::builder()
                 .label(text)
@@ -73,15 +89,20 @@ impl SettingLine {
             root: row.clone().upcast(),
             row,
             value,
+            below,
             changed,
             draft,
         }
     }
-    fn set(&self, setting: &SettingRow) {
+    fn set(&self, setting: &SettingRow, narrow: bool) {
         set_row(&self.row, &setting.title, &setting.detail);
-        set_text(&self.value, &setting.value);
-        // A short value is never cut, however narrow the window is.
-        let chars = setting.value.chars().count().min(10) as i32;
+        for value in [&self.value, &self.below] {
+            set_text(value, &setting.value);
+        }
+        self.value.set_visible(!narrow);
+        self.below.set_visible(narrow && !setting.value.is_empty());
+        // Only a value that is longer than its place is cut.
+        let chars = (setting.value.chars().count() as i32).min(VALUE_CHARS);
         if self.value.width_chars() != chars {
             self.value.set_width_chars(chars);
         }
@@ -101,9 +122,9 @@ pub struct SettingsPage {
     checking: gtk::Label,
     empty: gtk::Label,
     environments: gtk::ListBox,
-    environments_row: adw::ActionRow,
     groups: Vec<(Topic, Group<String, SettingLine>)>,
     rows: Rc<RefCell<Vec<SettingRow>>>,
+    narrow: Cell<bool>,
     /// The object that the search and the filter were chosen for.
     object: RefCell<Option<(u64, Scope)>>,
     sender: Sender,
@@ -146,6 +167,8 @@ impl SettingsPage {
         let environments = boxed();
         let environments_row = row();
         environments_row.set_activatable(true);
+        let where_to = "Turned on and off on a page of their own";
+        set_row(&environments_row, "Environments", where_to);
         environments_row.add_suffix(&next());
         environments.append(&environments_row);
         for (_, group) in &groups {
@@ -166,9 +189,9 @@ impl SettingsPage {
             checking,
             empty,
             environments,
-            environments_row,
             groups,
             rows: Rc::default(),
+            narrow: Cell::default(),
             object: RefCell::default(),
             sender,
         });
@@ -205,7 +228,10 @@ impl SettingsPage {
         }
         let about = match &scope.yard {
             Some(yard) => format!("What applies to yard {yard} {}.", wording::on(object.host)),
-            None => format!("Values of {} and values shared by all hosts.", object.host),
+            None => format!(
+                "Values of {} and values shared by all hosts.",
+                wording::within(object.host)
+            ),
         };
         set_text(&self.about, &about);
         let (settings, missing) = match known.part {
@@ -221,14 +247,8 @@ impl SettingsPage {
             filter.1.set_sensitive(settings.is_some());
         }
         self.search.set_sensitive(settings.is_some());
-        let link = settings.filter(|_| scope.yard.is_some());
-        let link = link.and_then(|settings| environments(settings));
-        self.environments.set_visible(link.is_some());
-        set_row(
-            &self.environments_row,
-            link.unwrap_or_default(),
-            "Turned on and off in Environments",
-        );
+        let link = scope.yard.is_some() && settings.is_some_and(|list| environments(list));
+        self.environments.set_visible(link);
         *self.rows.borrow_mut() = match (settings, object.key) {
             (Some(settings), Some(key)) => rows(settings, scope, object.state, key),
             _ => vec![],
@@ -239,6 +259,21 @@ impl SettingsPage {
             self.empty.set_visible(false);
         }
         self.dialog.render(object, settings, known.current);
+    }
+
+    /// A narrow window has the values below their titles.
+    pub fn fold(self: &Rc<Self>, point: &adw::Breakpoint) {
+        let fold = |narrow| {
+            let view = Rc::downgrade(self);
+            move |_: &adw::Breakpoint| {
+                if let Some(view) = view.upgrade() {
+                    view.narrow.set(narrow);
+                    view.list();
+                }
+            }
+        };
+        point.connect_apply(fold(true));
+        point.connect_unapply(fold(false));
     }
 
     /// The rows that pass the filter and the search. A kept row keeps its widget.
@@ -267,7 +302,7 @@ impl SettingsPage {
             let keys = shown.iter().map(|row| row.name.clone()).collect();
             group.update(keys, |name| SettingLine::new(name, &self.sender));
             for ((_, line), row) in group.rows.borrow().iter().zip(&shown) {
-                line.set(row);
+                line.set(row, self.narrow.get());
             }
             group.root.set_visible(!shown.is_empty());
         }
@@ -294,9 +329,13 @@ impl LayerLine {
         let row = row();
         let icon = image(Icon::Stopped);
         row.add_prefix(&icon);
+        // The whole text is here, however long it is.
         let value = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .width_chars(8)
             .max_width_chars(28)
+            .xalign(1.0)
             .selectable(true)
             .css_classes(["monospace"])
             .build();
@@ -448,7 +487,9 @@ impl SettingDialog {
         let written = act(Self::written);
         self.line.connect_changed(move |_| written());
         let written = act(Self::written);
-        self.choice.connect_selected_notify(move |_| written());
+        let weak = Rc::downgrade(self);
+        let user = move || weak.upgrade().is_some_and(|view| !view.writing.get());
+        on_choice(&self.choice, user, written);
         let written = act(Self::written);
         self.text.buffer().connect_changed(move |_| written());
         let review = act(Self::ask);

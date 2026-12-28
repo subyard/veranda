@@ -98,11 +98,6 @@ jobs:
             -- --ignored --exact --test-threads=1
           GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
             XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-            cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-            pages::tests::an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why \
-            -- --ignored --exact --test-threads=1
-          GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
-            XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
             cargo test --manifest-path measurement/Cargo.toml --locked \
             tests::a_latency_ends_at_the_painted_frame_of_the_real_window \
             -- --ignored --exact --test-threads=1
@@ -118,6 +113,10 @@ jobs:
             a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
             settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
             environments_are_turned_on_together_and_set_up_one_by_one \
+            a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
+            a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
+            a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \
+            keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
             a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
             storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
             review_again_asks_for_the_same_yard_at_the_press_and_never_later \

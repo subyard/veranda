@@ -176,7 +176,7 @@ fn shared_settings_never_look_in_order_unless_they_are() {
             }
         }
         let sync: HostSyncStatus = serde_json::from_value(value).unwrap();
-        let check = shared_settings(&sync);
+        let check = shared_settings(&sync, None);
         (check.state, check.sentence)
     };
     for (change, state, text) in [
@@ -406,6 +406,7 @@ fn the_examples_of_the_contract_are_told_as_they_are() {
     );
     let subyard = Subyard::new("0.43.0", CONTRACT_REVISION, vec![]);
     let checks = host_checks(&HostFacts {
+        look: None,
         fresh: true,
         local: true,
         subyard: &subyard,
@@ -463,6 +464,7 @@ fn a_host_lists_the_network_from_two_yards_on_and_names_a_newer_subyard() {
     let checks = |yards: &[LocalYard], revision| {
         let subyard = Subyard::new("0.43.0", revision, vec![]);
         host_checks(&HostFacts {
+            look: None,
             fresh: true,
             local: false,
             subyard: &subyard,

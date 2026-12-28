@@ -406,7 +406,8 @@ pub struct EnvironmentRow {
 /// since they were read.
 pub fn rows(profiles: &[Profile], form: &ProfileForm, current: bool) -> Vec<EnvironmentRow> {
     let row = |profile: &Profile| {
-        let (name, used) = (profile.name(), profile.effective());
+        let name = profile.name();
+        let used = profile.effective() && form.saved(name);
         let on = form.selected(name);
         let detail = if !profile.eligible() {
             match profile.eligibility() {
@@ -426,12 +427,10 @@ pub fn rows(profiles: &[Profile], form: &ProfileForm, current: bool) -> Vec<Envi
         };
         let state = if !profile.eligible() {
             (Icon::Stopped, "Not available")
-        } else if !used {
-            (Icon::Stopped, "Off")
         } else if !current {
             (Icon::Unknown, "being checked")
         } else {
-            convergence(profile)
+            in_the_yard(profile, used, on)
         };
         let setup = match profile.convergence() {
             "changes-required" => Some("Set up…"),
@@ -444,7 +443,7 @@ pub fn rows(profiles: &[Profile], form: &ProfileForm, current: bool) -> Vec<Envi
             on,
             free: profile.eligible() && form.blocked().is_none(),
             state,
-            setup: setup.filter(|_| used && profile.eligible() && profile.provisionable()),
+            setup: setup.filter(|_| used && on && profile.eligible() && profile.provisionable()),
         }
     };
     profiles.iter().map(row).collect()
@@ -466,15 +465,22 @@ fn turned_on(profile: &Profile) -> String {
         None => "Turned on.".into(),
     }
 }
-fn convergence(profile: &Profile) -> (Icon, &'static str) {
+/// What the host found in the yard, in words that no one takes for the tick. `used` tells that the
+/// environment is turned on, `on` that it is or will be.
+fn in_the_yard(profile: &Profile, used: bool, on: bool) -> (Icon, &'static str) {
     match (profile.convergence(), profile.diagnostic()) {
-        ("current", _) => (Icon::Ok, "Ready"),
-        ("changes-required", _) => (Icon::Attention, "Needs setup"),
+        ("current", _) if used => (Icon::Ok, "In the yard"),
+        ("current", _) => (Icon::Stopped, "Still in the yard"),
+        ("changes-required", _) if used => (Icon::Attention, "Needs setup"),
+        ("changes-required", _) if on => (Icon::Stopped, "Not in the yard yet"),
+        ("changes-required", _) => (Icon::Stopped, "Not in the yard"),
         ("not-applicable", _) => (Icon::Info, "Nothing to set up"),
         (_, Some("yard-not-running" | "yard-unavailable")) => {
             (Icon::Stopped, "Known when the yard runs")
         }
-        _ => (Icon::Unknown, "Not known"),
+        // A host need not look for what is turned off.
+        _ if !used => (Icon::Stopped, "Not checked yet"),
+        _ => (Icon::Unknown, "Cannot be checked"),
     }
 }
 

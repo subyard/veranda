@@ -5,6 +5,8 @@ use crate::connections::{
 };
 use crate::diagnostics::DiagnosticLog;
 use crate::functions::{Function, Subyard, Unavailable};
+use crate::history::{self, History};
+use crate::hosts::KnownHosts;
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
@@ -28,6 +30,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The host compares many files for the history of its settings.
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
+/// It asks another server first and waits for that one.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SESSIONS: usize = 8;
 const MAX_PLANS: usize = 16;
 /// The first wait after a failed reconnect. It doubles up to the maximum.
@@ -1109,10 +1115,22 @@ impl Client {
         identity: (&str, &str),
         accept: impl FnOnce(T) -> Result<V, NativeError>,
     ) -> Result<Part<V>, NativeError> {
+        let question = (method, json!({}), QUERY_TIMEOUT);
+        self.part_of(session, function, question, identity, accept)
+    }
+    /// The same with parameters, and with a time to wait for the answer.
+    fn part_of<T: for<'de> Deserialize<'de>, V>(
+        &self,
+        session: &Session,
+        function: Function,
+        (method, params, limit): (&str, Value, Duration),
+        identity: (&str, &str),
+        accept: impl FnOnce(T) -> Result<V, NativeError>,
+    ) -> Result<Part<V>, NativeError> {
         if let Err(unavailable) = session.rpc.subyard.offers(function) {
             return Ok(Part::Unavailable(unavailable));
         }
-        let answer = match session.rpc.call(method, "", json!({}), QUERY_TIMEOUT) {
+        let answer = match session.rpc.call(method, "", params, limit) {
             Ok(answer) => answer,
             Err(error) => {
                 self.read_refused(session, &error);
@@ -1210,8 +1228,24 @@ impl Client {
                 Readiness::accept,
             )?),
         };
+        let known_hosts = match of_yard {
+            true => None,
+            false => Some(self.part(
+                &session,
+                Function::KnownHosts,
+                "host.list",
+                ("/hostId", &session.host_id),
+                KnownHosts::accept,
+            )?),
+        };
+        let history = match of_yard {
+            true => None,
+            false => Some(self.history_part(&session, false)?),
+        };
         Ok(SlowParts {
             readiness,
+            known_hosts,
+            history,
             network: self.part(
                 &session,
                 Function::Network,
@@ -1220,6 +1254,49 @@ impl Client {
                 Network::accept,
             )?,
         })
+    }
+    /// The history of the shared settings after a look at the Git server. The host keeps nothing
+    /// of that look.
+    pub fn look_at_repository(
+        &self,
+        connection: Option<String>,
+    ) -> Result<Part<History>, NativeError> {
+        let session = self.session(SessionKey {
+            connection,
+            yard: None,
+        })?;
+        self.history_part(&session, true)
+    }
+    fn history_part(&self, session: &Session, ask: bool) -> Result<Part<History>, NativeError> {
+        let page = |range: &str, ask: bool| {
+            let params = json!({"range": range, "limit": history::LISTED, "refresh": ask});
+            let limit = if ask { FETCH_TIMEOUT } else { HISTORY_TIMEOUT };
+            self.part_of(
+                session,
+                Function::SettingsHistory,
+                ("host.sync.history", params, limit),
+                ("", ""),
+                history::Page::accept,
+            )
+        };
+        macro_rules! read {
+            ($page:expr) => {
+                match $page? {
+                    Part::Read(page) => page,
+                    Part::Unavailable(answer) => return Ok(Part::Unavailable(answer)),
+                    Part::Failed(error) => return Ok(Part::Failed(error)),
+                }
+            };
+        }
+        let incoming = read!(page("incoming", ask));
+        // Another look is of use only if the first one succeeded.
+        let outgoing = match incoming.ahead {
+            0 => None,
+            _ => Some(read!(page("outgoing", ask && incoming.fetch == "fresh"))),
+        };
+        // The copy of the host is not on the Git server.
+        let saved = read!(page("history", false));
+        Ok(Part::Read(History::new(incoming, outgoing, saved)))
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
         let session = self.session(SessionKey {
@@ -2513,6 +2590,9 @@ pub struct SlowParts {
     /// Only for a yard.
     pub readiness: Option<Part<Readiness>>,
     pub network: Part<Network>,
+    /// Only for a host.
+    pub known_hosts: Option<Part<KnownHosts>>,
+    pub history: Option<Part<History>>,
 }
 impl SlowParts {
     /// Both parts could not be read for the same reason.
@@ -2520,6 +2600,8 @@ impl SlowParts {
         Self {
             readiness: yard.then(|| Part::Failed(error.clone())),
             network: Part::Failed(error.clone()),
+            known_hosts: (!yard).then(|| Part::Failed(error.clone())),
+            history: (!yard).then(|| Part::Failed(error.clone())),
         }
     }
 }

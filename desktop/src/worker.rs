@@ -12,6 +12,7 @@ use veranda_lib::client::{
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
+use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 
 /// The connection of an owner and its first read.
@@ -66,6 +67,11 @@ pub enum Update {
     Slow {
         basis: Basis,
         parts: Box<SlowParts>,
+    },
+    /// The history of the settings after a look at the Git server.
+    Looked {
+        basis: Basis,
+        history: Part<History>,
     },
     StateSaved {
         revision: u64,
@@ -314,7 +320,7 @@ impl SlowQueue {
         self.wanted.lock().unwrap().stopped = true;
         self.wake.notify_one();
     }
-    fn run(&self, native: &Client, replies: &Sender<Update>) {
+    fn run(&self, replies: &Sender<Update>, read: impl Fn(Basis) -> Update) {
         loop {
             let basis = {
                 let mut wanted = self.wanted.lock().unwrap();
@@ -328,20 +334,28 @@ impl SlowQueue {
                     wanted = self.wake.wait(wanted).unwrap();
                 }
             };
-            let Scope { connection, yard } = basis.scope().clone();
-            let of_yard = yard.is_some();
-            let parts = native
-                .slow_parts(connection, yard)
-                .unwrap_or_else(|error| SlowParts::failed(of_yard, &error));
-            let update = Update::Slow {
-                basis,
-                parts: Box::new(parts),
-            };
-            if replies.send_blocking(update).is_err() {
+            if replies.send_blocking(read(basis)).is_err() {
                 return;
             }
         }
     }
+}
+fn slow_parts(native: &Client, basis: Basis) -> Update {
+    let Scope { connection, yard } = basis.scope().clone();
+    let of_yard = yard.is_some();
+    let parts = native
+        .slow_parts(connection, yard)
+        .unwrap_or_else(|error| SlowParts::failed(of_yard, &error));
+    Update::Slow {
+        basis,
+        parts: Box::new(parts),
+    }
+}
+fn look(native: &Client, basis: Basis) -> Update {
+    let history = native
+        .look_at_repository(basis.scope().connection.clone())
+        .unwrap_or_else(Part::Failed);
+    Update::Looked { basis, history }
 }
 
 enum TrustCommand {
@@ -463,7 +477,8 @@ pub struct Worker {
     updates: Sender<Update>,
     /// Ends with the last saved desktop document.
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
-    slow: (Arc<SlowQueue>, Option<JoinHandle<()>>),
+    /// For the slow parts of a page, and for a look at the Git server.
+    queues: [(Arc<SlowQueue>, Option<JoinHandle<()>>); 2],
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
     probe: Probe,
@@ -489,9 +504,14 @@ impl Worker {
         let replies = updates.clone();
         let invalidations = events.clone();
         let slow = Arc::new(SlowQueue::default());
-        let (queue, slow_client, slow_replies) = (slow.clone(), client.clone(), updates.clone());
-        let slow_thread = thread::spawn(move || queue.run(&slow_client, &slow_replies));
-        let slow_parts = slow.clone();
+        let (queue, own, replies_of) = (slow.clone(), client.clone(), updates.clone());
+        let slow_thread =
+            thread::spawn(move || queue.run(&replies_of, |basis| slow_parts(&own, basis)));
+        // It waits for a server that is not one of the hosts, so nothing else waits behind it.
+        let looks = Arc::new(SlowQueue::default());
+        let (queue, own, replies_of) = (looks.clone(), client.clone(), updates.clone());
+        let look_thread = thread::spawn(move || queue.run(&replies_of, |basis| look(&own, basis)));
+        let later = slow.clone();
         let thread = thread::spawn(move || {
             let mut document = native.desktop_document();
             let state = document
@@ -828,7 +848,7 @@ impl Worker {
                         break;
                     }
                     if let Some(basis) = slow {
-                        slow_parts.ask(basis);
+                        later.ask(basis);
                     }
                 }
                 if let Some(selection) = save {
@@ -853,7 +873,7 @@ impl Worker {
                 client,
                 updates,
                 thread: Some(thread),
-                slow: (slow, Some(slow_thread)),
+                queues: [(slow, Some(slow_thread)), (looks, Some(look_thread))],
                 cancellation: None,
                 operation_events,
                 probe,
@@ -955,7 +975,11 @@ impl Worker {
 
     /// Asks only for the slow parts of a page again.
     pub fn slow_parts(&self, basis: Basis) {
-        self.slow.0.ask(basis);
+        self.queues[0].0.ask(basis);
+    }
+    /// Asks the Git server for the history of the settings of a host.
+    pub fn look_at_repository(&self, basis: Basis) {
+        self.queues[1].0.ask(basis);
     }
     pub fn details(&self, basis: Basis) {
         let (lock, wake) = &*self.pending;
@@ -1042,12 +1066,14 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
-        self.slow.0.stop();
-        let slow = self.slow.1.take();
+        let queues = self.queues.each_mut().map(|(queue, thread)| {
+            queue.stop();
+            thread.take()
+        });
         thread::spawn(move || {
             native.shutdown();
-            if let Some(slow) = slow {
-                let _ = slow.join();
+            for thread in queues.into_iter().flatten() {
+                let _ = thread.join();
             }
             if let Some(cancellation) = cancellation {
                 let _ = cancellation.join();

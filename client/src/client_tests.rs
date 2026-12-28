@@ -3018,7 +3018,7 @@ fn a_gapped_operation_event_retires_held_plans_and_leads_to_a_monitor_read() {
 }
 
 /// The parts of a yard page and of a host page in reading order: empty if read, or the text shown.
-fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 9] {
+fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 11] {
     fn shown<T>(part: &Part<T>) -> String {
         part.value().err().unwrap_or_default()
     }
@@ -3036,6 +3036,8 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 9] {
         ("host sync", shown(&host.sync)),
         ("host presets", shown(&host.profiles)),
         ("host network", shown(&host_slow.network)),
+        ("host servers", shown(&host_slow.known_hosts.unwrap())),
+        ("host history", shown(&host_slow.history.unwrap())),
     ]
 }
 
@@ -3059,6 +3061,8 @@ fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
             ("host-sync-status-v1", &["host sync"]),
             ("yard-readiness-detail-v1", &["yard problems"]),
             ("network-status-v1", &["yard network", "host network"]),
+            ("host-list-v1", &["host servers"]),
+            ("host-sync-history-v1", &["host history"]),
             ("complete", &[]),
         ] {
             let manager = ManagerFixture::new(&format!("manager-revision-{revision}-{capability}"));
@@ -3072,11 +3076,12 @@ fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
 }
 
 /// Reads whose answer names the yard or host that it is about.
-const NAMED: [&str; 4] = [
+const NAMED: [&str; 5] = [
     "profile.list",
     "settings.list",
     "yard.status",
     "host.sync.status",
+    "host.list",
 ];
 
 #[test]
@@ -3088,6 +3093,8 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
         ("host.sync.status", &["host sync"]),
         ("yard.readiness", &["yard problems"]),
         ("network.status", &["yard network", "host network"]),
+        ("host.list", &["host servers"]),
+        ("host.sync.history", &["host history"]),
     ] {
         let manager = ManagerFixture::new(&format!("manager-fails-{method}"));
         for (part, shown) in page_parts(&manager.client) {
@@ -3107,6 +3114,7 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
             let yard = || Some("default".to_owned());
             let error = match method {
                 "host.sync.status" => manager.client.host(None).err(),
+                "host.list" | "host.sync.history" => manager.client.slow_parts(None, None).err(),
                 "yard.readiness" | "network.status" => {
                     manager.client.slow_parts(None, yard()).err()
                 }
@@ -3114,6 +3122,23 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
             };
             assert_eq!(error.unwrap().code, code, "{cause} {method}");
         }
+    }
+}
+
+#[test]
+fn only_an_explicit_look_asks_the_git_server_and_only_for_what_it_has() {
+    let manager = ManagerFixture::new("manager-history");
+    let parts = manager.client.slow_parts(None, None).unwrap();
+    let look = manager.client.look_at_repository(None).unwrap();
+    for (history, fetch, asked) in [
+        (parts.history.unwrap(), "Failed(Network)", "False"),
+        (look, "Fresh", "True"),
+    ] {
+        let history = history.value().unwrap();
+        assert_eq!(format!("{:?}", history.fetch), fetch);
+        assert_eq!(history.incoming[0].subject, format!("incoming {asked}"));
+        assert_eq!(history.outgoing[0].subject, format!("outgoing {asked}"));
+        assert_eq!(history.saved[0].subject, "history False");
     }
 }
 
@@ -3127,6 +3152,8 @@ fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
         ("host.sync.status", &["host sync"]),
         ("yard.readiness", &["yard problems"]),
         ("network.status", &["yard network", "host network"]),
+        ("host.list", &["host servers"]),
+        ("host.sync.history", &["host history"]),
     ] {
         for (answer, unreadable) in [("schema", true), ("shape", true), ("value", false)] {
             if (answer, method) == ("schema", "yard.status") {

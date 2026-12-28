@@ -2,6 +2,7 @@
 pub mod checks;
 pub mod model;
 pub mod navigator;
+pub mod network;
 pub mod operation;
 pub mod probe;
 pub mod profiles;

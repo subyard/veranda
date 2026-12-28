@@ -5,6 +5,8 @@ pub mod compatibility;
 pub mod connections;
 pub mod diagnostics;
 pub mod functions;
+pub mod history;
+pub mod hosts;
 pub mod local_fleet;
 pub mod network;
 pub mod plan_facts;

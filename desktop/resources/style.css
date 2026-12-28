@@ -7,6 +7,8 @@
 .navigator row.host { margin-top: 8px; font-weight: bold; }
 .navigator button { min-width: 20px; min-height: 20px; padding: 2px; }
 .tabs { padding: 0 6px 6px; }
+/* Five sections have room for their names beside the navigator. */
+.tabs viewswitcher button > stack > box.wide { padding-left: 2px; padding-right: 2px; }
 .operation { padding: 8px 12px; }
 
 .badge {

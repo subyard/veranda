@@ -1,5 +1,4 @@
 mod icons;
-mod pages;
 mod placeholder;
 mod window;
 use adw::prelude::*;

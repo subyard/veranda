@@ -33,7 +33,8 @@ GTK-free library, tested without a display:
 | `sections.rs` | `Section`, which sections an object has, `Gates` |
 | `checks.rs` | the checks of an Overview |
 | `settings.rs` | rows, levels and editor of a setting; its plan arguments and its draft |
-| `repository.rs` | what Repository and Keys and secrets say |
+| `repository.rs` | how the settings of a host stand to the shared ones; what Repository and Keys and secrets say |
+| `network.rs` | what Network says, and whether there is anything to say |
 | `profiles.rs` | rows of Environments; the rule for them: draft, selection, plan |
 | `navigator.rs` | rows, filter and folding of the navigator |
 | `search.rs` | results of the search |
@@ -54,7 +55,8 @@ GTK binary:
 | `window/navigator.rs` | list, filter entry, scroll position |
 | `window/overview.rs` | header, checks, yards, projects, details, failure pages, "Hosts and yards" |
 | `window/settings.rs`, `environments.rs` | the two sections and the setting dialog |
-| `window/repository.rs`, `network.rs` | Repository, Keys and secrets; Network |
+| `window/repository.rs`, `keys.rs`, `network.rs` | the three sections that only a host has; the dialog to connect a repository |
+| `window/create.rs` | the dialog for a new yard |
 | `window/search.rs` | search dialog |
 | `window/rows.rs` | `Rows`, `set_text`, constructors of rows, toasts and banners |
 
@@ -67,7 +69,7 @@ enum HostState { NotLoaded, Connecting, Connected, Refreshing, Changed, Reconnec
                  KeyChanged, SignIn, Incompatible }
 enum YardState { Running, Stopped, NotCreated, Waiting, Working(&'static str), Unknown(String) }
 enum Section { Overview, Apps, Settings, Environments, Repository, Keys, Network }
-struct Gates { changes: Gate, sessions: Gate, creation: Gate }
+struct Gates { changes: Gate, sessions: Gate, creation: Gate, history: Gate }
 struct Basis { generation, scope, inventory }
 enum Standing { Current, Earlier, Other }
 enum CheckState { Ok, Attention, Problem, Unknown }
@@ -141,7 +143,7 @@ with the mirrored fixture.
 | `owner.inventory` (`mode`, `startState`, `waitingForAddresses`) | origin of a project; state of a yard |
 | `host.sync.history` | Repository: history, "Refresh" against the Git server |
 | `host.list` | Keys and secrets: servers that the host knows |
-| `access.list` | computers with access |
+| `access.list` | not in this window; Apps needs it |
 
 - `next` of a refusal can hold a command and `reason` of a problem is unverified text: neither is the answer
   that the user reads. Known problem ids have a text in `wording.rs`.

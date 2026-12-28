@@ -171,6 +171,34 @@ pub fn combo_row() -> adw::ComboRow {
         .title("New value")
         .build()
 }
+/// Runs `act` for each choice in a row, after the row is done with it: what follows can replace
+/// the items, and the row does not survive that in the middle of its own work. `user` tells whether
+/// it is the user who chooses.
+pub fn on_choice(
+    row: &adw::ComboRow,
+    user: impl Fn() -> bool + 'static,
+    act: impl Fn() + Clone + 'static,
+) {
+    row.connect_selected_notify(move |_| {
+        if user() {
+            glib::idle_add_local_once(act.clone());
+        }
+    });
+}
+/// The first part of a widget that is asked for.
+pub fn find(root: &gtk::Widget, wanted: &impl Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    if wanted(root) {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(part) = child {
+        if let Some(found) = find(&part, wanted) {
+            return Some(found);
+        }
+        child = part.next_sibling();
+    }
+    None
+}
 pub fn boxed() -> gtk::ListBox {
     gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -265,6 +293,8 @@ pub fn clock(later: std::time::Duration) -> String {
 /// A titled list whose rows survive a refresh.
 pub struct Group<K, W> {
     pub root: gtk::Box,
+    /// The line of the title, for a button at its end.
+    pub head: gtk::Box,
     pub list: gtk::ListBox,
     count: gtk::Label,
     pub rows: RefCell<Rows<K, W>>,
@@ -278,6 +308,8 @@ impl<K: PartialEq, W: Row> Group<K, W> {
         label.set_accessible_role(gtk::AccessibleRole::Heading);
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
+        count.set_xalign(0.0);
+        count.set_hexpand(true);
         head.append(&label);
         head.append(&count);
         let list = boxed();
@@ -286,15 +318,117 @@ impl<K: PartialEq, W: Row> Group<K, W> {
         root.append(&list);
         Self {
             root,
+            head,
             list,
             count,
             rows: RefCell::default(),
         }
+    }
+    /// The list, or the sentence in its place.
+    pub fn show(&self, empty: &gtk::Label) {
+        let filled = self.rows.borrow().iter().next().is_some();
+        self.list.set_visible(filled);
+        empty.set_visible(!filled);
     }
     pub fn set_count(&self, count: usize) {
         set_text(&self.count, &count.to_string());
     }
     pub fn update(&self, keys: Vec<K>, create: impl Fn(&K) -> W) {
         self.rows.borrow_mut().update(&self.list, keys, create);
+    }
+}
+
+/// A row that says one thing and does nothing.
+pub struct Line {
+    root: gtk::Widget,
+    pub row: adw::ActionRow,
+    icon: gtk::Image,
+}
+impl Row for Line {
+    fn root(&self) -> &gtk::Widget {
+        &self.root
+    }
+}
+impl Line {
+    pub fn new() -> Self {
+        let row = row();
+        Self {
+            root: row.clone().upcast(),
+            row,
+            icon: image(Icon::Info),
+        }
+    }
+    /// Without an icon the row makes no judgement.
+    pub fn set(&self, icon: Option<Icon>, title: &str, detail: &str) {
+        self.icon.set_visible(icon.is_some());
+        if let Some(icon) = icon {
+            // A hidden one would still take its room.
+            if self.icon.parent().is_none() {
+                self.row.add_prefix(&self.icon);
+            }
+            set_icon(&self.icon, icon);
+        }
+        set_row(&self.row, title, detail);
+    }
+}
+impl<K: PartialEq> Group<K, Line> {
+    /// Shows these lines, each under its key.
+    pub fn say(&self, lines: Vec<(K, Option<Icon>, String, String)>) {
+        let (keys, texts): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .map(|(key, icon, title, detail)| (key, (icon, title, detail)))
+            .unzip();
+        self.update(keys, |_| Line::new());
+        for ((_, line), (icon, title, detail)) in self.rows.borrow().iter().zip(&texts) {
+            line.set(*icon, title, detail);
+        }
+    }
+}
+
+/// The rows inside of an expander.
+struct Inside<'a>(&'a adw::ExpanderRow);
+impl Parent for Inside<'_> {
+    fn place(&self, child: &gtk::Widget, _index: usize, _previous: Option<&gtk::Widget>) {
+        self.0.add_row(child);
+    }
+    fn take(&self, child: &gtk::Widget) {
+        self.0.remove(child);
+    }
+}
+
+/// Names and values that are folded away.
+pub struct Facts {
+    pub root: gtk::ListBox,
+    rows: RefCell<Rows<String, Line>>,
+    expander: adw::ExpanderRow,
+}
+impl Facts {
+    pub fn new(title: &str) -> Self {
+        let expander = expander(title);
+        let root = boxed();
+        root.append(&expander);
+        Self {
+            root,
+            rows: RefCell::default(),
+            expander,
+        }
+    }
+    pub fn set(&self, facts: &[(String, String)]) {
+        let mut rows = self.rows.borrow_mut();
+        let keys: Vec<_> = facts.iter().map(|(label, _)| label.clone()).collect();
+        // An expander only appends, so another list of facts starts anew.
+        if !rows.iter().map(|(key, _)| key).eq(&keys) {
+            rows.update(&Inside(&self.expander), vec![], |_| unreachable!());
+        }
+        rows.update(&Inside(&self.expander), keys, |_| {
+            let line = Line::new();
+            line.row.add_css_class("property");
+            line.row.set_subtitle_selectable(true);
+            line
+        });
+        for ((_, line), (label, value)) in rows.iter().zip(facts) {
+            line.set(None, label, value);
+        }
+        self.root.set_visible(!facts.is_empty());
     }
 }

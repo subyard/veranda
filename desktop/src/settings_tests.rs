@@ -129,6 +129,14 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
     );
     assert_eq!(shown[0].title, "Host port for SSH connections to the yard");
     assert_eq!(shown[0].detail, "SSH_PORT · takes effect at once");
+    for row in &shown {
+        let own = all.iter().find(|setting| setting.name() == row.name);
+        assert_eq!(row.title, title(own.unwrap()));
+    }
+    assert!(environments(&[setting(
+        json!({"name": "ENVIRONMENT_PROFILES"})
+    )]));
+    assert!(!environments(&all));
     // Without a description the name is the title, and is not said twice.
     assert_eq!(shown[1].title, "LIMITS_CPU");
     assert_eq!(shown[1].detail, "takes effect after “Apply settings”");

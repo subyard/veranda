@@ -8,13 +8,17 @@ pub enum Section {
     Settings,
     Environments,
     Repository,
+    Keys,
+    Network,
 }
 impl Section {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Overview,
         Self::Settings,
         Self::Environments,
         Self::Repository,
+        Self::Keys,
+        Self::Network,
     ];
     /// The title, which is also the name in the saved selection.
     pub fn title(self) -> &'static str {
@@ -23,6 +27,8 @@ impl Section {
             Self::Settings => "Settings",
             Self::Environments => "Environments",
             Self::Repository => "Repository",
+            Self::Keys => "Keys and secrets",
+            Self::Network => "Network",
         }
     }
     pub fn icon(self, yard: bool) -> &'static str {
@@ -32,21 +38,31 @@ impl Section {
             Self::Settings => "veranda-settings-symbolic",
             Self::Environments => "veranda-environments-symbolic",
             Self::Repository => "veranda-repository-symbolic",
+            Self::Keys => "veranda-keys-symbolic",
+            Self::Network => "veranda-network-symbolic",
         }
     }
-    /// The sections of a yard or of a host, in order. A section stays when the host does not
-    /// offer its function: it then says which side to update.
-    pub fn of(yard: bool) -> &'static [Self] {
-        if yard {
-            &[Self::Overview, Self::Settings, Self::Environments]
-        } else {
-            &[Self::Overview, Self::Settings, Self::Repository]
+    /// The sections of a yard or of a host, in order. `network` tells whether there is something to
+    /// say about the network of this host. A section stays when the host does not offer its
+    /// function: it then says which side to update.
+    pub fn of(yard: bool, network: bool) -> &'static [Self] {
+        const HOST: [Section; 5] = [
+            Section::Overview,
+            Section::Settings,
+            Section::Repository,
+            Section::Keys,
+            Section::Network,
+        ];
+        match (yard, network) {
+            (true, _) => &[Self::Overview, Self::Settings, Self::Environments],
+            (false, true) => &HOST,
+            (false, false) => &HOST[..4],
         }
     }
-    /// The section of a saved or clicked title; Overview if this object has none of that title.
-    pub fn named(title: &str, yard: bool) -> Self {
-        let mut known = Self::of(yard).iter().copied();
-        known
+    /// The section of a saved or clicked title; Overview if it is not among those shown.
+    pub fn named(title: &str, shown: &[Self]) -> Self {
+        let mut shown = shown.iter().copied();
+        shown
             .find(|section| section.title() == title)
             .unwrap_or(Self::Overview)
     }
@@ -75,6 +91,8 @@ pub struct Gates {
     /// Terminals and editors.
     pub sessions: Gate,
     pub creation: Gate,
+    /// A look at the Git server, which changes nothing.
+    pub history: Gate,
 }
 /// What decides the gates besides the functions of the host.
 #[derive(Clone, Copy)]
@@ -104,6 +122,7 @@ impl Gates {
             // A new yard needs a plan as well.
             creation: gate(Function::YardCreation, changes.open),
             sessions: gate(Function::Sessions, ready),
+            history: gate(Function::SettingsHistory, ready),
             changes,
         }
     }
@@ -116,8 +135,10 @@ mod tests {
 
     #[test]
     fn a_title_that_the_object_does_not_have_leads_to_the_overview() {
-        assert_eq!(Section::named("Settings", true), Section::Settings);
-        assert_eq!(Section::named("Repository", false), Section::Repository);
+        let named = |title, yard| Section::named(title, Section::of(yard, true));
+        assert_eq!(named("Settings", true), Section::Settings);
+        assert_eq!(named("Repository", false), Section::Repository);
+        assert_eq!(named("Network", false), Section::Network);
         for (title, yard) in [
             ("Repository", true),
             ("Environments", false),
@@ -126,8 +147,10 @@ mod tests {
             ("Sync", false),
             ("", false),
         ] {
-            assert_eq!(Section::named(title, yard), Section::Overview, "{title}");
+            assert_eq!(named(title, yard), Section::Overview, "{title}");
         }
+        let without = Section::of(false, false);
+        assert_eq!(Section::named("Network", without), Section::Overview);
     }
 
     #[test]
@@ -157,6 +180,7 @@ mod tests {
             Function::Changes,
             Function::Sessions,
             Function::YardCreation,
+            Function::SettingsHistory,
         ];
         let all = all.iter().flat_map(|function| function.needs());
         let all = all.map(|need| need.as_str().to_owned()).collect();
@@ -168,12 +192,12 @@ mod tests {
                 writable,
             };
             let gates = Gates::new(Some(&subyard), now);
-            [gates.changes, gates.sessions, gates.creation].map(|gate| gate.open)
+            [gates.changes, gates.creation, gates.sessions, gates.history].map(|gate| gate.open)
         };
-        assert_eq!(open(true, false, true), [true; 3]);
-        assert_eq!(open(true, false, false), [false, true, false]);
-        assert_eq!(open(false, false, true), [false; 3]);
-        assert_eq!(open(true, true, true), [false; 3]);
+        assert_eq!(open(true, false, true), [true; 4]);
+        assert_eq!(open(true, false, false), [false, false, true, true]);
+        assert_eq!(open(false, false, true), [false; 4]);
+        assert_eq!(open(true, true, true), [false; 4]);
         let nothing = Gates::new(
             None,
             Moment {

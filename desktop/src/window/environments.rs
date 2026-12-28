@@ -60,7 +60,7 @@ impl EnvironmentsPage {
         let environments = Group::new("Environments");
         let checking = quiet_text("being checked");
         let explanation = quiet_text("");
-        explanation.set_text("A tick turns an environment on for this yard. The state on the right is what the host found in the running yard.");
+        explanation.set_text("A tick turns an environment on for this yard. The state on the right is what the host found in the yard.");
         environments
             .root
             .insert_child_after(&explanation, environments.root.first_child().as_ref());
@@ -185,12 +185,7 @@ impl EnvironmentsPage {
             wording::on(object.host)
         );
         set_text(&self.about, &about);
-        let (list, missing) = match known.part {
-            Some(Part::Read(list)) => (Some(list), None),
-            Some(Part::Unavailable(answer)) => (None, Some(answer.text.clone())),
-            Some(Part::Failed(error)) => (None, Some(error.summary())),
-            None => (None, None),
-        };
+        let (list, missing) = known.split();
         self.placeholder.show(missing.as_deref());
         self.checking
             .set_visible(list.is_none() && missing.is_none() && known.asked);

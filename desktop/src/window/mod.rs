@@ -1,26 +1,34 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
 mod connect;
+mod create;
 mod environments;
+mod keys;
 mod navigator;
+mod network;
 mod operation_bar;
 mod operations;
 mod overview;
 mod popup;
+mod repository;
 pub mod rows;
 mod settings;
 use action::{Action, Callback};
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
+use create::CreateDialog;
 use environments::EnvironmentsPage;
 use gtk::Orientation;
 use gtk::{gio, glib};
+use keys::KeysPage;
 use navigator::Navigator;
+use network::NetworkPage;
 use operation_bar::{DetailsDialog, OperationBar, OutcomeRow, PlanDialog};
 pub use overview::clamped;
 use overview::Overview;
 use popup::Popup;
-use rows::{icon_button, set_name, set_row, set_text};
+use repository::{Look, RepositoryPage};
+use rows::{find, icon_button, set_name, set_row, set_text};
 use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -34,15 +42,19 @@ use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUS
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
+use subyard_veranda::repository::{shared, Shared, ADDRESS};
 use subyard_veranda::sections::{Gates, Moment, Section};
-use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
+use subyard_veranda::state::{
+    AppState, OperationNote, Scope, StateKey, CREATE_NAME, CREATE_PRESET,
+};
 use subyard_veranda::status::{failure, yard_state, HostState, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
-use veranda_lib::client::{product_version, PlanCancel, SlowParts};
+use veranda_lib::client::{product_version, Part, PlanCancel, SlowParts};
 use veranda_lib::functions::Function;
+use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
 use veranda_lib::protocol::ReadinessFreshness;
 
@@ -50,7 +62,9 @@ struct Window {
     probe: Probe,
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
-    pages: crate::pages::Pages,
+    repository: RepositoryPage,
+    keys: KeysPage,
+    network: NetworkPage,
     weak: RefCell<Weak<Window>>,
     /// The last answers for a page, with what they stand on. Only `known` reads them.
     details: RefCell<Option<Answer<Details>>>,
@@ -59,6 +73,9 @@ struct Window {
     state_revision: Cell<u64>,
     /// The slow parts of a page, which arrive after its details.
     slow: RefCell<Option<(Basis, SlowParts)>>,
+    /// The last look at the Git server, and the one that is on its way.
+    looked: RefCell<Option<(Basis, Part<History>)>>,
+    asking: RefCell<Option<(Basis, ())>>,
     operation: RefCell<Option<Operation>>,
     /// Ends the planning of the operation.
     planning: RefCell<Option<Arc<PlanCancel>>>,
@@ -96,7 +113,7 @@ struct Window {
     refused: crate::placeholder::Placeholder,
     stack: adw::ViewStack,
     overview: Overview,
-    creation: Popup,
+    creation: Rc<CreateDialog>,
     remote_panel: gtk::Box,
     workspace_content: gtk::Box,
     destination: gtk::Entry,
@@ -218,6 +235,7 @@ impl Window {
         let gates = self.gates(&model);
         let gate = match function {
             Function::Sessions => gates.sessions,
+            Function::SettingsHistory => gates.history,
             _ => gates.changes,
         };
         let current = made_from.is_some_and(|basis| model.standing(basis) == Standing::Current);
@@ -248,6 +266,20 @@ impl Window {
         !self.closing.get()
             && self.model.borrow().generation == generation
             && self.scope() == *scope
+    }
+
+    /// The dialogs that belong to the open object.
+    fn dialogs(&self) -> [&Popup; 3] {
+        [
+            &self.creation.dialog,
+            &self.settings.dialog.dialog,
+            &self.repository.dialog.dialog,
+        ]
+    }
+    fn leave_dialogs(&self) {
+        for dialog in self.dialogs() {
+            dialog.close();
+        }
     }
 
     fn request_details(&self) {
@@ -295,10 +327,32 @@ impl Window {
         let (Some(key), true) = (self.model.borrow().state_key(), self.state_writable.get()) else {
             return None;
         };
-        let settled = details.settings().value().is_ok_and(|settings| {
+        let mut settled = details.settings().value().is_ok_and(|settings| {
             let mut state = self.state.borrow_mut();
             subyard_veranda::settings::settle(settings, &self.scope(), &mut state, &key)
         });
+        if let Details::Host(details) = details {
+            let model = self.model.borrow();
+            let read = model.host().snapshot.as_ref();
+            let yards = read.map_or(&[][..], |read| &read.owner.yards);
+            let mut state = self.state.borrow_mut();
+            // The yard is there, or the repository is connected.
+            let there = |name: &str| yards.iter().any(|yard| yard.name == name.trim());
+            // The field of an open dialog is not emptied under the hands of the user.
+            let free = !self.creation.dialog.is_mapped();
+            if free && state.value(&key, CREATE_NAME).is_some_and(there) {
+                settled |= state.forget(&key, &[CREATE_NAME.into(), CREATE_PRESET.into()]);
+            }
+            let connected = |sync| {
+                !matches!(
+                    shared(sync, None),
+                    Shared::NotSetUp | Shared::Broken | Shared::Unknown
+                )
+            };
+            if details.sync().value().is_ok_and(connected) {
+                settled |= state.forget(&key, &[ADDRESS.into()]);
+            }
+        }
         if settled {
             self.save_state();
         }
@@ -418,27 +472,80 @@ impl Window {
             self.environments
                 .render(&object, profiles, settings.part, callback.clone());
         }
-        if let (Some(details), Some(key), true) = (answer, &key, current) {
-            self.pages.render(
-                crate::pages::PageContext {
-                    generation: model.generation,
-                    scope: &scope,
-                    key,
-                    state: &state,
-                },
-                details,
-                &gates.changes,
-                self.state_writable.get(),
-                callback,
-            );
-        } else {
-            self.pages.unavailable(
-                model.generation,
-                &scope,
-                self.state_writable.get(),
-                model.host().snapshot.as_ref().map(|read| &read.subyard),
-            );
+        if scope.yard.is_none() {
+            self.render_host_pages(&model, &object, &gates, answer, (current, asked), callback);
         }
+    }
+
+    /// The pages that only a host has.
+    fn render_host_pages(
+        &self,
+        model: &Model,
+        object: &Object<'_>,
+        gates: &Gates,
+        answer: Option<&Details>,
+        (current, asked): (bool, bool),
+        callback: Callback,
+    ) {
+        let answer = match answer {
+            Some(Details::Host(details)) => Some(details),
+            _ => None,
+        };
+        let sync = Known {
+            part: answer.map(|details| details.sync()),
+            current,
+            asked,
+        };
+        let slow = self.slow.borrow();
+        let (slow_current, slow) = known(model, &slow).unzip();
+        let slow_current = slow_current.unwrap_or(false);
+        fn part<T>(part: Option<&Part<T>>, current: bool, asked: bool) -> Known<'_, T> {
+            Known {
+                part,
+                current,
+                asked,
+            }
+        }
+        let looked = self.looked.borrow();
+        let asking = self.asking.borrow();
+        let look = Look {
+            answer: known(model, &looked).and_then(|(current, part)| current.then_some(part)),
+            asking: known(model, &asking).is_some_and(|(current, _)| current),
+            gate: &gates.history,
+        };
+        let history = slow.and_then(|parts| parts.history.as_ref());
+        let settings = answer.and_then(|details| details.settings().value().ok());
+        self.repository.render(
+            object,
+            sync,
+            part(history, slow_current, asked),
+            look,
+            settings.map_or(&[], Vec::as_slice),
+            callback.clone(),
+        );
+        let host = model.host();
+        let destination = host.connection.is_some().then_some(&*host.label);
+        let servers = slow.and_then(|parts| parts.known_hosts.as_ref());
+        let servers = part(servers, slow_current, asked);
+        self.keys
+            .render(object, destination, sync, servers, callback.clone());
+        let network = part(slow.map(|parts| &parts.network), slow_current, asked);
+        self.network.render(object, network);
+        let presets = part(answer.map(|details| details.profiles()), current, asked);
+        let snapshot = host.snapshot.as_ref();
+        let yards = snapshot.map_or(&[][..], |read| &read.owner.yards);
+        let yards = yards.iter().map(|yard| yard.name.clone()).collect();
+        self.creation
+            .render(object, &gates.creation, presets, yards, callback);
+    }
+
+    /// Whether the open host has something to say about its network.
+    fn networked(&self, model: &Model) -> bool {
+        let slow = self.slow.borrow();
+        let network = known(model, &slow).and_then(|(_, parts)| parts.network.value().ok());
+        let snapshot = model.host().snapshot.as_ref();
+        let yards = snapshot.map_or(0, |read| read.owner.yards.len());
+        subyard_veranda::network::shown(yards, network)
     }
 
     fn render(&self) {
@@ -547,8 +654,8 @@ impl Window {
             .set_button_label(review.then_some("Review server key…"));
         self.banner.set_revealed(banner.is_some());
 
-        let sections = Section::of(yard.is_some());
-        let chosen = Section::named(&model.selection.tab, yard.is_some());
+        let sections = Section::of(yard.is_some(), self.networked(model));
+        let chosen = Section::named(&model.selection.tab, sections);
         // The page that is shown stays there until the next one is.
         for section in sections {
             self.section(*section).set_visible(true);
@@ -577,6 +684,29 @@ impl Window {
     fn section(&self, section: Section) -> adw::ViewStackPage {
         let page = self.stack.child_by_name(section.title());
         self.stack.page(&page.expect("every section has a page"))
+    }
+
+    /// The dot at a section, and in the tooltip and the accessible description what it stands for.
+    /// The name stays the one of the section.
+    fn mark(&self, section: Section, needs: &[&str]) {
+        self.section(section).set_needs_attention(!needs.is_empty());
+        let text = (!needs.is_empty()).then(|| format!("Needs attention\n{}", needs.join("\n")));
+        // The switchers have one button for each page of the stack, in its order.
+        let place = Section::ALL.iter().position(|other| *other == section);
+        for tabs in &self.tabs {
+            let switcher = find(tabs, &|part| part.is::<adw::ViewSwitcher>());
+            let mut button = switcher.and_then(|switcher| switcher.first_child());
+            for _ in 0..place.unwrap_or_default() {
+                button = button.and_then(|button| button.next_sibling());
+            }
+            if let Some(button) =
+                button.filter(|button| button.tooltip_text() != text.as_deref().map(Into::into))
+            {
+                button.set_tooltip_text(text.as_deref());
+                let text = text.as_deref().unwrap_or_default();
+                button.update_property(&[gtk::accessible::Property::Description(text)]);
+            }
+        }
     }
 
     fn render_menu(&self, model: &Model) {
@@ -671,8 +801,7 @@ impl Window {
         self.worker
             .borrow()
             .save(self.model.borrow().selection.clone());
-        self.creation.close();
-        self.settings.dialog.dialog.close();
+        self.leave_dialogs();
         self.recheck.set(0);
         if let Some(old) = self.toast.take() {
             old.dismiss();
@@ -768,8 +897,7 @@ impl Window {
             return;
         }
         self.navigator.stop();
-        self.creation.close();
-        self.settings.dialog.dialog.close();
+        self.leave_dialogs();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
@@ -964,6 +1092,14 @@ impl Window {
                 *self.slow.borrow_mut() = Some((basis, *parts));
                 self.render();
             }
+            Update::Looked { basis, history } => {
+                // The answer belongs to the host as it was asked for. After a change nobody waits.
+                if self.model.borrow().standing(&basis) == Standing::Current {
+                    self.asking.take();
+                    *self.looked.borrow_mut() = Some((basis, history));
+                    self.render();
+                }
+            }
             Update::StateSaved {
                 revision: _,
                 result,
@@ -1029,7 +1165,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Subyard Veranda")
-        .default_width(1000)
+        .default_width(1100)
         .default_height(680)
         .width_request(360)
         .height_request(320)
@@ -1086,15 +1222,18 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     );
     let settings = SettingsPage::new();
     let environments = EnvironmentsPage::new();
-    let pages_of: [(_, &gtk::Widget); 2] = [
+    let (repository, keys, network) = (RepositoryPage::new(), KeysPage::new(), NetworkPage::new());
+    let pages_of: [(_, &gtk::Widget); 5] = [
         (Section::Settings, settings.root.upcast_ref()),
         (Section::Environments, environments.root.upcast_ref()),
+        (Section::Repository, repository.root.upcast_ref()),
+        (Section::Keys, keys.root.upcast_ref()),
+        (Section::Network, network.root.upcast_ref()),
     ];
     for (section, page) in pages_of {
         let title = section.title();
         stack.add_titled_with_icon(page, Some(title), title, section.icon(true));
     }
-    let pages = crate::pages::Pages::new(&stack);
     let title = adw::WindowTitle::new("Veranda", "");
     let refresh = icon_button("veranda-refresh-symbolic", names::REFRESH);
     refresh.set_sensitive(false);
@@ -1211,20 +1350,11 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
             operations.fold(&point);
             environments.fold(&point);
+            settings.fold(&point);
         }
         window.add_breakpoint(point);
     }
 
-    let form = adw::ToolbarView::new();
-    form.add_top_bar(&adw::HeaderBar::new());
-    form.set_content(Some(&clamped(&pages.creation.root)));
-    let creation = adw::Dialog::builder()
-        .title("Create yard")
-        .content_width(480)
-        .content_height(360)
-        .child(&form)
-        .build();
-    let creation = Popup::new(creation);
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("object", Some(&actions));
     let global = gio::SimpleActionGroup::new();
@@ -1242,13 +1372,17 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         probe,
         settings,
         environments,
-        pages,
+        repository,
+        keys,
+        network,
         weak: RefCell::new(Weak::new()),
         details: RefCell::new(None),
         state: RefCell::new(AppState::default()),
         state_writable: Cell::new(false),
         state_revision: Cell::new(0),
         slow: RefCell::new(None),
+        looked: RefCell::new(None),
+        asking: RefCell::new(None),
         operation: RefCell::new(None),
         planning: RefCell::new(None),
         recheck: Cell::new(0),
@@ -1277,7 +1411,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         refused,
         stack,
         overview,
-        creation,
+        creation: CreateDialog::new(),
         remote_panel,
         workspace_content,
         destination,
@@ -1350,7 +1484,7 @@ impl Window {
             view.asked_from_here();
         });
         let weak = self.weak.borrow().clone();
-        for dialog in [&self.creation, &self.settings.dialog.dialog] {
+        for dialog in self.dialogs() {
             let weak = weak.clone();
             dialog.connect_closed(move |_| {
                 if let Some(view) = weak.upgrade() {

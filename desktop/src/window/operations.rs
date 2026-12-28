@@ -2,6 +2,7 @@
 use super::*;
 use std::time::Instant;
 use subyard_veranda::operation::{causes, unknown_bar, Ask, Button, Closed};
+use subyard_veranda::repository::ADDRESS;
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
 pub(super) const NOT_SAVED: &str =
@@ -112,7 +113,26 @@ impl Window {
             }
             Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
             Action::Create => self.creation.present(&self.window),
-            Action::Error(message) => self.notice(&message),
+            Action::Repository => {
+                let key = self.model.borrow().state_key();
+                let state = self.state.borrow();
+                let draft = key.and_then(|key| state.value(&key, ADDRESS).map(str::to_owned));
+                drop(state);
+                let dialog = &self.repository.dialog;
+                dialog.present(&self.window, draft.as_deref().unwrap_or_default());
+            }
+            Action::Look => {
+                if let Some(reason) = self.refusal(made_from, Function::SettingsHistory) {
+                    self.notice(&reason);
+                    return;
+                }
+                // The refusal is None only with what the page was made from.
+                if let Some(basis) = made_from {
+                    *self.asking.borrow_mut() = Some((basis.clone(), ()));
+                    self.worker.borrow().look_at_repository(basis.clone());
+                    self.render_details();
+                }
+            }
             Action::Session(project, kind, copy) => {
                 if let Some(reason) = self.refusal(made_from, Function::Sessions) {
                     self.notice(&reason);
@@ -212,8 +232,7 @@ impl Window {
         *self.operation.borrow_mut() = Some(operation);
         *self.planning.borrow_mut() = Some(cancel);
         self.wait_for_plan(request);
-        self.creation.close();
-        self.settings.dialog.dialog.close();
+        self.leave_dialogs();
         self.render_operation();
         Ok(())
     }

@@ -173,7 +173,7 @@ pub struct SettingRow {
     text: String,
 }
 
-fn title(setting: &Setting) -> &str {
+pub fn title(setting: &Setting) -> &str {
     let summary = setting.summary().map(str::trim);
     summary
         .filter(|line| !line.is_empty())
@@ -423,12 +423,9 @@ pub fn settle(settings: &[Setting], scope: &Scope, state: &mut AppState, key: &S
     })
 }
 
-/// The one row for the environments among the settings of a yard.
-pub fn environments(settings: &[Setting]) -> Option<&str> {
-    settings
-        .iter()
-        .find(|setting| setting.name() == LIST)
-        .map(title)
+/// Whether the settings of a yard include its environments, which have a page of their own.
+pub fn environments(settings: &[Setting]) -> bool {
+    settings.iter().any(|setting| setting.name() == LIST)
 }
 
 #[cfg(test)]

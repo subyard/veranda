@@ -25,8 +25,9 @@ the check. It has no repair actions yet.
 
 ## Owner pages and operation review
 
-The sections of a host are Overview, Settings and Repository; those of a yard are Overview,
-Settings and Environments. Overview has the checks, the yards with Start and Stop, the projects
+The sections of a host are Overview, Settings, Repository, Keys and secrets, and Network; those of a yard
+are Overview, Settings and Environments. Network is there while the host has several yards or something
+to say about their network. Overview has the checks, the yards with Start and Stop, the projects
 with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
 settings, a terminal, its command and the monitor of the host. They use native typed session
 descriptors; a missing htop returns an error of the host, and its terminal remains available.
@@ -51,11 +52,16 @@ restarts. Writing the value in force again ends it. Future enum values display a
 ignored. What a host does not offer because of its version says which side needs an update, as
 [Functions and versions](../docs/development.md#functions-and-versions) describes.
 
-Repository has separate cached configuration Git and REDACTED credential sections.
-Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
-use the owner's existing config/keys exact plans. Reads never fetch Git. Credential
-add/import/rotate and secret payloads are outside the desktop interface. Unknown automation policies
-disable Connect, Pull, Push and Sync now and show the reason.
+Repository tells how the settings that the host keeps in Git stand to the shared ones, and lists the changes
+with their settings. `Connect…` takes an SSH or HTTPS address without a password; an address that could hold
+one is neither saved as a draft nor sent. `Receive` and `Save` are plans of the host. Nothing asks the Git
+server by itself: only `Refresh` on this page does, on a thread of its own, and the host keeps nothing of that
+look. Its answer counts until something changes on the host.
+
+Keys and secrets shows this connection, the servers that the host knows, the hosts that it exchanges secrets
+with, and how many secrets it has. `Sync now` is a plan. No value is shown, and secrets cannot be entered yet.
+An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
+the exceptions; it is changed with Subyard on the host.
 
 A plan opens in a dialog with its three facts (can be undone, what it changes or interrupts, administrator password),
 the consequences as the host reports them, and the exact steps under Details. The confirming button
@@ -103,7 +109,7 @@ CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo
 CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked
 ```
 
-Default tests run without a display. The window, navigator, sync safety and
+Default tests run without a display. The window, navigator and
 latency measurement checks are explicitly ignored there and run separately on Linux with `xvfb`
 and `xauth` installed:
 
@@ -124,11 +130,6 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-  cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-  pages::tests::an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why \
-  -- --ignored --exact --test-threads=1
-GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
-  XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path measurement/Cargo.toml --locked \
   tests::a_latency_ends_at_the_painted_frame_of_the_real_window \
   -- --ignored --exact --test-threads=1
@@ -144,6 +145,10 @@ for check in \
   a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
   settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
   environments_are_turned_on_together_and_set_up_one_by_one \
+  a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
+  a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
+  a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \
+  keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
   a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
   storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
   review_again_asks_for_the_same_yard_at_the_press_and_never_later \

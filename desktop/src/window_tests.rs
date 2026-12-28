@@ -63,6 +63,15 @@ def checks(request):
         except FileNotFoundError: continue
         break
     reply(request, fixture('yard-readiness'))
+def history(request):
+    asked = request['params']
+    while asked['refresh'] and os.path.exists(path('hold-look')): time.sleep(0.01)
+    result = fixture('host-sync-history')
+    result['commits'][0].update(id=asked['range'], subject='A change in ' + asked['range'])
+    if asked['refresh']:
+        result.pop('fetchFailure')
+        result.update(fetch='fresh', ahead=0, behind=3)
+    reply(request, result)
 def plan(request):
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
     result = fixture('operation-exact')
@@ -107,6 +116,10 @@ while True:
         threads.append(threading.Thread(target=plan if method == 'operation.plan' else execute, args=[request]))
         threads[-1].start()
         continue
+    if method == 'host.sync.history':
+        threads.append(threading.Thread(target=history, args=[request]))
+        threads[-1].start()
+        continue
     if method == 'yard.readiness':
         threads.append(threading.Thread(target=checks, args=[request]))
         threads[-1].start()
@@ -114,7 +127,7 @@ while True:
     names = {'rpc.negotiate': 'negotiate', 'owner.inventory': 'owner-inventory', 'context.get': 'context',
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
-             'network.status': 'network-status'}
+             'network.status': 'network-status', 'host.list': 'host-list'}
     result = fixture(names[method]) if method in names else {'pong': True}
     if method == 'owner.inventory':
         while os.path.exists(path('hold-reads')):
@@ -132,7 +145,7 @@ while True:
     # The golden negotiation keeps an older revision.
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
-        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1']
+        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
@@ -148,6 +161,13 @@ while True:
             named = [has['name'] for has in more]
             result[part] = [has for has in result[part] if has['name'] not in named] + [
                 dict(result[part][0], **has) for has in more]
+    if method == 'profile.list':
+        used = [has['name'] for has in result['profiles'] if has['effective']]
+        result['selection'].update(requested=used, effective=used)
+    if method == 'host.sync.status' and os.path.exists(path('sync')):
+        with open(path('sync')) as source: result.update(json.load(source))
+    if method == 'network.status' and os.path.exists(path('network')):
+        with open(path('network')) as source: result.update(json.load(source))
     if method == 'settings.list' and os.path.exists(path('without')):
         with open(path('without')) as source: gone = source.read()
         result['settings'] = [has for has in result['settings'] if has['name'] != gone]
@@ -887,11 +907,9 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     });
     ActionRowExt::activate(&fixture.row("Create yard…"));
     fixture.wait("the form for new yards", || {
-        fixture
-            .button("Review create yard")
-            .is_some_and(|create| create.is_sensitive())
+        fixture.shows("The plan shows what is created before anything happens.")
     });
-    fixture.find::<adw::Dialog>().force_close();
+    fixture.leave();
     assert!(!fixture.shows("Update Veranda") && !fixture.shows("Needs Subyard"));
 
     // Refused: the host stays, and its page is the answer for all of it.
@@ -1335,6 +1353,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
               {"scope": "default", "role": "shipped", "status": "overridden", "value": "2"},
               {"scope": "yard", "role": "scalar settings", "status": "effective", "value": "6"}]},
             {"name": "NEST", "summary": "Containers inside", "owner": "yard-security", "type": "boolean", "value": "1"},
+            {"name": "ODD", "summary": "Neither yes nor no", "owner": "yard-security", "type": "boolean", "value": "maybe"},
             {"name": "NEWER", "summary": "Of a later release", "type": "hologram"}]"#,
     );
     fixture.refresh();
@@ -1354,7 +1373,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
         let labels = toggles.filter_map(|toggle| Some((toggle.label()?.to_string(), toggle)));
         labels.collect::<std::collections::HashMap<_, _>>()
     };
-    toggles()["All 6"].set_active(true);
+    toggles()["All 7"].set_active(true);
     fixture.wait("the match", || fixture.shows("Containers inside"));
     // The focus and the text stay while the page is read again.
     fixture.refresh();
@@ -1362,12 +1381,44 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     assert!(fixture.shows("Containers inside") && !fixture.shows("Processor cores"));
     search.set_text("");
 
+    // In a narrow window a value has a line of its own below the title.
+    // While the window changes its layout, no row is on the screen for a moment.
+    let place = |text: &str| {
+        fixture.shows("Containers inside").then_some(())?;
+        let row = fixture.row("Containers inside");
+        let labels = fixture.widgets().into_iter().filter_map(|widget| {
+            let label = widget.downcast::<gtk::Label>().ok()?;
+            (label.is_ancestor(&row) && label.is_mapped() && label.text() == text).then_some(label)
+        });
+        let mut places = labels.map(|label| label.compute_bounds(&row).unwrap());
+        places.next().map(|place| (place.x(), place.y()))
+    };
+    let both = || place("Containers inside").zip(place("yes"));
+    let beside = || both().is_some_and(|(title, value)| value.0 > title.0 + 100.0);
+    fixture.wait("the wide row", beside);
+    fixture.window().set_default_size(400, 780);
+    fixture.wait("the narrow row", || {
+        both().is_some_and(|(title, value)| value.1 > title.1 && value.0 == title.0)
+    });
+    fixture.window().set_default_size(1100, 780);
+    fixture.wait("the wide row", beside);
+
     // Yes and no are words, and another choice is a change.
     fixture.edit("Containers inside");
     let choice: adw::ComboRow = fixture.find();
     assert_eq!(choice.selected(), 0);
     choice.set_selected(1);
-    assert!(fixture.is_open("Review change") && fixture.is_open("Discard draft"));
+    let changed = || fixture.is_open("Review change") && fixture.is_open("Discard draft");
+    fixture.wait("the draft", changed);
+    fixture.leave();
+
+    // A value that is not among the choices leaves them when another one is chosen.
+    fixture.edit("Neither yes nor no");
+    fixture.wait("the value", || fixture.shows("maybe (now)"));
+    let choice: adw::ComboRow = fixture.find();
+    let chosen = choice.model().unwrap().n_items() - 1;
+    choice.set_selected(chosen);
+    fixture.wait("the draft", changed);
     fixture.leave();
 
     fixture.edit("Of a later release");
@@ -1401,6 +1452,24 @@ fn environments_are_turned_on_together_and_set_up_one_by_one() {
     fixture.wait("the change", || {
         fixture.shows("Selection changed: +resource-only −sample.")
     });
+    // A section with a dot says what it stands for, wherever the sections are.
+    let told = |section: &str| {
+        let widgets = fixture.widgets().into_iter();
+        let buttons = widgets.filter(|widget| widget.type_().name() == "AdwViewSwitcherButton");
+        let told = buttons.filter(|button| {
+            button.property::<Option<String>>("label").as_deref() == Some(section)
+        });
+        let told: Vec<_> = told.map(|button| button.tooltip_text()).collect();
+        assert!(!told.is_empty());
+        told
+    };
+    fixture.wait("the reason of the dot", || {
+        let dot = "Needs attention\nEnvironments: sample needs setup";
+        told("Environments")
+            .iter()
+            .all(|text| text.as_deref() == Some(dot))
+    });
+    assert!(told("Settings").iter().all(Option::is_none));
     // Another read keeps the ticks.
     fixture.refresh();
     assert!(!fixture.check("sample").is_active() && fixture.check("resource-only").is_active());
@@ -1420,6 +1489,231 @@ fn environments_are_turned_on_together_and_set_up_one_by_one() {
     fixture.wait("the plan for the setup", || {
         fixture.shows("Set up sample in yard default on this computer?")
     });
+}
+
+/// The repository as a host reports it when nothing is to be done.
+const IN_ORDER: &str = r#"{"git": {"branch": "main", "upstream": "origin/main", "head": "1", "relation": "up-to-date",
+    "worktree": "clean", "remote": "ssh://git.example/config.git", "staged": 0, "unstaged": 0, "untracked": 0,
+    "conflicts": 0, "ahead": 0, "behind": 0, "lastFetch": "2026-01-02T03:04:05Z", "available": true}}"#;
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.set("sync", IN_ORDER);
+    fixture.select(0);
+    fixture.refresh();
+    let same = "Up to date with the shared copy";
+    let checked = "Shared settings: up to date";
+    fixture.wait("the check", || fixture.shows(checked));
+    fixture.stack().set_visible_child_name("Repository");
+    fixture.wait("the history", || {
+        fixture.shows(same) && fixture.shows("A change in history")
+    });
+    assert!(fixture.shows("YARD_IMAGE: yard build · images:debian/12 → images:debian/13"));
+    // Nothing is to be saved, and receiving asks the host for a plan.
+    assert!(!fixture.is_open("Save to the shared settings"));
+    assert!(fixture.is_open("Receive the shared settings"));
+
+    let look = "Refresh from the Git server";
+    fixture.set("hold-look", "");
+    fixture.set("requests", "");
+    fixture.click(look);
+    fixture.wait("the question", || fixture.shows("is being asked"));
+    assert!(!fixture.is_open(look));
+    fixture.unset("hold-look");
+    fixture.wait("the answer", || {
+        fixture.shows("3 newer changes are waiting in the shared copy")
+    });
+    assert!(fixture.shows("A change in incoming") && fixture.shows("and 2 more"));
+    // Two lists, the second one from the host alone; the page and the inventory are not read again.
+    assert_eq!(fixture.requested("host.sync.history"), 2);
+    assert_eq!(fixture.requested("host.sync.status"), 0);
+    fixture.stack().set_visible_child_name("Overview");
+    fixture.wait("the same in the check", || {
+        fixture.shows("Shared settings: 3 newer changes are waiting")
+    });
+
+    // After a change the host is asked anew, and it only knows of the earlier look.
+    fixture.set("change", "");
+    fixture.wait("the earlier look", || fixture.shows(checked));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("sync", r#"{"registration": "not-configured", "git": null}"#);
+    fixture.select(0);
+    fixture.refresh();
+    fixture.stack().set_visible_child_name("Repository");
+    let connect = "Connect a repository…";
+    fixture.wait("the offer", || fixture.is_open(connect));
+    assert!(fixture.button("Receive the shared settings").is_none());
+    let open = || {
+        fixture.click(connect);
+        fixture.wait("the dialog", || {
+            fixture.shows("Git address of the repository")
+        });
+    };
+    open();
+    let line = || fixture.find::<adw::EntryRow>();
+    let saved = |value| fixture.stored("desktop").contains(value);
+    line().set_text("https://user:word@git.example/a.git");
+    fixture.wait("the reason", || {
+        fixture.shows("Use an SSH or HTTPS address without a password")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    line().set_text("ssh://git.example/a.git");
+    fixture.wait("the draft", || {
+        saved("ssh://git.example/a.git") && fixture.is_open("Review plan")
+    });
+    line().set_text("ssh://git.example/a.git?word");
+    fixture.wait("no draft", || !saved("git.example"));
+    line().set_text("ssh://git.example/b.git");
+    fixture.wait("the draft", || saved("b.git"));
+    fixture.leave();
+    fixture.refresh();
+    open();
+    assert_eq!(line().text(), "ssh://git.example/b.git");
+    fixture.wait("the read", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.wait("the plan in place of the address", || {
+        fixture.button("Connect").is_some() && fixture.dialogs() == 1
+    });
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.dialogs() == 0);
+
+    // Once it is connected, the address is no draft any more.
+    fixture.set("sync", IN_ORDER);
+    fixture.refresh();
+    fixture.wait("the connection", || !saved("b.git"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set(
+        "profiles",
+        r#"[{"name": "small", "hasYardPreset": true}, {"name": "large", "hasYardPreset": true}]"#,
+    );
+    fixture.select(0);
+    fixture.refresh();
+    let line = || fixture.find::<adw::EntryRow>();
+    let preset = || fixture.find::<adw::ComboRow>();
+    let saved = |value: &str| fixture.stored("desktop").contains(value);
+    let open = || {
+        ActionRowExt::activate(&fixture.row("Create yard…"));
+        fixture.wait("the dialog", || fixture.shows("Yard name"));
+    };
+    open();
+    assert!(!fixture.is_open("Review plan"));
+    line().set_text("default");
+    fixture.wait("the reason", || {
+        fixture.shows("has a yard with that name already")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    line().set_text("other");
+    let names = preset().model().unwrap();
+    let large = (0..names.n_items()).find(|index| {
+        let name = names.item(*index).and_downcast::<gtk::StringObject>();
+        name.is_some_and(|name| name.string() == "large")
+    });
+    preset().set_selected(large.unwrap());
+    fixture.wait("the drafts", || saved("other") && saved("large"));
+    assert!(fixture.is_open("Review plan"));
+    fixture.leave();
+
+    // The choice is gone on the host. Nothing takes its place by itself.
+    fixture.set("profiles", r#"[{"name": "small", "hasYardPreset": true}]"#);
+    fixture.refresh();
+    open();
+    assert_eq!(line().text(), "other");
+    fixture.wait("no choice", || {
+        fixture.shows("Choose…") && !fixture.is_open("Review plan")
+    });
+    preset().set_selected(1);
+    fixture.wait("a choice", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.wait("the plan", || {
+        fixture.shows("Create yard other on this computer?")
+    });
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.dialogs() == 0);
+
+    fixture.yards("yards", &["default", "other"]);
+    fixture.refresh();
+    fixture.wait("no drafts", || !saved("other") && !saved("create:"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page() {
+    let fixture = Fixture::open(&["default"]);
+    let quiet =
+        r#"{"convergence": "converged", "links": [], "ports": [], "services": [], "unread": []}"#;
+    fixture.set("network", quiet);
+    fixture.set("sync", r#"{"credentials": {"state": "available", "records": 2, "conflicts": 1, "peers": [
+        {"name": "harbor", "role": "active", "manualOnly": true, "trusted": true, "lastAttempt": 2, "lastSuccess": 2,
+         "consecutiveFailures": 0, "nextRetry": 0, "failed": false}]}}"#);
+    fixture.select(0);
+    fixture.refresh();
+    let stack = fixture.stack();
+    let page = |name: &str| stack.page(&stack.child_by_name(name).unwrap());
+    stack.set_visible_child_name("Keys and secrets");
+    fixture.wait("the keys", || {
+        fixture.shows("example-build") && fixture.shows("harbor")
+    });
+    for text in [
+        "Veranda talks to Subyard here directly.",
+        "its key is not confirmed",
+        "syncs only when asked",
+        "2 secrets are stored on this host",
+        "1 secret was changed on two hosts at once",
+    ] {
+        assert!(fixture.shows(text), "{text}");
+    }
+    assert!(page("Keys and secrets").needs_attention());
+    assert!(!page("Network").is_visible());
+    fixture.click("Sync now");
+    fixture.wait("the plan", || fixture.dialogs() == 1);
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.dialogs() == 0);
+
+    fixture.unset("network");
+    fixture.refresh();
+    fixture.wait("the page", || page("Network").is_visible());
+    stack.set_visible_child_name("Network");
+    fixture.wait("the ways", || fixture.shows("alpha ⇄ default"));
+    assert!(fixture.shows("The network could not be compared"));
+    assert!(fixture.shows("beta could not be read"));
+    assert!(
+        !fixture.shows("config.env"),
+        "the reason of the host is its own text"
+    );
+
+    // Without anything to say the page is gone, and the Overview takes its place.
+    fixture.set("network", quiet);
+    fixture.refresh();
+    fixture.wait("the Overview", || {
+        !page("Network").is_visible() && stack.visible_child_name().as_deref() == Some("Overview")
+    });
+
+    // What an older Subyard does not offer keeps its place and says so.
+    fixture.yards("yards", &["default", "other"]);
+    fixture.set("sync", IN_ORDER);
+    fixture.install("0.42.1 6 network-status-v1 host-list-v1 host-sync-history-v1");
+    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    for name in ["Repository", "Keys and secrets", "Network"] {
+        fixture.wait(name, || page(name).is_visible() && fixture.connected());
+        stack.set_visible_child_name(name);
+        fixture.wait("the reason", || fixture.shows(old));
+        let look = fixture.button("Refresh from the Git server");
+        assert!(look.is_none_or(|look| {
+            !look.is_sensitive() && look.tooltip_text().as_deref() == Some(old)
+        }));
+    }
 }
 
 #[test]

@@ -37,6 +37,12 @@
     "network": [
       "network-status-v1"
     ],
+    "settingsHistory": [
+      "host-sync-history-v1"
+    ],
+    "knownHosts": [
+      "host-list-v1"
+    ],
     "cancellation": [
       "cancellation"
     ],

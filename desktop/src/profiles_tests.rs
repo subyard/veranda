@@ -580,7 +580,13 @@ fn a_row_says_who_turned_it_on_what_the_host_found_and_what_a_draft_changes() {
     assert_eq!(
         shown(&details, &state, true),
         [
-            row("own", "Turned on for this yard.", true, "Ready", again),
+            row(
+                "own",
+                "Turned on for this yard.",
+                true,
+                "In the yard",
+                again
+            ),
             row(
                 "shared",
                 "Turned on for all hosts.",
@@ -588,18 +594,21 @@ fn a_row_says_who_turned_it_on_what_the_host_found_and_what_a_draft_changes() {
                 "Known when the yard runs",
                 None
             ),
-            row("off", "Off.", false, "Off", None),
+            row("off", "Off.", false, "Not in the yard", None),
             row(
                 "default-profile",
                 "Turned on by default.",
                 true,
-                "Ready",
+                "In the yard",
                 again
             ),
         ]
     );
     let earlier = shown(&details, &state, false);
-    assert_eq!((earlier[0].3, earlier[2].3), ("being checked", "Off"));
+    assert_eq!(
+        (earlier[0].3, earlier[2].3),
+        ("being checked", "being checked")
+    );
     assert_eq!(difference(&details.profiles, &details.form(&state)), None);
 
     for (name, on) in [("off", "true"), ("shared", "false")] {
@@ -614,7 +623,13 @@ fn a_row_says_who_turned_it_on_what_the_host_found_and_what_a_draft_changes() {
     // Nothing is set up before the change is saved.
     assert_eq!(
         drafted[2],
-        row("off", "Will be turned on.", true, "Off", None)
+        row(
+            "off",
+            "Will be turned on.",
+            true,
+            "Not in the yard yet",
+            None
+        )
     );
     let form = details.form(&state);
     let change = difference(&details.profiles, &form).unwrap();

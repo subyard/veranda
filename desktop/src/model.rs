@@ -486,7 +486,9 @@ impl Model {
             }
             self.select_yard(yard);
         }
-        let tab = Section::named(&self.selection.tab, self.selection.yard_name.is_some());
+        // Whether there is a network page is known later, and then the saved choice counts.
+        let sections = Section::of(self.selection.yard_name.is_some(), true);
+        let tab = Section::named(&self.selection.tab, sections);
         if self.selection.tab != tab.title() {
             self.selection.tab = tab.title().into();
         }

@@ -44,6 +44,14 @@ pub fn on(host: &str) -> String {
     }
 }
 
+/// The name of a host within a sentence.
+pub fn within(host: &str) -> &str {
+    match host {
+        names::LOCAL => "this computer",
+        _ => host,
+    }
+}
+
 pub fn kind(yard: &LocalYard) -> &str {
     match yard.kind.as_str() {
         "vm" => "virtual machine",

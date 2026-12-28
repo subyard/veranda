@@ -196,26 +196,6 @@ impl ProjectLine {
     }
 }
 
-struct DetailLine {
-    root: gtk::Widget,
-    row: adw::ActionRow,
-}
-impl Row for DetailLine {
-    fn root(&self) -> &gtk::Widget {
-        &self.root
-    }
-}
-/// The rows inside of an expander.
-struct Inside<'a>(&'a adw::ExpanderRow);
-impl Parent for Inside<'_> {
-    fn place(&self, child: &gtk::Widget, _index: usize, _previous: Option<&gtk::Widget>) {
-        self.0.add_row(child);
-    }
-    fn take(&self, child: &gtk::Widget) {
-        self.0.remove(child);
-    }
-}
-
 pub struct Overview {
     pub root: gtk::ScrolledWindow,
     title: gtk::Label,
@@ -228,8 +208,7 @@ pub struct Overview {
     create: adw::ActionRow,
     projects: Group<String, ProjectLine>,
     no_projects: gtk::Label,
-    details: adw::ExpanderRow,
-    detail_rows: RefCell<Rows<String, DetailLine>>,
+    details: Facts,
     /// The yard of the header.
     yard: Rc<RefCell<Option<YardKey>>>,
     sender: Sender,
@@ -285,16 +264,14 @@ impl Overview {
         let no_projects = text("dim-label");
         no_projects.set_text("No projects in this yard yet.");
         projects.root.append(&no_projects);
-        let details = expander("Details");
-        let detail_list = boxed();
-        detail_list.append(&details);
+        let details = Facts::new("Details");
 
         let page = gtk::Box::new(Orientation::Vertical, 24);
         page.append(&head);
         page.append(&checks.root);
         page.append(&yards.root);
         page.append(&projects.root);
-        page.append(&detail_list);
+        page.append(&details.root);
         Self {
             root: clamped(&page),
             title,
@@ -308,7 +285,6 @@ impl Overview {
             projects,
             no_projects,
             details,
-            detail_rows: RefCell::default(),
             yard,
             sender,
         }
@@ -323,29 +299,6 @@ impl Overview {
             row.set(check);
         }
         self.checks.root.set_visible(!checks.is_empty());
-    }
-
-    fn set_details(&self, facts: Vec<(String, String)>) {
-        let mut rows = self.detail_rows.borrow_mut();
-        let keys: Vec<_> = facts.iter().map(|(label, _)| label.clone()).collect();
-        // An expander only appends, so another list of facts starts anew.
-        if !rows.iter().map(|(key, _)| key).eq(&keys) {
-            rows.update(&Inside(&self.details), vec![], |_| unreachable!());
-        }
-        rows.update(&Inside(&self.details), keys, |label| {
-            let row = row();
-            row.add_css_class("property");
-            row.set_subtitle_selectable(true);
-            row.set_title(label);
-            DetailLine {
-                root: row.clone().upcast(),
-                row,
-            }
-        });
-        for ((_, line), (label, value)) in rows.iter().zip(&facts) {
-            set_row(&line.row, label, value);
-        }
-        self.details.set_visible(!facts.is_empty());
     }
 }
 
@@ -396,6 +349,8 @@ impl Window {
         let slow = self.slow.borrow();
         let (slow_current, slow) = super::known(&model, &slow).unzip();
         let slow_current = slow_current.unwrap_or(false);
+        let looked = self.looked.borrow();
+        let look = super::known(&model, &looked);
         let fresh = model.basis().is_some();
         let asked = !failed && !matches!(&known, Some(Err(_)) if current);
         let known = known.and_then(|details| details.as_ref().ok());
@@ -454,7 +409,7 @@ impl Window {
                 Some(Err(text)) => facts.push(("More".into(), text)),
                 None => {}
             }
-            page.set_details(facts);
+            page.details.set(&facts);
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
             checks = yard_checks(&YardFacts {
                 fresh,
@@ -543,10 +498,11 @@ impl Window {
                     subyard: &snapshot.subyard,
                     yards,
                     sync: part(known.map(|details| details.sync()), current, asked),
+                    look: look.and_then(|(current, part)| part.value().ok().filter(|_| current)),
                     network: part(slow.map(|parts| &parts.network), slow_current, asked),
                 });
             }
-            page.set_details(facts);
+            page.details.set(&facts);
         }
         // Nothing is concluded about a host that does not answer.
         if failed {
@@ -570,11 +526,11 @@ impl Window {
             {
                 continue;
             }
-            let needs = checks
-                .iter()
-                .filter(of)
-                .any(|check| matches!(check.state, CheckState::Attention | CheckState::Problem));
-            self.section(section).set_needs_attention(needs);
+            let needs = checks.iter().filter(of);
+            let needs = needs
+                .filter(|check| matches!(check.state, CheckState::Attention | CheckState::Problem));
+            let needs: Vec<_> = needs.map(|check| check.sentence.as_str()).collect();
+            self.mark(section, &needs);
         }
     }
 }

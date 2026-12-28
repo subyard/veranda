@@ -4,6 +4,7 @@ mod navigator;
 mod operation_bar;
 mod operations;
 mod overview;
+mod popup;
 pub mod rows;
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
@@ -13,6 +14,7 @@ use navigator::Navigator;
 use operation_bar::{DetailsDialog, OperationBar, OutcomeRow, PlanDialog};
 pub use overview::clamped;
 use overview::Overview;
+use popup::Popup;
 use rows::{icon_button, set_name, set_row, set_text};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -81,7 +83,7 @@ struct Window {
     refused: crate::placeholder::Placeholder,
     stack: adw::ViewStack,
     overview: Overview,
-    creation: adw::Dialog,
+    creation: Popup,
     remote_panel: gtk::Box,
     workspace_content: gtk::Box,
     destination: gtk::Entry,
@@ -100,7 +102,7 @@ struct Window {
     plan_focus: glib::WeakRef<gtk::Widget>,
     /// The dialog that the plan was requested from. It closes for the plan.
     plan_from: glib::WeakRef<gtk::Widget>,
-    close_question: RefCell<Option<adw::AlertDialog>>,
+    close_question: RefCell<Option<Popup<adw::AlertDialog>>>,
     /// A connection removal is being reviewed or carried out.
     removing: Cell<bool>,
     model: RefCell<Model>,
@@ -568,7 +570,7 @@ impl Window {
             .borrow()
             .save(self.model.borrow().selection.clone());
         self.details_error.take();
-        self.close_creation();
+        self.creation.close();
         if let Some(old) = self.toast.take() {
             old.dismiss();
         }
@@ -632,6 +634,7 @@ impl Window {
         ]);
         question.set_response_appearance("cancel", adw::ResponseAppearance::Destructive);
         question.set_close_response("keep");
+        let question = Popup::question(question);
         *self.close_question.borrow_mut() = Some(question.clone());
         let weak = self.weak.borrow().clone();
         question.connect_response(None, move |_, answer| {
@@ -643,7 +646,7 @@ impl Window {
                 view.close();
             }
         });
-        question.present(Some(&self.window));
+        question.present(&self.window);
     }
 
     /// The window stays open to show an outcome that arrived during the question.
@@ -653,7 +656,7 @@ impl Window {
         }
         let question = self.close_question.take();
         if let Some(question) = question {
-            question.force_close();
+            question.close();
         }
     }
 
@@ -662,7 +665,7 @@ impl Window {
             return;
         }
         self.navigator.stop();
-        self.close_creation();
+        self.creation.close();
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
         self.actions
@@ -671,8 +674,8 @@ impl Window {
             .for_each(|action| self.enable(action, false));
         self.remote_panel.set_sensitive(false);
         self.bar.root.set_sensitive(false);
-        self.plan.dialog.force_close();
-        self.about_operation.dialog.force_close();
+        self.plan.dialog.close();
+        self.about_operation.dialog.close();
         if self.flow.borrow().is_some() {
             self.cancel_remote();
         }
@@ -916,14 +919,14 @@ fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
 }
 
 fn about(window: &ApplicationWindow) {
-    adw::AboutDialog::builder()
+    let about = adw::AboutDialog::builder()
         .application_name("Subyard Veranda")
         .application_icon("org.subyard.Veranda")
         .version(product_version())
         .website("https://github.com/subyard/veranda")
         .license_type(gtk::License::MitX11)
-        .build()
-        .present(Some(window));
+        .build();
+    Popup::new(about).present(window);
 }
 
 pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
@@ -1119,6 +1122,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .content_height(360)
         .child(&form)
         .build();
+    let creation = Popup::new(creation);
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("object", Some(&actions));
     let global = gio::SimpleActionGroup::new();
@@ -1350,12 +1354,6 @@ impl Window {
     /// A terminal, the monitor or the command for them, outside of any project.
     fn session(&self, kind: &str, copy: bool) {
         self.action(crate::pages::Action::Session(None, kind.into(), copy));
-    }
-
-    fn close_creation(&self) {
-        if self.creation.parent().is_some() {
-            self.creation.close();
-        }
     }
 
     fn refresh_by_key(&self) {

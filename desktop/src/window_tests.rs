@@ -470,9 +470,12 @@ impl Fixture {
     fn execute(&self) {
         self.plan("Stop…");
         self.click("Stop yard");
+        // While its dialog is there, closing the window closes that instead.
         self.wait("a running operation", || {
-            self.button("Cancel")
-                .is_some_and(|cancel| cancel.is_sensitive())
+            !self.reviewing()
+                && self
+                    .button("Cancel")
+                    .is_some_and(|cancel| cancel.is_sensitive())
         });
     }
     /// The requests that the owners got since `requests` was set.
@@ -1452,11 +1455,11 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     fixture.click("Details of unknown outcomes");
     fixture.click("Dismiss");
     fixture.wait("the dismissal", || !fixture.shows("Outcome unknown"));
-    assert_eq!(
-        fixture.focus().unwrap().widget_name(),
-        "Refresh",
-        "the keyboard is not lost"
-    );
+    fixture.wait("the keyboard back on the page", || {
+        fixture
+            .focus()
+            .is_some_and(|focus| focus.widget_name() == "Refresh")
+    });
     fixture.wait("the saved dismissal", || {
         !fixture.stored("desktop").contains("unknown")
     });

@@ -74,7 +74,7 @@ impl Window {
                 self.stack.set_visible_child_name(section.title());
             }
             crate::pages::Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
-            crate::pages::Action::Create => self.creation.present(Some(&self.window)),
+            crate::pages::Action::Create => self.creation.present(&self.window),
             crate::pages::Action::Error(message) => self.notice(&message),
             crate::pages::Action::Session(project, kind, copy) => {
                 if !self.model.borrow().host().fresh {
@@ -165,7 +165,7 @@ impl Window {
                 .as_ref(),
         );
         *self.operation.borrow_mut() = Some(operation);
-        self.close_creation();
+        self.creation.close();
         self.render_operation();
     }
 
@@ -594,8 +594,7 @@ impl Window {
                 line.dismiss.grab_focus();
             }
             None => {
-                self.about_operation.dialog.close();
-                self.refresh.grab_focus();
+                self.about_operation.dialog.leave_for(&self.refresh);
             }
         }
     }

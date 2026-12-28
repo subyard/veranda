@@ -1,4 +1,5 @@
 //! What an operation looks like: the bar at the bottom, the plan under review and the details.
+use super::popup::Popup;
 use super::rows::*;
 use adw::prelude::*;
 use gtk::Orientation;
@@ -125,7 +126,7 @@ impl OperationBar {
     }
 }
 
-fn dialog(title: &str, content: &gtk::Box) -> (adw::Dialog, gtk::Box) {
+fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
     let page = adw::ToolbarView::new();
     page.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     content.set_margin_start(18);
@@ -147,7 +148,7 @@ fn dialog(title: &str, content: &gtk::Box) -> (adw::Dialog, gtk::Box) {
         .content_width(560)
         .child(&page)
         .build();
-    (dialog, buttons)
+    (Popup::new(dialog), buttons)
 }
 fn heading(class: &str) -> gtk::Label {
     let label = text(class);
@@ -182,7 +183,7 @@ fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
 
 /// The plan under review.
 pub struct PlanDialog {
-    pub dialog: adw::Dialog,
+    pub dialog: Popup,
     title: gtk::Label,
     origin: gtk::Label,
     facts: [adw::ActionRow; 3],
@@ -334,7 +335,7 @@ impl PlanDialog {
         }
         let first = self.first(guarded);
         self.dialog.set_focus(Some(&first));
-        self.dialog.present(Some(parent));
+        self.dialog.present(parent);
         first.grab_focus();
     }
     fn first(&self, guarded: bool) -> gtk::Widget {
@@ -377,7 +378,7 @@ impl OutcomeRow {
 
 /// The details of a running operation, of a failure and of the unknown outcomes.
 pub struct DetailsDialog {
-    pub dialog: adw::Dialog,
+    pub dialog: Popup,
     title: gtk::Label,
     text: gtk::Label,
     rows: gtk::ListBox,
@@ -471,7 +472,7 @@ impl DetailsDialog {
     }
     fn present(&self, parent: &impl IsA<gtk::Widget>) {
         self.dialog.set_focus(Some(&self.close));
-        self.dialog.present(Some(parent));
+        self.dialog.present(parent);
         self.close.grab_focus();
     }
 }

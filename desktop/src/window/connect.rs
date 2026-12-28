@@ -57,7 +57,7 @@ impl Window {
                     .remove(connection.clone(), token.clone(), remove);
             }
         });
-        question.present(Some(&self.window));
+        Popup::question(question).present(&self.window);
     }
 
     pub(super) fn finish_removal(&self) {
@@ -106,7 +106,7 @@ impl Window {
         self.probe.view_hidden();
         self.navigator.list.set_sensitive(false);
         self.refresh.set_sensitive(false);
-        self.close_creation();
+        self.creation.close();
         self.set_title(title, "");
         self.split.set_show_content(true);
         self.render();

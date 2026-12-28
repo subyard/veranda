@@ -126,6 +126,11 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
+  window::popup::tests::a_dialog_closes_once_on_whatever_frame_and_by_whomever \
+  -- --ignored --exact --test-threads=1
+GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
+  XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+  cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
   pages::tests::an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \

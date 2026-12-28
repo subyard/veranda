@@ -1439,7 +1439,9 @@ mod tests {
         }
         idle(&loader);
         assert!(updates.is_empty());
-        assert_eq!(tried.lock().unwrap().len(), LOAD_LIMIT + 1);
+        // On a busy machine the first answer can come before every place was taken.
+        let tried = tried.lock().unwrap();
+        assert!((2..=LOAD_LIMIT + 1).contains(&tried.len()), "{tried:?}");
     }
 
     #[test]

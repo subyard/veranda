@@ -2,7 +2,8 @@
 
 **Goal:** the Connect button makes the yard appear in Herdr or Orca on the user's computer, and the
 checks explain why it does not.
-**Status:** not started
+**Status:** in progress: the part without the window is written and reviewed, but not merged; the window
+remains, after p2-no-terminal-actions and p2-apps-section.
 
 ## Facts
 - Design: [design/apps.md](design/apps.md#connect), scenes in [design/README.md](design/README.md#mockup).

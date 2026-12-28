@@ -458,7 +458,8 @@ parents, and actual Cargo dep-info must refer to inventoried public inputs or
 generated outputs inside the selected target cache. Ignored source inputs cannot
 silently escape the provenance inventory.
 
-The DEB contains only the GUI, `org.subyard.Veranda` desktop/icon/AppStream assets,
+The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/askpass`
+(mode 0755, linked to the C runtime only), `org.subyard.Veranda` desktop/icon/AppStream assets,
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport

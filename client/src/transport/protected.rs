@@ -34,6 +34,11 @@ impl Secret {
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
+    /// To fill the bytes in place, so that no other buffer holds them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
 }
 impl Drop for Secret {
     fn drop(&mut self) {

@@ -343,6 +343,7 @@ phase() {
   if [ "$mode" = gtk ]; then desktop-file-validate "$desktop" > "$STATE/desktop-$label.log" 2>&1; fi
   [ "$(sed -n 's/^Exec=//p' "$desktop")" = subyard-veranda ] || die 'desktop Exec does not name the installed client'
   if [ "$(PATH=/usr/bin:/bin command -v subyard-veranda)" != /usr/bin/subyard-veranda ] || [ ! -x /usr/bin/subyard-veranda ]; then die 'desktop executable is unavailable'; fi
+  [ "$(stat -c '%u:%g:%a:%F' /usr/libexec/subyard-veranda/askpass)" = '0:0:755:regular file' ] || die 'askpass helper has another owner, mode or type'
   if grep -Eq '(^|/)(yard|sy|core|yard-engine|incus)(/|$)' <<<"$package_paths"; then
     die 'installed desktop package owns an owner CLI/runtime'
   fi

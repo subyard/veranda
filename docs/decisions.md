@@ -53,6 +53,14 @@ Current decisions only. Change an entry in place when a decision changes.
 - The administrator password is entered in a Veranda dialog and passed to `sudo` through its helper
   mechanism. It is never stored, logged or sent as an RPC parameter. No permanent root helper is
   installed.
+- That helper is a small program of the package without GTK, owned by root:
+  `/usr/libexec/subyard-veranda/askpass`. It passes the question to the open window over a private
+  socket and prints the answer. It has no dialog of its own: without the window nobody is asked and the
+  step fails. A helper that others could change is not used, and Veranda says so.
+- Other users of the computer cannot reach the socket. Programs of the same user are not kept out: they
+  can read the window's memory and its keys anyway.
+- Every question that the computer asks through the helper is shown in the same dialog, also one for a
+  one-time code.
 - Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
   verified download, after showing the changes.
 

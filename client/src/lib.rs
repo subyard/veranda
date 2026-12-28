@@ -1,4 +1,5 @@
 //! Native presentation clients share RPC, trust storage and fixed session launches.
+pub mod askpass;
 mod child;
 pub mod client;
 pub mod compatibility;

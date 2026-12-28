@@ -6,9 +6,14 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
+
+
+GUI='usr/bin/subyard-veranda'
+HELPER='usr/libexec/subyard-veranda/askpass'
 
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -28,10 +33,16 @@ def checked_archive(archive,kind):
             if path.is_absolute() or '..' in path.parts or name in result or not (member.isfile() or member.isdir()):
                 raise ValueError('package path/type escaped its boundary')
             if member.uid!=0 or member.gid!=0: raise ValueError('package owner must be root:root')
-            expected=0o755 if member.isdir() or name=='usr/bin/subyard-veranda' else 0o644
+            expected=0o755 if member.isdir() or name in {GUI,HELPER} else 0o644
             if member.mode!=expected: raise ValueError('package mode differs for '+name)
             result[name]=source.extractfile(member).read() if member.isfile() else None
     return result
+
+
+def needed(elf):
+    dynamic=subprocess.check_output(['readelf','--dynamic',str(elf)],text=True,timeout=10)
+    assert '(RPATH)' not in dynamic and '(RUNPATH)' not in dynamic
+    return re.findall(r'\(NEEDED\).*Shared library: \[([^\]]+)\]',dynamic)
 
 
 def main():
@@ -59,10 +70,10 @@ def main():
     assert {'openssh-client','librsvg2-common','adwaita-icon-theme'}<=set(fields['Depends'].split(', '))
     payload=checked_archive(archive,'fsys')
     files={name:data for name,data in payload.items() if data is not None}
-    assert all(name=='usr/bin/subyard-veranda' or name.startswith(('usr/share/doc/subyard-veranda/','usr/share/icons/hicolor/scalable/apps/','usr/share/applications/','usr/share/metainfo/')) for name in files)
-    assert {name for name in files if name.startswith('usr/bin/')}=={'usr/bin/subyard-veranda'}
-    assert digest(files['usr/bin/subyard-veranda'])==manifest['elfSha256']
-    assert b'SUBYARD_VERANDA_TRACE' not in files['usr/bin/subyard-veranda'], 'the package contains measurement'
+    assert all(name in {GUI,HELPER} or name.startswith(('usr/share/doc/subyard-veranda/','usr/share/icons/hicolor/scalable/apps/','usr/share/applications/','usr/share/metainfo/')) for name in files)
+    assert {name for name in files if name.startswith(('usr/bin/','usr/libexec/'))}=={GUI,HELPER}
+    assert digest(files[GUI])==manifest['elfSha256'] and digest(files[HELPER])==manifest['helperSha256']
+    assert b'SUBYARD_VERANDA_TRACE' not in files[GUI]+files[HELPER], 'the package contains measurement'
     prefix='usr/share/doc/subyard-veranda/'
     build=json.loads(files[prefix+'build-info.json']); assert build==provenance['build']
     assert digest(files[prefix+'copyright'])==build['rootLicenseSha256']==next(row['sha256'] for row in inputs if row['path']=='LICENSE')
@@ -89,11 +100,11 @@ def main():
         assert b'Icon=org.subyard.Veranda\n' in files['usr/share/applications/org.subyard.Veranda.desktop']
         assert b'Exec=subyard-veranda\n' in files['usr/share/applications/org.subyard.Veranda.desktop']
         assert files['usr/share/icons/hicolor/scalable/apps/org.subyard.Veranda.svg'].startswith(b'<svg ')
-        binary=root/'subyard-veranda'; binary.write_bytes(files['usr/bin/subyard-veranda']);binary.chmod(0o755)
-        dynamic=subprocess.check_output(['readelf','--dynamic',str(binary)],text=True,timeout=10)
-        import re
-        assert re.findall(r'\(NEEDED\).*Shared library: \[([^\]]+)\]',dynamic)==manifest['dtNeeded']==build['dtNeeded']
-        assert '(RPATH)' not in dynamic and '(RUNPATH)' not in dynamic
+        binary=root/'subyard-veranda'; binary.write_bytes(files[GUI]);binary.chmod(0o755)
+        helper=root/'askpass'; helper.write_bytes(files[HELPER])
+        assert needed(binary)==manifest['dtNeeded']==build['dtNeeded']
+        assert needed(helper)==manifest['helperDtNeeded']==build['helperDtNeeded']
+        assert not any(name.startswith(('libgtk','libglib')) for name in needed(helper)), 'the askpass helper links GTK'
         if args.runtime_version:
             import os
             env=dict(os.environ,HOME=str(root/'home'),XDG_DATA_HOME=str(root/'data'))

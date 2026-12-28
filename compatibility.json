@@ -44,6 +44,34 @@
       "operation-execute",
       "operation-exact-plan-v1",
       "operation-steps-v1"
+    ],
+    "credentials": [
+      "operation-input-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "profileConnection": [
+      "profile-setup-input-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "pairingLinks": [
+      "operation-output-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "rootPassword": [
+      "root-password-input-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
     ]
   },
   "contract": {

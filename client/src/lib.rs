@@ -13,5 +13,7 @@ pub mod ssh;
 pub mod transport;
 pub mod vocabulary;
 
+pub use transport::protected;
+
 #[cfg(test)]
 mod vocabulary_tests;

@@ -563,13 +563,28 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
-        for function in Function::ALL.iter().copied() {
-            assert_eq!(
-                client.subyard.offers(function),
-                Ok(()),
-                "{version} {function:?}"
-            );
-        }
+        // The previous release lacks exactly the functions of the last contract revision.
+        let missing: Vec<_> = Function::ALL
+            .iter()
+            .copied()
+            .filter_map(|function| Some((function, client.subyard.offers(function).err()?.text)))
+            .collect();
+        let expected: &[Function] = if version == crate::compatibility::MINIMUM_RELEASE {
+            &[
+                Function::Credentials,
+                Function::ProfileConnection,
+                Function::PairingLinks,
+                Function::RootPassword,
+            ]
+        } else {
+            &[]
+        };
+        let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|function| (*function, text.clone()))
+            .collect();
+        assert_eq!(missing, expected, "{version}");
         let context = client
             .call("context.get", "", json!({}), Duration::from_secs(5))
             .unwrap();

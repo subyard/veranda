@@ -124,6 +124,34 @@ acceptance. The [UX contract](veranda/README.md) and
 define those requirements. Native client checks establish backend behavior; desktop delivery
 needs its own acceptance.
 
+## Protected streams
+
+[`client/src/transport/protected.rs`](../client/src/transport/protected.rs) carries secrets as the
+[decision](decisions.md#protected-streams) says. `Client::plan_protected` checks the
+[function](#functions-and-versions) of the stream in the ordinary session and starts
+`yard rpc --protected-input` or `--root-password` over the same registration. `Plan::confirm` executes
+the plan once, passes the bytes and returns an `Outcome`. Both calls block, so they run off the UI
+thread; `Cancel` closes the owner's input at any time and serves one plan.
+
+- [`exchange.rs`](../client/src/transport/exchange.rs) holds the phase of a stream behind one lock.
+  The reader, every write, cancel, a limit, expiry and shutdown go through it. After the input is
+  closed no byte is handed to the pipe, also when a write was in progress
+  ([`input.rs`](../client/src/transport/input.rs)). Bytes already in the pipe cannot be recalled.
+- A plan is executed only while the session it was reviewed with lives and saw no change of its
+  owner. Ordinary plans use the same check, `Client::still_reviewed`.
+- `Secret` holds the bytes in both directions. It has no `Debug`, `Clone` or `Serialize` and is
+  overwritten when dropped. Pipes, the kernel and `ssh` keep copies that Veranda cannot clear.
+- `unchanged` maps the owner's error code to the outcome. The code is judged before it is mapped to a
+  shown text, because several codes share one text.
+- A root operation without an answer after `operation.execute` is unknown, whoever closed the input and
+  also before the password was sent.
+- `root-authorization-unavailable` after a password was sent counts as unknown: a step of a running
+  operation reports the same code.
+- `LIMITS` bounds every wait. The process then gets the same time to unwind as a session.
+
+The tests play a scripted owner for every error and loss, and the same order against the locked
+engines that offer the streams.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.
@@ -209,4 +237,5 @@ To add a function:
    fails if the client calls a method whose capability is not in the table.
 3. In the window, put its controls into a `Section`, or give single buttons a `Gate`.
 4. Cover an older, an equal and a newer engine without the capability. If the function needs a capability
-   that the previous release lacks, the lane with the previous release shows the placeholder.
+   that the previous release lacks, the lane with the previous release shows the placeholder, and the
+   released-engine test in `client/src/transport_tests.rs` lists the function as missing there.

@@ -886,6 +886,25 @@ impl ConnectionStore {
         Ok(target)
     }
 
+    /// A new private file with the command of one terminal session.
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    pub(crate) fn write_session_script(&self, text: &str) -> Result<PathBuf, NativeError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        ensure_private_root(&self.root)?;
+        let path = self.root.join(format!(
+            "session-{}-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |time| time.as_secs()),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        create_private_file(&path)?
+            .write_all(text.as_bytes())
+            .map_err(|_| store_io())?;
+        Ok(path)
+    }
+
     /// Only generated public trust/config files are replaced. Existing editor
     /// settings are merged in place without exposing their contents through IPC.
     pub fn write_editor_profile(

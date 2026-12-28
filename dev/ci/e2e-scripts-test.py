@@ -196,7 +196,8 @@ class RemoteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 remote.ssh_owner_argv(Path('/synthetic'), port, account)
         argv = remote.ssh_owner_argv(Path('/synthetic'), '2222', 'user')
-        self.assertEqual(argv[-3:], ['--', 'user@127.0.0.1', 'yard'])
+        self.assertEqual(argv[-3:-1], ['--', 'user@127.0.0.1'])
+        self.assertEqual(remote.ssh_fixture.owner_argv(argv[-1]), ['yard'])
         self.assertIn('IdentityFile=none', argv)
         self.assertIn('StrictHostKeyChecking=yes', argv)
 

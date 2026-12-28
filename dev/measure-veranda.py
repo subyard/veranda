@@ -26,8 +26,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 # The Subyard tree whose shipped config and tools the probe runs with: a Subyard checkout or an
 # extracted release runtime such as .build/engines/VERSION-linux-ARCH-DIGEST from
-# dev/fetch-engines.py. desktop/wayland-short.py sets the runtime under test; host-free tests patch it.
-SUBYARD_ROOT = Path(os.environ.get('VERANDA_SUBYARD_ROOT', ROOT / '.build' / 'subyard'))
+# dev/fetch-engines.py. Absolute: Veranda ignores relative entries of PATH. desktop/wayland-short.py sets the runtime under test; host-free tests patch it.
+SUBYARD_ROOT = Path(os.environ.get('VERANDA_SUBYARD_ROOT', ROOT / '.build' / 'subyard')).resolve()
 PAGE = os.sysconf('SC_PAGE_SIZE')
 TICKS = os.sysconf('SC_CLK_TCK')
 FLEET_COUNTS = {'owners': 1, 'yards': 20, 'projects': 200}

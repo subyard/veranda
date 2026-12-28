@@ -4,7 +4,7 @@ use crate::local_fleet::{safe_id, safe_name, NativeError};
 use crate::protocol::{DesktopAuthentication, SessionKind, SessionScope};
 use crate::{ssh, transport};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -226,8 +226,9 @@ pub fn launch(
             owner_command(&descriptor, pin.as_ref())?
         };
         let display = display_command(&command)?;
+        let mut script = None;
         if descriptor.kind.as_str() != "vscode" {
-            command = terminal(command)?;
+            (command, script) = terminal(command, store)?;
         }
         // A Windows SSH child owns its new console. Explicit NUL handles would
         // override its keyboard and screen and immediately end an interactive shell.
@@ -242,6 +243,9 @@ pub fn launch(
         let count = count.clone();
         thread::spawn(move || {
             let _ = child.wait();
+            if let Some(script) = script {
+                let _ = std::fs::remove_file(script);
+            }
             drop(pin);
             count.fetch_sub(1, Ordering::AcqRel);
         });
@@ -293,7 +297,12 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
         ))
     }
 }
-fn terminal(command: Command) -> Result<Command, NativeError> {
+/// The command that opens a terminal, and the file that it needs until it ends.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn terminal(
+    command: Command,
+    store: &ConnectionStore,
+) -> Result<(Command, Option<PathBuf>), NativeError> {
     #[cfg(target_os = "linux")]
     {
         for (program, prefix) in [
@@ -308,7 +317,7 @@ fn terminal(command: Command) -> Result<Command, NativeError> {
                     .args(prefix)
                     .arg(command.get_program())
                     .args(command.get_args());
-                return Ok(terminal);
+                return Ok((terminal, None));
             }
         }
         Err(NativeError::new(
@@ -318,26 +327,35 @@ fn terminal(command: Command) -> Result<Command, NativeError> {
     }
     #[cfg(target_os = "macos")]
     {
-        let script = format!(
+        let script = store.write_session_script(&session_script(&command)?)?;
+        let mut typed = Command::new("/bin/sh");
+        typed.arg(&script);
+        let source = format!(
             "tell application \"Terminal\"\nactivate\nset sessionTab to do script {}\ndelay 1\nrepeat while busy of sessionTab\ndelay 1\nend repeat\nend tell",
-            serde_json::to_string(&display_command(&command)?).map_err(|_| transport::invalid())?
+            serde_json::to_string(&display_command(&typed)?).map_err(|_| transport::invalid())?
         );
         let mut terminal = Command::new("osascript");
-        terminal.args(["-e", &script]);
-        Ok(terminal)
+        terminal.args(["-e", &source]);
+        Ok((terminal, Some(script)))
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         let mut command = command;
         command.creation_flags(0x00000010);
-        Ok(command)
+        Ok((command, None))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = command;
         Err(transport::invalid())
     }
+}
+/// Terminal of macOS types a command into the shell, and a terminal cuts a typed line after 1024
+/// bytes. The command therefore goes into a file, and only the short start of it is typed.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+fn session_script(command: &Command) -> Result<String, NativeError> {
+    Ok(format!("exec {}\n", display_command(command)?))
 }
 #[cfg(target_os = "linux")]
 fn available(program: &str) -> bool {
@@ -384,6 +402,26 @@ fn ssh_config_path(path: &Path) -> Result<String, NativeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_long_command_reaches_a_terminal_whole() {
+        let root = std::env::temp_dir().join(format!("veranda-session-{}", std::process::id()));
+        let store = ConnectionStore::new(root.clone());
+        let long = "a 'quoted' $word ".repeat(400);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf %s \"$1\"", "sh", &long]);
+        let script = store
+            .write_session_script(&session_script(&command).unwrap())
+            .unwrap();
+        let other = store.write_session_script("").unwrap();
+        assert_ne!(script, other);
+        let mut typed = Command::new("/bin/sh");
+        typed.arg(&script);
+        assert!(display_command(&typed).unwrap().len() < 1024);
+        let output = typed.output().unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), long);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn shared_launch_descriptors_bind_exact_context() {
         let current =

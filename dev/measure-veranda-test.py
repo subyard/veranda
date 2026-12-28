@@ -25,6 +25,15 @@ wayland_spec.loader.exec_module(wayland_fixture)
 
 
 class WaylandProbeTest(unittest.TestCase):
+    def test_a_relative_subyard_root_becomes_absolute(self):
+        # Veranda ignores relative entries of PATH, and it starts in another directory.
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            shown = subprocess.run(
+                [sys.executable, '-c', 'import runpy, sys; print(runpy.run_path(sys.argv[1])["SUBYARD_ROOT"])',
+                 str(Path(probe.__file__).resolve())], cwd=directory, capture_output=True, text=True, check=True,
+                env=dict(os.environ, VERANDA_SUBYARD_ROOT='engines/one')).stdout.strip()
+            self.assertEqual(Path(shown), Path(directory).resolve() / 'engines/one')
+
     def test_isolated_defaults_copy_shipped_directories_without_symlinks(self):
         # The product refuses shipped package directories that traverse symlinks.
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary, \

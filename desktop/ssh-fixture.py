@@ -14,12 +14,14 @@ import pwd
 ROOT = Path(__file__).resolve().parents[1]
 
 HOST_RPC = ['yard', 'rpc', '--stdio']
+# The fixed text of client/src/engine.rs; a test there compares the two.
+ENGINE_LOOKUP = """for yard in "$(command -v yard)" "$HOME/.local/bin/yard"; do [ -f "$yard" ] && [ -x "$yard" ] && exec "$yard" "$@"; done; echo "veranda: yard not found" >&2; exit 127"""
 
 
 def owner_argv(command):
-    """The words for yard, without the fixed lookup of the engine that Veranda puts before them."""
+    """The words for yard behind the fixed lookup of the engine; nothing for any other command."""
     argv = shlex.split(command)
-    return argv[4:] if argv[:3] == ['exec', 'sh', '-c'] else argv
+    return argv[4:] if argv[:4] == ['exec', 'sh', '-c', ENGINE_LOOKUP] else []
 
 
 def allowed_rpc(argv, yards):
@@ -211,7 +213,7 @@ def ssh_owner_argv(state, port, account, *, agent_only=False):
             '-p', str(port)]
     if agent_only:
         argv += ['-o', 'IdentityFile=none']
-    return argv + ['--', account + '@127.0.0.1', 'yard']
+    return argv + ['--', account + '@127.0.0.1', "exec sh -c '" + ENGINE_LOOKUP + "' yard"]
 
 
 def start(state, engine, env, remote_env, run, service, probe, *, sshd='/usr/sbin/sshd', log_level='QUIET'):

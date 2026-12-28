@@ -35,6 +35,17 @@ fn home(fixture: &OwnerFixture) -> PathBuf {
 }
 
 #[test]
+fn the_ssh_fixtures_accept_this_lookup() {
+    let command = remote("yard rpc --stdio");
+    let script = command
+        .strip_prefix("exec sh -c '")
+        .and_then(|rest| rest.strip_suffix("' yard rpc --stdio"))
+        .unwrap();
+    assert!(include_str!("../../desktop/ssh-fixture.py")
+        .contains(&format!("ENGINE_LOOKUP = \"\"\"{script}\"\"\"\n")));
+}
+
+#[test]
 fn an_engine_installed_later_is_found_by_the_next_read_without_a_restart() {
     let fixture = OwnerFixture::new();
     let output = Command::new(std::env::current_exe().unwrap())

@@ -63,7 +63,7 @@ Current decisions only. Change an entry in place when a decision changes.
   the second place is needed because a desktop session and an SSH command often lack it in `PATH`.
 - On a remote owner a fixed `sh` command does the same. A login shell is not used: its start files may
   print before the first frame or read the input, which can be a secret, and options and syntax differ
-  between shells.
+  between shells. A server that permits a key only one exact command has to permit this one.
 - "Not found" is a state of its own, on this computer and on a remote owner, apart from an engine that
   is there and does not start.
 

@@ -25,4 +25,5 @@
 ## Acceptance
 - A private repository can be added to a yard using only Veranda.
 - A test proves that the secret reaches no log, state file or RPC parameter.
-- Depends on [p2-protected-streams.md](p2-protected-streams.md).
+- The first real credential and GitHub setup sent to a released engine also prove `input.ready` of the
+  [protected stream](../development.md#protected-streams), which has only been tested against a scripted owner.

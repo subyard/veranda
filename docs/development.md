@@ -247,7 +247,8 @@ engines that offer the streams.
   `GITHUB_GIT_MODE` with the values that the host allows, then the operation that applies it.
   `progress` tells which steps are done, open or not known, and offers only a step that is known to be
   open after steps that are known to be done. A plan of `profile setup` without fields and without
-  changes means connected. A refused one proves nothing, also on a host without a connection. That
+  changes means connected. A plan that the host refuses with `plan_failed` proves nothing, but a host without a
+  connection answers so: the form comes first, and the host refuses a second connection. That
   `convergence` of the profile covers the mode of Git is an assumption, which only `applied` makes.
 - `Readers` finds the hosts that can read the secret in the consequences of the plan by one exact line,
   `host ID can read the value`, and names them from `credential.status`. All other lines are shown

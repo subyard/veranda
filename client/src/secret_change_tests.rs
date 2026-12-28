@@ -284,8 +284,88 @@ fn connecting(
         request,
         None,
         &Default::default(),
-    )?;
+    );
     origin.review(stream)
+}
+
+/// The ordinary first use leads to the form. A question without an answer does not.
+#[test]
+fn a_host_that_shows_no_connection_leads_to_the_form() {
+    let fixture = ManagerFixture::new("manager-offers-all");
+    with_yard(&fixture);
+    let mut list = tests::fixture("profile-list");
+    list["profiles"][0]["setup"] = github();
+    for (name, answer, next, text) in [
+        (
+            "github",
+            "plan_failed",
+            Next::TryConnect,
+            "Subyard shows no GitHub connection here.",
+        ),
+        (
+            "sample",
+            "plan_failed",
+            Next::TryConnect,
+            "Subyard shows no connection here.",
+        ),
+        ("github", "internal", Next::CheckAgain, "Check again."),
+        (
+            "github",
+            "deadline_exceeded",
+            Next::CheckAgain,
+            "Check again.",
+        ),
+        ("github", "cancelled", Next::CheckAgain, "Check again."),
+        (
+            "github",
+            "owner_context_changed",
+            Next::CheckAgain,
+            "Check again.",
+        ),
+    ] {
+        list["profiles"][0]["name"] = json!(name);
+        answers(&fixture, "profile.list", &list);
+        answers(&fixture, "operation.plan", &json!({ "error": answer }));
+        let progress = profile_setup::progress(&fixture.client, None, "default".into(), name);
+        assert!(matches!(progress.connected, Step::Unknown(Some(_))));
+        assert_eq!(progress.next(), next, "{answer}");
+        assert!(progress.text().ends_with(text), "{}", progress.text());
+    }
+    // Without an answer: a lost session, a time limit of the client, an answer that is not a plan.
+    for code in ["disconnected", "rpc_timeout", "invalid_response"] {
+        let progress = Progress {
+            connected: Step::Unknown(Some(NativeError::new(code, ""))),
+            enabled: Step::Done,
+            git: None,
+        };
+        assert_eq!(progress.next(), Next::CheckAgain, "{code}");
+    }
+
+    // The form of a host that has a connection after all.
+    let fixture = ManagerFixture::new("manager-offers-all");
+    with_yard(&fixture);
+    let already = "already connected on this host, or its connection cannot be read.";
+    for (answer, code, says) in [
+        ("error:plan_failed", "plan_failed", already),
+        (
+            "error:internal",
+            "owner_request_failed",
+            "could not complete the request",
+        ),
+        ("exit", "disconnected", ""),
+    ] {
+        for name in ["github", "sample"] {
+            list["profiles"][0]["name"] = json!(name);
+            answers(&fixture, "profile.list", &list);
+            let owner = stream(Kind::ProfileSetup, &[]).with("beforePlan", json!([answer]));
+            let error = connecting(&fixture, &owner).err().unwrap();
+            assert_eq!(error.code, code, "the cause stays");
+            assert!(error.message.contains(says), "{}", error.message);
+            let named = error.message.starts_with("GitHub");
+            assert_eq!(named, name == "github" && code == "plan_failed");
+            assert_eq!(error.message.contains(already), code == "plan_failed");
+        }
+    }
 }
 
 #[test]
@@ -313,7 +393,7 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
             "current",
             false,
             Some(true),
-            Next::CheckAgain,
+            Next::TryConnect,
         ),
     ] {
         let fixture = ManagerFixture::new("manager-offers-all");
@@ -396,7 +476,7 @@ fn git_uses_github_only_after_the_choice_is_saved_and_applied() {
     let off = Some("off");
     let back = Some("chosen off");
     for (plan, selected, convergence, mode, next) in [
-        (&refused, true, "current", on, Next::CheckAgain),
+        (&refused, true, "current", on, Next::TryConnect),
         (&connected, false, "unknown", on, Next::Enable),
         // Here "current" means that the yard does not have it.
         (&connected, false, "current", on, Next::Enable),
@@ -648,6 +728,10 @@ fn a_released_engine_describes_a_known_form_or_does_not_offer_it() {
             (mode.value(), mode.application()),
             (Some("off"), "yard init")
         );
+        // What a host without a connection answers.
+        let question = plan_parameters("profile", &["setup".into(), "github".into()], None);
+        let answer = rpc.call("operation.plan", "question", question, QUERY_TIMEOUT);
+        assert_eq!(answer.unwrap_err().code, "plan_failed", "{version}");
         match Form::of(&rpc.subyard, github.unwrap()) {
             Ok(form) => {
                 assert_eq!(form.unwrap().fields().len(), 2, "{version}");

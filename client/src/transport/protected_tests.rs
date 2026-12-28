@@ -927,6 +927,7 @@ fn a_stream_may_plan_as_long_as_a_session() {
 fn errors_before_a_plan_say_why_and_leave_no_process() {
     for (before, code) in [
         ("error:plan_failed", "plan_failed"),
+        ("error:internal", "owner_request_failed"),
         (
             "error:interactive_or_payload_command",
             "protected_operation",

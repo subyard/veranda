@@ -9,6 +9,7 @@ use crate::local_fleet::NativeError;
 use crate::protected::{self, Cancel, Kind, Outcome, Secret};
 use crate::protocol::Convergence;
 use crate::transport;
+use crate::vocabulary::ErrorCode;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -166,7 +167,7 @@ pub fn plan(
     cancel: &Cancel,
 ) -> Result<Review, NativeError> {
     let origin = Origin::new(client, connection, yard, form);
-    let stream = client.plan_protected(origin.request(form, values)?, cancel)?;
+    let stream = client.plan_protected(origin.request(form, values)?, cancel);
     origin.review(stream)
 }
 impl Origin {
@@ -198,7 +199,20 @@ impl Origin {
             arguments: form.arguments(values)?,
         })
     }
-    pub(crate) fn review(self, stream: protected::Plan) -> Result<Review, NativeError> {
+    pub(crate) fn review(
+        self,
+        stream: Result<protected::Plan, NativeError>,
+    ) -> Result<Review, NativeError> {
+        let stream = stream.map_err(|error| NativeError {
+            message: if !refused(&error) {
+                error.message
+            } else if self.profile == GITHUB {
+                "GitHub is already connected on this host, or its connection cannot be read.".into()
+            } else {
+                "This is already connected on this host, or its connection cannot be read.".into()
+            },
+            ..error
+        })?;
         Ok(Review {
             readers: Readers::of(stream.review(), &self.names)?,
             stream,
@@ -303,13 +317,17 @@ pub struct Progress {
     /// Only for GitHub.
     pub git: Option<Git>,
 }
-/// What to offer next: a step that is known to be open after steps that are known to be done.
+/// What to offer next. Only the form is offered without knowing. Any other is a step that is known to
+/// be open after steps that are known to be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Connect,
     Enable,
     SaveGit,
     ApplyGit,
+    /// The host shows no connection, which is no proof. Offer the form first and "Check again"
+    /// beside it: the host refuses a second connection and changes nothing.
+    TryConnect,
     /// A step is not known. Read the progress again.
     CheckAgain,
     Nothing,
@@ -327,8 +345,22 @@ impl Progress {
         match &self.connected {
             Step::Done => (),
             Step::NotDone => return (Next::Connect, "The connection is not complete on the host."),
-            // A host without a connection answers the same as one that cannot tell.
-            Step::Unknown(_) => return (Next::CheckAgain, "Veranda cannot tell whether the host has a connection. Check again, or fill in the form: the host does not replace a connection that exists."),
+            Step::Unknown(Some(error)) if refused(error) => {
+                return (
+                    Next::TryConnect,
+                    if self.git.is_some() {
+                        "Subyard shows no GitHub connection here."
+                    } else {
+                        "Subyard shows no connection here."
+                    },
+                )
+            }
+            Step::Unknown(_) => {
+                return (
+                    Next::CheckAgain,
+                    "Veranda cannot tell whether the host has a connection. Check again.",
+                )
+            }
         }
         match &self.enabled {
             Step::Done => (),
@@ -467,7 +499,8 @@ fn writable(setting: &Setting) -> Result<(), &'static str> {
     }
 }
 /// The contract's own question: a plan of the setup without fields and without changes means
-/// connected. A host without a connection refuses it with a general error, which is no proof.
+/// connected. A host without a connection refuses it with a general error, which is no proof: see
+/// `refused`.
 fn connected(client: &Client, connection: Option<String>, yard: String, profile: &str) -> Step {
     let arguments = vec!["setup".into(), profile.into()];
     match client.plan(connection, Some(yard), "profile".into(), arguments) {
@@ -481,6 +514,11 @@ fn connected(client: &Client, connection: Option<String>, yard: String, profile:
         }
         Err(error) => Step::Unknown(Some(error)),
     }
+}
+/// The host answered and refused the plan. A lost session, a time limit or an unreadable answer has
+/// another code.
+fn refused(error: &NativeError) -> bool {
+    error.code == ErrorCode::PlanFailed.as_str()
 }
 /// Whether the running yard has the profile as it is configured now.
 fn installed(profile: &Profile) -> Step {

@@ -31,7 +31,8 @@ impl Yard {
         ProfileForm::new(
             &self.profiles,
             &self.selection,
-            &self.settings,
+            Ok(&self.settings),
+            false,
             state,
             &key(),
         )
@@ -62,6 +63,7 @@ fn yard(profiles: &[(&str, &[Level])], add: Option<&str>, remove: Option<&str>) 
     for (name, value) in [(ADD, add), (REMOVE, remove)] {
         let mut setting = template.clone();
         setting["name"] = json!(name);
+        setting["type"] = json!("name-list");
         let mut own = json!({"scope": "yard", "role": LOCAL_ROLE, "status": "effective"});
         match value {
             Some(value) => own["value"] = json!(value),
@@ -219,10 +221,68 @@ fn a_switch_changes_only_its_profile_in_the_yards_own_settings() {
     }
 }
 
+fn full_list() -> Value {
+    let mut list = fixture("settings-list")["settings"][0].clone();
+    list["name"] = json!(LIST);
+    list["type"] = json!("name-list");
+    list
+}
+
+#[test]
+fn a_setting_that_is_not_understood_or_offered_is_never_written() {
+    let selection = fixture("profile-list")["selection"].clone();
+    let levels = yard(&[("x", &[])], Some(""), Some(""));
+    let blocked = |settings: Vec<Value>, profiles: &[Profile], newer| {
+        let settings: Vec<Setting> = serde_json::from_value(json!(settings)).unwrap();
+        let mut selection = selection.clone();
+        selection["effective"] = json!(["default-profile"]);
+        selection["provenance"] = json!([]);
+        let selection: Selection = serde_json::from_value(selection).unwrap();
+        let state = AppState::default();
+        let mut form = ProfileForm::new(profiles, &selection, Ok(&settings), newer, &state, &key());
+        form.toggle("x", true);
+        assert_eq!(form.change().is_none(), form.blocked().is_some());
+        form.blocked().map(str::to_owned)
+    };
+    let own =
+        |status| json!([{"scope": "yard", "role": LOCAL_ROLE, "status": status, "value": ""}]);
+    let named = |name: &str| {
+        let mut setting = full_list();
+        setting["name"] = json!(name);
+        setting["provenance"] = own("effective");
+        setting
+    };
+    for names in [vec![LIST], vec![ADD, REMOVE]] {
+        let settings: Vec<_> = names.iter().map(|name| named(name)).collect();
+        assert_eq!(blocked(settings.clone(), &levels.profiles, true), None);
+        for index in 0..names.len() {
+            for (field, value, update) in [
+                ("type", json!("future"), true),
+                ("type", json!("port"), true),
+                ("kind", json!("future"), true),
+                ("application", json!("future"), true),
+                ("provenance", own("future"), true),
+                ("editable", json!(false), false),
+                ("scopes", json!(["host"]), false),
+            ] {
+                let mut settings = settings.clone();
+                settings[index][field] = value;
+                let case = format!("{} {field}", names[index]);
+                let newer = blocked(settings.clone(), &levels.profiles, true).expect(&case);
+                assert_eq!(newer == UNKNOWN, update, "{case}");
+                let same = blocked(settings, &levels.profiles, false).expect(&case);
+                assert_ne!(same, UNKNOWN, "{case}");
+            }
+        }
+    }
+    // Without any of them there is nothing to go by.
+    assert!(blocked(vec![], &levels.profiles, false).is_some());
+}
+
 #[test]
 fn an_owner_without_the_two_settings_keeps_the_full_list() {
     let mut details = fixture("profile-list");
-    details["settings"] = fixture("settings-list")["settings"].clone();
+    details["settings"] = json!([full_list()]);
     let details: Yard = serde_json::from_value(details).unwrap();
     let mut form = details.form(&AppState::default());
     assert_eq!(
@@ -263,6 +323,7 @@ fn missing_information_disables_the_switches() {
         for name in [ADD, REMOVE] {
             let mut setting = settings[0].clone();
             setting["name"] = json!(name);
+            setting["type"] = json!("name-list");
             setting["provenance"] = json!([
                 {"scope": "yard", "role": LOCAL_ROLE, "status": "overridden"}
             ]);
@@ -427,4 +488,35 @@ fn a_full_list_names_the_choices_it_hides() {
         hidden_choices(&yard(&[("own", &[SHARED_ADD, YARD_ADD])], Some("own"), None).profiles),
         None
     );
+}
+
+#[test]
+fn choices_of_a_newer_owner_and_missing_settings_keep_the_draft_and_send_nothing() {
+    let mut state = AppState::default();
+    let draft = format!("{PROFILE_DRAFT}x");
+    state.remember(key(), draft.clone(), "true".into()).unwrap();
+    let future: Level = ("future", "yard", "new");
+    let listed = yard(&[("x", &[future])], Some(""), Some(""));
+    let form = |details: &Yard, settings, newer| {
+        let (profiles, selection) = (&details.profiles, &details.selection);
+        ProfileForm::new(profiles, selection, settings, newer, &state, &key())
+    };
+    for (newer, note) in [(true, "Update Veranda to change this."), (false, "")] {
+        let form = form(&listed, Ok(&listed.settings), newer);
+        assert_eq!(form.blocked() == Some(note), newer);
+        assert!(form.blocked().is_some() && form.change().is_none());
+        assert!(!form.settle(&mut state.clone(), &key()));
+    }
+    // An owner without the two settings gets no full list over a level that is not known.
+    assert!(form(&listed, Ok(&[]), true).change().is_none());
+    // Nor does one whose settings are not there.
+    let known = yard(&[("x", &[DEFAULT])], Some(""), Some(""));
+    let missing = form(
+        &known,
+        Err("This server does not offer this.".into()),
+        false,
+    );
+    assert!(missing.change().is_none() && !missing.settle(&mut state.clone(), &key()));
+    assert!(missing.note().ends_with("This server does not offer this."));
+    assert_eq!(state.value(&key(), &draft), Some("true"));
 }

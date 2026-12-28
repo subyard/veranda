@@ -25,5 +25,4 @@
 ## Acceptance
 - Each new button goes through plan, review and single-use execution.
 - A refusal with an unknown code still shows its cause and offers no wrong button.
-- Depends on [p2-version-mismatch.md](p2-version-mismatch.md) and
-  [p2-find-engine-and-wording.md](p2-find-engine-and-wording.md).
+- Depends on [p2-find-engine-and-wording.md](p2-find-engine-and-wording.md).

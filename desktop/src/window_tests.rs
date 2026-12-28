@@ -42,9 +42,10 @@ def changes():
     sequence = 0
     while True:
         time.sleep(0.01)
-        try: os.unlink(path('exit'))
-        except FileNotFoundError: pass
-        else: os._exit(1)
+        for name in ('exit', 'exit-' + selected):
+            try: os.unlink(path(name))
+            except FileNotFoundError: pass
+            else: os._exit(1)
         if remote:
             if os.path.exists(path('ssh-failure')): os._exit(255)
             continue
@@ -111,9 +112,17 @@ while True:
             for name, projects, _ in yards]
         for yard, (_, _, facts) in zip(result['yards'], yards): yard.update(facts)
     # The golden negotiation keeps an older revision.
-    if method == 'rpc.negotiate': result['contractRevision'] = CONTRACT_REVISION
+    if method == 'rpc.negotiate':
+        result['contractRevision'] = CONTRACT_REVISION
+        if os.path.exists(path('subyard')):
+            with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
+            result.update(engineVersion=version, contractRevision=int(revision),
+                          capabilities=[has for has in result['capabilities'] if has not in lacks])
+    if method == 'settings.list' and os.path.exists(path('persist')):
+        with open(path('persist')) as source: result['settings'][1]['value'] = source.read()
     if remote and 'hostId' in result: result['hostId'] = 'remote-owner'
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
+    if method == 'yard.status': result['context']['yardName'] = selected
     reply(request, result)
 for thread in threads: thread.join()
 "#;
@@ -332,6 +341,17 @@ impl Fixture {
         self.wait("a running operation", || {
             self.button("Cancel operation")
                 .is_some_and(|cancel| cancel.is_sensitive())
+        });
+    }
+    /// Another Subyard, by version, contract revision and missing capabilities, answers after the
+    /// connection was lost.
+    fn install(&self, subyard: &str) {
+        self.set("requests", "");
+        self.set("subyard", subyard);
+        self.set("exit", "");
+        self.wait("another Subyard", || {
+            let requests = fs::read_to_string(self.root.join("requests")).unwrap();
+            requests.contains("rpc.negotiate")
         });
     }
     fn stored(&self, file: &str) -> String {
@@ -587,6 +607,195 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
         (0, 0)
     );
     fixture.plan("Stop");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
+    let fixture = Fixture::open(&["default"]);
+    let find = || fixture.widgets().into_iter();
+    let stack = find()
+        .find_map(|widget| widget.downcast::<gtk::Stack>().ok())
+        .unwrap();
+    let editors = || find().filter_map(|widget| widget.downcast::<gtk::TextView>().ok());
+    let editor = || editors().next();
+    let written = |index| {
+        let buffer = editors().nth(index).unwrap().buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
+    };
+    let tab = |name: &str| stack.set_visible_child_name(name);
+    let reason = |name: &str| {
+        let button = fixture.button(name).unwrap();
+        (button.is_sensitive(), button.tooltip_text())
+    };
+    let install = |subyard: &str| fixture.install(subyard);
+    let settled = |button: &str| {
+        fixture.wait("the details", || {
+            fixture.shows("Connected") && fixture.button(button).is_some_and(|b| b.is_sensitive())
+        });
+    };
+    let tabs = || {
+        [
+            "Overview",
+            "Projects",
+            "Profiles",
+            "Diagnostics",
+            "Settings",
+        ]
+        .into_iter()
+        .filter(|name| fixture.labels().iter().any(|label| label.text() == *name))
+        .count()
+    };
+    tab("Settings");
+    fixture.wait("a settings editor", || editor().is_some());
+    editor().unwrap().buffer().set_text("2300");
+    assert!(written(1).contains(".fixture/sessions"));
+    tab("Overview");
+
+    // Older: the settings, sessions and live updates wait for Subyard, the rest works.
+    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    install("0.42.1 6 settings-list-v1 session-prepare-v1 ordered-events");
+    settled("Start");
+    assert_eq!(tabs(), 5);
+    assert_eq!(reason("Shell"), (false, Some(old.into())));
+    tab("Projects");
+    assert_eq!(reason("Code"), (false, Some(old.into())));
+    tab("Settings");
+    fixture.wait("the placeholder", || fixture.shows(old));
+    assert!(editor().is_none() && fixture.button("Review set").is_none());
+    tab("Profiles");
+    fixture.wait("the reason", || {
+        fixture.shows("Profiles cannot be changed without the settings of this yard.")
+    });
+    tab("Overview");
+    fixture.plan("Stop");
+    fixture.click("Discard plan");
+
+    // Newer: only the reviewed changes wait for Veranda. The draft is still there, and an editor
+    // without one has the value of now.
+    fixture.set("persist", "changed meanwhile");
+    let new = "This server has a newer Subyard that works differently. Update Veranda.";
+    install("0.44.0 8 operation-steps-v1");
+    settled("Shell");
+    assert_eq!(reason("Start"), (false, Some(new.into())));
+    assert_eq!(tabs(), 5);
+    tab("Settings");
+    fixture.wait("the editor", || editor().is_some());
+    fixture.wait("the reason", || {
+        reason("Review set") == (false, Some(new.into()))
+    });
+    assert_eq!((&*written(0), &*written(1)), ("2300", "changed meanwhile"));
+    assert!(!fixture.stored("desktop").contains("changed meanwhile"));
+    tab("Overview");
+    fixture.select(0);
+    settled("Shell");
+    tab("Yards");
+    fixture.wait("the placeholder for new yards", || fixture.shows(new));
+    assert!(fixture.button("Review create yard").is_none());
+
+    // Newer without a difference is no problem.
+    install("0.44.0 8");
+    fixture.wait("the form for new yards", || {
+        fixture
+            .button("Review create yard")
+            .is_some_and(|create| create.is_sensitive())
+    });
+    assert!(!fixture.shows("Update Veranda") && !fixture.shows("Needs Subyard"));
+
+    // Refused: the host stays, and its page is the answer for all of it.
+    install("0.38.0 5");
+    let refused = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
+    fixture.wait("the refusal", || fixture.shows(refused));
+    for row in 0..2 {
+        assert_eq!(fixture.rows().len(), 2);
+        assert_eq!(fixture.text().matches(refused).count(), 1);
+        assert!(!fixture.shows("incompatible_engine"));
+        assert!(tabs() == 0 && fixture.button("Start").is_none());
+        fixture.select(row);
+    }
+    fixture.unset("subyard");
+    fixture.click("Refresh");
+    settled("Shell");
+    assert!(tabs() > 0 && !fixture.shows(refused));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.install("0.42.1 6 ordered-events cancellation");
+    fixture.wait("the connection", || fixture.shows("Connected"));
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.shows("Local owner / work"));
+    fixture.plan("Stop");
+    fixture.click("Execute reviewed plan");
+    fixture.wait("the operation", || {
+        fs::read_to_string(fixture.root.join("requests"))
+            .unwrap()
+            .contains("operation.execute")
+    });
+    let cancel = fixture.button("Cancel operation").unwrap();
+    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    assert_eq!(cancel.tooltip_text().as_deref(), Some(old));
+    fixture.pump(Duration::from_millis(200));
+    assert!(!cancel.is_sensitive());
+
+    // Another yard is open when it finishes; the session that ran it is no longer read.
+    fixture.select(1);
+    fixture.wait("the other yard", || {
+        fixture.shows("Local owner / default") && fixture.shows("Connected")
+    });
+    fixture.pump(Duration::from_millis(400));
+    fixture.yards("yards", &["default", "work", "added"]);
+    fixture.pump(Duration::from_millis(400));
+    assert_eq!(fixture.rows().len(), 3, "nothing tells about a change");
+    fixture.set("finish", "");
+    fixture.wait("the inventory after the operation", || {
+        fixture.rows().len() == 4 && fixture.shows("Connected")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn cancellation_depends_on_the_session_that_runs_the_operation() {
+    let fixture = Fixture::open(&["default", "work", "lab"]);
+    let select = |row, yard: &str| {
+        fixture.select(row);
+        fixture.wait("the yard", || {
+            fixture.shows(&format!("Local owner / {yard}"))
+        });
+    };
+    // Only the owner's session is replaced; the one of the yard runs on.
+    let replace_owner = |subyard: &str| {
+        fixture.set("requests", "");
+        fixture.set("subyard", subyard);
+        fixture.set("exit-default", "");
+        fixture.wait("another Subyard", || {
+            let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+            requests.contains("owner.inventory") && fixture.shows("Connected")
+        });
+        fixture.pump(Duration::from_millis(400));
+    };
+    let cancel = || {
+        let button = fixture.button("Cancel operation").unwrap();
+        (button.is_sensitive(), button.tooltip_text())
+    };
+    select(2, "work");
+    fixture.execute();
+    replace_owner("0.42.1 6 cancellation");
+    assert_eq!(cancel(), (true, None));
+    fixture.click("Cancel operation");
+    fixture.wait("the outcome", || fixture.shows("cancelled: "));
+
+    select(3, "lab");
+    fixture.plan("Stop");
+    fixture.click("Execute reviewed plan");
+    fixture.wait("the operation", || fixture.shows("The owner is executing"));
+    replace_owner("0.43.0 7");
+    let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    assert_eq!(cancel(), (false, Some(old.into())));
+    fixture.set("finish", "");
+    fixture.wait("the outcome", || fixture.shows("completed: "));
 }
 
 #[test]

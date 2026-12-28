@@ -817,25 +817,19 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
         assert result['failedCase'] is not None or set(result['passed']) == expected
 
 
-def refusal_text(root, version, engine, revision=None):
-    """Admission refusal for a negotiated revision, or None when it is admitted."""
-    minimum = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']['minimumRevision']
-    if revision is not None and revision >= minimum: return None
-    reported = ('does not report a contract revision' if revision is None
-                else f'reports contract revision {revision}')
-    return (f'Subyard {engine} {reported}; Veranda {version} requires revision '
-            f'{minimum} or newer. Update Subyard on the owner.')
+def refusal_text(root, engine, revision=None):
+    """What the page of a host below the minimum revision says, or None when it is admitted."""
+    contract = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']
+    if revision is not None and revision >= contract['minimumRevision']: return None
+    return f"Needs Subyard {contract['minimumRelease']} or newer. This server has {engine}."
 
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
-    assert refusal_text(root, 'test', 'test') == (
-        'Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. '
-        'Update Subyard on the owner.')
     for revision in [None, 3, 5]:
-        assert 'requires revision 6 or newer' in refusal_text(root, 'test', 'test', revision)
+        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This server has test.'
     for revision in [6, 7]:
-        assert refusal_text(root, 'test', 'test', revision) is None
+        assert refusal_text(root, 'test', revision) is None
 
 
 def summary_self_test():
@@ -1899,7 +1893,7 @@ def main():
             wait(lambda: reconcile_ready(lambda: find('Reconcile yard', buttons), Atspi.StateType.ENABLED, reconcile_checkpoint))
 
     def mismatch(version, engine):
-        expected = refusal_text(root, version, engine)
+        expected = refusal_text(root, engine)
         assert expected is not None, engine
         boundary('mismatch.message')
         wait(lambda: expected in text())
@@ -2441,7 +2435,7 @@ def admission_session(argv):
             try: negotiated = owner.result('rpc.negotiate')
             finally: owner.close()
             revision = negotiated.get('contractRevision')
-            expected = refusal_text(root, version, negotiated['engineVersion'], revision)
+            expected = refusal_text(root, negotiated['engineVersion'], revision)
             if role == 'admitted':
                 assert revision is not None and revision >= minimum
                 assert expected is None
@@ -2468,7 +2462,8 @@ def admission_session(argv):
                         rows = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LIST_ITEM]
                         assert len([name for name in rows if name.startswith('Local owner / ')]) == 20
                     else:
-                        assert labels.count('incompatible_engine: ' + expected) == 1, labels
+                        assert labels.count(expected) == 1, labels
+                        assert not any('incompatible_engine' in (name or '') for name in labels), labels
                         assert 'Connected' not in labels
                         assert not any(mutations.values()), mutations
                     results.append({'role': role, 'engineVersion': negotiated['engineVersion'],

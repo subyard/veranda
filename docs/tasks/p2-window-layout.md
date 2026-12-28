@@ -20,7 +20,7 @@ own sections, state and settings, so it is always clear what a change applies to
   history (`host.sync.history`), hosts known to a host (`host.list`), computers with access to a yard
   (`access.list`), configuration problems (`settings.validate`) and one-line setting summaries.
 - A section whose capability is missing shows the placeholder of
-  [p2-version-mismatch.md](p2-version-mismatch.md); no second version of a screen is written.
+  [work with an older or newer Subyard](../development.md#functions-and-versions); no second version of a screen is written.
 - When a focused button disappears ("Discard plan"), no control has the focus. Tab then walks through the
   navigator and selects every yard on its way. The new window keeps the focus on the page, and focus alone
   selects nothing.
@@ -42,4 +42,5 @@ own sections, state and settings, so it is always clear what a change applies to
 ## Acceptance
 - Widget tests and the default X11 and Wayland lanes pass; the budgets hold.
 - Every function of the current window is still reachable.
-- Done after [p2-version-mismatch.md](p2-version-mismatch.md).
+- With the first section that needs revision 7, the lane with the previous release shows its placeholder and
+  can still start and stop a yard.

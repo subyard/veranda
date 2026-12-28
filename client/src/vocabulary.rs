@@ -518,6 +518,57 @@ impl Capability {
             _ => None,
         }
     }
+    /// The first contract revision that has the capability.
+    pub const fn since(self) -> u32 {
+        match self {
+            Self::Snapshot => 3,
+            Self::OrderedEvents => 3,
+            Self::Cancellation => 3,
+            Self::Deadlines => 3,
+            Self::Commands => 3,
+            Self::Context => 3,
+            Self::Projects => 3,
+            Self::YardStatus => 3,
+            Self::YardStatusProfileDashboardsV1 => 3,
+            Self::CredentialMetadata => 3,
+            Self::CredentialStatus => 3,
+            Self::OperationPlan => 3,
+            Self::OperationExecute => 3,
+            Self::Resync => 3,
+            Self::OwnerInventoryV1 => 3,
+            Self::YardIdentityV1 => 4,
+            Self::YardReadinessV1 => 6,
+            Self::ReleaseReadinessV1 => 3,
+            Self::ProfileListV1 => 3,
+            Self::SettingsListV1 => 3,
+            Self::HostSyncStatusV1 => 3,
+            Self::ResourceListV1 => 7,
+            Self::SessionPrepareSshV1 => 7,
+            Self::SessionPrepareV1 => 3,
+            Self::YardBootstrapV1 => 3,
+            Self::CredentialPrepareV1 => 3,
+            Self::OperationExactPlanV1 => 3,
+            Self::OperationStepsV1 => 3,
+            Self::OwnerServicesV1 => 3,
+            Self::RpcV1 => 3,
+            Self::SettingsReviewV1 => 7,
+            Self::SettingsAppliedV1 => 7,
+            Self::SettingsListYardV1 => 7,
+            Self::HostListV1 => 7,
+            Self::YardReadinessDetailV1 => 7,
+            Self::CredentialTrustV1 => 7,
+            Self::RootAuthorizationV1 => 7,
+            Self::YardAccessV1 => 7,
+            Self::HostSyncHistoryV1 => 7,
+            Self::NetworkStatusV1 => 7,
+            Self::HostCheckV1 => 7,
+            Self::OperationInputV1 => 7,
+            Self::ConfigSetPullV1 => 7,
+            Self::OperationOutputV1 => 7,
+            Self::RootPasswordInputV1 => 7,
+            Self::ProfileSetupInputV1 => 7,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {

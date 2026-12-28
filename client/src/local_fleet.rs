@@ -1,3 +1,6 @@
+#[cfg(test)]
+use crate::functions::Function;
+use crate::functions::{Subyard, Unavailable};
 use crate::protocol::{ReadinessFreshness, YardKind, YardRole, MAX_ARRAY_ITEMS};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(test)]
@@ -21,8 +24,6 @@ const MAX_FRAME_SIZE: usize = 1024 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const EXIT_GRACE: Duration = Duration::from_millis(500);
-#[cfg(test)]
-const OWNER_INVENTORY_CAPABILITY: &str = crate::vocabulary::Capability::OwnerInventoryV1.as_str();
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,8 +111,8 @@ pub struct LocalFleetSnapshot {
     pub owner: LocalOwnerHost,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
+    /// What this owner offers.
+    pub subyard: Subyard,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub veranda_version: Option<String>,
 }
@@ -123,6 +124,9 @@ pub struct NativeError {
     /// The owner's typed refusals; `message` stays this client's fixed text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusals: Option<crate::refusals::Refusals>,
+    /// Set only when Veranda does not admit the owner's Subyard: the answer for the whole host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<Unavailable>,
 }
 
 impl NativeError {
@@ -131,6 +135,7 @@ impl NativeError {
             code: code.into(),
             message: message.into(),
             refusals: None,
+            unavailable: None,
         }
     }
 
@@ -333,7 +338,7 @@ fn exchange(
     if !negotiation
         .capabilities
         .iter()
-        .any(|capability| capability == OWNER_INVENTORY_CAPABILITY)
+        .any(|capability| capability == Function::Inventory.needs()[0].as_str())
     {
         return Err(NativeError::new(
             "capability_missing",
@@ -510,7 +515,7 @@ impl OwnerInventory {
                 yards,
             },
             connection_id: None,
-            capabilities: Vec::new(),
+            subyard: Subyard::default(),
             veranda_version: None,
         })
     }
@@ -685,7 +690,7 @@ mod tests {
     #[test]
     fn golden_exchange_returns_only_the_narrow_local_fleet() {
         let (snapshot, requests) = run_exchange(success_frames(
-            json!(["snapshot", "owner-inventory-v1"]),
+            json!(["snapshot", "owner-inventory-v1", "context"]),
             valid_inventory(),
         ));
         let snapshot = snapshot.expect("valid fleet");
@@ -744,7 +749,7 @@ mod tests {
                         "protocolMin": 2,
                         "protocolMax": 2,
                         "engineVersion": "1.0.0",
-                        "capabilities": ["owner-inventory-v1"]
+                        "capabilities": ["owner-inventory-v1", "context"]
                     }),
                 ),
             )
@@ -775,7 +780,8 @@ mod tests {
 
     #[test]
     fn typed_owner_error_is_redacted_for_the_frontend() {
-        let mut frames = success_frames(json!(["owner-inventory-v1"]), valid_inventory());
+        let mut frames =
+            success_frames(json!(["owner-inventory-v1", "context"]), valid_inventory());
         let mut reader = Cursor::new(&frames);
         let _: RpcResponse = read_frame(&mut reader).unwrap();
         let _: RpcResponse = read_frame(&mut reader).unwrap();
@@ -806,15 +812,20 @@ mod tests {
     fn invalid_inventory_identity_is_rejected() {
         let mut inventory = valid_inventory();
         inventory["yards"][0]["projects"][0]["projectId"] = json!("../escape");
-        let (result, _) = run_exchange(success_frames(json!(["owner-inventory-v1"]), inventory));
+        let (result, _) = run_exchange(success_frames(
+            json!(["owner-inventory-v1", "context"]),
+            inventory,
+        ));
         assert_eq!(result.unwrap_err().code, "invalid_response");
     }
 
     #[test]
     fn yard_identity_and_readiness_are_optional_and_validated() {
         let snapshot = |inventory| {
-            let (result, _) =
-                run_exchange(success_frames(json!(["owner-inventory-v1"]), inventory));
+            let (result, _) = run_exchange(success_frames(
+                json!(["owner-inventory-v1", "context"]),
+                inventory,
+            ));
             result.map(|snapshot| snapshot.owner.yards)
         };
         let id = "0b0e7a52-3c1d-4f6a-8b9c-0d1e2f3a4b5c";

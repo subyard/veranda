@@ -87,6 +87,15 @@ elif mode.startswith('capabilities-'):
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
+elif mode.startswith('manager-revision-'):
+    # manager-revision-REVISION-CAPABILITY: an owner of that revision without the capability.
+    revision, missing = mode.removeprefix('manager-revision-').removesuffix('-slow-unwind').split('-', 1)
+    result['contractRevision'] = int(revision)
+    if missing != 'complete': result['capabilities'].remove(missing)
+elif mode.startswith('manager-answers-'):
+    # manager-answers-REVISION-FAULT-METHOD: one answer that does not follow the contract.
+    revision, answer_fault, answer_method = mode.removeprefix('manager-answers-').split('-', 2)
+    result['contractRevision'] = int(revision)
 # Go negotiation deliberately omits operationId; ordinary method responses
 # include the explicit operation binding or default to their request ID.
 negotiated = fixture('negotiate')
@@ -203,6 +212,11 @@ while True:
         held_requests[operation] = request
         event(1, 'operation.started', operation)
         continue
+    if mode == 'manager-fails-' + method:
+        reply(request, error='internal')
+        continue
+    if mode == 'manager-exits-' + method:
+        os._exit(1)
     if mode == 'manager-refuses-' + method:
         reply(request, error='owner_context_changed')
         continue
@@ -238,7 +252,7 @@ while True:
                 with os.fdopen(fd, 'w') as output:
                     output.write(str(execute_count))
                 os._exit(0)
-            if mode in ('manager-cancel', 'manager-slow-unwind', 'manager-gated-slow-unwind'):
+            if mode == 'manager-cancel' or mode.endswith('-slow-unwind'):
                 held_requests[operation] = request
                 continue
             exact = plans.pop(operation)
@@ -321,7 +335,29 @@ while True:
         continue
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',
              'profile.list':'profile-list', 'settings.list':'settings-list',
-             'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact'}
+             'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact',
+             'yard.status':'yard-status'}
+    if mode.startswith('manager-answers-') and method == answer_method:
+        result = fixture(names[method])['result']
+        if answer_fault == 'schema': result['schemaVersion'] = 2
+        elif answer_fault == 'shape':
+            result.pop({'profile.list':'selection', 'settings.list':'settings',
+                        'host.sync.status':'credentials', 'yard.status':'facts'}[method])
+        elif method == 'profile.list': result['profiles'][0]['name'] = '../escape'
+        elif method == 'settings.list': result['settings'][0]['valueAvailable'] = False
+        elif method == 'host.sync.status': result['offline'] = False
+        else: result['state'] = ''
+        reply(request, result)
+        continue
+    if mode in ('manager-foreign-' + method, 'manager-unreadable-foreign-' + method):
+        result = fixture(names[method])['result']
+        if method == 'yard.status': result['context']['yardName'] = 'another'
+        else: result.update(yardName='another', hostId='another')
+        if 'unreadable' in mode:
+            result.pop({'profile.list':'selection', 'settings.list':'settings',
+                        'host.sync.status':'credentials', 'yard.status':'facts'}[method])
+        reply(request, result)
+        continue
     if method == 'profile.list' and mode.startswith('manager-profile-'):
         result = fixture('profile-list')['result']
         result['profiles'][0].update(eligible=False, eligibility=mode.removeprefix('manager-profile-'))
@@ -526,14 +562,14 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("SUBYARD_REPOSITORY_ROOT")
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
-        assert_eq!(client.engine_version, version);
-        assert!(
-            client
-                .capabilities
-                .iter()
-                .any(|capability| capability == "operation-exact-plan-v1"),
-            "{version}"
-        );
+        assert_eq!(client.subyard.version(), version);
+        for function in Function::ALL.iter().copied() {
+            assert_eq!(
+                client.subyard.offers(function),
+                Ok(()),
+                "{version} {function:?}"
+            );
+        }
         let context = client
             .call("context.get", "", json!({}), Duration::from_secs(5))
             .unwrap();
@@ -553,11 +589,8 @@ fn released_engines_negotiate_with_native_rust_client() {
 fn subprocess_negotiation_and_queries_use_shared_golden_results_and_operation_binding() {
     let fixture = OwnerFixture::new();
     let (client, _) = fixture.open("golden");
-    assert_eq!(client.engine_version, PRODUCT_VERSION);
-    assert!(client
-        .capabilities
-        .iter()
-        .any(|capability| capability == "operation-exact-plan-v1"));
+    assert_eq!(client.subyard.version(), PRODUCT_VERSION);
+    assert_eq!(client.subyard.offers(Function::Changes), Ok(()));
     for (method, name) in [
         ("owner.inventory", "owner-inventory"),
         ("context.get", "context"),
@@ -723,7 +756,7 @@ fn revisions_are_independent_and_only_sequence_controls_staleness() {
 fn negotiation_uses_the_contract_array_bound() {
     let fixture = OwnerFixture::new();
     let (client, _) = fixture.open("capabilities-1024");
-    assert_eq!(client.capabilities.len(), MAX_ARRAY_ITEMS);
+    assert_eq!(client.subyard.capabilities().len(), MAX_ARRAY_ITEMS);
     client.close();
     let error = RpcClient::open(
         fixture.command("capabilities-1025"),
@@ -946,8 +979,12 @@ fn close_kills_unresponsive_child_reaps_it_and_is_idempotent() {
 fn unknown_vocabulary_and_fields_keep_the_wire_session_usable() {
     let fixture = OwnerFixture::new();
     let (client, notifications) = fixture.open("future-vocabulary");
-    assert!(client.capabilities.iter().any(|c| c == "future-capability"));
-    client.require("owner-inventory-v1").unwrap();
+    assert!(client
+        .subyard
+        .capabilities()
+        .iter()
+        .any(|c| c == "future-capability"));
+    client.require(Function::Inventory).unwrap();
     let fault = client
         .call(
             "synthetic.future",

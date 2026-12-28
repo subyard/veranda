@@ -4,6 +4,7 @@ pub mod client;
 pub mod compatibility;
 pub mod connections;
 pub mod diagnostics;
+pub mod functions;
 pub mod local_fleet;
 pub mod protocol;
 pub mod refusals;

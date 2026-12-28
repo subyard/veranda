@@ -4,6 +4,7 @@ use crate::connections::{
     TrustAssessment,
 };
 use crate::diagnostics::DiagnosticLog;
+use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
@@ -86,7 +87,7 @@ struct Session {
     /// The current yard's identity when this session opened; the owner process
     /// keeps serving that yard after a rename.
     yard_key: Option<YardKey>,
-    initial_snapshot: Mutex<Option<(u64, LocalFleetSnapshot)>>,
+    initial_snapshot: Mutex<Option<InitialSnapshot>>,
     dirty: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
@@ -102,6 +103,13 @@ impl Drop for Session {
         // transport's cleanup notification is not a loss of a live session.
         self.retired.store(true, Ordering::Release);
     }
+}
+/// The inventory a session opened with, for the first read of it.
+struct InitialSnapshot {
+    epoch: u64,
+    /// The operations that had ended before it was read.
+    outcomes: u64,
+    fleet: LocalFleetSnapshot,
 }
 struct HeldPlan {
     session: Arc<Session>,
@@ -167,6 +175,8 @@ pub struct Client {
     running: Mutex<HashMap<String, Running>>,
     /// Execution waiters that have not reported their outcome yet.
     waiters: Mutex<usize>,
+    /// Counts ended operations: an inventory read before the last one is not used again.
+    outcomes: AtomicU64,
     reported: Condvar,
     emit: Emit,
     wake: mpsc::SyncSender<()>,
@@ -245,6 +255,7 @@ impl Client {
             plans: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
             waiters: Mutex::new(0),
+            outcomes: AtomicU64::new(0),
             reported: Condvar::new(),
             emit,
             wake,
@@ -353,7 +364,8 @@ impl Client {
             rpc.call("context.get", "", json!({}), QUERY_TIMEOUT)?,
         )?;
         context.validate(None)?;
-        let snapshot = inventory.into_snapshot(rpc.engine_version.clone(), context.yard_name)?;
+        let snapshot =
+            inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name)?;
         rpc.close();
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
@@ -549,12 +561,13 @@ impl Client {
         )?;
         context.validate(key.yard.as_deref())?;
         let inventory_epoch = epoch.load(Ordering::Acquire);
+        let outcomes = self.outcomes.load(Ordering::Acquire);
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
             rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)?,
         )?;
         let snapshot =
-            inventory.into_snapshot(rpc.engine_version.clone(), context.yard_name.clone())?;
+            inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name.clone())?;
         if let Some(id) = &key.connection {
             let expected = self
                 .connections()?
@@ -575,7 +588,11 @@ impl Client {
             key: key.clone(),
             host_id: snapshot.owner.id.clone(),
             yard_key: snapshot.owner.yard(&context.yard_name).map(LocalYard::key),
-            initial_snapshot: Mutex::new(Some((inventory_epoch, snapshot))),
+            initial_snapshot: Mutex::new(Some(InitialSnapshot {
+                epoch: inventory_epoch,
+                outcomes,
+                fleet: snapshot,
+            })),
             current_yard: context.yard_name,
             dirty,
             epoch,
@@ -585,7 +602,10 @@ impl Client {
             last_used: Mutex::new(Instant::now()),
             refreshing: AtomicBool::new(false),
         });
-        session.rpc.subscribe(&format!("events-{}", random_id()?))?;
+        // Without live updates the owner is read on request and after each operation.
+        if session.rpc.subyard.offers(Function::LiveUpdates).is_ok() {
+            session.rpc.subscribe(&format!("events-{}", random_id()?))?;
+        }
         Ok(session)
     }
 
@@ -655,14 +675,6 @@ impl Client {
         let _ = self.wake.try_send(());
     }
 
-    fn read<T: for<'de> Deserialize<'de>>(
-        &self,
-        session: &Session,
-        method: &str,
-    ) -> Result<T, NativeError> {
-        query(session, method).inspect_err(|error| self.read_refused(session, error))
-    }
-
     fn read_refused(&self, session: &Session, error: &NativeError) {
         if context_changed(error) {
             self.renew(session, Instant::now(), RENEW_AGE);
@@ -701,7 +713,9 @@ impl Client {
 
     fn snapshot(&self, session: &Arc<Session>) -> Result<LocalFleetSnapshot, NativeError> {
         self.validate_session(session)?;
-        let result = snapshot(session).inspect_err(|error| self.read_refused(session, error))?;
+        let outcomes = self.outcomes.load(Ordering::Acquire);
+        let result =
+            snapshot(session, outcomes).inspect_err(|error| self.read_refused(session, error))?;
         self.validate_session(session)?;
         Ok(result)
     }
@@ -714,8 +728,8 @@ impl Client {
             .lock()
             .ok()?
             .as_ref()
-            .filter(|(captured, _)| *captured == epoch)?
-            .1
+            .filter(|initial| initial.epoch == epoch)?
+            .fleet
             .clone();
         self.validate_session(session).ok()?;
         if session.rpc.is_closed()
@@ -1011,6 +1025,79 @@ impl Client {
         let session = self.session_with_open(key, true, |key| self.open_session(key))?;
         self.owner_read(&session)
     }
+    /// Reads one part of a page. The rest of the page does not depend on it, so a part that this
+    /// owner does not offer or that could not be read is an answer too. The whole read fails only
+    /// if the connection was lost or the owner answers for another yard or host: `identity` is the
+    /// place of that name in the answer and the expected one.
+    fn part<T: for<'de> Deserialize<'de>, V>(
+        &self,
+        session: &Session,
+        function: Function,
+        method: &str,
+        identity: (&str, &str),
+        accept: impl FnOnce(T) -> Result<V, NativeError>,
+    ) -> Result<Part<V>, NativeError> {
+        if let Err(unavailable) = session.rpc.subyard.offers(function) {
+            return Ok(Part::Unavailable(unavailable));
+        }
+        let answer = match session.rpc.call(method, "", json!({}), QUERY_TIMEOUT) {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.read_refused(session, &error);
+                return if session.rpc.is_closed() {
+                    Err(error)
+                } else {
+                    Ok(Part::Failed(error))
+                };
+            }
+        };
+        // Before the rest, which Veranda may be unable to read.
+        let (place, expected) = identity;
+        let named = answer.pointer(place).and_then(Value::as_str);
+        if named.is_some_and(|name| name != expected) {
+            return Err(transport::invalid());
+        }
+        let known = answer
+            .get("schemaVersion")
+            .is_none_or(|version| *version == json!(1));
+        let decoded = session.rpc.decode::<T>(method, answer);
+        // Another form is what a newer Subyard may send. A known form with a wrong value is not.
+        if session.rpc.subyard.newer() && (!known || decoded.is_err()) {
+            return Ok(Part::Unavailable(Unavailable::update_veranda()));
+        }
+        Ok(decoded
+            .and_then(accept)
+            .map_or_else(Part::Failed, Part::Read))
+    }
+    fn profiles_part(&self, session: &Session) -> Result<Part<Profiles>, NativeError> {
+        let yard = &session.current_yard;
+        self.part(
+            session,
+            Function::Profiles,
+            "profile.list",
+            ("/yardName", yard),
+            |list: ProfileList| {
+                list.validate(yard)?;
+                Ok(Profiles {
+                    profiles: list.profiles,
+                    selection: list.selection,
+                })
+            },
+        )
+    }
+    fn settings_part(&self, session: &Session) -> Result<Part<Vec<Setting>>, NativeError> {
+        let yard = &session.current_yard;
+        self.part(
+            session,
+            Function::Settings,
+            "settings.list",
+            ("/yardName", yard),
+            |list: SettingsList| {
+                list.validate(yard)?;
+                Ok(list.settings)
+            },
+        )
+    }
     pub fn yard(
         &self,
         connection: Option<String>,
@@ -1020,25 +1107,17 @@ impl Client {
             connection,
             yard: Some(yard),
         })?;
-        session.rpc.require("profile-list-v1")?;
-        session.rpc.require("settings-list-v1")?;
-        let profiles: ProfileList = self.read(&session, "profile.list")?;
-        let settings: SettingsList = self.read(&session, "settings.list")?;
-        profiles.validate(&session.current_yard)?;
-        settings.validate(&session.current_yard)?;
-        let diagnostics = match self.read::<YardStatus>(&session, "yard.status") {
-            Ok(status) => status.facts()?,
-            Err(error) => vec![Fact {
-                label: "Status".into(),
-                value: error.message,
-            }],
-        };
         Ok(YardDetails {
-            profiles: profiles.profiles,
-            selection: profiles.selection,
-            settings: settings.settings,
-            diagnostics,
-            capabilities: session.rpc.capabilities.clone(),
+            profiles: self.profiles_part(&session)?,
+            settings: self.settings_part(&session)?,
+            diagnostics: self.part(
+                &session,
+                Function::YardStatus,
+                "yard.status",
+                ("/context/yardName", &session.current_yard),
+                |status: YardStatus| status.facts(),
+            )?,
+            subyard: session.rpc.subyard.clone(),
         })
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
@@ -1046,44 +1125,46 @@ impl Client {
             connection,
             yard: None,
         })?;
-        session.rpc.require("settings-list-v1")?;
-        session.rpc.require("host-sync-status-v1")?;
-        let settings: SettingsList = self.read(&session, "settings.list")?;
-        settings.validate(&session.current_yard)?;
-        let sync: HostSyncStatus = self.read(&session, "host.sync.status")?;
-        sync.validate(&session.host_id)?;
-        let profiles = if session
-            .rpc
-            .capabilities
-            .iter()
-            .any(|capability| capability == "profile-list-v1")
-        {
-            let profiles: ProfileList = self.read(&session, "profile.list")?;
-            profiles.validate(&session.current_yard)?;
-            profiles.profiles
-        } else {
-            Vec::new()
-        };
-        let diagnostics = vec![
+        let settings = self.settings_part(&session)?.map(|settings| {
+            settings
+                .into_iter()
+                .filter(|setting| setting.scopes.iter().any(|scope| scope.as_str() == "host"))
+                .collect()
+        });
+        let sync = self.part(
+            &session,
+            Function::Synchronization,
+            "host.sync.status",
+            ("/hostId", &session.host_id),
+            |sync: HostSyncStatus| {
+                sync.validate(&session.host_id)?;
+                Ok(sync)
+            },
+        )?;
+        let profiles = self.profiles_part(&session)?.map(|list| list.profiles);
+        let subyard = session.rpc.subyard.clone();
+        let mut diagnostics = vec![
             Fact {
                 label: "Owner".into(),
                 value: session.host_id.clone(),
             },
             Fact {
                 label: "Subyard".into(),
-                value: session.rpc.engine_version.clone(),
+                value: subyard.version().into(),
             },
         ];
+        if let Err(unavailable) = subyard.offers(Function::LiveUpdates) {
+            diagnostics.push(Fact {
+                label: Function::LiveUpdates.name().into(),
+                value: unavailable.text,
+            });
+        }
         Ok(HostDetails {
             profiles,
-            settings: settings
-                .settings
-                .into_iter()
-                .filter(|setting| setting.scopes.iter().any(|scope| scope.as_str() == "host"))
-                .collect(),
+            settings,
             diagnostics,
             sync,
-            capabilities: session.rpc.capabilities.clone(),
+            subyard,
         })
     }
 
@@ -1118,11 +1199,16 @@ impl Client {
             connection,
             yard: if bootstrap { None } else { yard },
         })?;
+        session.rpc.require(Function::Changes)?;
         if bootstrap {
-            session.rpc.require("yard-bootstrap-v1")?;
+            session.rpc.require(Function::YardCreation)?;
         }
-        session.rpc.require("operation-exact-plan-v1")?;
-        session.rpc.require("operation-steps-v1")?;
+        // They act on what the synchronization status shows. Elsewhere the word is a name.
+        if matches!(command.as_str(), "config" | "keys")
+            && arguments.first().is_some_and(|word| word == "sync")
+        {
+            session.rpc.require(Function::Synchronization)?;
+        }
         if session.rpc.take_stale() {
             let _ = self.snapshot(&session)?;
         }
@@ -1194,6 +1280,7 @@ impl Client {
             steps: exact.plan.steps,
             target: exact.plan.target,
             session: session.rpc.ended(),
+            cancellation: session.rpc.subyard.offers(Function::Cancellation).err(),
         };
         plans.insert(
             plan.plan_id.clone(),
@@ -1353,6 +1440,7 @@ impl Client {
             if let Ok(mut running) = client.running.lock() {
                 running.remove(&held.plan.operation_id);
             }
+            client.outcomes.fetch_add(1, Ordering::AcqRel);
             (client.emit)(VerandaEvent {
                 connection_id: held.session.key.connection.clone(),
                 yard: held.session.key.yard.clone(),
@@ -1362,6 +1450,9 @@ impl Client {
                 error: None,
                 snapshot: None,
             });
+            // It may have changed anything of its owner, and this session can be out of the
+            // cache by now, so this does not depend on another read of it.
+            (client.emit)(state_event(&held.session, "stale", None));
             if let Ok(mut waiters) = client.waiters.lock() {
                 *waiters -= 1;
             }
@@ -1483,7 +1574,7 @@ impl Client {
             connection: connection.clone(),
             yard,
         })?;
-        session.rpc.require("session-prepare-v1")?;
+        session.rpc.require(Function::Sessions)?;
         let prepared = session.rpc.call("session.prepare", "", json!({"kind":kind,"scope":if host_scope { "host" } else { "yard" },"projectId":project.as_deref().unwrap_or("")}), QUERY_TIMEOUT).inspect_err(|error| {
             if context_changed(error) {
                 self.renew(&session, Instant::now(), Duration::ZERO);
@@ -1645,7 +1736,7 @@ fn state_event(
         snapshot,
     }
 }
-fn snapshot(session: &Session) -> Result<LocalFleetSnapshot, NativeError> {
+fn snapshot(session: &Session, outcomes: u64) -> Result<LocalFleetSnapshot, NativeError> {
     // Inventory is a complete authoritative snapshot; event payloads never become owner state.
     let epoch = session.epoch.load(Ordering::Acquire);
     let initial = session
@@ -1653,12 +1744,14 @@ fn snapshot(session: &Session) -> Result<LocalFleetSnapshot, NativeError> {
         .lock()
         .map_err(|_| unavailable())?
         .take();
-    let snapshot = match initial.filter(|(captured, _)| *captured == epoch) {
-        Some((_, snapshot)) => snapshot,
+    let current =
+        |initial: &InitialSnapshot| (initial.epoch, initial.outcomes) == (epoch, outcomes);
+    let snapshot = match initial.filter(current) {
+        Some(initial) => initial.fleet,
         None => {
             let inventory: OwnerInventory = query(session, "owner.inventory")?;
             inventory.into_snapshot(
-                session.rpc.engine_version.clone(),
+                session.rpc.subyard.version().to_owned(),
                 session.current_yard.clone(),
             )?
         }
@@ -1697,7 +1790,7 @@ fn editor_id(connection: Option<&str>, yard: &YardKey) -> String {
 }
 fn decorate_snapshot(session: &Session, mut snapshot: LocalFleetSnapshot) -> LocalFleetSnapshot {
     snapshot.connection_id = session.key.connection.clone();
-    snapshot.capabilities = session.rpc.capabilities.clone();
+    snapshot.subyard = session.rpc.subyard.clone();
     snapshot.veranda_version = Some(product_version().into());
     snapshot
 }
@@ -2242,21 +2335,47 @@ pub struct Fact {
     label: String,
     value: String,
 }
-#[derive(Serialize)]
-pub struct YardDetails {
-    profiles: Vec<Profile>,
-    selection: Selection,
-    settings: Vec<Setting>,
-    diagnostics: Vec<Fact>,
-    capabilities: Vec<String>,
+/// One part of a page, read on its own.
+pub enum Part<T> {
+    Read(T),
+    /// The owner does not offer it.
+    Unavailable(Unavailable),
+    /// The owner offers it, but this read failed.
+    Failed(NativeError),
 }
-#[derive(Serialize)]
+impl<T> Part<T> {
+    fn map<V>(self, change: impl FnOnce(T) -> V) -> Part<V> {
+        match self {
+            Self::Read(value) => Part::Read(change(value)),
+            Self::Unavailable(unavailable) => Part::Unavailable(unavailable),
+            Self::Failed(error) => Part::Failed(error),
+        }
+    }
+    /// The value, or what the page says in its place.
+    pub fn value(&self) -> Result<&T, String> {
+        match self {
+            Self::Read(value) => Ok(value),
+            Self::Unavailable(unavailable) => Err(unavailable.text.clone()),
+            Self::Failed(error) => Err(error.summary()),
+        }
+    }
+}
+pub struct Profiles {
+    pub profiles: Vec<Profile>,
+    pub selection: Selection,
+}
+pub struct YardDetails {
+    profiles: Part<Profiles>,
+    settings: Part<Vec<Setting>>,
+    diagnostics: Part<Vec<Fact>>,
+    subyard: Subyard,
+}
 pub struct HostDetails {
-    profiles: Vec<Profile>,
-    settings: Vec<Setting>,
+    profiles: Part<Vec<Profile>>,
+    settings: Part<Vec<Setting>>,
     diagnostics: Vec<Fact>,
-    sync: HostSyncStatus,
-    capabilities: Vec<String>,
+    sync: Part<HostSyncStatus>,
+    subyard: Subyard,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -2462,6 +2581,9 @@ pub struct OperationPlan {
     target: PlanTarget,
     #[serde(skip)]
     session: transport::Ended,
+    /// Why the operation cannot be cancelled: another session of the owner can differ.
+    #[serde(skip)]
+    cancellation: Option<Unavailable>,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -2793,37 +2915,35 @@ impl Fact {
     }
 }
 impl YardDetails {
-    pub fn profiles(&self) -> &[Profile] {
+    pub fn profiles(&self) -> &Part<Profiles> {
         &self.profiles
     }
-    pub fn selection(&self) -> &Selection {
-        &self.selection
-    }
-    pub fn settings(&self) -> &[Setting] {
+    pub fn settings(&self) -> &Part<Vec<Setting>> {
         &self.settings
     }
-    pub fn diagnostics(&self) -> &[Fact] {
+    pub fn diagnostics(&self) -> &Part<Vec<Fact>> {
         &self.diagnostics
     }
-    pub fn capabilities(&self) -> &[String] {
-        &self.capabilities
+    pub fn subyard(&self) -> &Subyard {
+        &self.subyard
     }
 }
 impl HostDetails {
-    pub fn profiles(&self) -> &[Profile] {
+    /// Only for the presets of a new yard.
+    pub fn profiles(&self) -> &Part<Vec<Profile>> {
         &self.profiles
     }
-    pub fn settings(&self) -> &[Setting] {
+    pub fn settings(&self) -> &Part<Vec<Setting>> {
         &self.settings
     }
     pub fn diagnostics(&self) -> &[Fact] {
         &self.diagnostics
     }
-    pub fn sync(&self) -> &HostSyncStatus {
+    pub fn sync(&self) -> &Part<HostSyncStatus> {
         &self.sync
     }
-    pub fn capabilities(&self) -> &[String] {
-        &self.capabilities
+    pub fn subyard(&self) -> &Subyard {
+        &self.subyard
     }
 }
 impl HostSyncStatus {
@@ -2978,6 +3098,10 @@ impl OperationPlan {
     /// The session that made this plan ended, so it can no longer be executed.
     pub fn session_ended(&self) -> bool {
         self.session.get()
+    }
+    /// Why the session that runs this plan cannot cancel it.
+    pub fn cancellation(&self) -> Option<&Unavailable> {
+        self.cancellation.as_ref()
     }
     pub fn target(&self) -> &str {
         self.target.label()

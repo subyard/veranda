@@ -1,6 +1,7 @@
 //! Manager regressions use the same synthetic subprocess owner as transport tests.
 use super::*;
 use crate::transport::transport_tests::OwnerFixture;
+use crate::vocabulary::CONTRACT_REVISION;
 
 #[cfg(unix)]
 #[test]
@@ -1454,7 +1455,11 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 host_id: snapshot.owner.id.clone(),
                 current_yard: "default".into(),
                 yard_key: Some(YardKey::Name("default".into())),
-                initial_snapshot: Mutex::new(Some((0, snapshot))),
+                initial_snapshot: Mutex::new(Some(InitialSnapshot {
+                    epoch: 0,
+                    outcomes: 0,
+                    fleet: snapshot,
+                })),
                 dirty: Arc::new(AtomicBool::new(false)),
                 epoch: Arc::new(AtomicU64::new(0)),
                 retired: Arc::new(AtomicBool::new(false)),
@@ -1597,9 +1602,11 @@ fn profile_details_preserve_owner_ineligibility_and_surface_unknown_reasons() {
                 .client
                 .yard(None, "default".into())
                 .unwrap()
-                .profiles,
+                .profiles
+                .map(|list| list.profiles),
             manager.client.host(None).unwrap().profiles,
         ] {
+            let profiles = profiles.value().unwrap();
             assert!(!profiles[0].eligible);
             assert_eq!(profiles[0].eligibility.as_str(), reason);
             assert_eq!(
@@ -1614,6 +1621,14 @@ fn profile_details_preserve_owner_ineligibility_and_surface_unknown_reasons() {
     }
 }
 
+fn keep_initial(session: &Session, fleet: &LocalFleetSnapshot) {
+    *session.initial_snapshot.lock().unwrap() = Some(InitialSnapshot {
+        epoch: session.epoch.load(Ordering::Acquire),
+        outcomes: 0,
+        fleet: fleet.clone(),
+    });
+}
+
 #[test]
 fn initial_inventory_is_used_once_and_invalidated_by_an_event_gap() {
     let manager = ManagerFixture::new("manager");
@@ -1622,7 +1637,7 @@ fn initial_inventory_is_used_once_and_invalidated_by_an_event_gap() {
         .into_snapshot(product_version().into(), "default".into())
         .unwrap();
     initial.observed_at = "initial-captured-snapshot".into();
-    *manager.session.initial_snapshot.lock().unwrap() = Some((0, initial.clone()));
+    keep_initial(&manager.session, &initial);
     assert_eq!(
         manager.client.fleet(None).unwrap().observed_at,
         initial.observed_at
@@ -1631,7 +1646,7 @@ fn initial_inventory_is_used_once_and_invalidated_by_an_event_gap() {
         manager.client.fleet(None).unwrap().observed_at,
         initial.observed_at
     );
-    *manager.session.initial_snapshot.lock().unwrap() = Some((0, initial.clone()));
+    keep_initial(&manager.session, &initial);
     manager.session.epoch.fetch_add(1, Ordering::AcqRel);
     assert_ne!(
         manager.client.fleet(None).unwrap().observed_at,
@@ -2041,7 +2056,7 @@ fn gap_during_planning_discards_the_review_before_it_can_be_executed() {
 #[test]
 fn gap_during_snapshot_is_not_erased_by_the_query_completion() {
     let fixture = ManagerFixture::new("manager-gap-snapshot");
-    let _ = snapshot(&fixture.session);
+    let _ = snapshot(&fixture.session, 0);
     assert!(fixture.session.dirty.load(Ordering::Acquire));
     assert!(
         fixture.session.rpc.take_stale(),
@@ -2091,11 +2106,13 @@ fn a_refused_read_renews_a_young_session_at_its_age_limit() {
     for refused in ["profile.list", "yard.status"] {
         let fixture = ManagerFixture::new(&format!("manager-refuses-{refused}"));
         without_reopening(&fixture);
-        let read = fixture.client.yard(None, "default".into());
-        match refused {
-            "yard.status" => assert_eq!(read.unwrap().diagnostics[0].label, "Status"),
-            _ => assert_eq!(read.err().unwrap().code, "owner_context_changed"),
-        }
+        let read = fixture.client.yard(None, "default".into()).unwrap();
+        let refusal = match refused {
+            "yard.status" => read.diagnostics.value().err(),
+            _ => read.profiles.value().err(),
+        };
+        assert!(refusal.unwrap().starts_with("owner_context_changed: "));
+        assert!(read.settings.value().is_ok());
         closes(&fixture.session);
         assert!(fixture.session.opened.elapsed() >= RENEW_AGE, "{refused}");
     }
@@ -2543,37 +2560,11 @@ fn a_renamed_yard_retires_its_cached_session_but_not_its_running_operation() {
 fn rename_during_an_operation(shutdown: bool) {
     const ID: &str = "aaaaaaaa-0000-4000-8000-000000000000";
     let manager = ManagerFixture::new("manager-yard-id");
-    let rpc = RpcClient::open_tracked(
-        manager.owner.command("manager-cancel"),
-        product_version(),
-        Arc::new(|_| {}),
-        Some(&manager.client.processes),
-    )
-    .unwrap();
     let yard = manager.owner.store_root().with_file_name("yard-id");
     std::fs::write(&yard, format!("{ID} work")).unwrap();
-    let key = SessionKey {
-        connection: None,
-        yard: Some("work".into()),
-    };
-    let session = Arc::new(Session {
-        rpc,
-        _pin: None,
-        key: key.clone(),
-        host_id: "example-owner".into(),
-        current_yard: "work".into(),
-        yard_key: Some(YardKey::Id(ID.into())),
-        initial_snapshot: Mutex::new(None),
-        dirty: Arc::new(AtomicBool::new(false)),
-        epoch: Arc::new(AtomicU64::new(0)),
-        retired: Arc::new(AtomicBool::new(false)),
-        last_used: Mutex::new(Instant::now()),
-        renew_at: Mutex::new(None),
-        opened: Instant::now(),
-        refreshing: AtomicBool::new(false),
-    });
+    let session = named_session(&manager, "manager-cancel", YardKey::Id(ID.into()));
+    let key = session.key.clone();
     let cached = &manager.client.sessions;
-    cached.lock().unwrap().insert(key.clone(), session.clone());
     let plan = manager
         .client
         .plan(
@@ -2908,4 +2899,261 @@ fn a_gapped_operation_event_retires_held_plans_and_leads_to_a_monitor_read() {
     session.refreshing.store(false, Ordering::Release);
     let _ = client.wake.try_send(());
     states_until_snapshot(&events);
+}
+
+/// The parts of a yard page and of a host page in reading order: empty if read, or the text shown.
+fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 6] {
+    fn shown<T>(part: &Part<T>) -> String {
+        part.value().err().unwrap_or_default()
+    }
+    let yard = client.yard(None, "default".into()).unwrap();
+    let host = client.host(None).unwrap();
+    [
+        ("yard profiles", shown(&yard.profiles)),
+        ("yard settings", shown(&yard.settings)),
+        ("yard status", shown(&yard.diagnostics)),
+        ("host settings", shown(&host.settings)),
+        ("host sync", shown(&host.sync)),
+        ("host presets", shown(&host.profiles)),
+    ]
+}
+
+#[test]
+fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
+    for (revision, text) in [
+        (
+            CONTRACT_REVISION - 1,
+            "Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.",
+        ),
+        (CONTRACT_REVISION, "This server does not offer this."),
+        (
+            CONTRACT_REVISION + 1,
+            "This server has a newer Subyard that works differently. Update Veranda.",
+        ),
+    ] {
+        for (capability, affected) in [
+            ("profile-list-v1", &["yard profiles", "host presets"][..]),
+            ("settings-list-v1", &["yard settings", "host settings"]),
+            ("yard-status", &["yard status"]),
+            ("host-sync-status-v1", &["host sync"]),
+            ("complete", &[]),
+        ] {
+            let manager = ManagerFixture::new(&format!("manager-revision-{revision}-{capability}"));
+            for (part, shown) in page_parts(&manager.client) {
+                let expected = if affected.contains(&part) { text } else { "" };
+                assert_eq!(shown, expected, "{revision} {capability} {part}");
+            }
+            manager.plan();
+        }
+    }
+}
+
+#[test]
+fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
+    for (method, affected) in [
+        ("profile.list", &["yard profiles", "host presets"][..]),
+        ("settings.list", &["yard settings", "host settings"]),
+        ("yard.status", &["yard status"]),
+        ("host.sync.status", &["host sync"]),
+    ] {
+        let manager = ManagerFixture::new(&format!("manager-fails-{method}"));
+        for (part, shown) in page_parts(&manager.client) {
+            assert_eq!(!shown.is_empty(), affected.contains(&part), "{part}");
+        }
+        for (cause, code) in [
+            ("exits", "disconnected"),
+            // An answer for another yard or host is no answer for this page, readable or not.
+            ("foreign", "invalid_response"),
+            ("unreadable-foreign", "invalid_response"),
+        ] {
+            let manager = ManagerFixture::new(&format!("manager-{cause}-{method}"));
+            without_reopening(&manager);
+            let error = if method == "host.sync.status" {
+                manager.client.host(None).err()
+            } else {
+                manager.client.yard(None, "default".into()).err()
+            };
+            assert_eq!(error.unwrap().code, code, "{cause} {method}");
+        }
+    }
+}
+
+#[test]
+fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
+    let new = "This server has a newer Subyard that works differently. Update Veranda.";
+    for (method, affected) in [
+        ("profile.list", &["yard profiles", "host presets"][..]),
+        ("settings.list", &["yard settings", "host settings"]),
+        ("yard.status", &["yard status"]),
+        ("host.sync.status", &["host sync"]),
+    ] {
+        for (answer, unreadable) in [("schema", true), ("shape", true), ("value", false)] {
+            if (answer, method) == ("schema", "yard.status") {
+                continue; // It has no schema version.
+            }
+            for newer in [true, false] {
+                let revision = CONTRACT_REVISION + u32::from(newer);
+                let manager =
+                    ManagerFixture::new(&format!("manager-answers-{revision}-{answer}-{method}"));
+                for (part, shown) in page_parts(&manager.client) {
+                    let case = format!("{revision} {answer} {method} {part}");
+                    if !affected.contains(&part) {
+                        assert_eq!(shown, "", "{case}");
+                    } else if unreadable && newer {
+                        assert_eq!(shown, new, "{case}");
+                    } else {
+                        assert!(shown.starts_with("invalid_response: "), "{case}: {shown}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
+    let config = |arguments: &[&str]| {
+        let arguments = arguments.iter().map(|value| (*value).into()).collect();
+        ("config", None, arguments)
+    };
+    let create = || {
+        let arguments: Vec<String> = vec!["--profile".into(), "sample".into()];
+        ("init", Some("new".to_owned()), arguments)
+    };
+    let set = || config(&["set", "SSH_PORT", "2223"]);
+    let pull = || config(&["sync", "pull"]);
+    let keys = || ("keys", None, vec!["sync".into(), "--all".into()]);
+    // A profile can have the name of a command.
+    let provision = || ("provision", None, vec!["sync".into()]);
+    for (capability, refused, accepted) in [
+        ("operation-steps-v1", vec![set(), pull(), create()], vec![]),
+        ("yard-bootstrap-v1", vec![create()], vec![set(), pull()]),
+        (
+            "host-sync-status-v1",
+            vec![pull(), keys()],
+            vec![set(), create(), provision()],
+        ),
+    ] {
+        let manager = ManagerFixture::new(&format!("manager-revision-6-{capability}"));
+        for (plans, offered) in [(refused, false), (accepted, true)] {
+            for (command, yard, arguments) in plans {
+                let plan = manager.client.plan(None, yard, command.into(), arguments);
+                match plan {
+                    Ok(_) => assert!(offered, "{capability} {command}"),
+                    Err(error) => {
+                        assert!(!offered, "{capability} {command}: {error:?}");
+                        assert_eq!(error.code, "capability_missing");
+                        assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+                    }
+                }
+            }
+        }
+        let held = manager.client.plans.lock().unwrap().len();
+        assert_eq!(manager.stats()["retained"], held);
+    }
+    let manager = ManagerFixture::new("manager-revision-7-session-prepare-v1");
+    let launch = manager.client.launch(None, None, None, "shell".into());
+    assert_eq!(launch.err().unwrap().code, "capability_missing");
+}
+
+/// A session of its own for a named yard, which nothing tells about changes.
+fn named_session(manager: &ManagerFixture, mode: &str, yard_key: YardKey) -> Arc<Session> {
+    let rpc = RpcClient::open_tracked(
+        manager.owner.command(mode),
+        product_version(),
+        Arc::new(|_| {}),
+        Some(&manager.client.processes),
+    )
+    .unwrap();
+    let key = SessionKey {
+        connection: None,
+        yard: Some("work".into()),
+    };
+    let session = Arc::new(Session {
+        rpc,
+        _pin: None,
+        key: key.clone(),
+        host_id: "example-owner".into(),
+        current_yard: "work".into(),
+        yard_key: Some(yard_key),
+        initial_snapshot: Mutex::new(None),
+        dirty: Arc::new(AtomicBool::new(false)),
+        epoch: Arc::new(AtomicU64::new(0)),
+        retired: Arc::new(AtomicBool::new(false)),
+        last_used: Mutex::new(Instant::now()),
+        renew_at: Mutex::new(None),
+        opened: Instant::now(),
+        refreshing: AtomicBool::new(false),
+    });
+    let mut sessions = manager.client.sessions.lock().unwrap();
+    sessions.insert(key, session.clone());
+    session
+}
+fn start(manager: &ManagerFixture, yard: Option<String>) -> String {
+    let arguments = ["set", "SSH_PORT", "2223"].map(String::from).into();
+    let plan = manager
+        .client
+        .plan(None, yard, "config".into(), arguments)
+        .unwrap();
+    let started = manager.client.execute(&plan.plan_id, &plan.digest, true);
+    started.unwrap().operation_id
+}
+
+#[test]
+fn a_finished_operation_invalidates_its_owner_after_its_yard_session_left_the_cache() {
+    let manager = ManagerFixture::new("manager");
+    let mut kept = manager.client.fleet(None).unwrap();
+    kept.observed_at = "before the operation".into();
+    keep_initial(&manager.session, &kept);
+    let named = YardKey::Name("work".into());
+    let key = named_session(&manager, "manager-cancel", named).key.clone();
+    let operation = start(&manager, key.yard.clone());
+    manager.client.retain_read_scope(None, None).unwrap();
+    manager.client.cancel(&operation).unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut finished = false;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let event = manager.events.recv_timeout(left).unwrap();
+        if event.operation_id.as_ref() == Some(&operation) {
+            finished = event.state == "cancelled";
+        } else if finished && event.operation_id.is_none() {
+            assert_eq!(event.connection_id, None);
+            break;
+        }
+    }
+    while manager.client.sessions.lock().unwrap().contains_key(&key) {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Not the inventory that another session of the owner read before.
+    let read = manager.client.fleet(None).unwrap();
+    assert_ne!(read.observed_at, kept.observed_at);
+}
+
+#[test]
+fn an_owner_without_cancellation_gets_no_cancel_frame() {
+    for (missing, offered) in [("complete", true), ("cancellation", false)] {
+        let mode = format!(
+            "manager-revision-{}-{missing}-slow-unwind",
+            CONTRACT_REVISION - 1
+        );
+        let manager = ManagerFixture::new(&mode);
+        assert_eq!(manager.plan().cancellation().is_none(), offered);
+        let operation = start(&manager, None);
+        match manager.client.cancel(&operation) {
+            Ok(()) => assert!(offered),
+            Err(error) => {
+                assert!(!offered);
+                assert_eq!(error.code, "capability_missing");
+                assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+            }
+        }
+        // Neither does a session that ends: the end of input cancels its operation.
+        manager.client.shutdown();
+        let unwound = manager.owner.store_root().with_file_name("unwound");
+        let unwound = std::fs::read_to_string(unwound).unwrap();
+        assert_eq!(unwound.contains("cancel"), offered, "{unwound}");
+        assert!(unwound.contains("eof"));
+    }
 }

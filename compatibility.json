@@ -6,20 +6,33 @@
     "maximum": 1
   },
   "requiredCapabilities": [
-    "owner-inventory-v1"
+    "owner-inventory-v1",
+    "context"
   ],
   "featureCapabilities": {
-    "yardDetails": [
-      "profile-list-v1",
+    "liveUpdates": [
+      "ordered-events"
+    ],
+    "yardStatus": [
+      "yard-status"
+    ],
+    "profiles": [
+      "profile-list-v1"
+    ],
+    "settings": [
       "settings-list-v1"
     ],
-    "hostSettings": [
-      "settings-list-v1",
+    "synchronization": [
       "host-sync-status-v1"
     ],
-    "operations": [
+    "changes": [
+      "operation-plan",
+      "operation-execute",
       "operation-exact-plan-v1",
       "operation-steps-v1"
+    ],
+    "cancellation": [
+      "cancellation"
     ],
     "sessions": [
       "session-prepare-v1"
@@ -27,15 +40,15 @@
     "yardCreation": [
       "yard-bootstrap-v1",
       "profile-list-v1",
+      "operation-plan",
+      "operation-execute",
       "operation-exact-plan-v1",
       "operation-steps-v1"
-    ],
-    "orderedEvents": [
-      "ordered-events"
     ]
   },
   "contract": {
     "revision": 7,
-    "minimumRevision": 6
+    "minimumRevision": 6,
+    "minimumRelease": "0.42.1"
   }
 }

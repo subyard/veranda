@@ -2882,6 +2882,10 @@ class EvidenceChecks(unittest.TestCase):
         self.assertEqual(package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),
             node(29,'private_error: private detail')],atspi,diagnostics=diagnostics)['kind'],
             'gtk-controllable-actionable-owner-error')
+        for text,ready in (('Needs Subyard 0.42.1 or newer. This server has 0.38.0.',True),
+                ('This server has a newer Subyard that works differently. Update Veranda.',True),('Connecting…',False)):
+            found=package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),node(29,text)],atspi)
+            self.assertEqual(found is not None,ready,text)
         diagnostics['last_readiness']['private_text']='private detail'
         before=len(calls);observer=SimpleNamespace(diagnostics=diagnostics)
         with contextlib.redirect_stderr(io.StringIO()) as output:

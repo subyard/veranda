@@ -1,6 +1,7 @@
 //! Rows that keep their widgets, and so their focus and accessible objects, while
 //! the data behind them changes.
 use gtk::prelude::*;
+use subyard_veranda::presentation::Gate;
 use veranda_lib::local_fleet::YardKey;
 
 pub trait Parent {
@@ -82,6 +83,14 @@ impl<K: PartialEq, W: Row> Rows<K, W> {
             .iter()
             .find(|(existing, _)| existing == key)
             .map(|(_, row)| row)
+    }
+}
+
+/// A button that is disabled because the host does not offer its function says so.
+pub fn allow(button: &gtk::Button, gate: &Gate, usable: bool) {
+    button.set_sensitive(gate.open && usable);
+    if button.tooltip_text().as_deref() != gate.reason.as_deref() {
+        button.set_tooltip_text(gate.reason.as_deref());
     }
 }
 
@@ -208,10 +217,9 @@ impl ListRow {
             button.update_property(&[gtk::accessible::Property::Label(&format!("{title} {text}"))]);
         }
     }
-    pub fn set_actions(&self, offered: bool, enabled: bool) {
+    pub fn set_actions(&self, gate: &Gate) {
         for (_, button) in &self.actions {
-            button.set_visible(offered);
-            button.set_sensitive(enabled);
+            allow(button, gate, true);
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Bounded Yard RPC sessions. Only the native shell owns process handles and frames.
 use crate::child::OwnedChild;
 use crate::diagnostics::{Class, DiagnosticLog};
+use crate::functions::{Function, Subyard};
 use crate::local_fleet::{read_frame, write_frame, NativeError};
 use crate::protocol::MAX_ARRAY_ITEMS;
 use crate::vocabulary::{ErrorCode, Method, PROTOCOL_VERSION};
@@ -98,6 +99,8 @@ struct Shared {
     /// closing causes are not logged.
     closing: AtomicBool,
     stale: AtomicBool,
+    /// The owner accepts cancel frames. End of input cancels its work in any case.
+    cancels: AtomicBool,
     sequence: AtomicU64,
     diagnostics: Option<Arc<DiagnosticLog>>,
 }
@@ -166,9 +169,11 @@ impl Engine {
             // Taking the sender under the lock keeps an execute from being queued
             // behind its own cancellation.
             if let Some(outgoing) = outgoing.take() {
-                if let (Ok(executing), Ok(mut farewell)) =
-                    (self.shared.executing.lock(), self.shared.farewell.lock())
-                {
+                if let (true, Ok(executing), Ok(mut farewell)) = (
+                    self.shared.cancels.load(Ordering::Acquire),
+                    self.shared.executing.lock(),
+                    self.shared.farewell.lock(),
+                ) {
                     // An operation whose waiter gave up is no longer pending, and the
                     // cancellation sent then may not have fitted into the queue.
                     let operations: BTreeSet<_> = pending
@@ -302,8 +307,8 @@ pub struct RpcClient {
     engine: Arc<Engine>,
     reader: Mutex<Option<JoinHandle<()>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
-    pub engine_version: String,
-    pub capabilities: Vec<String>,
+    /// What the owner reported about itself, and so what it offers.
+    pub subyard: Subyard,
 }
 
 /// Includes children that are still negotiating and therefore not in a session cache yet.
@@ -435,6 +440,7 @@ impl RpcClient {
             closed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             stale: AtomicBool::new(false),
+            cancels: AtomicBool::new(false),
             sequence: AtomicU64::new(0),
             diagnostics,
         });
@@ -552,8 +558,7 @@ impl RpcClient {
             }),
             reader: Mutex::new(Some(reader)),
             writer: Mutex::new(Some(writer)),
-            engine_version: String::new(),
-            capabilities: Vec::new(),
+            subyard: Subyard::default(),
         };
         if let Some(processes) = processes {
             processes.track(&client.engine)?;
@@ -616,7 +621,7 @@ impl RpcClient {
             );
             return Err(invalid());
         }
-        crate::compatibility::admit(
+        client.subyard = crate::compatibility::admit(
             own_version,
             &negotiation.engine_version,
             protocol,
@@ -631,23 +636,19 @@ impl RpcClient {
                 &request,
             );
         })?;
-        client.engine_version = negotiation.engine_version;
-        client.capabilities = negotiation.capabilities;
+        let cancels = client.subyard.offers(Function::Cancellation).is_ok();
+        let shared = &client.engine.shared;
+        shared.cancels.store(cancels, Ordering::Release);
         Ok(client)
     }
 
-    pub fn require(&self, capability: &str) -> Result<(), NativeError> {
-        if self.capabilities.iter().any(|value| value == capability) {
-            Ok(())
-        } else {
-            Err(NativeError::new(
+    pub fn require(&self, function: Function) -> Result<(), NativeError> {
+        self.subyard.offers(function).map_err(|unavailable| {
+            NativeError::new(
                 "capability_missing",
-                format!(
-                    "Subyard {} does not support {capability}. Install a supported Subyard release on the owner.",
-                    self.engine_version
-                ),
-            ))
-        }
+                format!("{}: {}", function.name(), unavailable.text),
+            )
+        })
     }
 
     pub fn call(
@@ -719,7 +720,7 @@ impl RpcClient {
     }
 
     pub fn subscribe(&self, operation_id: &str) -> Result<(), NativeError> {
-        self.require("ordered-events")?;
+        self.require(Function::LiveUpdates)?;
         let _ = self.send(
             "request",
             "incus.events",
@@ -735,6 +736,7 @@ impl RpcClient {
     }
 
     pub fn cancel(&self, operation_id: &str) -> Result<(), NativeError> {
+        self.require(Function::Cancellation)?;
         if !identity(operation_id) {
             return Err(invalid());
         }

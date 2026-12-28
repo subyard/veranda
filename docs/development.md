@@ -57,9 +57,11 @@ The resource probe `dev/measure-veranda.py` takes Subyard's shipped config and t
 To move to a new Subyard release, take its runtime archive digests from the release page and update
 `dev/engines.json`: the former current release becomes the previous one, and the one before it is
 dropped. Copy `api/yard-rpc/v1` of the new ref into the mirror and set `contract.revision` in
-`compatibility.json`. Set `contract.minimumRevision` there and `CONTRACT_MINIMUM` in
-`client/src/compatibility.rs` to the revision of the previous release, and `refusedEngine` to a
-release below it. Run `python3 dev/generate-vocabulary.py` and the
+`compatibility.json`. Add the first release of a new revision to `RELEASES` in
+`client/src/functions.rs`; the client does not compile without it. Set `contract.minimumRevision` and
+`contract.minimumRelease` in `compatibility.json`, and `CONTRACT_MINIMUM` and `MINIMUM_RELEASE` in
+`client/src/compatibility.rs`, to the revision and version of the previous release, and `refusedEngine`
+to a release with a lower revision. Run `python3 dev/generate-vocabulary.py` and the
 checks.
 
 ## Physical lanes
@@ -95,7 +97,7 @@ The `release-gui` lane shares the GTK build and runner preparation, then runs
 `/usr/bin/python3 dev/e2e/veranda-release-gui.py --admission GUI ENGINE_VERSION`. It stages
 verified release archives and uses an isolated Xvfb display and session bus, with a configured
 fleet that needs no running containers. The current engine must connect; `refusedEngine` in
-`dev/engines.json` must show the exact contract-revision refusal and no enabled mutation buttons.
+`dev/engines.json` must show the exact text that names the needed release and no enabled mutation buttons.
 The same button check must find enabled Start, Stop and Reconcile controls for the admitted engine.
 The separate refused lock does not participate in current/previous selection. On failure it
 uploads private logs, negotiation records and screenshots as `e2e-release-gui-VERSION`.
@@ -131,11 +133,16 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   [`compatibility.json`](../compatibility.json)); a reply whose `protocolMin`..`protocolMax`
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
-  (`featureCapabilities`) only enable functions;
+  (`featureCapabilities`) only enable [functions](#functions-and-versions);
 - it reports `contractRevision` at least `contract.minimumRevision` (6, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-The engine version is only shown in the UI, refusal texts and logs.
+The refusal of a lower revision names `contract.minimumRelease` (0.42.1), the previous release, which
+is the oldest supported one and the oldest in `dev/engines.json`. An earlier release with the minimum
+revision, 0.39.0 or newer, is admitted all the same.
+
+The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
+admitted stays in the navigator, and its page says which side needs the update.
 
 After `owner_context_changed` (Subyard was updated or the yard replaced outside Veranda) and
 after the follow-up `reconnect-required` of a finished operation, each session of that connection
@@ -158,3 +165,48 @@ uses sequence; revision is independent. RPC arrays share a 1024-item contract bo
 The oldest and newest locked releases serve the previous and current GUI lanes: 0.42.1 and
 0.43.0, the supported releases. `refusedEngine` is 0.38.0, whose contract revision is 5.
 
+## Functions and versions
+
+[`client/src/functions.rs`](../client/src/functions.rs) has the table of what Veranda does: each
+function with the capabilities it needs and its name for users. Nothing else decides by capability.
+The client and the window ask `Subyard::offers(function)`, which compares the reported capabilities and
+contract revision with the table. If a capability is missing, the answer is:
+
+| Contract revision of the engine | Answer |
+| --- | --- |
+| lower than Veranda's | "Needs Subyard X or newer. This server has Y." |
+| higher | "This server has a newer Subyard that works differently. Update Veranda." |
+| the same | "This server does not offer this." |
+
+X is the first release with the missing capability, found by its `since` in the contract. An
+engine whose revision should already have the capability is not helped by that release; X is then the
+first release of Veranda's own contract revision. The same release is named for an engine with an older
+Yard RPC version. Only for a host below the minimum contract revision X is the oldest supported release.
+
+- `client.yard()` and `client.host()` read each part of a page on its own: a value, the answer above, or
+  the error of that read. The whole read fails only if the session ended or the owner answered for
+  another yard or host. An answer of a newer engine that cannot be decoded or has another schema version
+  counts as "Update Veranda"; a decoded one with a wrong value is an error of that read.
+- The client checks the function before each plan, session and cancellation too. Whether an operation can
+  be cancelled is the answer of the session that runs it, which comes with its plan.
+- Live updates are not needed to see the result of an operation: when it ends, everything known about its
+  owner is read again.
+- A section or block that is not offered shows the text in place of its controls
+  ([`desktop/src/placeholder.rs`](../desktop/src/placeholder.rs)); a single button is disabled with the
+  text as its tooltip and accessible description. No tab or button is hidden because of a version.
+- What Veranda does not understand is read-only, and what does not depend on it stays usable: a setting
+  whose type, kind, application or provenance state is unknown (also the settings behind the profiles), a
+  profile that an unknown level decides about, the Git actions with an unknown registration, Sync now
+  with an unknown credential state, and both with an unknown automation policy. If the engine is newer,
+  the page adds "Update Veranda to change this." Drafts are kept; an editor without one shows the
+  engine's value.
+
+To add a function:
+
+1. Add its row to `functions!` in `client/src/functions.rs` and to `featureCapabilities` in
+   `compatibility.json`. A test compares the two.
+2. Call its RPC method only after `offers` or `require`; read a part of a page with `Client::part`. A test
+   fails if the client calls a method whose capability is not in the table.
+3. In the window, put its controls into a `Section`, or give single buttons a `Gate`.
+4. Cover an older, an equal and a newer engine without the capability. If the function needs a capability
+   that the previous release lacks, the lane with the previous release shows the placeholder.

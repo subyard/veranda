@@ -37,5 +37,4 @@
   with one password prompt, on the same computer and as a server. Cancel in the dialog is shown as
   such and repeats nothing.
 - A test proves that the password reaches no log, state file or RPC frame.
-- Depends on [p2-version-mismatch.md](p2-version-mismatch.md); step 5 on
-  [p2-protected-streams.md](p2-protected-streams.md).
+- Step 5 depends on [p2-protected-streams.md](p2-protected-streams.md).

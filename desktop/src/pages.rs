@@ -1,14 +1,19 @@
 //! GTK keeps draft widgets alive while authoritative facts and action gates change.
+use crate::placeholder::Section;
+use crate::rows::allow;
 use gtk::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use subyard_veranda::presentation::FormLifetime;
+use subyard_veranda::presentation::{
+    setting_access, sync_notes, FormLifetime, Gate, SettingAccess,
+};
 use subyard_veranda::profiles::{hidden_choices, is_profile_setting, ProfileForm};
 use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
-use veranda_lib::client::{Fact, HostSyncStatus, Profile, Provenance, Setting};
+use veranda_lib::client::{Fact, HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
+use veranda_lib::functions::{Function, Subyard};
 
 #[derive(Clone)]
 pub enum Action {
@@ -32,6 +37,8 @@ struct SettingRow {
     root: gtk::Box,
     fact: gtk::Label,
     editor: gtk::TextView,
+    /// The user wrote the text; otherwise it is the owner's value and follows it.
+    draft: Rc<Cell<bool>>,
     set: gtk::Button,
     unset: gtk::Button,
 }
@@ -53,7 +60,8 @@ struct Synchronization {
     git: gtk::Label,
     credentials: gtk::Label,
     repository: gtk::Entry,
-    actions: Vec<gtk::Button>,
+    git_actions: [gtk::Button; 3],
+    keys: gtk::Button,
 }
 /// An Overview action. The buttons exist once, so a refresh or another selection
 /// keeps their focus and accessible objects.
@@ -62,6 +70,13 @@ struct ActionButton {
     /// Offered for hosts (false), yards (true) or both.
     yard: Option<bool>,
     plans: bool,
+}
+/// Reviewed changes of a rendered page.
+struct Changes<'a> {
+    gate: Gate,
+    /// Drafts can be saved.
+    mutable: bool,
+    subyard: &'a Subyard,
 }
 #[derive(Default)]
 struct Forms {
@@ -74,13 +89,58 @@ struct Forms {
     creation: Option<Creation>,
     synchronization: Option<Synchronization>,
 }
+/// Facts and actions end with a failed read; editors keep their drafts.
+impl Forms {
+    fn profiles_unavailable(&self, mutable: bool) {
+        if let Some(selection) = &self.selection {
+            selection
+                .set_text("Effective profile selection: Unavailable. Draft selection retained.");
+        }
+        for row in self.profiles.values() {
+            row.fact.set_text("Observed convergence: Unavailable");
+            row.check.set_sensitive(mutable);
+            row.provision.set_sensitive(false);
+        }
+        if let Some(button) = &self.apply_profiles {
+            button.set_sensitive(false);
+        }
+    }
+    fn settings_unavailable(&self, mutable: bool) {
+        for (name, row) in &self.settings {
+            row.fact
+                .set_text(&format!("{name} · Unavailable. Draft retained."));
+            row.editor.set_sensitive(mutable);
+            row.set.set_sensitive(false);
+            row.unset.set_sensitive(false);
+        }
+    }
+    fn creation_unavailable(&self, mutable: bool) {
+        if let Some(creation) = &self.creation {
+            creation.entry.set_sensitive(mutable);
+            creation.admitted.set(false);
+            creation.create.set_sensitive(false);
+        }
+    }
+    fn synchronization_unavailable(&self, mutable: bool) {
+        if let Some(sync) = &self.synchronization {
+            sync.fact.set_text("Configuration Git · Unavailable");
+            sync.git.set_text("Cached Git status · Unavailable");
+            sync.credentials
+                .set_text("Credentials · REDACTED · Unavailable");
+            sync.repository.set_sensitive(mutable);
+            for button in sync.git_actions.iter().chain([&sync.keys]) {
+                button.set_sensitive(false);
+            }
+        }
+    }
+}
 
 pub struct Pages {
     pub actions: gtk::Box,
-    pub creation: gtk::Box,
-    pub profiles: gtk::Box,
-    pub settings: gtk::Box,
-    pub sync: gtk::Box,
+    pub creation: Section,
+    profiles: Section,
+    settings: Section,
+    sync: Section,
     pub operation: gtk::Box,
     pub operation_text: gtk::Label,
     operation_scroll: gtk::ScrolledWindow,
@@ -119,6 +179,10 @@ fn button(column: &gtk::Box, title: &str, callback: &Callback, action: Action) -
     button.connect_clicked(move |_| callback(action.clone()));
     column.append(&button);
     button
+}
+fn buffer_text(buffer: &gtk::TextBuffer) -> String {
+    let (start, end) = buffer.bounds();
+    buffer.text(&start, &end, true).into()
 }
 fn plan(scope: &Scope, command: &str, args: &[&str]) -> Action {
     Action::Plan(
@@ -163,20 +227,6 @@ fn entry(
     });
     entry
 }
-fn supports(caps: &[String], cap: &str) -> bool {
-    caps.iter().any(|value| value == cap)
-}
-fn editable(setting: &Setting, scope: &Scope) -> bool {
-    setting.editable()
-        && !matches!(
-            setting.value_type(),
-            "absolute-path" | "regular-file" | "executable" | "unknown"
-        )
-        && setting
-            .scopes()
-            .iter()
-            .any(|s| *s == if scope.yard.is_some() { "yard" } else { "host" })
-}
 fn setting_fact(setting: &Setting) -> String {
     format!("{} · {} · {}\nEffective: {}\nDefault: {}\nApplication: {} · Owner: {}\nAvailable scopes: {}\nOptional: {} · Range: {}…{} · Choices: {}\n{}", setting.name(), setting.kind(), setting.value_type(), if setting.value_available() { setting.value().unwrap_or("") } else { "Unavailable" }, setting.default().unwrap_or("Unavailable"), setting.application(), setting.owner(), setting.scopes().join(", "), setting.optional(), setting.minimum(), setting.maximum(), setting.choices().join(", "), provenance(setting.provenance()))
 }
@@ -216,15 +266,15 @@ fn diagnostics(facts: &[Fact]) -> String {
 
 impl Pages {
     pub fn new(stack: &gtk::Stack) -> Self {
-        let profiles = column();
-        let settings = column();
+        let profiles = Section::new();
+        let settings = Section::new();
         let diagnostics = column();
-        let sync = column();
+        let sync = Section::new();
         for (name, widget) in [
-            ("Profiles", &profiles),
-            ("Sync", &sync),
+            ("Profiles", &profiles.root),
+            ("Sync", &sync.root),
             ("Diagnostics", &diagnostics),
-            ("Settings", &settings),
+            ("Settings", &settings.root),
         ] {
             let scroll = gtk::ScrolledWindow::builder().child(widget).build();
             stack.add_titled(&scroll, Some(name), name);
@@ -292,7 +342,7 @@ impl Pages {
         .collect();
         Self {
             actions,
-            creation: column(),
+            creation: Section::new(),
             profiles,
             settings,
             sync,
@@ -316,36 +366,30 @@ impl Pages {
         if forms.lifetime.change(generation, scope) {
             // Deliberate navigation alone replaces form widgets. Same-scope
             // refresh never detaches an editor or writes its text buffer.
-            clear(&self.profiles);
-            clear(&self.settings);
-            clear(&self.sync);
-            clear(&self.creation);
+            clear(&self.profiles.content);
+            clear(&self.settings.content);
+            clear(&self.sync.content);
+            clear(&self.creation.content);
             let lifetime = std::mem::take(&mut forms.lifetime);
             *forms = Forms {
                 lifetime,
                 ..Forms::default()
             };
         }
-        self.creation.set_visible(scope.yard.is_none());
+        self.creation.root.set_visible(scope.yard.is_none());
     }
-    fn visibility(&self, stack: &gtk::Stack, scope: &Scope, caps: Option<&[String]>) {
-        let available = |cap| caps.is_none_or(|caps| supports(caps, cap));
+    /// A tab depends on what is selected, never on the Subyard of the host.
+    fn visibility(&self, stack: &gtk::Stack, scope: &Scope) {
         for (name, visible) in [
-            (
-                "Profiles",
-                scope.yard.is_some() && available("profile-list-v1"),
-            ),
-            (
-                "Sync",
-                scope.yard.is_none() && available("host-sync-status-v1"),
-            ),
-            ("Settings", available("settings-list-v1")),
+            ("Profiles", scope.yard.is_some()),
+            ("Sync", scope.yard.is_none()),
         ] {
             stack
                 .page(&stack.child_by_name(name).unwrap())
                 .set_visible(visible);
         }
     }
+    /// No details are known. `subyard` is what the host reported, if it was read before.
     pub fn unavailable(
         &self,
         stack: &gtk::Stack,
@@ -353,67 +397,45 @@ impl Pages {
         scope: &Scope,
         message: &str,
         mutable: bool,
+        subyard: Option<&Subyard>,
     ) {
         self.context(generation, scope);
-        self.visibility(stack, scope, None);
+        self.visibility(stack, scope);
         self.diagnostic_facts.set_text(message);
         let forms = self.forms.borrow();
-        if let Some(selection) = &forms.selection {
-            selection
-                .set_text("Effective profile selection: Unavailable. Draft selection retained.");
-        }
-        for (name, row) in &forms.settings {
-            row.fact
-                .set_text(&format!("{name} · Unavailable. Draft retained."));
-            row.editor.set_sensitive(mutable);
-            row.set.set_sensitive(false);
-            row.unset.set_sensitive(false);
-        }
-        for row in forms.profiles.values() {
-            row.fact.set_text("Observed convergence: Unavailable");
-            row.check.set_sensitive(mutable);
-            row.provision.set_sensitive(false);
-        }
-        if let Some(button) = &forms.apply_profiles {
-            button.set_sensitive(false);
-        }
-        if let Some(creation) = &forms.creation {
-            creation.entry.set_sensitive(mutable);
-            creation.admitted.set(false);
-            creation.create.set_sensitive(false);
-        }
-        if let Some(sync) = &forms.synchronization {
-            sync.fact.set_text("Configuration Git · Unavailable");
-            sync.git.set_text("Cached Git status · Unavailable");
-            sync.credentials
-                .set_text("Credentials · REDACTED · Unavailable");
-            sync.repository.set_sensitive(mutable);
-            for button in &sync.actions {
-                button.set_sensitive(false);
+        forms.profiles_unavailable(mutable);
+        forms.settings_unavailable(mutable);
+        forms.creation_unavailable(mutable);
+        forms.synchronization_unavailable(mutable);
+        for (section, function) in [
+            (&self.profiles, Function::Profiles),
+            (&self.settings, Function::Settings),
+            (&self.sync, Function::Synchronization),
+            (&self.creation, Function::YardCreation),
+        ] {
+            match subyard.map(|subyard| subyard.offers(function)) {
+                Some(Err(answer)) => section.unavailable(&answer.text),
+                _ => section.available(),
             }
         }
     }
     pub fn render_actions(
         &self,
         scope: &Scope,
-        caps: &[String],
+        subyard: &Subyard,
         enabled: bool,
         mutable: bool,
         callback: &Callback,
     ) {
-        let plans = enabled
-            && mutable
-            && supports(caps, "operation-exact-plan-v1")
-            && supports(caps, "operation-steps-v1");
-        let sessions = enabled && supports(caps, "session-prepare-v1");
+        let changes = Gate::new(subyard, Function::Changes, enabled && mutable);
+        let sessions = Gate::new(subyard, Function::Sessions, enabled);
         *self.action_target.borrow_mut() = Some((scope.clone(), callback.clone()));
         for action in &self.action_buttons {
             action
                 .button
                 .set_visible(action.yard.is_none_or(|yard| yard == scope.yard.is_some()));
-            action
-                .button
-                .set_sensitive(if action.plans { plans } else { sessions });
+            let gate = if action.plans { &changes } else { &sessions };
+            allow(&action.button, gate, true);
         }
     }
     /// Without a known owner there is nothing to act on.
@@ -437,199 +459,210 @@ impl Pages {
         callback: Callback,
     ) {
         let PageContext {
-            generation,
-            scope,
-            key,
-            state,
+            generation, scope, ..
         } = context;
         self.context(generation, scope);
-        self.visibility(stack, scope, Some(details.capabilities()));
-        let caps = details.capabilities();
-        let plans = enabled
-            && mutable
-            && supports(caps, "operation-exact-plan-v1")
-            && supports(caps, "operation-steps-v1");
-        self.render_actions(scope, caps, enabled, mutable, &callback);
+        self.visibility(stack, scope);
+        let subyard = details.subyard();
+        let changes = Changes {
+            gate: Gate::new(subyard, Function::Changes, enabled && mutable),
+            mutable,
+            subyard,
+        };
+        self.render_actions(scope, subyard, enabled, mutable, &callback);
         self.updating.set(true);
         let mut forms = self.forms.borrow_mut();
         match details {
             Details::Yard(details) => {
-                let selection = forms
-                    .selection
-                    .get_or_insert_with(|| label(&self.profiles, ""));
-                selection.set_text(&format!(
-                    "Requested profile selection: {}\nEffective profile selection: {}\nSelection present: {}{}\n{}",
-                    details.selection().requested().join(" "),
-                    details.selection().effective().join(" "),
-                    details.selection().present(),
-                    if details.selection().present() { "" } else { " (absent; editing owner defaults)" },
-                    provenance(details.selection().provenance())
-                ));
-                let current: BTreeSet<_> = details
-                    .profiles()
-                    .iter()
-                    .map(|p| p.name().to_owned())
-                    .collect();
-                let form = ProfileForm::new(
-                    details.profiles(),
-                    details.selection(),
-                    details.settings(),
-                    state,
-                    key,
-                );
-                let mut text = selection.text().to_string();
-                for line in hidden_choices(details.profiles())
-                    .iter()
-                    .map(String::as_str)
-                    .chain([form.note()])
-                {
-                    text.push('\n');
-                    text.push_str(line);
-                }
-                selection.set_text(&text);
-                let blocked = form.blocked().is_some();
-                *forms.selected.borrow_mut() = form;
-                forms.profiles.retain(|name, row| {
-                    if current.contains(name) || row.check.has_focus() {
-                        true
-                    } else {
-                        self.profiles.remove(&row.root);
-                        false
+                let settings = details.settings().value().map(Vec::as_slice);
+                match self.profiles.part(details.profiles()) {
+                    Some(list) => {
+                        self.profiles(&mut forms, &context, list, settings, &changes, &callback);
                     }
-                });
-                for (name, row) in &forms.profiles {
-                    if !current.contains(name) {
-                        row.fact.set_text("Profile unavailable");
-                        row.check.set_sensitive(false);
-                        row.provision.set_sensitive(false);
-                    }
+                    None => forms.profiles_unavailable(mutable),
                 }
-                for profile in details.profiles() {
-                    if !forms.profiles.contains_key(profile.name()) {
-                        let root = column();
-                        let check = gtk::CheckButton::with_label(profile.name());
-                        check.set_active(forms.selected.borrow().selected(profile.name()));
-                        let chosen = forms.selected.clone();
-                        let name = profile.name().to_owned();
-                        let cb = callback.clone();
-                        let updating = self.updating.clone();
-                        check.connect_toggled(move |check| {
-                            if updating.get() {
-                                return;
-                            }
-                            let (field, value) =
-                                chosen.borrow_mut().toggle(&name, check.is_active());
-                            cb(Action::Draft(field, value));
-                        });
-                        root.append(&check);
-                        let fact = label(&root, "");
-                        let provision = button(
-                            &root,
-                            "Review _provision",
-                            &callback,
-                            plan(scope, "provision", &[profile.name()]),
-                        );
-                        self.profiles.append(&root);
-                        forms.profiles.insert(
-                            profile.name().into(),
-                            ProfileRow {
-                                root,
-                                fact,
-                                check,
-                                provision,
-                            },
-                        );
-                    }
-                    let row = &forms.profiles[profile.name()];
-                    row.fact.set_text(&profile_fact(profile));
-                    row.check
-                        .set_sensitive(mutable && !blocked && profile.eligible());
-                    row.provision.set_visible(profile.provisionable());
-                    row.provision
-                        .set_sensitive(plans && profile.provisionable() && profile.eligible());
-                    if !row.check.has_focus() {
-                        row.check
-                            .set_active(forms.selected.borrow().selected(profile.name()));
-                    }
-                }
-                if forms.apply_profiles.is_none() {
-                    let apply = gtk::Button::with_mnemonic("Review profile _selection");
-                    let cb = callback.clone();
-                    let scope = scope.clone();
-                    let chosen = forms.selected.clone();
-                    apply.connect_clicked(move |_| {
-                        let change = chosen.borrow().change();
-                        cb(match change {
-                            Some(arguments) => {
-                                Action::Plan(scope.clone(), "config".into(), arguments)
-                            }
-                            None => Action::Error(
-                                "The yard already has this profile selection. Nothing to review."
-                                    .into(),
-                            ),
-                        })
-                    });
-                    self.profiles.append(&apply);
-                    forms.apply_profiles = Some(apply);
-                }
-                forms
-                    .apply_profiles
-                    .as_ref()
-                    .unwrap()
-                    .set_sensitive(plans && !blocked);
                 self.settings(
                     &mut forms,
                     &context,
                     details.settings(),
-                    plans,
-                    mutable,
+                    &changes,
                     &callback,
                 );
                 self.diagnostic_facts
-                    .set_text(&diagnostics(details.diagnostics()));
+                    .set_text(&match details.diagnostics().value() {
+                        Ok(facts) => diagnostics(facts),
+                        Err(text) => text,
+                    });
             }
             Details::Host(details) => {
                 self.settings(
                     &mut forms,
                     &context,
                     details.settings(),
-                    plans,
-                    mutable,
+                    &changes,
                     &callback,
                 );
                 self.diagnostic_facts
                     .set_text(&diagnostics(details.diagnostics()));
-                self.create(
-                    &mut forms,
-                    &context,
-                    details.profiles(),
-                    plans
-                        && supports(caps, "yard-bootstrap-v1")
-                        && supports(caps, "profile-list-v1"),
-                    mutable,
-                    &callback,
-                );
-                self.synchronize(
-                    &mut forms,
-                    &context,
-                    details.sync(),
-                    plans && supports(caps, "host-sync-status-v1"),
-                    mutable,
-                    &callback,
-                );
+                let creation = subyard.offers(Function::YardCreation);
+                if let Err(answer) = creation {
+                    self.creation.unavailable(&answer.text);
+                    forms.creation_unavailable(mutable);
+                } else if let Some(profiles) = self.creation.part(details.profiles()) {
+                    self.create(&mut forms, &context, profiles, &changes, &callback);
+                } else {
+                    forms.creation_unavailable(mutable);
+                }
+                match self.sync.part(details.sync()) {
+                    Some(sync) => {
+                        self.synchronize(&mut forms, &context, sync, &changes, &callback);
+                    }
+                    None => forms.synchronization_unavailable(mutable),
+                }
             }
         }
         self.updating.set(false);
+    }
+    fn profiles(
+        &self,
+        forms: &mut Forms,
+        context: &PageContext<'_>,
+        list: &Profiles,
+        settings: Result<&[Setting], String>,
+        changes: &Changes<'_>,
+        callback: &Callback,
+    ) {
+        let (scope, state, key) = (context.scope, context.state, context.key);
+        let (profiles, reported) = (&list.profiles, &list.selection);
+        let selection = forms
+            .selection
+            .get_or_insert_with(|| label(&self.profiles.content, ""));
+        let present = reported.present();
+        selection.set_text(&format!(
+            "Requested profile selection: {}\nEffective profile selection: {}\nSelection present: {present}{}\n{}",
+            reported.requested().join(" "),
+            reported.effective().join(" "),
+            if present { "" } else { " (absent; editing owner defaults)" },
+            provenance(reported.provenance())
+        ));
+        let current: BTreeSet<_> = profiles.iter().map(|p| p.name().to_owned()).collect();
+        let form = ProfileForm::new(
+            profiles,
+            reported,
+            settings,
+            changes.subyard.newer(),
+            state,
+            key,
+        );
+        let mut text = selection.text().to_string();
+        for line in hidden_choices(profiles)
+            .iter()
+            .map(String::as_str)
+            .chain([form.note()])
+        {
+            text.push('\n');
+            text.push_str(line);
+        }
+        selection.set_text(&text);
+        let blocked = form.blocked().is_some();
+        *forms.selected.borrow_mut() = form;
+        forms.profiles.retain(|name, row| {
+            if current.contains(name) || row.check.has_focus() {
+                true
+            } else {
+                self.profiles.content.remove(&row.root);
+                false
+            }
+        });
+        for (name, row) in &forms.profiles {
+            if !current.contains(name) {
+                row.fact.set_text("Profile unavailable");
+                row.check.set_sensitive(false);
+                row.provision.set_sensitive(false);
+            }
+        }
+        for profile in profiles {
+            if !forms.profiles.contains_key(profile.name()) {
+                let root = column();
+                let check = gtk::CheckButton::with_label(profile.name());
+                check.set_active(forms.selected.borrow().selected(profile.name()));
+                let chosen = forms.selected.clone();
+                let name = profile.name().to_owned();
+                let cb = callback.clone();
+                let updating = self.updating.clone();
+                check.connect_toggled(move |check| {
+                    if updating.get() {
+                        return;
+                    }
+                    let (field, value) = chosen.borrow_mut().toggle(&name, check.is_active());
+                    cb(Action::Draft(field, value));
+                });
+                root.append(&check);
+                let fact = label(&root, "");
+                let provision = button(
+                    &root,
+                    "Review _provision",
+                    callback,
+                    plan(scope, "provision", &[profile.name()]),
+                );
+                self.profiles.content.append(&root);
+                forms.profiles.insert(
+                    profile.name().into(),
+                    ProfileRow {
+                        root,
+                        fact,
+                        check,
+                        provision,
+                    },
+                );
+            }
+            let row = &forms.profiles[profile.name()];
+            row.fact.set_text(&profile_fact(profile));
+            row.check
+                .set_sensitive(changes.mutable && !blocked && profile.eligible());
+            row.provision.set_visible(profile.provisionable());
+            let usable = profile.provisionable() && profile.eligible();
+            allow(&row.provision, &changes.gate, usable);
+            if !row.check.has_focus() {
+                row.check
+                    .set_active(forms.selected.borrow().selected(profile.name()));
+            }
+        }
+        if forms.apply_profiles.is_none() {
+            let apply = gtk::Button::with_mnemonic("Review profile _selection");
+            let cb = callback.clone();
+            let scope = scope.clone();
+            let chosen = forms.selected.clone();
+            apply.connect_clicked(move |_| {
+                let change = chosen.borrow().change();
+                cb(match change {
+                    Some(arguments) => Action::Plan(scope.clone(), "config".into(), arguments),
+                    None => Action::Error(
+                        "The yard already has this profile selection. Nothing to review.".into(),
+                    ),
+                })
+            });
+            self.profiles.content.append(&apply);
+            forms.apply_profiles = Some(apply);
+        }
+        allow(
+            forms.apply_profiles.as_ref().unwrap(),
+            &changes.gate,
+            !blocked,
+        );
     }
     fn settings(
         &self,
         forms: &mut Forms,
         context: &PageContext<'_>,
-        settings: &[Setting],
-        plans: bool,
-        mutable: bool,
+        settings: &Part<Vec<Setting>>,
+        changes: &Changes<'_>,
         callback: &Callback,
     ) {
+        let Some(settings) = self.settings.part(settings) else {
+            forms.settings_unavailable(changes.mutable);
+            return;
+        };
         let scope = context.scope;
         let state = context.state;
         let current: BTreeSet<_> = settings.iter().map(|s| s.name()).collect();
@@ -639,7 +672,7 @@ impl Pages {
             if current.contains(name.as_str()) || row.editor.has_focus() {
                 true
             } else {
-                self.settings.remove(&row.root);
+                self.settings.content.remove(&row.root);
                 false
             }
         });
@@ -665,23 +698,22 @@ impl Pages {
                 editor.set_top_margin(8);
                 editor.set_bottom_margin(8);
                 let field = format!("setting:{}", setting.name());
-                editor.buffer().set_text(
-                    state
-                        .value(context.key, &field)
-                        .unwrap_or_else(|| setting.value().unwrap_or("")),
-                );
+                let saved = state.value(context.key, &field);
+                let draft = Rc::new(Cell::new(saved.is_some()));
+                editor.buffer().set_text(saved.unwrap_or_default());
                 editor.update_property(&[gtk::accessible::Property::Label(&format!(
                     "Draft {}",
                     setting.name()
                 ))]);
                 let cb = callback.clone();
+                let updating = self.updating.clone();
+                let written = draft.clone();
                 editor.buffer().connect_changed(move |buffer| {
-                    cb(Action::Draft(
-                        field.clone(),
-                        buffer
-                            .text(&buffer.start_iter(), &buffer.end_iter(), true)
-                            .to_string(),
-                    ))
+                    if updating.get() {
+                        return;
+                    }
+                    written.set(true);
+                    cb(Action::Draft(field.clone(), buffer_text(buffer)))
                 });
                 root.append(&editor);
                 let actions = gtk::Box::new(Orientation::Horizontal, 8);
@@ -692,8 +724,7 @@ impl Pages {
                 let cb = callback.clone();
                 let level = if scope.yard.is_some() { "yard" } else { "host" };
                 set.connect_clicked(move |_| {
-                    let buffer = text.buffer();
-                    let value = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+                    let value = buffer_text(&text.buffer());
                     cb(plan(
                         &scope2,
                         "config",
@@ -712,27 +743,37 @@ impl Pages {
                     ),
                 );
                 root.append(&actions);
-                self.settings.append(&root);
+                self.settings.content.append(&root);
                 forms.settings.insert(
                     setting.name().into(),
                     SettingRow {
                         root,
                         fact,
                         editor,
+                        draft,
                         set,
                         unset,
                     },
                 );
             }
             let row = &forms.settings[setting.name()];
-            row.fact.set_text(&setting_fact(setting));
-            let can_edit = editable(setting, scope);
-            row.editor.set_visible(can_edit);
-            row.editor.set_sensitive(mutable);
-            row.set.set_visible(can_edit);
-            row.unset.set_visible(can_edit);
-            row.set.set_sensitive(plans && can_edit);
-            row.unset.set_sensitive(plans && can_edit);
+            let SettingAccess { editable, note } = setting_access(setting, scope, changes.subyard);
+            let mut fact = setting_fact(setting);
+            if let Some(line) = note {
+                fact.push('\n');
+                fact.push_str(line);
+            }
+            row.fact.set_text(&fact);
+            let value = setting.value().unwrap_or("");
+            if !row.draft.get() && buffer_text(&row.editor.buffer()) != value {
+                row.editor.buffer().set_text(value);
+            }
+            row.editor.set_visible(editable);
+            row.editor.set_sensitive(changes.mutable);
+            for button in [&row.set, &row.unset] {
+                button.set_visible(editable);
+                allow(button, &changes.gate, editable);
+            }
         }
     }
     fn create(
@@ -740,16 +781,15 @@ impl Pages {
         forms: &mut Forms,
         context: &PageContext<'_>,
         profiles: &[Profile],
-        admitted: bool,
-        mutable: bool,
+        changes: &Changes<'_>,
         callback: &Callback,
     ) {
         let scope = context.scope;
         let state = context.state;
         if forms.creation.is_none() {
-            label(&self.creation, "Create named yard · choose a reported preset. Review and execute its init plan explicitly.");
+            label(&self.creation.content, "Create named yard · choose a reported preset. Review and execute its init plan explicitly.");
             let entry = entry(
-                &self.creation,
+                &self.creation.content,
                 "Yard name",
                 state.value(context.key, "create:name").unwrap_or(""),
                 "create:name",
@@ -758,9 +798,9 @@ impl Pages {
             let options = Rc::new(RefCell::new(Vec::<String>::new()));
             let preset = gtk::DropDown::from_strings(&[]);
             preset.update_property(&[gtk::accessible::Property::Label("Reported yard preset")]);
-            self.creation.append(&preset);
+            self.creation.content.append(&preset);
             let create = gtk::Button::with_mnemonic("Review _create yard");
-            self.creation.append(&create);
+            self.creation.content.append(&create);
             let gate = Rc::new(Cell::new(false));
             let cb = callback.clone();
             let choices = options.clone();
@@ -812,8 +852,8 @@ impl Pages {
             });
         }
         let creation = forms.creation.as_ref().unwrap();
-        creation.entry.set_sensitive(mutable);
-        creation.admitted.set(admitted);
+        creation.entry.set_sensitive(changes.mutable);
+        creation.admitted.set(changes.gate.open);
         let options: Vec<_> = profiles
             .iter()
             .filter(|p| p.has_yard_preset())
@@ -846,7 +886,7 @@ impl Pages {
             *creation.options.borrow_mut() = options;
         }
         creation.create.set_sensitive(
-            admitted
+            changes.gate.open
                 && creation
                     .options
                     .borrow()
@@ -859,17 +899,16 @@ impl Pages {
         forms: &mut Forms,
         context: &PageContext<'_>,
         sync: &HostSyncStatus,
-        plans: bool,
-        mutable: bool,
+        changes: &Changes<'_>,
         callback: &Callback,
     ) {
         let scope = context.scope;
         let state = context.state;
         if forms.synchronization.is_none() {
-            let fact = label(&self.sync, "");
-            let git = label(&self.sync, "");
+            let fact = label(&self.sync.content, "");
+            let git = label(&self.sync.content, "");
             let repository = entry(
-                &self.sync,
+                &self.sync.content,
                 "Credential-free Git repository (SSH or HTTPS)",
                 state.value(context.key, "sync:repository").unwrap_or(""),
                 "sync:repository",
@@ -880,24 +919,25 @@ impl Pages {
             let scope2 = scope.clone();
             let text = repository.clone();
             connect.connect_clicked(move |_| { let url = text.text(); if repository_url(&url) { cb(plan(&scope2, "config", &["sync", "connect", &url])); } else { cb(Action::Error("Use a credential-free SSH or HTTPS repository URL. Authentication is managed by the owner.".into())); } });
-            self.sync.append(&connect);
+            self.sync.content.append(&connect);
             let pull = button(
-                &self.sync,
+                &self.sync.content,
                 "Review _Pull",
                 callback,
                 plan(scope, "config", &["sync", "pull"]),
             );
             let push = button(
-                &self.sync,
+                &self.sync.content,
                 "Review P_ush",
                 callback,
                 plan(scope, "config", &["sync", "push"]),
             );
             self.sync
+                .content
                 .append(&gtk::Separator::new(Orientation::Horizontal));
-            let credentials = label(&self.sync, "");
+            let credentials = label(&self.sync.content, "");
             let keys = button(
-                &self.sync,
+                &self.sync.content,
                 "Review _Sync now",
                 callback,
                 plan(scope, "keys", &["sync", "--all", "--now"]),
@@ -907,18 +947,21 @@ impl Pages {
                 git,
                 credentials,
                 repository,
-                actions: vec![connect, pull, push, keys],
+                git_actions: [connect, pull, push],
+                keys,
             });
         }
         let form = forms.synchronization.as_ref().unwrap();
-        let manual = sync.automation() == "manual";
-        form.repository.set_sensitive(mutable && manual);
-        for button in &form.actions {
-            button.set_sensitive(plans && manual);
+        let notes = sync_notes(sync, changes.subyard);
+        form.repository
+            .set_sensitive(changes.mutable && notes.git.is_none());
+        for button in &form.git_actions {
+            allow(button, &changes.gate, notes.git.is_none());
         }
+        allow(&form.keys, &changes.gate, notes.credentials.is_none());
         form.fact.set_text(&format!("Configuration Git\nRegistration: {}\nAutomation: {} · Offline: {}\nHost ID: {}\nPending ID: {} · Recovery required: {}\nGeneration: {}\nApplied commit: {}", sync.registration(), sync.automation(), sync.offline(), sync.host_id(), sync.host_id_pending(), sync.recovery_required(), sync.generation(), sync.applied_commit()));
-        if !manual {
-            form.fact.set_text(&format!("{}\nSync actions are disabled because the owner reports an unknown automation policy.", form.fact.text()));
+        if let Some(note) = notes.git {
+            form.fact.set_text(&format!("{}\n{note}", form.fact.text()));
         }
         form.git.set_text(&sync.git().map_or_else(|| "Cached Git status · Unavailable".into(), |git| format!("Cached Git status · Available: {}\nRemote: {}\nBranch: {}\nUpstream: {}\nHEAD: {}\nRelation: {} · Worktree: {}\nAhead: {} · Behind: {} · Conflicts: {}\nStaged: {} · Unstaged: {} · Untracked: {}\nLast fetch: {}", git.available(), git.remote(), git.branch(), git.upstream(), git.head(), git.relation(), git.worktree(), git.ahead(), git.behind(), git.conflicts(), git.staged(), git.unstaged(), git.untracked(), git.last_fetch())));
         let credentials = sync.credentials();
@@ -931,6 +974,9 @@ impl Pages {
         for peer in credentials.peers() {
             text.push_str(&format!("\n\n{} · {}\nTrusted: {} · Manual only: {}\nLast attempt: {} · Last success: {}\nFailures: {} · Failed: {} · Next retry: {}", peer.name(), peer.role(), peer.trusted(), peer.manual_only(), peer.last_attempt(), peer.last_success(), peer.consecutive_failures(), peer.failed(), peer.next_retry()));
         }
+        if let Some(note) = notes.credentials {
+            text.push_str(&format!("\n\n{note}"));
+        }
         form.credentials.set_text(&text);
     }
 }
@@ -939,10 +985,11 @@ impl Pages {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use veranda_lib::vocabulary::CONTRACT_REVISION;
 
     #[test]
     #[ignore = "requires isolated GTK display; run exact owning test single-threaded"]
-    fn unknown_automation_disables_sync_actions_and_explains_why() {
+    fn an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why() {
         gtk::init().unwrap();
         let pages = Pages::new(&gtk::Stack::new());
         let mut forms = Forms::default();
@@ -967,26 +1014,48 @@ mod tests {
             "../../contract/yard-rpc/v1/fixtures/host-sync-status.json"
         ))
         .unwrap();
-        for (automation, enabled) in [
-            ("manual", true),
-            ("future-automation", false),
-            ("manual", true),
+        let update = "Update Veranda to change this.";
+        let known = fixture["result"].clone();
+        for (place, git, credentials) in [
+            ("", None, None),
+            ("/automation", Some("policy"), Some("policy")),
+            ("/registration", Some("registration"), None),
+            ("/credentials/state", None, Some("credential state")),
         ] {
-            fixture["result"]["automation"] = json!(automation);
-            let sync: HostSyncStatus = serde_json::from_value(fixture["result"].clone()).unwrap();
-            pages.synchronize(&mut forms, &context, &sync, true, true, &callback);
-            let form = forms.synchronization.as_ref().unwrap();
-            assert_eq!(form.repository.is_sensitive(), enabled);
-            assert_eq!(form.actions.len(), 4);
-            for action in &form.actions {
-                assert_eq!(
-                    action.is_sensitive(),
-                    enabled,
-                    "{automation}: {:?}",
-                    action.label()
-                );
+            for revision in [CONTRACT_REVISION, CONTRACT_REVISION + 1] {
+                fixture["result"] = known.clone();
+                if !place.is_empty() {
+                    *fixture["result"].pointer_mut(place).unwrap() = json!("future");
+                }
+                let subyard = Subyard::new("test", revision, vec![]);
+                let changes = Changes {
+                    gate: Gate {
+                        open: true,
+                        reason: None,
+                    },
+                    mutable: true,
+                    subyard: &subyard,
+                };
+                let sync: HostSyncStatus =
+                    serde_json::from_value(fixture["result"].clone()).unwrap();
+                pages.synchronize(&mut forms, &context, &sync, &changes, &callback);
+                let form = forms.synchronization.as_ref().unwrap();
+                assert_eq!(form.repository.is_sensitive(), git.is_none(), "{place}");
+                for action in &form.git_actions {
+                    assert_eq!(action.is_sensitive(), git.is_none(), "{place}");
+                }
+                assert_eq!(form.keys.is_sensitive(), credentials.is_none(), "{place}");
+                for (label, reason) in [(&form.fact, git), (&form.credentials, credentials)] {
+                    let text = label.text();
+                    let newer = subyard.newer();
+                    assert_eq!(text.contains(update), newer && reason.is_some(), "{text}");
+                    let own = text.contains("because the owner reports an unknown");
+                    assert_eq!(own, !newer && reason.is_some(), "{text}");
+                    if let Some(reason) = reason.filter(|_| !newer) {
+                        assert!(text.contains(reason), "{text}");
+                    }
+                }
             }
-            assert_eq!(form.fact.text().contains("Sync actions are disabled because the owner reports an unknown automation policy."), !enabled);
         }
     }
 
@@ -1010,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn future_setting_types_are_visible_and_read_only() {
+    fn future_setting_types_are_visible_as_unknown() {
         let mut fixture: Value = serde_json::from_str(include_str!(
             "../../contract/yard-rpc/v1/fixtures/settings-list.json"
         ))
@@ -1024,12 +1093,5 @@ mod tests {
         assert!(fact.contains("SSH_PORT · unknown · unknown"));
         assert!(fact.contains("Application: unknown"));
         assert!(!fact.contains("future-"));
-        assert!(!editable(
-            &setting,
-            &Scope {
-                connection: None,
-                yard: Some("default".into())
-            }
-        ));
     }
 }

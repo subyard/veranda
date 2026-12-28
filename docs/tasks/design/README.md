@@ -62,7 +62,7 @@ locked release.
 | Apps on this computer, reachable ports, name of a server in Veranda | Veranda itself |
 
 Each query is offered by a capability. A part whose capability is absent says which side needs an update
-([p2-version-mismatch](../p2-version-mismatch.md)); it never shows a passed check.
+([development.md](../../development.md#functions-and-versions)); it never shows a passed check.
 
 ## Not in Subyard yet
 

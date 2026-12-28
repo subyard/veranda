@@ -848,7 +848,8 @@ pub(super) mod linux {
         thread::sleep(Duration::from_millis(600));
         let spent = used() - before;
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
-        assert!(spent < Duration::from_millis(150), "{spent:?}");
+        // It takes 0.2 ms, and a loop without a pause takes 20 ms and more on the busiest machine.
+        assert!(spent < Duration::from_millis(5), "{spent:?}");
         // The helper that could not be accepted is served now.
         stream
             .write_all(&question(PROMPT).encode().unwrap())

@@ -189,7 +189,7 @@ fn format_characters_are_detected_and_ordinary_text_is_accepted() {
         '\u{feff}',
         '\u{e0041}',
     ] {
-        assert!(is_format(c), "{c:?}");
+        assert!(hidden(c), "{c:?}");
     }
     assert!(text("café — ok", MAX_TEXT));
     assert!(!text("a\u{2069}b", MAX_TEXT));

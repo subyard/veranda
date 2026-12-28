@@ -137,7 +137,10 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
         ]
     );
     assert_eq!(shown[0].title, "Host port for SSH connections to the yard");
-    assert_eq!(shown[0].detail, "Takes effect at once");
+    assert_eq!(
+        shown[0].detail,
+        "Takes effect with the next action of Subyard"
+    );
     for row in &shown {
         let own = all.iter().find(|setting| setting.name() == row.name);
         assert_eq!(row.title, wording::setting(own.unwrap()));
@@ -148,12 +151,15 @@ fn a_row_says_what_holds_and_is_found_by_name_words_and_value() {
     assert!(!environments(&all));
     // The title is the same without a description. A setting that is not known has only its name.
     assert_eq!(shown[1].title, "Number of CPUs the yard may use");
-    assert_eq!(shown[2].title, "Later");
+    assert_eq!(shown[2].title, "Later (Subyard says: “LATER”)");
     let mut known = AppState::default();
     known.advanced = true;
     let named = rows(&all, &yard(), &known, &key());
     assert_eq!(named[0].title, shown[0].title);
-    assert_eq!(named[0].detail, "SSH_PORT · takes effect at once");
+    assert_eq!(
+        named[0].detail,
+        "SSH_PORT · takes effect with the next action of Subyard"
+    );
     assert_eq!(shown[1].detail, "Takes effect after “Apply settings”");
     assert!(shown[2].detail.contains("does not know when"));
     let changed: Vec<_> = shown
@@ -225,7 +231,10 @@ fn the_levels_stand_from_the_winning_one_down_and_only_the_own_one_can_be_reset(
     let back = "Reset goes back to 2230 from: atlas · shared settings";
     assert_eq!(resets, [Some(back), None, None]);
     assert_eq!(shown.range.as_deref(), Some("1 to 65535"));
-    assert_eq!(shown.effect, "Takes effect at once.");
+    assert_eq!(
+        shown.effect,
+        "Takes effect with the next action of Subyard."
+    );
     assert_eq!(shown.origin, "Now for yard web on atlas: 2222");
     // Advanced details stand beside the same words.
     let named = view(&port, &yard(), "atlas", &subyard(CONTRACT_REVISION), true);
@@ -243,6 +252,38 @@ fn the_levels_stand_from_the_winning_one_down_and_only_the_own_one_can_be_reset(
     // On the page of the host nothing here is its own.
     let shown = view(&port, &host(), "atlas", &subyard(CONTRACT_REVISION), false);
     assert!(shown.layers.iter().all(|layer| layer.reset.is_none()));
+}
+
+#[test]
+fn a_shared_level_is_named_as_one_of_those_that_share_also_when_a_reset_leads_there() {
+    let port = setting(levels(&[
+        SHIPPED,
+        ("shared", "Git scalar settings", "overridden", "2230"),
+        ("yard", LOCAL_ROLE, "effective", "2231"),
+    ]));
+    let shown = view(&port, &yard(), "atlas", &subyard(CONTRACT_REVISION), false);
+    let shared = "All hosts that share these settings · shared settings";
+    assert_eq!(shown.layers[1].place, shared);
+    let reset = format!("Reset goes back to 2230 from: {shared}");
+    assert_eq!(shown.layers[0].reset, Some(reset));
+}
+
+#[test]
+fn an_invisible_character_in_a_value_is_shown_and_never_edited_unseen() {
+    let mut raw = levels(&[SHIPPED, ("yard", LOCAL_ROLE, "effective", "a\u{202e}b")]);
+    raw["value"] = json!("a\u{202e}b");
+    raw["type"] = json!("string");
+    let shown = view(
+        &setting(raw),
+        &yard(),
+        "atlas",
+        &subyard(CONTRACT_REVISION),
+        false,
+    );
+    assert_eq!(shown.layers[0].value, "a‹U+202E›b");
+    assert!(shown.layers[0].reset.is_some());
+    assert!(shown.origin.ends_with("a‹U+202E›b"));
+    assert!(shown.editor.is_none() && shown.locked.is_some());
 }
 
 #[test]

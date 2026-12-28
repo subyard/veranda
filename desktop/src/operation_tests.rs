@@ -332,6 +332,18 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
 
 /// Shaped like the plan of a host for the start of a yard: nothing to confirm, no assessment.
 #[test]
+fn two_things_that_read_alike_stay_two() {
+    let text = |id: u32| {
+        format!("Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID {id}")
+    };
+    let steps = [text(1000), text(1001), text(1000)].map(|text| step("apply", &text));
+    let shown = judged("prompt", json!({"steps": steps}));
+    assert_eq!(shown.consequences.len(), 2);
+    assert!(shown.consequences[0].contains("The account with number 1000"));
+    assert!(shown.consequences[1].contains("The account with number 1001"));
+}
+
+#[test]
 fn a_plan_that_needs_no_confirmation_gets_no_warning() {
     let consequences = [
         "The yard uses memory and processor time",

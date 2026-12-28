@@ -216,7 +216,7 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     // Shared settings.
     (
         "register the approved owner configuration source",
-        "Remembers the repository as the source of the shared settings.",
+        "Sets the approved repository as the source of the settings of this host.",
     ),
     (
         "install or initialize the prepared private Git checkout",
@@ -224,34 +224,34 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     (
         "push the initial approved configuration commit without force",
-        "Sends the first settings to the repository. Nothing there is overwritten.",
+        "Adds the approved first settings to the repository. Changes of other hosts are kept.",
     ),
     (
         "push HEAD to exact upstream without force",
-        "Sends the changes of this host to the repository. Nothing there is overwritten.",
+        "Adds the changes of this host to the repository. Changes of other hosts are kept.",
     ),
     (
         "update versioned configuration manifest metadata",
         "Updates the file that describes the shared settings.",
     ),
-    ("add {file}", "Adds a file to the repository: the settings of {file}."),
-    ("update {file}", "Updates a file in the repository: the settings of {file}."),
-    ("publish managed setting {file}", "Puts into the repository: the settings of {file}."),
+    ("add {file}", "Adds a file to the repository: the settings for {file}."),
+    ("update {file}", "Updates a file in the repository: the settings for {file}."),
+    ("publish managed setting {file}", "Puts into the repository: the settings for {file}."),
     (
         "advance registered checkout to the approved configuration commit",
-        "Saves the change in the copy of the repository on the host.",
+        "Saves the approved change in the copy of the repository on the host.",
     ),
     (
         "advance registered checkout to the approved configuration commit; {setting} takes effect with the next command",
-        "Saves the change in the copy of the repository on the host. “{setting}” takes effect at once.",
+        "Saves the approved change in the copy of the repository on the host. “{setting}” takes effect with the next action of Subyard.",
     ),
     (
         "advance registered checkout to the approved configuration commit; {setting} takes effect after yard init of {yard}; until then a running yard keeps the old value",
-        "Saves the change in the copy of the repository on the host. “{setting}” takes effect after “Apply settings” of yard {yard}; until then a running yard keeps the old value.",
+        "Saves the approved change in the copy of the repository on the host. “{setting}” takes effect after “Apply settings” of yard {yard}; until then a running yard keeps the old value.",
     ),
     (
         "remove group/world write permissions from the registered configuration checkout",
-        "Takes away the right of other accounts on the host to change the copy of the repository.",
+        "Takes away the right of the group and of all other accounts on the host to change the copy of the repository.",
     ),
     (
         "fast-forward the registered configuration checkout",
@@ -303,59 +303,65 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     // Start and stop.
     ("start yard instance", "Starts the yard."),
-    ("start Incus instance {instance} in project {project}", "Starts the yard."),
+    (
+        "start Incus instance {instance} in project {project}",
+        "Starts “{instance}” in the project “{project}” of Incus.",
+    ),
     (
         "verify the host route before and after the start",
-        "Checks the network of the host before and after the start.",
+        "Checks the network route of the host before and after the start.",
     ),
     (
         "record desired power as running only after the safety checks pass",
-        "Keeps the yard on from then on, if the safety checks pass.",
+        "Saves that the yard should run, but only after the safety checks pass.",
     ),
     ("stop yard instance", "Stops the yard."),
     (
         "temporarily start the yard if required and restore its desired power",
-        "Starts the yard for this if it is off, and leaves it afterwards as it should be.",
+        "Starts the yard for this if that is needed, and afterwards lets it run or stop as it is set.",
     ),
     // A new yard and its settings.
     (
         "Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool {pool}; operator UID {uid}",
-        "Installs or updates Incus, which runs the yards, and sets up its storage “{pool}”. Your account on the host gets full control of Incus, which is close to administrator rights.",
+        "Installs or updates Incus, which runs the yards, and sets up its storage “{pool}”. The account with number {uid} on the host gets full control of Incus, which is close to administrator rights.",
     ),
     ("record owner HostID {host}", "Gives this host the lasting name {host}."),
     ("record owner host ID {host}", "Gives this host the lasting name {host}."),
     (
         "Create the Incus project \"{project}\"",
-        "Creates a project in Incus for the yards: “{project}”.",
+        "Creates the project “{project}” in Incus.",
     ),
     (
         "host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID {uid}; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)",
-        "Protects NetworkManager and the network routes of the host from the network of the yards. If the firewall UFW is on, it gets rules that let the yards reach the network. Your account on the host may then work with the network rules of the yards. The first time, a host with NetworkManager needs one full restart.",
+        "Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number {uid} on the host gets access to the lock of the network rules. If NetworkManager is on, the host needs one full restart: at the first setup, or at a migration without proof of an earlier restart. A soft restart does not count.",
     ),
     (
         "Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)",
-        "Applies the network rules between the yards of this host. If the yards are separated from each other, running ones may restart.",
+        "Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on.",
     ),
     (
         "Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled); if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host",
-        "Applies the network rules between the yards of this host. If the yards are separated from each other, running ones may restart. If the host is then without saved network rules or without anything in Incus, the yards are separated from each other, as on a new host.",
+        "Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on. If the host is then without saved network rules or any instance in Incus, the separation of the yards is turned on, as on a new host.",
     ),
     (
         "Import desired-power state for registered local yards",
-        "Notes which yards of this host should run.",
+        "Takes over for the known yards of this host whether they should run.",
     ),
-    ("Create the yard instance (+ /srv volume)", "Creates the yard and its storage."),
+    (
+        "Create the yard instance (+ /srv volume)",
+        "Creates the yard and its lasting storage for /srv.",
+    ),
     (
         "Create host dirs under {path} and mount them",
         "Creates folders on the host under {path} and opens them to the yard.",
     ),
     (
         "Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed",
-        "Installs the tools of the yard. If the sandbox in the yard needs it, two security rules (AppArmor) are loaded on the host, now and at every start of the host.",
+        "Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, two AppArmor rule sets for Bubblewrap are loaded on the host, and their loading at every start of the host is turned on where needed.",
     ),
     ("Keep the nested VM test backend disabled", "Leaves test machines off."),
     ("Set up SSH access into the yard", "Sets up SSH access to the yard."),
-    ("Reconcile profile owner services", "Sets up what the environments need on the host."),
+    ("Reconcile profile owner services", "Sets up the services on the host that the environments need."),
     (
         "Reconcile in-yard git config and bind-worktree trust",
         "Sets up Git in the yard. Git there trusts the project folders that are used in place.",
@@ -370,25 +376,25 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     (
         "Initialize the encrypted credential ledger and sync timer",
-        "Prepares the encrypted store for secrets and shares it regularly with the servers chosen for this.",
+        "Prepares the encrypted store for secrets and the timer that syncs it.",
     ),
     (
         "Validate host-boundary security invariants",
-        "Checks that the yard is separated from its host.",
+        "Checks the security rules between the yard and its host.",
     ),
     (
         "Refresh installed profile runtimes before running project hooks",
-        "Updates the installed parts of the environments before they are told about the projects.",
+        "Updates the installed parts of the environments before their actions for projects run.",
     ),
     ("refresh installed profile runtime {part}", "Updates the installed part for {part}."),
     (
         "retry installed project hooks once for active resources",
-        "Tells the environments once more about what is active in the yard.",
+        "Runs the installed actions of the environments for projects once more, for what is active.",
     ),
     ("Apply yard extras requested by projects", "Adds to the yard what its projects ask for."),
     (
         "yard {yard}: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)",
-        "Takes away devices of yard {yard} that Subyard added and no chosen environment asks for. The yard cannot be read now.",
+        "Takes away every attached device of yard {yard} with a name that starts with “yx-” and that no chosen environment asks for. The yard cannot be read now.",
     ),
     // Environments.
     ("enable profile {profile}", "Turns on the environment {profile}."),
@@ -399,7 +405,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("", ""),
     (
         "; {setting} takes effect with the next command",
-        " It takes effect at once.",
+        " It takes effect with the next action of Subyard.",
     ),
     (
         "; {setting} takes effect after yard init of {yard}; until then a running yard keeps the old value",
@@ -410,11 +416,11 @@ const EFFECTS: &[(&str, &str)] = &[
 const INCUS: &[(&str, &str)] = &[
     (
         "; if the owned {bridge} bridge has its IPv4 filter on, turn it off inside a user namespace, briefly interrupting networking of running yards on that bridge",
-        " If this host is itself a container and the network of the yards filters IPv4, the filter is turned off, and the network of running yards drops for a moment.",
+        " If this host runs inside a user namespace, for example as a container, and the IPv4 filter of the bridge {bridge} of Subyard is on, it is turned off. The network of running yards on that bridge drops for a moment.",
     ),
     (
         "; install the missing packages {packages}",
-        " The missing packages {packages} are installed.",
+        " These missing packages are installed: {packages}.",
     ),
 ];
 
@@ -479,13 +485,21 @@ fn shown(kind: &str, value: &str) -> Option<String> {
         value.len() <= 9 && value.bytes().all(|b| b.is_ascii_digit()) && !value.is_empty()
     };
     let name = |value: &str, also: &str| {
+        // Capitals alone are how settings are named.
         value.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && value.contains(|c: char| c.is_ascii_lowercase())
             && value
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || also.contains(c))
     };
+    // A name that is a number of the machine tells the user nothing and stands in the quotation.
+    let identifier = |value: &str| {
+        value
+            .split(['-', '.'])
+            .any(|part| part.len() > 6 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
     let plain = match kind {
-        "setting" if short(64) && words::is_setting(value) => named(value),
+        "setting" if words::title(value).1.is_some() => named(value),
         "scope" => match value {
             "yard" => "this yard".into(),
             "host" => "this host".into(),
@@ -500,7 +514,7 @@ fn shown(kind: &str, value: &str) -> Option<String> {
             _ => return None,
         },
         "yard" | "host" | "instance" | "project" | "pool" | "bridge" | "profile"
-            if short(64) && name(value, "-_.") =>
+            if short(64) && name(value, "-.") && !identifier(value) =>
         {
             value.into()
         }
@@ -542,7 +556,7 @@ fn shown(kind: &str, value: &str) -> Option<String> {
         "old" | "new" if short(200) => match serde_json::from_str::<String>(value).ok()? {
             value if value.is_empty() => "empty".into(),
             value if value.contains(|c: char| c.is_control() || "{}".contains(c)) => return None,
-            value => format!("“{}”", value.replace(['“', '”'], "\"")),
+            value => format!("“{}”", words::visible(&value).replace(['“', '”'], "\"")),
         },
         "part" => match value {
             "git-fetch-runtime" => "fetching with Git",
@@ -645,7 +659,7 @@ mod tests {
                     format!("Subyard says: “{}”", text.replace(['“', '”'], "\""))
                 ),
             }
-            assert_eq!(detector::raw(&shown), None, "{shown}");
+            assert_eq!(detector::raw(&shown, &[]), None, "{shown}");
             // Whatever is added to a text or left out of it, it is not the known one any more.
             for tail in [
                 " and delete its data",
@@ -656,7 +670,7 @@ mod tests {
             ] {
                 let more = format!("{text}{tail}");
                 assert_eq!(consequence(&more), said(&more));
-                assert_eq!(detector::raw(&consequence(&more)), None);
+                assert_eq!(detector::raw(&consequence(&more), &[]), None);
             }
             let more = format!("delete the yard, then {text}");
             assert_eq!(consequence(&more), said(&more));
@@ -717,6 +731,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn nothing_that_the_host_names_is_hidden_in_a_translation() {
+        // What the host did not name stands in its own words.
+        for text in [
+            "record owner HostID host-0123456789abcdef",
+            "record owner HostID deadbeef",
+            "enable profile SSH_PORT",
+            "enable profile NEST",
+            "unset A_LATER_PORT in persistent yard settings",
+        ] {
+            assert_eq!(consequence(text), said(text));
+        }
+        // Two that differ in what they are about are two for the user as well.
+        let mut seen = std::collections::HashSet::new();
+        for text in [
+            "start yard instance",
+            "start Incus instance yard in project subyard",
+            "start Incus instance other in project subyard",
+            "start Incus instance other in project unrelated",
+            "Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000",
+            "Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1001",
+        ] {
+            let shown = consequence(text);
+            assert!(!shown.starts_with("Subyard says"), "{shown}");
+            assert!(seen.insert(shown), "{text}");
+        }
+        // A character that nobody sees is a sign that everybody sees.
+        assert_eq!(
+            consequence("receive GIT_USER_NAME in host settings: \"\\u202ea\" -> \"b\""),
+            "Changes “Author name for Git commits made in the yard” for this host: “‹U+202E›a” → “b”."
+        );
+        assert_eq!(consequence("\u{202e}KO"), "Subyard says: “‹U+202E›KO”");
+    }
+
     /// The detector itself, with the texts that it has to find when they are not quoted.
     #[test]
     fn the_detector_finds_what_is_for_no_user() {
@@ -724,22 +772,28 @@ mod tests {
             "Set HOST_LINKS",
             "See AGENT_codex_CHECK",
             "Version 0123abc",
+            "It is deadbeef",
             "The code is yard-ssh-active.",
+            "default-policy-denied",
+            "work-access-denied",
+            "yard-123-error",
+            "A change in SSH_PORT",
             "Run yard init again.",
+            "Run yard list",
             "Use yard -Y web",
             "Add --set-aside",
             "Use `it`",
             "Subyard says: “fine” but SSH_PORT",
             "Subyard says: “no end",
         ] {
-            assert!(detector::raw(text).is_some(), "{text}");
+            assert!(detector::raw(text, &[]).is_some(), "{text}");
         }
         for text in [
             "Starts the yard web.",
             "Subyard says: “run yard init --x SSH_PORT”",
             "SSH and 100000 files – 1234 of them.",
         ] {
-            assert_eq!(detector::raw(text), None);
+            assert_eq!(detector::raw(text, &[]), None);
         }
     }
 
@@ -770,14 +824,14 @@ mod tests {
             Some("Subyard says: “Now for X_Y”")
         );
         let new = read("A_LATER_PORT", "Port for later".into());
-        assert_eq!(setting(&new), "A later port");
+        assert_eq!(setting(&new), "A later port (Subyard says: “A_LATER_PORT”)");
         assert_eq!(
             described(&new).as_deref(),
             Some("Subyard says: “Port for later”")
         );
         assert_eq!(
             consequence("unset A_LATER_PORT in persistent yard settings"),
-            "Resets “A later port” for this yard."
+            "Subyard says: “unset A_LATER_PORT in persistent yard settings”"
         );
     }
 
@@ -805,6 +859,27 @@ mod tests {
         assert!(trouble(&error, false).starts_with("Needs an update."));
     }
 
+    const JARGON: &[&str] = &[
+        "owner",
+        "owners",
+        "rpc",
+        "hostid",
+        "ade",
+        "integration",
+        "profile",
+        "profiles",
+        "readiness",
+        "reconcile",
+        "checkout",
+        "upstream",
+        "endpoint",
+        "pin",
+        "pinned",
+        "schema",
+        "metadata",
+        "digest",
+        "htop",
+    ];
     /// The sentences in the sources, without tests and without what only advanced details show.
     #[test]
     fn no_sentence_uses_the_words_of_developers() {
@@ -844,33 +919,24 @@ mod tests {
                     && sentence.starts_with(|c: char| c.is_uppercase())
                     && sentence.trim_end().ends_with(['.', '…', '?']);
                 let words = sentence.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-                let bad = words.map(str::to_lowercase).any(|word| {
-                    matches!(
-                        &*word,
-                        "owner"
-                            | "owners"
-                            | "rpc"
-                            | "hostid"
-                            | "ade"
-                            | "integration"
-                            | "profile"
-                            | "profiles"
-                            | "readiness"
-                            | "reconcile"
-                            | "checkout"
-                            | "upstream"
-                            | "endpoint"
-                            | "pin"
-                            | "pinned"
-                            | "schema"
-                            | "metadata"
-                            | "digest"
-                            | "htop"
-                    )
-                });
-                if whole && (bad || detector::raw(&sentence.replace(" _", " ")).is_some()) {
+                let bad = words
+                    .map(str::to_lowercase)
+                    .any(|word| JARGON.contains(&&*word));
+                if whole && (bad || detector::raw(&sentence.replace(" _", " "), &[]).is_some()) {
                     found.push(format!("{}: {sentence}", file.display()));
                 }
+            }
+        }
+        // The titles of settings are sentences of Veranda as well.
+        let titles = include_str!("../../client/src/setting-titles.tsv").lines();
+        for title in titles.map(|line| line.rsplit('\t').next().unwrap()) {
+            let mut words = title.split(|c: char| !c.is_alphanumeric());
+            let bad = words.any(|word| {
+                let word = word.to_lowercase();
+                JARGON.contains(&&*word) || word == "integrations"
+            });
+            if bad || detector::raw(title, &[]).is_some() {
+                found.push(title.into());
             }
         }
         assert!(found.is_empty(), "{}", found.join("\n"));

@@ -230,7 +230,13 @@ fn unloaded(yard: &YardValidation) -> String {
     let mut said: Vec<String> = vec![];
     for refusal in &yard.refusals {
         let names: Vec<_> = refusal.names.iter().map(|name| named(name)).collect();
-        let names: Vec<_> = names.iter().map(|name| format!("“{name}”")).collect();
+        let names: Vec<_> = names
+            .iter()
+            .map(|name| match name.contains('“') {
+                true => name.clone(),
+                false => format!("“{name}”"),
+            })
+            .collect();
         let names = list(&names.iter().map(String::as_str).collect::<Vec<_>>());
         let text = match refusal.code.as_str() {
             "source-invalid" if names.is_empty() => "A file with its settings has an error.".into(),

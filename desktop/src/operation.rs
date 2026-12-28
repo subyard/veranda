@@ -98,6 +98,8 @@ pub struct Step {
     pub text: String,
     /// The same as Subyard describes it.
     pub raw: String,
+    /// What Subyard says that it does, if it is carried out.
+    said: Option<String>,
 }
 impl Step {
     fn new(step: &veranda_lib::client::Step) -> Self {
@@ -123,25 +125,29 @@ impl Step {
             }
         }
         raw.push(format!("Verify: {}", step.verify()));
+        let said = step.consequence().filter(|_| step.decision() != "skip");
         Self {
             title,
             text: text.into(),
             raw: raw.join("\n"),
+            said: said.map(str::to_owned),
         }
     }
 }
-/// The steps as rows. Several steps of Subyard can mean the same to the user.
+/// The steps as rows. Several steps for which Subyard says the same are one for the user.
 pub fn steps(steps: &[Step], advanced: bool) -> Vec<(String, String)> {
     let mut rows = vec![];
+    let mut seen = vec![];
     for step in steps {
         let text = match (advanced, step.text.is_empty()) {
             (false, _) => step.text.clone(),
             (true, true) => step.raw.clone(),
             (true, false) => format!("{}\n{}", step.text, step.raw),
         };
-        let row = (step.title.clone(), text);
-        if advanced || !rows.contains(&row) {
-            rows.push(row);
+        let same = (&step.said, &step.title, &step.text);
+        if advanced || !seen.contains(&same) {
+            rows.push((step.title.clone(), text));
+            seen.push(same);
         }
     }
     rows
@@ -462,17 +468,16 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     for text in places.into_iter().flatten().flatten() {
         if !text.trim().is_empty() && !words.contains(&text.as_str()) {
             words.push(text);
-            let plain = wording::consequence(text);
-            if !consequences.contains(&plain) {
-                consequences.push(plain);
-            }
+            consequences.push(wording::consequence(text));
         }
     }
     if consequences.is_empty() {
-        let steps = told.steps.iter().filter(|step| step.decision() != "skip");
-        for text in steps.filter_map(consequence) {
-            if !consequences.contains(&text) {
-                consequences.push(text);
+        let mut seen = vec![];
+        for step in told.steps.iter().filter(|step| step.decision() != "skip") {
+            let same = (step.consequence(), step.decision());
+            if !seen.contains(&same) {
+                seen.push(same);
+                consequences.extend(consequence(step));
             }
         }
     }

@@ -5,7 +5,7 @@ use crate::state::{AppState, Scope, StateKey};
 use crate::wording::{self, plural};
 use veranda_lib::client::{Provenance, Setting};
 use veranda_lib::functions::{Subyard, UNKNOWN};
-use veranda_lib::words::capital;
+use veranda_lib::words::{capital, hidden, visible};
 
 /// The role of the settings that `config set --local` writes. A level also has Git settings,
 /// which are kept in the repository.
@@ -126,6 +126,7 @@ fn shown(setting: &Setting, value: Option<&str>) -> String {
     let Some(value) = value else {
         return "not shown".into();
     };
+    let value = &*visible(value);
     match (setting.value_type(), value) {
         ("boolean", "1") => return "yes".into(),
         ("boolean", "0") => return "no".into(),
@@ -153,7 +154,7 @@ fn now(setting: &Setting) -> String {
 /// When a saved value is used.
 fn effect(setting: &Setting) -> &'static str {
     match setting.application() {
-        "next command" => "takes effect at once",
+        "next command" => "takes effect with the next action of Subyard",
         "yard init" | "config apply" => "takes effect after “Apply settings”",
         _ => "this Veranda does not know when it takes effect",
     }
@@ -312,7 +313,7 @@ fn place(level: &Provenance, scope: &Scope, host: &str) -> String {
             .as_ref()
             .map_or("This yard".into(), |yard| format!("Yard {yard}")),
         "host" => host.into(),
-        "shared" => "All hosts".into(),
+        "shared" => capital(wording::SHARED),
         _ => return "A level that this Veranda does not know".into(),
     };
     match level.role() {
@@ -349,17 +350,25 @@ pub fn view(
     let level = level(scope);
     let allowed = change(setting, level);
     let yes_no = [("1", "yes"), ("0", "no")].map(|(value, text)| (value.into(), text.into()));
-    let editor = (allowed == Change::Allowed).then(|| match setting.choices() {
+    // An editor would not show such a character, and its text would read as another value.
+    let concealed = [setting.value(), own(setting, level)]
+        .into_iter()
+        .flatten()
+        .any(|value| value.contains(hidden));
+    let editor = (allowed == Change::Allowed && !concealed).then(|| match setting.choices() {
         _ if setting.value_type() == "boolean" => Editor::Choice(yes_no.to_vec()),
         [] if multiline(setting) => Editor::Text,
         [] => Editor::Line,
-        choices => Editor::Choice(choices.iter().map(|v| (v.clone(), v.clone())).collect()),
+        choices => Editor::Choice(choices.iter().map(|v| (v.clone(), visible(v))).collect()),
     });
     let file = setting.kind() == "file" || setting.value_type() == "regular-file";
     let missing = (allowed == Change::Refused && file).then(|| {
         "This setting is a file, and Subyard does not offer its contents to Veranda.".to_owned()
     });
     let locked = match allowed {
+        Change::Allowed if concealed => Some(
+            "Its value has invisible characters, so it cannot be changed here. It can be reset where this page saved it.".into(),
+        ),
         Change::Allowed => None,
         Change::Unknown if subyard.newer() => Some(UNKNOWN.into()),
         Change::Unknown => Some("This server describes the setting in a way that this Veranda does not know, so it cannot be changed here.".into()),

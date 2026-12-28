@@ -165,7 +165,7 @@ fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
         said(&row),
         [
             "Operating system image for a new yard: yard build · images:debian/12 → images:debian/13",
-            "Setting of a newer release: yard build · set, its value is not shown",
+            "Setting of a newer release (Subyard says: “SETTING_OF_A_NEWER_RELEASE”): yard build · set, its value is not shown",
         ]
     );
     let shown = change_row(&commit(|_| {}), "example-owner", &clock, true);
@@ -195,7 +195,7 @@ fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
         said(&row),
         [
             "Operating system image for a new yard: example-build · not set → images:debian/13…",
-            "Setting of a newer release: yard build · a file, its contents are not shown",
+            "Setting of a newer release (Subyard says: “SETTING_OF_A_NEWER_RELEASE”): yard build · a file, its contents are not shown",
             "and 2 settings more: ",
         ]
     );

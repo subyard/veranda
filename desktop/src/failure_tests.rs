@@ -122,7 +122,7 @@ fn yards_whose_settings_do_not_load_are_named_with_reasons_of_veranda() {
     );
     assert_eq!(
         shown.reasons[1].1,
-        "The value of “Host port for SSH connections to the yard” is not valid. A file with its settings has an error. “A” and “B” do not fit the other settings. Its block storage has no size."
+        "The value of “Host port for SSH connections to the yard” is not valid. A file with its settings has an error. A (Subyard says: “A”) and B (Subyard says: “B”) do not fit the other settings. Its block storage has no size."
     );
     assert!(!format!("{shown:?}").contains("run a command"));
     for (advanced, text) in [

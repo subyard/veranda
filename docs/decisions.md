@@ -59,10 +59,12 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Texts of Subyard
 
 - Veranda tells a text of Subyard in its own words only if it knows the whole text. A name, a path or a
-  number in it may differ and is checked.
+  number in it may differ. It is checked and named in the sentence, which leaves out no condition.
 - Every other text is shown word for word and marked: `Subyard says: “…”`. This holds with advanced
   details off, and also if the text has a setting name or a command: a user decides on the true words.
   It is the only place where the ordinary interface shows either.
+- An invisible character or one that turns the direction of a text is shown as a sign, such as `‹U+202E›`.
+- A setting that Veranda does not know has its raw name beside its title, marked as a word of Subyard.
 - A setting has one title everywhere. The search also finds it by its raw name and by Subyard's summary.
 
 ## Finding the engine

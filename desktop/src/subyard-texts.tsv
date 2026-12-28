@@ -14,29 +14,29 @@ set CODING_TOOL_GIT_APPROVAL in persistent yard settings	Saves “Whether coding
 set CODING_TOOL_GIT_APPROVAL in persistent yard settings; CODING_TOOL_GIT_APPROVAL takes effect after yard init of default; until then a running yard keeps the old value	Saves “Whether coding tools ask before they commit or push” for this yard. It takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
 unset CODING_TOOL_GIT_APPROVAL in persistent yard settings	Resets “Whether coding tools ask before they commit or push” for this yard.
 unset CODING_TOOL_GIT_APPROVAL in persistent yard settings; CODING_TOOL_GIT_APPROVAL takes effect after yard init of default; until then a running yard keeps the old value	Resets “Whether coding tools ask before they commit or push” for this yard. It takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
-set SSH_PORT in persistent yard settings; SSH_PORT takes effect with the next command	Saves “Host port for SSH connections to the yard” for this yard. It takes effect at once.
-set E2E_VM_CPU in persistent host settings; E2E_VM_CPU takes effect with the next command	Saves “Default CPU count of a test VM” for this host. It takes effect at once.
+set SSH_PORT in persistent yard settings; SSH_PORT takes effect with the next command	Saves “Host port for SSH connections to the yard” for this yard. It takes effect with the next action of Subyard.
+set E2E_VM_CPU in persistent host settings; E2E_VM_CPU takes effect with the next command	Saves “Default CPU count of a test VM” for this host. It takes effect with the next action of Subyard.
 set ENVIRONMENT_PROFILES_ADD in persistent yard settings; ENVIRONMENT_PROFILES_ADD takes effect after yard init of default; until then a running yard keeps the old value	Saves “Additional environments” for this yard. It takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
 save yard profile selection	Saves which environments the yard has.
 # Shared settings
-register the approved owner configuration source	Remembers the repository as the source of the shared settings.
+register the approved owner configuration source	Sets the approved repository as the source of the settings of this host.
 install or initialize the prepared private Git checkout	Sets up a private copy of the repository on the host.
-push the initial approved configuration commit without force	Sends the first settings to the repository. Nothing there is overwritten.
-push HEAD to exact upstream without force	Sends the changes of this host to the repository. Nothing there is overwritten.
+push the initial approved configuration commit without force	Adds the approved first settings to the repository. Changes of other hosts are kept.
+push HEAD to exact upstream without force	Adds the changes of this host to the repository. Changes of other hosts are kept.
 update versioned configuration manifest metadata	Updates the file that describes the shared settings.
-add .sync/settings/config.env	Adds a file to the repository: the settings of this host.
-update .sync/settings/config.env	Updates a file in the repository: the settings of this host.
-publish managed setting .sync/settings/config.env	Puts into the repository: the settings of this host.
-add .sync/settings/overrides/shared/config.env	Adds a file to the repository: the settings of all hosts that share these settings.
-update .sync/settings/overrides/shared/config.env	Updates a file in the repository: the settings of all hosts that share these settings.
-publish managed setting .sync/settings/overrides/shared/config.env	Puts into the repository: the settings of all hosts that share these settings.
-add .sync/settings/yards/default/config.env	Adds a file to the repository: the settings of yard default.
-update .sync/settings/yards/default/config.env	Updates a file in the repository: the settings of yard default.
-publish managed setting .sync/settings/yards/default/config.env	Puts into the repository: the settings of yard default.
-advance registered checkout to the approved configuration commit	Saves the change in the copy of the repository on the host.
-advance registered checkout to the approved configuration commit; E2E_VM_BOOT_TIMEOUT takes effect with the next command	Saves the change in the copy of the repository on the host. “Seconds to wait for a test VM to start” takes effect at once.
-advance registered checkout to the approved configuration commit; GIT_USER_NAME takes effect after yard init of default; until then a running yard keeps the old value	Saves the change in the copy of the repository on the host. “Author name for Git commits made in the yard” takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
-remove group/world write permissions from the registered configuration checkout	Takes away the right of other accounts on the host to change the copy of the repository.
+add .sync/settings/config.env	Adds a file to the repository: the settings for this host.
+update .sync/settings/config.env	Updates a file in the repository: the settings for this host.
+publish managed setting .sync/settings/config.env	Puts into the repository: the settings for this host.
+add .sync/settings/overrides/shared/config.env	Adds a file to the repository: the settings for all hosts that share these settings.
+update .sync/settings/overrides/shared/config.env	Updates a file in the repository: the settings for all hosts that share these settings.
+publish managed setting .sync/settings/overrides/shared/config.env	Puts into the repository: the settings for all hosts that share these settings.
+add .sync/settings/yards/default/config.env	Adds a file to the repository: the settings for yard default.
+update .sync/settings/yards/default/config.env	Updates a file in the repository: the settings for yard default.
+publish managed setting .sync/settings/yards/default/config.env	Puts into the repository: the settings for yard default.
+advance registered checkout to the approved configuration commit	Saves the approved change in the copy of the repository on the host.
+advance registered checkout to the approved configuration commit; E2E_VM_BOOT_TIMEOUT takes effect with the next command	Saves the approved change in the copy of the repository on the host. “Seconds to wait for a test VM to start” takes effect with the next action of Subyard.
+advance registered checkout to the approved configuration commit; GIT_USER_NAME takes effect after yard init of default; until then a running yard keeps the old value	Saves the approved change in the copy of the repository on the host. “Author name for Git commits made in the yard” takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
+remove group/world write permissions from the registered configuration checkout	Takes away the right of the group and of all other accounts on the host to change the copy of the repository.
 fast-forward the registered configuration checkout	Brings the copy of the repository on the host up to date.
 move the registered configuration checkout to the shared version 0123456789abcdef0123456789abcdef01234567	Switches the copy of the repository on the host to the shared version.
 set aside 1 local commit as set-aside/2026-01-02; nothing is deleted or sent	Puts 1 change of this host aside under the name set-aside/2026-01-02. Nothing is deleted or sent.
@@ -48,50 +48,50 @@ receive commit 0123456789ab of host alpha: unset CODING_TOOL_GIT_APPROVAL in sha
 receive commit 0123456789ab: set CODING_TOOL_GIT_APPROVAL in host settings	Receives a change that saves “Whether coding tools ask before they commit or push” for one host.
 receive commit 0123456789ab: unset CODING_TOOL_GIT_APPROVAL in host settings	Receives a change that resets “Whether coding tools ask before they commit or push” for one host.
 receive 1 commit, then save your change: set CODING_TOOL_GIT_APPROVAL in shared settings; CODING_TOOL_GIT_APPROVAL takes effect after yard init of default; until then a running yard keeps the old value	Receives 1 earlier change first, then saves “Whether coding tools ask before they commit or push” for all hosts that share these settings. It takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
-receive 1 commit, then save your change: set E2E_VM_CPU in shared settings; E2E_VM_CPU takes effect with the next command	Receives 1 earlier change first, then saves “Default CPU count of a test VM” for all hosts that share these settings. It takes effect at once.
+receive 1 commit, then save your change: set E2E_VM_CPU in shared settings; E2E_VM_CPU takes effect with the next command	Receives 1 earlier change first, then saves “Default CPU count of a test VM” for all hosts that share these settings. It takes effect with the next action of Subyard.
 receive 1 commit; they already contain your change	Receives 1 earlier change. What you want to change is already there.
 receive GIT_USER_NAME in host settings: "Example" -> not set; GIT_USER_NAME takes effect after yard init of default; until then a running yard keeps the old value	Changes “Author name for Git commits made in the yard” for this host: “Example” → not set. It takes effect after “Apply settings” of yard default; until then a running yard keeps the old value.
-receive E2E_VM_CPU in shared settings: not set -> "3"; E2E_VM_CPU takes effect with the next command	Changes “Default CPU count of a test VM” for all hosts that share these settings: not set → “3”. It takes effect at once.
+receive E2E_VM_CPU in shared settings: not set -> "3"; E2E_VM_CPU takes effect with the next command	Changes “Default CPU count of a test VM” for all hosts that share these settings: not set → “3”. It takes effect with the next action of Subyard.
 # Start and stop
 start yard instance	Starts the yard.
-start Incus instance yard in project subyard	Starts the yard.
-verify the host route before and after the start	Checks the network of the host before and after the start.
-record desired power as running only after the safety checks pass	Keeps the yard on from then on, if the safety checks pass.
+start Incus instance yard in project subyard	Starts “yard” in the project “subyard” of Incus.
+verify the host route before and after the start	Checks the network route of the host before and after the start.
+record desired power as running only after the safety checks pass	Saves that the yard should run, but only after the safety checks pass.
 stop yard instance	Stops the yard.
-temporarily start the yard if required and restore its desired power	Starts the yard for this if it is off, and leaves it afterwards as it should be.
+temporarily start the yard if required and restore its desired power	Starts the yard for this if that is needed, and afterwards lets it run or stop as it is set.
 # A new yard and its settings
-Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000	Installs or updates Incus, which runs the yards, and sets up its storage “default”. Your account on the host gets full control of Incus, which is close to administrator rights.
-Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, briefly interrupting networking of running yards on that bridge	Installs or updates Incus, which runs the yards, and sets up its storage “default”. Your account on the host gets full control of Incus, which is close to administrator rights. If this host is itself a container and the network of the yards filters IPv4, the filter is turned off, and the network of running yards drops for a moment.
-Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; install the missing packages acl	Installs or updates Incus, which runs the yards, and sets up its storage “default”. Your account on the host gets full control of Incus, which is close to administrator rights. The missing packages acl are installed.
-Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, briefly interrupting networking of running yards on that bridge; install the missing packages jq git curl incus	Installs or updates Incus, which runs the yards, and sets up its storage “default”. Your account on the host gets full control of Incus, which is close to administrator rights. If this host is itself a container and the network of the yards filters IPv4, the filter is turned off, and the network of running yards drops for a moment. The missing packages jq, git, curl and incus are installed.
+Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000	Installs or updates Incus, which runs the yards, and sets up its storage “default”. The account with number 1000 on the host gets full control of Incus, which is close to administrator rights.
+Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, briefly interrupting networking of running yards on that bridge	Installs or updates Incus, which runs the yards, and sets up its storage “default”. The account with number 1000 on the host gets full control of Incus, which is close to administrator rights. If this host runs inside a user namespace, for example as a container, and the IPv4 filter of the bridge incusbr0 of Subyard is on, it is turned off. The network of running yards on that bridge drops for a moment.
+Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; install the missing packages acl	Installs or updates Incus, which runs the yards, and sets up its storage “default”. The account with number 1000 on the host gets full control of Incus, which is close to administrator rights. These missing packages are installed: acl.
+Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID 1000; if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, briefly interrupting networking of running yards on that bridge; install the missing packages jq git curl incus	Installs or updates Incus, which runs the yards, and sets up its storage “default”. The account with number 1000 on the host gets full control of Incus, which is close to administrator rights. If this host runs inside a user namespace, for example as a container, and the IPv4 filter of the bridge incusbr0 of Subyard is on, it is turned off. The network of running yards on that bridge drops for a moment. These missing packages are installed: jq, git, curl and incus.
 record owner HostID example-owner	Gives this host the lasting name example-owner.
 record owner host ID example-owner	Gives this host the lasting name example-owner.
-Create the Incus project "subyard"	Creates a project in Incus for the yards: “subyard”.
-host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID 1000; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)	Protects NetworkManager and the network routes of the host from the network of the yards. If the firewall UFW is on, it gets rules that let the yards reach the network. Your account on the host may then work with the network rules of the yards. The first time, a host with NetworkManager needs one full restart.
-Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)	Applies the network rules between the yards of this host. If the yards are separated from each other, running ones may restart.
-Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled); if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host	Applies the network rules between the yards of this host. If the yards are separated from each other, running ones may restart. If the host is then without saved network rules or without anything in Incus, the yards are separated from each other, as on a new host.
-Import desired-power state for registered local yards	Notes which yards of this host should run.
-Create the yard instance (+ /srv volume)	Creates the yard and its storage.
+Create the Incus project "subyard"	Creates the project “subyard” in Incus.
+host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID 1000; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)	Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number 1000 on the host gets access to the lock of the network rules. If NetworkManager is on, the host needs one full restart: at the first setup, or at a migration without proof of an earlier restart. A soft restart does not count.
+Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)	Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on.
+Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled); if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host	Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on. If the host is then without saved network rules or any instance in Incus, the separation of the yards is turned on, as on a new host.
+Import desired-power state for registered local yards	Takes over for the known yards of this host whether they should run.
+Create the yard instance (+ /srv volume)	Creates the yard and its lasting storage for /srv.
 Create host dirs under /srv/subyard and mount them	Creates folders on the host under /srv/subyard and opens them to the yard.
-Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed	Installs the tools of the yard. If the sandbox in the yard needs it, two security rules (AppArmor) are loaded on the host, now and at every start of the host.
+Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed	Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, two AppArmor rule sets for Bubblewrap are loaded on the host, and their loading at every start of the host is turned on where needed.
 Keep the nested VM test backend disabled	Leaves test machines off.
 Set up SSH access into the yard	Sets up SSH access to the yard.
-Reconcile profile owner services	Sets up what the environments need on the host.
+Reconcile profile owner services	Sets up the services on the host that the environments need.
 Reconcile in-yard git config and bind-worktree trust	Sets up Git in the yard. Git there trusts the project folders that are used in place.
 Persist desired yard power and install host boot reconciliation	Saves whether the yard should run, and sets up the host to follow this when it starts.
 restore and commit the configured desired yard power state	Leaves the yard running or stopped, as it should be, and saves this.
-Initialize the encrypted credential ledger and sync timer	Prepares the encrypted store for secrets and shares it regularly with the servers chosen for this.
-Validate host-boundary security invariants	Checks that the yard is separated from its host.
-Refresh installed profile runtimes before running project hooks	Updates the installed parts of the environments before they are told about the projects.
+Initialize the encrypted credential ledger and sync timer	Prepares the encrypted store for secrets and the timer that syncs it.
+Validate host-boundary security invariants	Checks the security rules between the yard and its host.
+Refresh installed profile runtimes before running project hooks	Updates the installed parts of the environments before their actions for projects run.
 refresh installed profile runtime git-fetch-runtime	Updates the installed part for fetching with Git.
 refresh installed profile runtime github-runtime	Updates the installed part for access to GitHub.
 refresh installed profile runtime herdr-runtime	Updates the installed part for Herdr.
 refresh installed profile runtime orca-runtime	Updates the installed part for Orca.
 refresh installed profile runtime telemetry-runtime	Updates the installed part for usage records.
 refresh installed profile runtime test-vms-client-runtime	Updates the installed part for test machines.
-retry installed project hooks once for active resources	Tells the environments once more about what is active in the yard.
+retry installed project hooks once for active resources	Runs the installed actions of the environments for projects once more, for what is active.
 Apply yard extras requested by projects	Adds to the yard what its projects ask for.
-yard default: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)	Takes away devices of yard default that Subyard added and no chosen environment asks for. The yard cannot be read now.
+yard default: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)	Takes away every attached device of yard default with a name that starts with “yx-” and that no chosen environment asks for. The yard cannot be read now.
 # Environments
 enable profile android	Turns on the environment android.
 provision profile android	Sets up the environment android.

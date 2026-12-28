@@ -1,17 +1,17 @@
-ACCESS_KIND	Whether the yard runs on this host or on a remote owner
+ACCESS_KIND	Whether the yard runs on this host or on a remote owner	Whether the yard runs on this host or on a remote host
 ADB_CONSOLE_EMULATOR_PORT	Console port of the emulator in the yard
 ADB_CONSOLE_PROXY_PORT	Host port reserved for the emulator console
 ADB_EMULATOR_PORT	ADB port of the emulator in the yard
 ADB_PROXY_PORT	Host port reserved for ADB access to the emulator
-AGENT_*_CHECK	Command that checks the integration's installation
-AGENT_*_COMMAND	Command that the integration provides in the yard
-AGENT_*_CONFIG	Host file to install as the integration's configuration
-AGENT_*_CONFIG_DEST	Path in the developer's home for the integration's configuration file
-AGENT_*_PERSIST	Integration data kept on the host when the yard is rebuilt
-AGENT_*_PROVISION	Script that installs the integration in the yard
-AGENT_*_RULES	Host file to install as the integration's rules
-AGENT_*_RULES_DEST	Path in the developer's home for the integration's rules file
-ALLOWS_CODING_TOOLS	Whether the yard's preset permits coding tool integrations
+AGENT_*_CHECK	Command that checks the integration's installation	Command that checks the installation of the coding tool
+AGENT_*_COMMAND	Command that the integration provides in the yard	Command that the coding tool provides in the yard
+AGENT_*_CONFIG	Host file to install as the integration's configuration	Host file to install as the configuration of the coding tool
+AGENT_*_CONFIG_DEST	Path in the developer's home for the integration's configuration file	Path in the developer's home for the configuration file of the coding tool
+AGENT_*_PERSIST	Integration data kept on the host when the yard is rebuilt	Data of the coding tool kept on the host when the yard is rebuilt
+AGENT_*_PROVISION	Script that installs the integration in the yard	Script that installs the coding tool in the yard
+AGENT_*_RULES	Host file to install as the integration's rules	Host file to install as the rules of the coding tool
+AGENT_*_RULES_DEST	Path in the developer's home for the integration's rules file	Path in the developer's home for the rules file of the coding tool
+ALLOWS_CODING_TOOLS	Whether the yard's preset permits coding tool integrations	Whether the yard's preset permits coding tools
 ALLOWS_HOST_ACCESS	Whether the yard's preset permits host mounts, host links and other host access
 ALLOWS_PROJECTS	Whether the yard's preset permits registered projects
 ANDROID_WEB_HOST_PORT	Host port for the emulator viewer; empty derives it from SSH_PORT	Host port for the emulator viewer; empty derives it from the SSH port
@@ -63,10 +63,10 @@ LIMITS_MEMORY	Memory the yard may use
 NESTED_E2E_VMS	Whether the yard may run disposable test VMs
 ORCA_ADVERTISE_HOST	Host name that clients use to reach Orca
 ORCA_HOST_PORT	Host port for Orca
-OWNER_ENDPOINT	SSH destination of the owner host for a remote yard
-OWNER_YARD_NAME	Name of the yard on its remote owner host
+OWNER_ENDPOINT	SSH destination of the owner host for a remote yard	SSH destination of the host for a remote yard
+OWNER_YARD_NAME	Name of the yard on its remote owner host	Name of the yard on its remote host
 REMOTE_DEV_USER	Developer account name in the remote yard
-REMOTE_SSH_PORT	SSH port of the remote yard on its owner
+REMOTE_SSH_PORT	SSH port of the remote yard on its owner	SSH port of the remote yard on its host
 REQUIRED_YARD_KIND	Yard kind that the yard's preset requires
 RESTRICTED_DISK_PATHS	Host path prefix that managed host mounts must stay under
 ROOT_DISK_SIZE	Size of the yard's root disk

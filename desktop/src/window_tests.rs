@@ -202,7 +202,7 @@ for thread in threads: thread.join()
 
 /// Two of the settings.
 const PORT: &str = "Host port for SSH connections to the yard";
-const LINKS: &str = "Integration data kept on the host when the yard is rebuilt (fixture)";
+const LINKS: &str = "Data of the coding tool kept on the host when the yard is rebuilt (fixture)";
 
 fn entries_of(menu: &gtk::gio::MenuModel, text: &mut String) {
     for index in 0..menu.n_items() {
@@ -217,16 +217,6 @@ fn entries_of(menu: &gtk::gio::MenuModel, text: &mut String) {
     }
 }
 
-/// What is for advanced details only in a text: the name of a setting, a command, a code, an
-/// identifier, a digest, or what the synthetic owner calls the parts of a plan and of a check.
-fn raw(text: &str) -> Option<String> {
-    // Data of the user: a saved path, and a commit that the owner of the test names.
-    if text.starts_with("A change in ") {
-        return None;
-    }
-    detector::raw(text)
-}
-
 /// How the bar starts to tell of a yard that was stopped.
 const DONE: &str = "Stopped yard ";
 
@@ -235,6 +225,8 @@ struct Fixture {
     app: Application,
     /// Whether advanced details are shown.
     advanced: std::cell::Cell<bool>,
+    /// The fields whose first text was looked at.
+    fields: std::cell::RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     #[cfg(feature = "measurement")]
     probe: Probe,
 }
@@ -287,6 +279,7 @@ impl Fixture {
             root,
             app,
             advanced: false.into(),
+            fields: Default::default(),
             #[cfg(feature = "measurement")]
             probe: probe.clone(),
         };
@@ -344,13 +337,14 @@ impl Fixture {
         if self.advanced.get() {
             return;
         }
-        for text in self.said() {
-            let raw = raw(&text);
+        let names = self.setting_names();
+        for text in self.said().into_iter().chain(self.prefilled()) {
+            let raw = detector::raw(&text, &names);
             assert!(raw.is_none(), "{what}: {raw:?} in {text:?}");
         }
     }
     /// Every text for a user: on the screen, under the pointer, for a screen reader, in a menu
-    /// or in a field. Drafts are the words of the user.
+    /// or in the hint of a field.
     fn said(&self) -> Vec<String> {
         let mut texts = vec![];
         let mut widgets = self.widgets();
@@ -384,6 +378,48 @@ impl Fixture {
                 texts.extend(menu.lines().map(|entry| entry.replacen('_', "", 1)));
             } else if let Some(entry) = widget.downcast_ref::<gtk::SearchEntry>() {
                 texts.extend(entry.placeholder_text().map(String::from));
+            }
+        }
+        texts
+    }
+    /// The names of the settings that the host has.
+    fn setting_names(&self) -> Vec<String> {
+        let listed = include_str!("../../contract/yard-rpc/v1/fixtures/settings-list.json");
+        let more = fs::read_to_string(self.root.join("settings")).unwrap_or("[]".into());
+        let listed: serde_json::Value = serde_json::from_str(listed).unwrap();
+        let more: serde_json::Value = serde_json::from_str(&more).unwrap();
+        let all = [&listed["result"]["settings"], &more];
+        let all = all.into_iter().flat_map(|list| list.as_array().unwrap());
+        all.map(|setting| setting["name"].as_str().unwrap().into())
+            .collect()
+    }
+    /// What fields start with. What a test types, and a draft of it, are the words of the user.
+    fn prefilled(&self) -> Vec<String> {
+        let mut texts = vec![];
+        let mut seen = self.fields.borrow_mut();
+        seen.retain(|field| field.upgrade().is_some());
+        for widget in self.widgets() {
+            let text: String = if let Some(row) = widget.downcast_ref::<adw::EntryRow>() {
+                row.text().into()
+            } else if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
+                entry.text().into()
+            } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                buffer.text(&start, &end, false).into()
+            } else {
+                continue;
+            };
+            if seen
+                .iter()
+                .any(|field| field.upgrade().as_ref() == Some(&widget))
+            {
+                continue;
+            }
+            seen.push(widget.downgrade());
+            let quoted = serde_json::to_string(&text).unwrap();
+            if !text.is_empty() && !self.stored("desktop").contains(&quoted) {
+                texts.push(text);
             }
         }
         texts
@@ -1542,7 +1578,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     let fixture = Fixture::open(&["default"]);
     fixture.set(
         "settings",
-        r#"[{"name": "CPU", "summary": "Processor cores", "owner": "yard-resources", "type": "string", "value": "6", "provenance": [
+        r#"[{"name": "LIMITS_CPU", "summary": "Processor cores", "owner": "yard-resources", "type": "string", "value": "6", "provenance": [
               {"scope": "default", "role": "shipped", "status": "overridden", "value": "2"},
               {"scope": "yard", "role": "scalar settings", "status": "effective", "value": "6"}]},
             {"name": "NEST", "summary": "Containers inside", "owner": "yard-security", "type": "boolean", "value": "1"},
@@ -1576,9 +1612,10 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
 
     // In a narrow window a value has a line of its own below the title.
     // While the window changes its layout, no row is on the screen for a moment.
+    let nest = "Nest (Subyard says: “NEST”)";
     let place = |text: &str| {
         fixture.shows("Containers inside").then_some(())?;
-        let row = fixture.row("Nest");
+        let row = fixture.row(nest);
         let labels = fixture.widgets().into_iter().filter_map(|widget| {
             let label = widget.downcast::<gtk::Label>().ok()?;
             (label.is_ancestor(&row) && label.is_mapped() && label.text() == text).then_some(label)
@@ -1586,7 +1623,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
         let mut places = labels.map(|label| label.compute_bounds(&row).unwrap());
         places.next().map(|place| (place.x(), place.y()))
     };
-    let both = || place("Nest").zip(place("yes"));
+    let both = || place(nest).zip(place("yes"));
     let beside = || both().is_some_and(|(title, value)| value.0 > title.0 + 100.0);
     fixture.wait("the wide row", beside);
     fixture.window().set_default_size(400, 780);
@@ -1597,7 +1634,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the wide row", beside);
 
     // Yes and no are words, and another choice is a change.
-    fixture.edit("Nest");
+    fixture.edit(nest);
     let choice: adw::ComboRow = fixture.find();
     assert_eq!(choice.selected(), 0);
     choice.set_selected(1);
@@ -1606,7 +1643,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.leave();
 
     // A value that is not among the choices leaves them when another one is chosen.
-    fixture.edit("Odd");
+    fixture.edit("Odd (Subyard says: “ODD”)");
     fixture.wait("the value", || fixture.shows("maybe (now)"));
     let choice: adw::ComboRow = fixture.find();
     let chosen = choice.model().unwrap().n_items() - 1;
@@ -1614,11 +1651,11 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the draft", changed);
     fixture.leave();
 
-    fixture.edit("Newer");
+    fixture.edit("Newer (Subyard says: “NEWER”)");
     assert!(fixture.button("Review change").is_none());
     fixture.leave();
 
-    fixture.edit("CPU");
+    fixture.edit("Number of CPUs the yard may use");
     assert!(!fixture.is_open("Review change"), "this is saved already");
     assert!(fixture.shows("Reset goes back to 2 from: Built-in default"));
     fixture.click("Reset");
@@ -2695,13 +2732,13 @@ fn chosen_colours_are_kept() {
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
     for raw_text in [
-        "SSH_PORT · takes effect at once",
+        "SSH_PORT · takes effect with the next action of Subyard",
         "Run yard init first",
         "Error code: owner_inventory_failed",
         "1111111111111111111111111111111111111111",
         "atlas (local-owner)",
     ] {
-        assert!(raw(raw_text).is_some(), "{raw_text}");
+        assert!(detector::raw(raw_text, &[]).is_some(), "{raw_text}");
     }
     let fixture = Fixture::open(&["default"]);
     fixture.yards_with("yards", &[("default", yard_id('d'))]);
@@ -2941,7 +2978,9 @@ fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
         fixture.page() == "This computer / default"
             && stack.visible_child_name().as_deref() == Some("Overview")
     });
-    assert!(fixture.stored("navigation").contains("Overview"));
+    fixture.wait("the saved section", || {
+        fixture.stored("navigation").contains("Overview")
+    });
 }
 
 #[test]

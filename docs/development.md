@@ -211,7 +211,8 @@ stands beside them.
 
 `wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
 place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,
-which changes nothing but inner quotation marks. The texts that released engines sent are in
+which changes nothing but inner quotation marks and invisible characters. `read_frame()` shows those
+in every answer by `words::visible()`; a value of a setting stays as it is, so a page that shows one calls it. The texts that released engines sent are in
 [`subyard-texts.tsv`](../desktop/src/subyard-texts.tsv), each with its sentence or without one if it is shown word
 for word. A new text of an engine is added there first. The titles of settings are in
 [`setting-titles.tsv`](../client/src/setting-titles.tsv); a client test compares them with the released engines.
@@ -219,7 +220,8 @@ for word. A new text of an engine is added there first. The titles of settings a
 [`detector_tests.rs`](../desktop/src/detector_tests.rs) finds setting names, codes, identifiers and commands outside
 a quotation. The tests run it over that list, and `Fixture::wait` in
 [`window_tests.rs`](../desktop/src/window_tests.rs) runs it over every text on the screen, under the pointer and in
-the menus each time a window test waits for a state.
+the menus, and over what a field starts with, each time a window test waits for a state. A new word after "yard"
+and a new name in a fixture are added to its lists.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.

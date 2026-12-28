@@ -603,30 +603,37 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
-        for function in Function::ALL.iter().copied() {
-            // Subyard 0.43.0 added these readers; the page of an older one says so.
-            let added = matches!(
+        // Subyard 0.43.0 added these functions; a page that needs one says so on an older host.
+        let missing: Vec<_> = Function::ALL
+            .iter()
+            .copied()
+            .filter_map(|function| {
+                let answer = client.subyard.offers(function).err()?;
+                Some((function, answer.reason, answer.text))
+            })
+            .collect();
+        let added = |function: &Function| {
+            matches!(
                 function,
                 Function::YardChecks
                     | Function::Network
                     | Function::SettingsHistory
                     | Function::KnownHosts
                     | Function::SettingsReview
-            );
-            let expected = if added && version.starts_with("0.42.") {
-                Err(Reason::UpdateSubyard)
-            } else {
-                Ok(())
-            };
-            assert_eq!(
-                client
-                    .subyard
-                    .offers(function)
-                    .map_err(|answer| answer.reason),
-                expected,
-                "{version} {function:?}"
-            );
-        }
+                    | Function::Credentials
+                    | Function::ProfileConnection
+                    | Function::PairingLinks
+                    | Function::RootPassword
+            )
+        };
+        let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");
+        let expected: Vec<_> = Function::ALL
+            .iter()
+            .copied()
+            .filter(|function| version.starts_with("0.42.") && added(function))
+            .map(|function| (function, Reason::UpdateSubyard, text.clone()))
+            .collect();
+        assert_eq!(missing, expected, "{version}");
         let context = client
             .call("context.get", "", json!({}), Duration::from_secs(5))
             .unwrap();

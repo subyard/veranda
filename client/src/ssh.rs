@@ -301,21 +301,39 @@ fn pinned_command(
     Ok(command)
 }
 
+/// What one owner process serves. The flags are fixed and never a caller's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RpcMode {
+    Session,
+    ProtectedInput,
+    RootPassword,
+}
+impl RpcMode {
+    pub(crate) fn flag(self) -> &'static str {
+        match self {
+            Self::Session => "--stdio",
+            Self::ProtectedInput => "--protected-input",
+            Self::RootPassword => "--root-password",
+        }
+    }
+}
+
 pub(crate) fn rpc_command(
     endpoint: &Endpoint,
     pin_file: &Path,
     alias: &str,
     key: &str,
     yard: Option<&str>,
+    mode: RpcMode,
 ) -> Result<Command, NativeError> {
     let mut command = pinned_command(endpoint, pin_file, alias, key, false)?;
     let remote_command = if let Some(yard) = yard {
         if !crate::local_fleet::safe_name(yard) {
             return Err(invalid_launch());
         }
-        format!("yard -Y {yard} rpc --stdio")
+        format!("yard -Y {yard} rpc {}", mode.flag())
     } else {
-        "yard rpc --stdio".into()
+        format!("yard rpc {}", mode.flag())
     };
     command.args(["--", &endpoint.host, &remote_command]);
     // The transport reads OpenSSH's fixed phrases; this environment is not sent.
@@ -713,6 +731,7 @@ mod tests {
             "alias",
             "ssh-ed25519 AAAA",
             None,
+            RpcMode::Session,
         )
         .unwrap();
         assert!(command
@@ -728,6 +747,7 @@ mod tests {
             "veranda-token",
             "ssh-ed25519 AAAA",
             None,
+            RpcMode::Session,
         )
         .unwrap();
         let args: Vec<_> = command
@@ -738,6 +758,27 @@ mod tests {
         assert!(args.contains(&"GlobalKnownHostsFile=none".into()));
         assert!(args.contains(&"UserKnownHostsFile=\"/synthetic pin\"".into()));
         assert_eq!(&args[args.len() - 3..], ["--", "host", "yard rpc --stdio"]);
+        // Another mode changes the fixed flag and nothing of the trust.
+        for (mode, flag) in [
+            (RpcMode::ProtectedInput, "--protected-input"),
+            (RpcMode::RootPassword, "--root-password"),
+        ] {
+            let stream = rpc_command(
+                &endpoint,
+                Path::new("/synthetic pin"),
+                "veranda-token",
+                "ssh-ed25519 AAAA",
+                Some("work"),
+                mode,
+            )
+            .unwrap();
+            let stream: Vec<_> = stream
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(stream[..stream.len() - 1], args[..args.len() - 1]);
+            assert_eq!(stream.last().unwrap(), &format!("yard -Y work rpc {flag}"));
+        }
     }
     #[test]
     fn fingerprint_is_computed_by_openssh_from_public_key_only() {

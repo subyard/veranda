@@ -3441,3 +3441,143 @@ fn the_judgement_of_a_plan_is_kept_and_its_words_are_bounded_like_those_of_a_ste
     let (valid, plan) = exact(json!({"effect": "mutation"}), json!("later"));
     assert!(valid && plan.assessment.is_none() && plan.confirmation_request.is_none());
 }
+
+fn protected_request(fixture: &ManagerFixture, kind: protected::Kind) -> protected::Request {
+    protected::Request {
+        kind,
+        connection: fixture.session.key.connection.clone(),
+        yard: None,
+        command: "keys".into(),
+        arguments: vec!["add".into(), "invented".into()],
+    }
+}
+
+#[test]
+fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
+    use protected::Kind;
+    let older = CONTRACT_REVISION - 1;
+    let fixture = ManagerFixture::new(&format!("manager-revision-{older}-complete"));
+    for (kind, name) in [
+        (Kind::Credential, "New credentials"),
+        (Kind::ProfileSetup, "Profile connection"),
+        (Kind::PairingLink, "Pairing links"),
+        (Kind::RootPassword, "Administrator password"),
+    ] {
+        let refused = fixture
+            .client
+            .plan_protected(protected_request(&fixture, kind), &Default::default())
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "capability_missing");
+        assert_eq!(
+            refused.message,
+            format!("{name}: Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.")
+        );
+    }
+    assert_eq!(fixture.client.processes.tracked_count_for_test(), 1);
+}
+
+#[test]
+fn a_protected_plan_is_bound_to_the_registration_that_was_reviewed() {
+    use crate::protected::protected_tests::StreamOwner;
+    use protected::{Kind, Outcome, Secret};
+    for change in [None, Some("unrelated"), Some("repair"), Some("remove")] {
+        let fixture = ManagerFixture::with_registration("manager", true);
+        let owner = StreamOwner::new(Kind::Credential, &["ready", "take", "ok"]);
+        let plan = fixture
+            .client
+            .plan_on_stream(
+                fixture.session.clone(),
+                owner.command(),
+                protected_request(&fixture, Kind::Credential),
+                None,
+                &Default::default(),
+            )
+            .unwrap();
+        fixture.session.dirty.store(false, Ordering::Release);
+        if let Some(change) = change {
+            external_trust_change(&fixture, change);
+        }
+        let outcome = plan.confirm(Some(Secret::new(b"INVENTED-value".to_vec())));
+        owner.assert_ends();
+        if matches!(change, None | Some("unrelated")) {
+            assert!(matches!(outcome, Outcome::Done(None)), "{change:?}");
+            assert_eq!(owner.file("received"), b"INVENTED-value");
+            assert_eq!(fixture.client.outcomes.load(Ordering::Acquire), 1);
+            let told = || {
+                fixture
+                    .events
+                    .try_iter()
+                    .any(|event| event.state == "stale")
+            };
+            assert!(told(), "the owner is read again");
+        } else {
+            let Outcome::Unchanged(error) = outcome else {
+                panic!("{change:?}");
+            };
+            assert_eq!(error.code, "connection_changed");
+            assert_eq!(owner.frames().len(), 1, "only the plan was sent");
+            assert_eq!(fixture.client.outcomes.load(Ordering::Acquire), 0);
+        }
+    }
+}
+
+#[test]
+fn a_protected_plan_does_not_outlive_the_session_that_it_was_reviewed_with() {
+    use crate::protected::protected_tests::StreamOwner;
+    use protected::{Kind, Outcome, Secret};
+    for change in ["disconnected", "stale", "epoch", "stopped"] {
+        let fixture = ManagerFixture::with_registration("manager", true);
+        let owner = StreamOwner::new(Kind::Credential, &["ready", "take", "ok"]);
+        let plan = fixture
+            .client
+            .plan_on_stream(
+                fixture.session.clone(),
+                owner.command(),
+                protected_request(&fixture, Kind::Credential),
+                None,
+                &Default::default(),
+            )
+            .unwrap();
+        match change {
+            // The process of the stream stays alive.
+            "disconnected" => {
+                let epoch = fixture.session.epoch.load(Ordering::Acquire);
+                fixture.session.rpc.close();
+                // The end alone decides, also before its event has arrived.
+                fixture.session.epoch.store(epoch, Ordering::Release);
+            }
+            "stale" => fixture.session.rpc.mark_stale_for_test(),
+            "epoch" => {
+                fixture.session.epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            _ => fixture.client.stopped.store(true, Ordering::Release),
+        }
+        let outcome = plan.confirm(Some(Secret::new(b"INVENTED-value".to_vec())));
+        owner.assert_ends();
+        let Outcome::Unchanged(error) = outcome else {
+            panic!("{change}");
+        };
+        assert_eq!(error.code, "plan_stale", "{change}");
+        assert_eq!(owner.frames().len(), 1, "{change}: only the plan was sent");
+    }
+}
+
+#[test]
+fn a_new_yard_is_planned_through_the_owner_session_on_a_stream_too() {
+    let arguments = ["--profile".to_string(), "sample".to_string()];
+    assert_eq!(
+        plan_target("init", &arguments, Some("new-yard")).unwrap(),
+        Some("new-yard".into())
+    );
+    assert_eq!(plan_target("init", &[], Some("new-yard")).unwrap(), None);
+    assert_eq!(plan_target("init", &arguments, None).unwrap(), None);
+    assert!(plan_target("init", &arguments, Some("default")).is_err());
+    assert_eq!(
+        plan_parameters("init", &arguments, Some("new-yard"))["targetYard"],
+        "new-yard"
+    );
+    let command = local_command(Some("work"), RpcMode::RootPassword);
+    let arguments: Vec<_> = command.get_args().collect();
+    assert_eq!(arguments, ["-Y", "work", "rpc", "--root-password"]);
+}

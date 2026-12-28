@@ -39,5 +39,6 @@ checks explain why it does not.
 ## Acceptance
 - From an installed Subyard and an empty Herdr, the yard and its projects appear in Herdr using only
   Veranda, for a yard on this computer and on a server.
-- Depends on [p2-apps-section.md](p2-apps-section.md) and, for Orca,
-  [p2-protected-streams.md](p2-protected-streams.md).
+- The Orca link of a released engine arrives through the [protected stream](../development.md#protected-streams),
+  which has only been tested against a scripted owner.
+- Depends on [p2-apps-section.md](p2-apps-section.md).

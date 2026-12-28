@@ -91,6 +91,35 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    /// The value passes over a protected stream, as with the next three.
+    Credentials: "credentials", "New credentials", [
+        OperationInputV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    ProfileConnection: "profileConnection", "Profile connection", [
+        ProfileSetupInputV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    PairingLinks: "pairingLinks", "Pairing links", [
+        OperationOutputV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    RootPassword: "rootPassword", "Administrator password", [
+        RootPasswordInputV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
 }
 
 impl Function {

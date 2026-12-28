@@ -19,5 +19,7 @@ pub mod transport;
 pub mod validation;
 pub mod vocabulary;
 
+pub use transport::protected;
+
 #[cfg(test)]
 mod vocabulary_tests;

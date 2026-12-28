@@ -222,6 +222,13 @@ impl ConsentedConnection {
         format!("{} {}\n", self.alias, self.key.key)
     }
     pub fn command(&self, yard: Option<&str>) -> Result<Command, NativeError> {
+        self.rpc_command(yard, ssh::RpcMode::Session)
+    }
+    pub(crate) fn rpc_command(
+        &self,
+        yard: Option<&str>,
+        mode: ssh::RpcMode,
+    ) -> Result<Command, NativeError> {
         self.verify_pin(&self.pin_file)?;
         ssh::rpc_command(
             &self.endpoint,
@@ -229,6 +236,7 @@ impl ConsentedConnection {
             &self.alias,
             &self.key.key,
             yard,
+            mode,
         )
     }
     pub fn owner_command(

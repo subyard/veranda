@@ -54,6 +54,16 @@ Current decisions only. Change an entry in place when a decision changes.
 - Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
   verified download, after showing the changes.
 
+## Protected streams
+
+- Credentials, the credential of a profile, the administrator password of a server and pairing links
+  pass only as raw bytes of a protected stream: one engine process per operation, beside the session
+  and over the same pinned connection.
+- An operation on a stream ends as done, unchanged or unknown. What the contract leaves open is
+  unknown. Then Veranda reads the current state; it never sends again by itself, and a plan is used
+  once.
+- The bytes are kept only in memory, for as short as possible, and are overwritten after use.
+
 ## Settings on several hosts
 
 - A setting is shared by all hosts connected to the settings repository. A host that is not chosen

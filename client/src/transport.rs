@@ -9,13 +9,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex, Weak,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+mod exchange;
+mod input;
+pub mod protected;
 
 const MAX_PENDING: usize = 64;
 const MAX_STDERR: usize = 8 * 1024;
@@ -67,6 +71,8 @@ struct Frame {
     sequence: u64,
     #[serde(default)]
     revision: u64,
+    #[serde(default)]
+    data: Value,
     result: Option<Value>,
     error: Option<Fault>,
 }
@@ -152,7 +158,9 @@ pub struct Call {
 /// The owned child and the state needed to end it safely from any owner.
 struct Engine {
     child: Mutex<Option<OwnedChild>>,
+    /// Absent for a protected stream, which writes through its exchange.
     outgoing: Mutex<Option<mpsc::SyncSender<Value>>>,
+    exchange: Option<Arc<exchange::Exchange>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
 }
@@ -164,6 +172,7 @@ impl Engine {
 
     /// Refuses new requests, then queues cancellation and end of input. Never waits.
     fn retire(&self) {
+        self.end_exchange();
         self.shared.closing.store(true, Ordering::Release);
         self.shared.closed.store(true, Ordering::Release);
         if let (Ok(pending), Ok(mut outgoing)) = (self.shared.pending.lock(), self.outgoing.lock())
@@ -192,6 +201,12 @@ impl Engine {
                 }
                 drop(outgoing);
             }
+        }
+    }
+
+    fn end_exchange(&self) {
+        if let Some(exchange) = &self.exchange {
+            exchange.end(exchange::End::Closed);
         }
     }
 
@@ -234,6 +249,7 @@ impl Engine {
 
     /// Ends a child that never served a session at once, any other as `close` does.
     fn stop(&self) {
+        self.end_exchange();
         if self.shared.executing() || self.shared.closing.load(Ordering::Acquire) {
             self.close();
         } else if let Ok(mut child) = self.child.lock() {
@@ -303,6 +319,88 @@ impl Stderr {
             .and_then(|mut tail| tail.take())
             .unwrap_or_default()
     }
+}
+
+/// Tells why a child ended before it served anything.
+struct EarlyEnd {
+    tool: std::ffi::OsString,
+    stderr: Arc<Stderr>,
+    finished: mpsc::Receiver<()>,
+}
+impl EarlyEnd {
+    /// The cause that ssh states by its exit code and fixed phrases, if any.
+    fn cause(&self, engine: &Engine) -> Option<NativeError> {
+        let code = engine.exit_code(Duration::from_secs(2))?;
+        let _ = self.finished.recv_timeout(Duration::from_millis(200));
+        (self.tool == "ssh")
+            .then(|| ssh_exit(code, &self.stderr.take()))
+            .flatten()
+    }
+    /// Standard error is not kept once the owner has answered.
+    fn forget(&self) {
+        drop(self.stderr.take());
+    }
+}
+
+struct Spawned {
+    child: OwnedChild,
+    input: ChildStdin,
+    output: ChildStdout,
+    end: EarlyEnd,
+    shared: Arc<Shared>,
+}
+
+/// Starts an engine or ssh in its own process group with bounded pipes.
+fn spawn(
+    mut command: Command,
+    method: &str,
+    diagnostics: Option<Arc<DiagnosticLog>>,
+) -> Result<Spawned, NativeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let tool = std::path::Path::new(command.get_program())
+        .file_stem()
+        .unwrap_or_default()
+        .to_os_string();
+    let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
+        let error = not_started(&tool, &error);
+        if let Some(log) = &diagnostics {
+            log.record(Class::TransportUnavailable, method, &error.code, "");
+        }
+        error
+    })?;
+    let input = child.take_stdin().ok_or_else(disconnected)?;
+    let output = child.take_stdout().ok_or_else(disconnected)?;
+    let (stderr, finished) = Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
+    Ok(Spawned {
+        child,
+        input,
+        output,
+        end: EarlyEnd {
+            tool,
+            stderr,
+            finished,
+        },
+        shared: Arc::new(Shared {
+            pending: Mutex::new(HashMap::new()),
+            executing: Mutex::new(HashMap::new()),
+            ended: AtomicBool::new(false),
+            farewell: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            cancels: AtomicBool::new(false),
+            sequence: AtomicU64::new(0),
+            diagnostics,
+        }),
+    })
 }
 
 pub struct RpcClient {
@@ -398,54 +496,20 @@ impl RpcClient {
     }
 
     pub(crate) fn open_tracked_attempt(
-        mut command: Command,
+        command: Command,
         own_version: &str,
         notify: Notify,
         processes: Option<&Processes>,
         attempt: Option<&Processes>,
         diagnostics: Option<Arc<DiagnosticLog>>,
     ) -> Result<Self, NativeError> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let tool = std::path::Path::new(command.get_program())
-            .file_stem()
-            .unwrap_or_default()
-            .to_os_string();
-        let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
-            let error = not_started(&tool, &error);
-            if let Some(log) = &diagnostics {
-                log.record(
-                    Class::TransportUnavailable,
-                    "rpc.negotiate",
-                    &error.code,
-                    "",
-                );
-            }
-            error
-        })?;
-        let mut input = child.take_stdin().ok_or_else(disconnected)?;
-        let mut output = child.take_stdout().ok_or_else(disconnected)?;
-        let (stderr, stderr_finished) =
-            Stderr::capture(child.take_stderr().ok_or_else(disconnected)?);
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(HashMap::new()),
-            executing: Mutex::new(HashMap::new()),
-            ended: AtomicBool::new(false),
-            farewell: Mutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
-            closing: AtomicBool::new(false),
-            stale: AtomicBool::new(false),
-            cancels: AtomicBool::new(false),
-            sequence: AtomicU64::new(0),
-            diagnostics,
-        });
+        let Spawned {
+            child,
+            mut input,
+            mut output,
+            end,
+            shared,
+        } = spawn(command, "rpc.negotiate", diagnostics)?;
         let reader_shared = shared.clone();
         let reader = thread::spawn(move || {
             while let Ok(frame) = read_frame::<Frame>(&mut output) {
@@ -555,6 +619,7 @@ impl RpcClient {
             engine: Arc::new(Engine {
                 child: Mutex::new(Some(child)),
                 outgoing: Mutex::new(Some(outgoing)),
+                exchange: None,
                 shared,
                 next_id: AtomicU64::new(1),
             }),
@@ -578,20 +643,14 @@ impl RpcClient {
             })
             .map_err(|error| {
                 if error.code == "disconnected" {
-                    if let Some(code) = client.engine.exit_code(Duration::from_secs(2)) {
-                        let _ = stderr_finished.recv_timeout(Duration::from_millis(200));
-                        if let Some(cause) = (tool == "ssh")
-                            .then(|| ssh_exit(code, &stderr.take()))
-                            .flatten()
-                        {
-                            client.engine.shared.record(
-                                Class::Disconnected,
-                                "rpc.negotiate",
-                                &cause.code,
-                                &request,
-                            );
-                            return cause;
-                        }
+                    if let Some(cause) = end.cause(&client.engine) {
+                        client.engine.shared.record(
+                            Class::Disconnected,
+                            "rpc.negotiate",
+                            &cause.code,
+                            &request,
+                        );
+                        return cause;
                     }
                 }
                 client
@@ -600,7 +659,7 @@ impl RpcClient {
                     .record_failure("rpc.negotiate", &request, &error);
                 error
             })?;
-        drop(stderr.take());
+        end.forget();
         let negotiation: Negotiation = client.decode("rpc.negotiate", raw)?;
         let protocol = crate::compatibility::Protocol {
             version: negotiation.version,
@@ -706,11 +765,7 @@ impl RpcClient {
         })
     }
     fn wait_unrecorded(&self, call: Call, timeout: Duration) -> Result<Value, NativeError> {
-        #[cfg(target_os = "linux")]
-        let received = receive_with_deadline(&call.receiver, timeout, boottime);
-        #[cfg(not(target_os = "linux"))]
-        let received = call.receiver.recv_timeout(timeout);
-        match received {
+        match receive(&call.receiver, timeout) {
             Ok(result) => result,
             Err(_) => {
                 if let Ok(mut pending) = self.engine.shared.pending.lock() {
@@ -857,6 +912,10 @@ impl RpcClient {
         self.engine.shared.stale.swap(false, Ordering::AcqRel)
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_stale_for_test(&self) {
+        self.engine.shared.stale.store(true, Ordering::Release);
+    }
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn kill_owned_child_for_test(&self) -> Result<(), NativeError> {
         self.engine
@@ -894,6 +953,17 @@ impl RpcClient {
             }
         }
     }
+}
+
+/// Waits for at most `timeout`, which includes the time this computer sleeps on Linux.
+fn receive<T>(
+    receiver: &mpsc::Receiver<T>,
+    timeout: Duration,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    #[cfg(target_os = "linux")]
+    return receive_with_deadline(receiver, timeout, boottime);
+    #[cfg(not(target_os = "linux"))]
+    receiver.recv_timeout(timeout)
 }
 
 #[cfg(target_os = "linux")]

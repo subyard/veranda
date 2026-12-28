@@ -733,10 +733,7 @@ fn the_end_of_an_operation_says_what_the_password_had_to_do_with_it() {
     let error = root_refusal("root-authorization-unavailable");
     assert!(op.terminal("operation-1", "failed", Some(&error)));
     op.explain(Some(&error), Obstacle::default());
-    assert_eq!(
-        buttons(&op),
-        [Button::Details, Button::EnterPassword, Button::Dismiss]
-    );
+    assert_eq!(buttons(&op), [Button::EnterPassword, Button::Dismiss]);
     let op = end(true, true, "unknown", "root-authorization-unavailable");
     let bar = op.bar(false).unwrap();
     assert!(bar.title.starts_with("Outcome unknown: ") && op.tells_unknown());

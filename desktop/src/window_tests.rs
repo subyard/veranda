@@ -4296,6 +4296,7 @@ fn an_operation_ends_with_its_password_dialog_and_says_why() {
     });
     fixture.wait("the closed dialog", || fixture.dialogs() == 0);
     fixture.unset("no-answer");
+    fixture.fits_folded("an end with three buttons");
     // The same three times over: the tool gives up.
     fixture.press_bar("Review again");
     fixture.wait("the plan", || fixture.reviewing());
@@ -4403,6 +4404,7 @@ fn a_server_that_did_not_say_it_needs_a_password_can_still_get_one() {
     fixture.click("Stop yard");
     fixture.wait("the refusal", || fixture.is_open("Enter password"));
     assert!(fixture.shows("This server needs the administrator password."));
+    fixture.fits_folded("a request for the password");
     fixture.press_bar("Enter password");
     fixture.wait("the plan", || fixture.reviewing());
     fixture.click("Stop yard");

@@ -928,7 +928,9 @@ impl<P> Operation<P> {
             Next::EnterPassword => Button::EnterPassword,
             Next::Refresh => Button::Refresh,
         };
-        let details = self.failure().map(|_| Button::Details);
+        // A request for the password is no fault to look into, and three buttons need more than 360 px.
+        let fault = self.failure().filter(|_| next != Button::EnterPassword);
+        let details = fault.map(|_| Button::Details);
         let buttons = details.into_iter().chain([next, Button::Dismiss]);
         Some(Bar {
             icon,

@@ -124,7 +124,7 @@ impl OperationBar {
             current,
         }
     }
-    /// A narrow window has the buttons below the text.
+    /// Without room for three buttons beside the text they are below it.
     pub fn fold(&self, point: &adw::Breakpoint) {
         for line in [&self.unknown, &self.current] {
             let vertical = Orientation::Vertical.to_value();

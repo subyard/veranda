@@ -35,7 +35,7 @@ pub use overview::clamped;
 use overview::Overview;
 use popup::Popup;
 use repository::{Look, RepositoryPage};
-use rows::{find, icon_button, set_name, set_row, set_text};
+use rows::{find, icon_button, reveal, set_name, set_row, set_text};
 use search::SearchDialog;
 use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
@@ -702,7 +702,7 @@ impl Window {
         }
         let again = failed.is_some() && host.phase == subyard_veranda::model::Phase::Idle;
         self.banner.set_button_label(again.then_some("Try again"));
-        self.banner.set_revealed(banner.is_some());
+        reveal(&self.banner, banner.is_some());
 
         let sections = Section::of(yard.is_some(), self.networked(model));
         let chosen = Section::named(&model.selection.tab, sections);

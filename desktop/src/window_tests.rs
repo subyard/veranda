@@ -252,6 +252,7 @@ impl Fixture {
         fixture.yards("yards", yards);
         fixture.yards("remote-yards", &["default"]);
         build_ui(&fixture.app, fixture.root.join("state"), probe);
+        fixture.fits();
         fixture.wait("the local owner", || fixture.connected());
         fixture.wait("the details", || {
             fixture.shows("Environments: ")
@@ -333,6 +334,12 @@ impl Fixture {
         }
         all
     }
+    /// Nothing that is shown needs more than a window that still has both sides.
+    fn fits(&self) {
+        let split = self.find::<adw::NavigationSplitView>();
+        let needed = split.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(needed <= 640, "{needed}");
+    }
     fn labels(&self) -> Vec<gtk::Label> {
         self.widgets()
             .into_iter()
@@ -377,8 +384,10 @@ impl Fixture {
     }
     /// Runs what the window does for a key.
     fn press(&self, trigger: &str) {
-        let window = self.window();
-        let controllers = window.observe_controllers();
+        self.press_in(self.window().upcast_ref(), trigger);
+    }
+    fn press_in(&self, widget: &gtk::Widget, trigger: &str) {
+        let controllers = widget.observe_controllers();
         let shortcut = (0..controllers.n_items())
             .filter_map(|index| {
                 let keys = controllers
@@ -398,7 +407,7 @@ impl Fixture {
             shortcut
                 .action()
                 .unwrap()
-                .activate(gtk::ShortcutActionFlags::EXCLUSIVE, &window, None);
+                .activate(gtk::ShortcutActionFlags::EXCLUSIVE, widget, None);
         assert!(done);
     }
     /// An entry of the menu of the selected object.
@@ -1334,6 +1343,19 @@ fn a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dro
     assert!(fixture.is_open("Review change") && !fixture.is_open("Discard draft"));
     line().set_text("2300");
     fixture.wait("the draft", || saved("2300"));
+    // A read behind the dialog leaves the entry, its caret and its selection.
+    let entry = line();
+    entry.select_region(1, 3);
+    let reads = fixture.requested("settings.list");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the read", || {
+        fixture.requested("settings.list") > reads && fixture.connected()
+    });
+    assert_eq!(line(), entry);
+    assert_eq!(
+        (&*entry.text(), entry.selection_bounds()),
+        ("2300", Some((1, 3)))
+    );
     fixture.leave();
     assert!(fixture.shows("not saved yet"));
     fixture.select(2);
@@ -1356,7 +1378,7 @@ fn a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dro
     assert_eq!(line().text(), "2300");
     fixture.click("Review change");
     fixture.wait("the plan", || fixture.button("Save change").is_some());
-    assert_eq!(fixture.dialogs(), 1);
+    fixture.wait("the plan alone", || fixture.dialogs() == 1);
     fixture.click("Discard");
     fixture.wait("the discard", || fixture.dialogs() == 0);
     assert!(saved("2300"), "a discarded plan leaves the draft");
@@ -1520,8 +1542,12 @@ fn environments_are_turned_on_together_and_set_up_one_by_one() {
     fixture.click("Discard");
     fixture.wait("the discard", || fixture.dialogs() == 0);
     fixture.check("sample").set_active(true);
-    fixture.click("Set up sample");
     fixture.wait("the plan for the setup", || {
+        // A press meets a full queue while the discard is on its way, and says so.
+        if let Some(button) = fixture.button("Set up sample") {
+            button.emit_clicked();
+            fixture.pump(Duration::from_millis(100));
+        }
         fixture.shows("Set up sample in yard default on this computer?")
     });
 }
@@ -1836,12 +1862,19 @@ fn storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reaso
     draft.set_text("2300");
     let file = fixture.root.join("state/desktop.json");
     fixture.wait("the draft", || fixture.stored("desktop").contains("2300"));
+    // A banner that does not apply is not there for a screen reader either.
+    let banners = || {
+        let widgets = fixture.widgets().into_iter();
+        widgets.filter(|widget| widget.is::<adw::Banner>()).count()
+    };
+    assert_eq!(banners(), 0);
     // Another program writes there.
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, format!("{text} ")).unwrap();
     draft.set_text("2301");
     fixture.wait("the closed editor", || !draft.is_sensitive());
     assert!(!fixture.button("Review change").unwrap().is_sensitive());
+    assert_eq!(banners(), 1);
     let reason = "Veranda cannot save on this computer";
     let told = || {
         let text = fixture.text();
@@ -2550,6 +2583,21 @@ fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
     assert_eq!(fixture.page(), "This computer");
     assert_eq!(fixture.navigation().selected_row().as_ref(), Some(&host));
 
+    // Tab leaves the list at once, in both directions, and opens nothing on its way.
+    let list = fixture.navigation();
+    let mut places = vec![];
+    for key in ["Tab", "<Shift>Tab"] {
+        host.grab_focus();
+        fixture.press_in(list.upcast_ref(), key);
+        let focus = fixture.focus().expect("the focus is somewhere");
+        assert!(!focus.is_ancestor(&list), "{key}: {}", focus.widget_name());
+        places.push(focus);
+        fixture.pump(Duration::from_millis(100));
+        assert_eq!(fixture.page(), "This computer");
+        assert_eq!(list.selected_row().as_ref(), Some(&host));
+    }
+    assert_ne!(places[0], places[1]);
+
     // The yards fold away with a key and their selection goes nowhere.
     let fold = |key| {
         let controllers = fixture.navigation().observe_controllers();
@@ -2616,6 +2664,7 @@ fn text_of_a_host_is_never_markup() {
         assert!(found.all(|label| label.label().contains(text) || !label.uses_markup()));
     };
     literal(STATE);
+    fixture.fits();
     fixture.select(0);
     fixture.wait("the host", || fixture.page() == "This computer");
     literal(STATE);

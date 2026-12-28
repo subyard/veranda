@@ -70,8 +70,11 @@ impl FailurePage {
         child.append(&reasons.root);
         child.append(&seen.root);
         child.append(&support.root);
+        // Every button would show until the first host is there.
+        let root = status_page(&child);
+        root.set_visible(false);
         Self {
-            root: status_page(&child),
+            root,
             buttons,
             presses,
             trying,

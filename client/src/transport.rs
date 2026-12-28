@@ -1139,7 +1139,7 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(ErrorCode::SessionSshUnavailable) | Some(ErrorCode::SessionHostKeyUnavailable) => (
             "session_ssh_unavailable",
-            "Reconcile the selected yard explicitly to prepare its verified VS Code SSH access.",
+            "VS Code cannot reach this yard yet. Choose “Apply settings…” in its menu, then try again.",
         ),
         Some(ErrorCode::SessionProjectUnavailable) => (
             "session_project_unavailable",

@@ -552,8 +552,8 @@ impl Window {
         if details.open() && self.watching.get() && !running {
             details.dialog.close();
         }
-        self.storage
-            .set_revealed(self.model.borrow().initialized && !self.state_writable.get());
+        let unsaved = self.model.borrow().initialized && !self.state_writable.get();
+        reveal(&self.storage, unsaved);
         if self.plan.open() && reviewing && focus.is_some() && self.focus().is_none() {
             self.plan.keep_focus();
         }

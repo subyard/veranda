@@ -106,6 +106,10 @@ libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.m
   switch of the same name inside: tests take the inner one. An `AdwDialog` is inside the same window.
 - A `GtkListView` has accessible rows only near the visible part, the focus is on a button inside the row, and
   Tab stops at every row unless its `tab-behavior` is `item`.
+- Before GTK 4.18, Tab in a `GtkListBox` with a selection walks its rows and selects each. The navigator moves
+  the focus out of the list itself.
+- A folded `AdwBanner` still tells assistive tools its text, so one that does not apply is hidden. The shortcuts
+  of the window do not work while an `AdwDialog` is open.
 - When the split view folds, it shows the navigator and moves the focus to a neighbouring row. `show-content`
   must follow the selection, and activating a row must select it. After unfolding the focus needs a test.
 - Enter in a dialog needs `activates-default` on its entry rows.

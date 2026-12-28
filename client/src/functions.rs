@@ -65,7 +65,7 @@ functions! {
     Inventory: "inventory", "Yards and projects", [OwnerInventoryV1, Context];
     LiveUpdates: "liveUpdates", "Live updates", [OrderedEvents];
     YardStatus: "yardStatus", "Yard status", [YardStatus];
-    Profiles: "profiles", "Profiles", [ProfileListV1];
+    Profiles: "profiles", "Environments", [ProfileListV1];
     Settings: "settings", "Settings", [SettingsListV1];
     Synchronization: "synchronization", "Synchronization", [HostSyncStatusV1];
     Changes: "changes", "Reviewed changes", [

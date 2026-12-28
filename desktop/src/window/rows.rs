@@ -260,7 +260,14 @@ pub fn set_status(page: &adw::StatusPage, icon: Icon, title: &str, text: &str) {
     }
 }
 pub fn banner() -> adw::Banner {
-    adw::Banner::builder().use_markup(false).build()
+    let banner = adw::Banner::builder().use_markup(false).build();
+    reveal(&banner, false);
+    banner
+}
+/// A banner that is only folded away still tells assistive tools its text.
+pub fn reveal(banner: &adw::Banner, shown: bool) {
+    banner.set_visible(shown);
+    banner.set_revealed(shown);
 }
 /// A toast cuts its title off, so the text is a label of its own.
 pub fn toast(text: &str) -> adw::Toast {

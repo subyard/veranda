@@ -375,6 +375,11 @@ impl Window {
             set_text(&page.title, &yard.name);
             set_icon(&page.icon, icon);
             set_text(&page.state, &text);
+            // A word that only the host knows can be of any length.
+            page.state.set_ellipsize(match text.chars().count() {
+                0..=32 => gtk::pango::EllipsizeMode::None,
+                _ => gtk::pango::EllipsizeMode::End,
+            });
             set_text(
                 &page.facts,
                 &format!("{} · {}", wording::kind(yard), wording::on(&host.label)),

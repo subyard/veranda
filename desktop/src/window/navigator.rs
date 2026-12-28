@@ -147,13 +147,23 @@ impl Navigator {
         list.add_css_class("navigation-sidebar");
         list.add_css_class("navigator");
         list.update_property(&[gtk::accessible::Property::Label(names::NAVIGATOR)]);
-        // Tab leaves the list, where it would select row after row. GTK can do this since 4.18.
-        let item = list.find_property("tab-behavior").and_then(|property| {
-            glib::EnumClass::with_type(property.value_type())?.to_value_by_nick("item")
-        });
-        if let Some(item) = item {
-            list.set_property("tab-behavior", item);
+        // Tab leaves the list, where it would select row after row. GTK has a property for this
+        // only since 4.18.
+        let keys = gtk::ShortcutController::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        for (key, direction) in [
+            ("Tab", gtk::DirectionType::TabForward),
+            ("<Shift>Tab", gtk::DirectionType::TabBackward),
+        ] {
+            keys.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(key),
+                Some(gtk::CallbackAction::new(move |list, _| {
+                    leave(list, direction);
+                    glib::Propagation::Stop
+                })),
+            ));
         }
+        list.add_controller(keys);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&list)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -244,6 +254,19 @@ impl Navigator {
             self.visibility.cancel();
         }
     }
+}
+
+/// Moves the focus from `list` to what comes before or after it, around the end of the window.
+fn leave(list: &gtk::Widget, direction: gtk::DirectionType) {
+    let Some(root) = list.root() else {
+        return;
+    };
+    list.set_can_focus(false);
+    if !root.child_focus(direction) {
+        root.set_focus(gtk::Widget::NONE);
+        root.child_focus(direction);
+    }
+    list.set_can_focus(true);
 }
 
 struct Pending {

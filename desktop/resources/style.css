@@ -1,0 +1,9 @@
+/* Colours of the design system; the shape of an icon and its label come first. */
+@define-color success_color #19774a;
+@define-color warning_color #855200;
+@define-color error_color #b3161f;
+
+.navigator row { min-height: 36px; padding: 0 6px; margin: 1px 6px; }
+.navigator row.host { margin-top: 8px; font-weight: bold; }
+.navigator button { min-width: 20px; min-height: 20px; padding: 2px; }
+.tabs { padding: 0 6px 6px; }

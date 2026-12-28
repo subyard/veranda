@@ -35,13 +35,30 @@ impl Window {
                 match self.state.borrow_mut().remember(key, field, value) {
                     Ok(()) => {}
                     Err(error) => {
-                        self.status.set_text(&error.summary());
+                        self.trouble(&error.summary());
                         return;
                     }
                 }
                 self.save_state();
             }
-            crate::pages::Action::Error(message) => self.status.set_text(&message),
+            crate::pages::Action::Power(yard, command) => {
+                let connection = self.scope().connection;
+                let name = self.model.borrow().yard_name(&connection, &yard);
+                if name.is_some() {
+                    let scope = Scope {
+                        connection,
+                        yard: name,
+                    };
+                    self.action(crate::pages::Action::Plan(scope, command.into(), vec![]));
+                }
+            }
+            crate::pages::Action::Project(id, kind) => self.open_project(&id, kind),
+            crate::pages::Action::Open(section) => {
+                self.stack.set_visible_child_name(section.title());
+            }
+            crate::pages::Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
+            crate::pages::Action::Create => self.creation.present(Some(&self.window)),
+            crate::pages::Action::Error(message) => self.notice(&message),
             crate::pages::Action::Session(project, kind, copy) => {
                 if !self.model.borrow().host().fresh {
                     return;
@@ -53,7 +70,7 @@ impl Window {
                     kind,
                     copy,
                 }) {
-                    self.status.set_text(
+                    self.notice(
                         "Another owner request is being prepared. Try again after it finishes.",
                     );
                 }
@@ -67,7 +84,7 @@ impl Window {
                         .as_ref()
                         .is_some_and(Operation::busy)
                 {
-                    self.status.set_text("Finish or discard the current owner operation before reviewing another plan.");
+                    self.notice("Finish or discard the current owner operation before reviewing another plan.");
                     return;
                 }
                 let request = self
@@ -83,6 +100,7 @@ impl Window {
                     arguments,
                 }) {
                     self.plan_focus.set(self.focus().as_ref());
+                    self.close_creation();
                     let key = self
                         .model
                         .borrow()
@@ -92,7 +110,7 @@ impl Window {
                     *self.operation.borrow_mut() = Some(operation);
                     self.render_operation();
                 } else {
-                    self.status.set_text(
+                    self.notice(
                         "Another owner request is being prepared. Try again after it finishes.",
                     );
                 }
@@ -271,7 +289,7 @@ impl Window {
         };
         let mut state = self.state.borrow().clone();
         if let Err(error) = state.intent(note) {
-            self.status.set_text(&error.summary());
+            self.trouble(&error.summary());
             return;
         }
         // The review was decided executable above; main-thread callbacks cannot
@@ -288,10 +306,10 @@ impl Window {
             debug_assert!(consumed, "admitted execute must leave Review");
             *self.state.borrow_mut() = state;
         } else {
-            self.status.set_text(OWNER_BUSY_EXECUTE);
+            self.notice(OWNER_BUSY_EXECUTE);
         }
         drop(operations);
-        self.render_operation();
+        self.render();
     }
 
     pub(super) fn discard_operation(&self) {
@@ -306,7 +324,7 @@ impl Window {
             }) {
                 operation.discard_admitted();
             } else {
-                self.status.set_text(operation.discard_refused());
+                self.notice(operation.discard_refused());
             }
         }
         drop(operations);
@@ -325,7 +343,7 @@ impl Window {
             }) {
                 operation.cancel_admitted();
             } else {
-                self.status.set_text(operation.cancel_refused());
+                self.notice(operation.cancel_refused());
             }
         }
         drop(operations);
@@ -399,7 +417,7 @@ impl Window {
                     }
                 }
                 drop(operations);
-                self.render_operation();
+                self.render();
                 self.withdraw_close_question();
             }
             Update::Discarded { request, result } => {
@@ -436,10 +454,10 @@ impl Window {
                     match result {
                         Ok(command) if copy => {
                             self.window.clipboard().set_text(&command);
-                            self.status.set_text("Shell command copied.");
+                            self.notice("Shell command copied.");
                         }
-                        Ok(_) => self.status.set_text("Session opened."),
-                        Err(error) => self.status.set_text(&error.summary()),
+                        Ok(_) => self.notice("Session opened."),
+                        Err(error) => self.trouble(&error.summary()),
                     }
                 }
             }

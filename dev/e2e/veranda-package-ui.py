@@ -11,6 +11,11 @@ import sys
 import time
 
 
+HOST = 'This computer'
+# The states of a host that need the user, from desktop/src/status.rs.
+FINAL = {'Can\u2019t be reached', 'Server key changed', 'Sign-in refused', 'Needs an update'}
+
+
 def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None):
     """A controllable accessibility boundary, never a paint timestamp."""
     visible = []
@@ -19,42 +24,44 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
             raise TimeoutError('gtk_readiness_timeout')
         states = node.get_state_set()
         if states.contains(atspi.StateType.SHOWING):
-            visible.append((node.get_role(), node.get_name(),
+            role = node.get_role()
+            visible.append((role, node.get_name(),
                             states.contains(atspi.StateType.SENSITIVE), states.contains(atspi.StateType.SELECTED),
-                            states.contains(atspi.StateType.ENABLED)))
-    labels = [name for role, name, _, _, _ in visible if role == atspi.Role.LABEL]
-    buttons = [name for role, name, sensitive, _, _ in visible
+                            states.contains(atspi.StateType.ENABLED),
+                            node.get_description() if role == atspi.Role.LIST_ITEM else None))
+    buttons = [name for role, name, sensitive, *_ in visible
                if role == atspi.Role.PUSH_BUTTON and sensitive]
     # GTK4 emits SENSITIVE for non-disabled widgets, independently of raw ENABLED.
-    raw_enabled = [name for role, name, _, _, enabled in visible if role == atspi.Role.PUSH_BUTTON and enabled]
-    summaries = [name for name in labels if re.fullmatch(r'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: [^\n]+', name or '')]
+    raw_enabled = [name for role, name, _, _, enabled, _ in visible if role == atspi.Role.PUSH_BUTTON and enabled]
+    # A row of the navigator tells its state in its description.
+    rows = [(name, state, selected) for role, name, _, selected, _, state in visible
+            if role == atspi.Role.LIST_ITEM and (name == HOST or (name or '').startswith(HOST + ' / '))]
+    hosts = [state for name, state, _ in rows if name == HOST]
+    pages = [name for role, name, *_ in visible if role == atspi.Role.GROUPING]
+    projects = [name for role, name, *_ in visible
+                if role == atspi.Role.LIST_ITEM and name == 'Projects: 10 in this yard']
     if diagnostics is not None:
         diagnostics['last_readiness'] = {'complete': True, 'tree_nodes': len(items), 'visible_nodes': len(visible),
-            'enabled_refresh': raw_enabled.count('Refresh'), 'enabled_connect': raw_enabled.count('Connect remote host'),
-            'sensitive_refresh': buttons.count('Refresh'), 'sensitive_connect': buttons.count('Connect remote host'),
-            'connected_labels': labels.count('Connected'), 'observed_labels': sum('Observed:' in (name or '') for name in labels),
-            'default_summaries': len(summaries)}
-    if buttons.count('Refresh') != 1:
+            'enabled_refresh': raw_enabled.count('Refresh'), 'enabled_connect': raw_enabled.count('Connect a server'),
+            'sensitive_refresh': buttons.count('Refresh'), 'sensitive_connect': buttons.count('Connect a server'),
+            'connected_hosts': hosts.count('Connected'), 'final_hosts': sum(state in FINAL for state in hosts),
+            'default_summaries': len(projects)}
+    if buttons.count('Refresh') != 1 or len(hosts) != 1:
         return None
     if configured:
-        expected = {'Local owner / default', *('Local owner / fleet-' + str(index).zfill(2) for index in range(1, 20))}
-        all_rows = [(name, selected) for role, name, _, selected, _ in visible if role == atspi.Role.LIST_ITEM]
-        rows = [name for name, _ in all_rows if name.startswith('Local owner / ')]
-        selected = [name for name, selected in all_rows if selected]
-        if (labels.count('Connected') == 1 and labels.count('Local owner / default') == 1
-                and len(summaries) == 1 and len(rows) == 20 and set(rows) == expected
-                and len(all_rows) == 21
-                and selected == ['Local owner / default']):
+        expected = {HOST + ' / default', *(HOST + ' / fleet-' + str(index).zfill(2) for index in range(1, 20))}
+        yards = {name: state for name, state, _ in rows if name != HOST}
+        if (hosts == ['Connected'] and pages.count('default') == 1 and len(projects) == 1
+                and len(rows) == 21 and set(yards) == expected and yards[HOST + ' / default'] == 'Not created'
+                and [name for name, _, selected in rows if selected] == [HOST + ' / default']):
             return {'kind': 'gtk-controllable-configured-overview', 'visible_yards': 20,
                     'default_project_summary': 10, 'project_name_widgets_verified': False}
         return None  # A healthy configured owner cannot pass via an error screen.
-    if buttons.count('Connect remote host') != 1:
+    if buttons.count('Connect a server') != 1:
         return None
-    if 'Connected' in labels and any('Observed:' in name for name in labels):
+    if hosts == ['Connected']:
         return {'kind': 'gtk-controllable-fleet'}
-    # A failed connection has a code; a Subyard that is not admitted has the text of its page.
-    if any(re.match(r'^([a-z][a-z0-9_]*: \S|Needs Subyard \S+ or newer\. |This server )', name or '')
-           for name in labels):
+    if hosts[0] in FINAL:
         return {'kind': 'gtk-controllable-actionable-owner-error'}
     return None
 
@@ -347,7 +354,7 @@ def package_diagnostic(phase, observer=None, error=None, x11=None):
         cached = diagnostics.get('last_readiness', {})
         result['last_complete_readiness'] = {key: value for key, value in cached.items()
             if key in ('complete', 'tree_nodes', 'visible_nodes', 'enabled_refresh', 'enabled_connect',
-                       'connected_labels', 'observed_labels', 'default_summaries', 'sensitive_refresh', 'sensitive_connect')
+                       'connected_hosts', 'final_hosts', 'default_summaries', 'sensitive_refresh', 'sensitive_connect')
             and (type(value) is bool or type(value) is int and 0 <= value <= 2048)}
         print('VERANDA_PACKAGE_UI_DIAGNOSTIC ' + json.dumps(result), file=sys.stderr, flush=True)
     except BaseException:

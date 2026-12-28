@@ -1,78 +1,44 @@
 # Veranda GTK desktop
 
-This Linux shell links gtk4-rs, libadwaita and the existing native Rust client in one
-GUI process. It displays the local owner and saved remote connections, host/yard
-navigation, separate Host/Yard pages and a names-only project list with Code and
-Shell actions. Selection preferences use the
-client's private app-local store. Missing or unavailable saved selections fall back
-to the local current yard. Saved remotes load on selection.
+This Linux application links gtk4-rs, libadwaita and the native Rust client in one process.
+A navigator lists this computer and the saved servers with their yards; the content shows the
+selected host or yard. [The design](../docs/tasks/design/window.md) and [how the window is
+built](../docs/tasks/design/window-architecture.md) describe it. Up to 900 pixels the sections
+move to the bottom, up to 640 pixels the window shows the navigator or the content.
 
-`Connect remote host` in the fleet navigator opens an inline workspace. Enter a
-host or `user@host`, optionally `:port` (brackets for IPv6), and review the public
-SSH fingerprint and native consequences. Explicit acceptance precedes SSH agent
-authentication, exact product/RPC/capability negotiation, owner discovery and
-registration. A changed key requires the separate selected-owner `Repair host
-key` action and another public-fingerprint review; when OpenSSH reports a changed key,
-the status names that action and the button is highlighted. Failed compatibility, changed
-owner identity or stale metadata cannot replace a registration. The desktop never
-reads or writes CLI registrations or handles private keys, passwords or tokens.
+The selection is kept in the client's private store. A saved selection that is gone falls back to
+the current yard of this computer. A server loads when it is selected.
 
-`Remove connection` deletes only the selected remote's saved connection, drafts and pinned
-host key, after a confirmation that says so. The remote host and its yards are
-unchanged. Unknown outcomes of that connection stay until dismissed.
+`Connect a server` opens a page in the window. Enter a host or `user@host`, optionally `:port`
+(brackets for IPv6), and review the public SSH fingerprint and the consequences. Accepting it
+precedes SSH agent authentication, product, RPC and capability negotiation, the discovery of the
+host and its registration. A changed key of a saved server hides its yards until the user reviews
+the new key with `Review server key…`. A failed check, a changed identity of the host or stale
+metadata cannot replace a registration. The desktop never reads or writes registrations of the
+CLI and never handles private keys, passwords or tokens.
 
-Cancel revokes an unconsumed review or the provisional SSH child and prevents
-registration when cancellation wins the native publication lock. If registration
-has already committed, its confirmed result is displayed. Public-key assessment
-uses the client's bounded SSH tools; cancellation waits for that assessment to
-finish. One trust flow is active at a time; reply IDs and selection generations
-fence late results. Native storage continues to enforce permissions/ACLs, atomic
-writes, single-use consent, pin binding and stale baselines.
+`Remove connection…` deletes the selected server's saved connection, drafts and pinned position.
 
-Refresh and native event hints trigger authoritative inventory reads. Event
-payloads never replace inventory: a read invalidated while in flight is discarded
-and refreshed, and returning to an owner refreshes its cached view. A failed read
-remains explicit until Refresh or a native recovery hint. The status separates
-Connecting, Refreshing and Reconnecting. A failed connection names the next action:
-a changed host key, refused authentication, an unreachable host, no `yard` on the
-owner and no local `yard` or `ssh` have their own messages, read from exit statuses
-and fixed OpenSSH phrases; anything else stays generic, and the captured text is
-never shown or logged. Automatic reconnects wait longer after each failure, up to
-five minutes, and stop when only the user can fix the cause; Refresh starts afresh.
-Navigation stays disabled until initial selection restoration finishes. Reads and
-preference writes and trust operations run on a bounded worker outside the GTK thread. Closing the
-window calls native shutdown and waits off-thread for the worker and owned
-engine/SSH cleanup before allowing GTK to close. While an operation is submitted or
-an owner still runs one, closing asks first: keep the window open, or cancel the operation and close
-when its outcome is known. The transport sends the cancellation, ends the input and
-waits up to 210 seconds, longer than the clean yard stop that an engine shields from
-cancellation, before it terminates the engine. An outcome that stays unknown is
-recorded as Unknown. Idle engines close within half a second. No timer polls the
-owner while idle.
-
-Navigator, action, project and yard rows are updated in place by key. Selecting,
-refreshing and reconnecting keep their widgets, accessible objects, focus and scroll
-position.
-
-The navigator adds the owner's readiness facts to a yard name as text when there is
-something to report: a security failure, findings, unknown checks, or an outdated or stale
-check. Overview shows them with the time of the check, or that the yard is not checked yet.
+A row of the navigator tells its state in its tooltip and accessible description. Overview
+turns what the host reports into checks: a line for each fact, with its problems and the time of
+the check. It has no repair actions yet.
 
 ## Owner pages and operation review
 
-Host tabs are Overview, Yards, Sync, Diagnostics and Settings. Yard tabs are
-Overview, Projects, Profiles, Diagnostics and Settings. Shell, copied shell
-commands, project Code/Shell and host htop use native typed session descriptors.
-Missing htop returns an owner error; the ordinary host Shell remains available.
-Start, Stop, Reconcile and reported-preset named-yard creation prepare owner plans.
-Creation targets an existing owner session; selecting an unknown yard never creates it.
+The sections of a host are Overview, Settings and Repository; those of a yard are Overview,
+Settings and Environments. Overview has the checks, the yards with Start and Stop, the projects
+with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
+settings, a terminal, its command and the monitor of the host. They use native typed session
+descriptors; a missing htop returns an error of the host, and its terminal remains available.
+Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
+Creation targets a connected host; selecting an unknown yard never creates it.
 
 Profiles show requested and effective `ENVIRONMENT_PROFILES`, selection presence,
 owner reasons, source groups and layer provenance separately
 from observed convergence: `current` is Applied, `changes-required` is Changes
 required, `unknown` is Unknown and `not-applicable` is N/A. Checkboxes edit a
 nonsecret draft; Review selection prepares one config plan for this yard, which takes
-effect after Reconcile. Provision is a separate reviewed operation.
+effect after Apply settings. Provision is a separate reviewed operation.
 If `settings.list` offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan
 changes only the switched profiles in these two settings of the yard and saves no full list. The
 switches are disabled with the reason if one of the settings is missing or read-only, if the owner
@@ -93,7 +59,7 @@ plan targets; unknown object members are ignored. What a host does not offer bec
 says which side needs an update, as [Functions and versions](../docs/development.md#functions-and-versions)
 describes.
 
-Host Sync has separate cached configuration Git and REDACTED credential sections.
+Repository has separate cached configuration Git and REDACTED credential sections.
 Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
 use the owner's existing config/keys exact plans. Reads never fetch Git. Credential
 add/import/rotate and secret payloads are outside the desktop interface. Unknown automation policies
@@ -150,7 +116,7 @@ install -d -m 0700 "$fixture_root/runtime"
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-  navigation::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
+  window::navigator::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
@@ -175,7 +141,9 @@ for check in \
   a_review_ends_with_its_renewed_or_lost_session \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \
-  unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+  unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
+  a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
+  text_of_a_host_is_never_markup; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
     "$checks" "window_tests::$check" --ignored --exact --test-threads=1
@@ -359,14 +327,13 @@ prerequisite succeeds. Over-limit complete measurements fail after retaining met
 Targets and hard limits follow the [resource budgets](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/reference/control-plane-architecture.md#veranda-resource-budgets).
 
 Current GTK readiness observes exact PID/UID/start/executable and a complete bounded
-owned AT-SPI tree: Connected, the actual default body heading and selected navigation
-row, 20 configured yard rows, the default 10-project Overview summary and enabled Refresh.
+owned AT-SPI tree: this computer connected, the page and the selected row of the default yard, 20
+configured yard rows, the check with its 10 projects and enabled Refresh.
 Incomplete trees are discarded and retried under one startup deadline; foreign nodes,
 ambiguous apps and tree limits fail. A healthy configured owner cannot pass with an error
 screen. The 200 loaded projects are bound to real `owner.inventory` preflight and the
 existing typed client conversion; this does **not** claim 200 simultaneously rendered
-project widgets, or the ten project-name widgets hidden behind Projects. The physical
-SHORT owns that separate names/navigation check.
+project widgets. The physical SHORT checks the ten project names and the sections.
 
 Startup means the first controllable accessibility fleet boundary, **not paint**.
 Read-only AT-SPI/proc observation and command latency add measured startup overhead and

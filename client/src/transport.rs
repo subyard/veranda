@@ -1041,7 +1041,7 @@ fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {
     if host_key {
         Some((
             "ssh_host_key_changed",
-            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Repair host key.",
+            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Review server key.",
         ))
     } else if refused {
         Some((

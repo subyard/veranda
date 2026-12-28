@@ -1,15 +1,20 @@
-mod navigation;
 mod pages;
 mod placeholder;
-mod rows;
 mod window;
 use adw::prelude::*;
 use adw::Application;
-use gtk::glib;
+use gtk::{gio, glib};
 use std::path::PathBuf;
 use subyard_veranda::probe::Probe;
 use veranda_lib::client::product_version;
 use window::build_ui;
+
+/// Icons and colours, found below this path by libadwaita.
+const RESOURCES: &str = "/org/subyard/Veranda";
+
+fn register_resources() {
+    gio::resources_register_include!("veranda.gresource").expect("the resources are compiled in");
+}
 
 fn store_root() -> Result<PathBuf, &'static str> {
     let root = std::env::var_os("XDG_DATA_HOME")
@@ -42,8 +47,10 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     };
+    register_resources();
     let app = Application::builder()
         .application_id("org.subyard.Veranda")
+        .resource_base_path(RESOURCES)
         .build();
     let run = probe.clone();
     app.connect_activate(move |app| build_ui(app, root.clone(), run.clone()));

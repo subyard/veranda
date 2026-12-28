@@ -131,28 +131,29 @@ class WaylandProbeTest(unittest.TestCase):
     def test_current_gtk_requires_complete_healthy_default_body_not_navigation_or_error(self):
         spec = importlib.util.spec_from_file_location('gtk_observer', Path(__file__).parent / 'e2e/veranda-package-ui.py')
         gtk = importlib.util.module_from_spec(spec); spec.loader.exec_module(gtk)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, PUSH_BUTTON=43, LIST_ITEM=32),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, PUSH_BUTTON=43, LIST_ITEM=32, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', ENABLED='enabled', SENSITIVE='sensitive'))
-        def node(role, name, *states):
-            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
+        def node(role, name, *states, state=''):
+            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_description=lambda: state,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda value: value in states))
-        rows = [node(32, 'Local owner / ' + name, 'showing', *(['selected'] if name == 'default' else []))
+        def host(state): return node(32, 'This computer', 'showing', state=state)
+        rows = [node(32, 'This computer / ' + name, 'showing', *(['selected'] if name == 'default' else []), state='Not created')
                 for name in ['default', *('fleet-' + str(index).zfill(2) for index in range(1, 20))]]
-        rows.append(node(32, 'Local owner', 'showing'))
-        heading = node(29, 'Local owner / default', 'showing')
-        connected = node(29, 'Connected', 'showing')
-        summary = node(29, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: synthetic', 'showing')
+        connected = host('Connected')
+        page = node(98, 'default', 'showing')
+        summary = node(32, 'Projects: 10 in this yard', 'showing')
         refresh = node(43, 'Refresh', 'showing', 'sensitive')
-        valid = rows + [heading, connected, summary, refresh]
+        valid = rows + [connected, page, summary, refresh]
         self.assertEqual(gtk.gtk_ready(valid, atspi, configured=True)['visible_yards'], 20)
         for invalid in (rows + [connected, summary, refresh], valid[:-1], valid + [refresh],
-                        rows + [heading, connected, node(29, summary.get_name().replace('Kind: container\n', ''), 'showing'), refresh],
-                        rows + [heading, connected, node(29, summary.get_name().replace('Kind: container', 'Kind: vm'), 'showing'), refresh],
-                        rows + [heading, connected, summary, node(43, 'Refresh', 'showing', 'enabled')],
-                        rows + [heading, node(29, 'invalid_response: unsupported', 'showing'), summary, refresh],
-                        rows + [heading, connected, node(29, summary.get_name()), refresh],
-                        rows[1:] + [heading, connected, summary, refresh],
-                        valid + [node(32, 'Local owner / fleet-01', 'showing', 'selected')]):
+                        rows + [connected, page, node(32, 'Projects: 9 in this yard', 'showing'), refresh],
+                        rows + [connected, page, summary, node(43, 'Refresh', 'showing', 'enabled')],
+                        rows + [host('Can\u2019t be reached'), page, summary, refresh],
+                        rows + [host('Refreshing\u2026'), page, summary, refresh],
+                        rows + [connected, page, node(32, summary.get_name()), refresh],
+                        [node(32, 'This computer / default', 'showing', 'selected', state='Running')] + valid[1:],
+                        rows[1:] + [connected, page, summary, refresh],
+                        valid + [node(32, 'This computer / fleet-01', 'showing', 'selected')]):
             with self.subTest(nodes=len(invalid)):
                 self.assertIsNone(gtk.gtk_ready(invalid, atspi, configured=True))
 

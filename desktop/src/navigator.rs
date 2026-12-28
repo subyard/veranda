@@ -1,7 +1,7 @@
 //! The rows of the navigator: each host, then its yards.
 use crate::checks::problem_count;
 use crate::model::Model;
-use crate::status::{host_state, yard_state, Icon};
+use crate::status::{hides_yards, host_state, shown, yard_state, Icon};
 use crate::wording::{plural, yard_name};
 use std::collections::HashSet;
 use veranda_lib::local_fleet::YardKey;
@@ -49,7 +49,7 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
     for host in &model.hosts {
         let state = host_state(host);
         let yards = match &host.snapshot {
-            Some(snapshot) if !state.hides_yards() => &snapshot.owner.yards[..],
+            Some(snapshot) if !hides_yards(host) => &snapshot.owner.yards[..],
             _ => &[],
         };
         let open = !folded.contains(&host.connection);
@@ -64,24 +64,15 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
         });
         for yard in yards {
             let key = (host.connection.clone(), Some(yard.key()));
-            let shown = if filter.is_empty() {
+            let listed = if filter.is_empty() {
                 open
             } else {
                 yard.name.to_lowercase().contains(&filter)
             };
-            if !shown && key != selected {
+            if !listed && key != selected {
                 continue;
             }
-            let now = yard_state(yard, working(&key));
-            // What was seen before the connection failed is no state of today.
-            let (icon, mut text) = if state.failed() {
-                (
-                    Icon::Unknown,
-                    format!("Last seen {}", now.label().to_lowercase()),
-                )
-            } else {
-                (now.icon(), now.label())
-            };
+            let (icon, mut text) = shown(host, &yard_state(yard, working(&key)));
             let problems = problem_count(yard);
             if problems > 0 {
                 text = format!("{text}, {}", plural(problems, "problem"));

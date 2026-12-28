@@ -2450,22 +2450,27 @@ def admission_session(argv):
                     observer = tree.gtk_observer
                     items = observer.read(time.monotonic() + 10)
                     labels = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LABEL]
-                    # Accessible names from desktop/src/pages.rs (mnemonic underscores removed).
-                    mutations = {node.get_name(): node.get_state_set().contains(observer.atspi.StateType.SENSITIVE)
-                                 for node in items if node.get_role() == observer.atspi.Role.PUSH_BUTTON
-                                 and (node.get_name() in {'Start', 'Stop', 'Reconcile', 'Execute reviewed plan'}
-                                      or (node.get_name() or '').startswith('Review '))}
+                    # Accessible names from desktop/src/wording.rs and desktop/src/window/overview.rs.
+                    roles = observer.atspi.Role
+                    def named(role):
+                        return [node.get_name() or '' for node in items if node.get_role() == role]
+                    mutations = [name for name in named(roles.PUSH_BUTTON)
+                                 if name.split(' ')[0] in ('Start', 'Stop', 'Stop\u2026', 'Review', 'Create')]
+                    states = {node.get_name(): node.get_description() for node in items
+                              if node.get_role() == roles.LIST_ITEM}
+                    yards = [name for name in states if (name or '').startswith('This computer / ')]
                     if role == 'admitted':
-                        assert {'Start', 'Stop', 'Reconcile'} <= {name for name, enabled in mutations.items() if enabled}, mutations
                         assert tree.gtk_observation['kind'] == 'gtk-controllable-fleet'
-                        assert labels.count('Connected') == 1
-                        rows = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LIST_ITEM]
-                        assert len([name for name in rows if name.startswith('Local owner / ')]) == 20
+                        assert states['This computer'] == 'Connected', states
+                        assert len(yards) == 20
+                        assert {'Overview', 'Settings', 'Environments'} <= set(named(roles.PAGE_TAB))
+                        assert named(roles.TOGGLE_BUTTON).count('More actions') == 1
                     else:
+                        assert states['This computer'] == 'Needs an update', states
                         assert labels.count(expected) == 1, labels
                         assert not any('incompatible_engine' in (name or '') for name in labels), labels
-                        assert 'Connected' not in labels
-                        assert not any(mutations.values()), mutations
+                        assert not yards and not named(roles.PAGE_TAB)
+                        assert not mutations, mutations
                     results.append({'role': role, 'engineVersion': negotiated['engineVersion'],
                                     'contractRevision': revision, 'refusal': expected, 'mutationButtons': mutations})
                 finally:

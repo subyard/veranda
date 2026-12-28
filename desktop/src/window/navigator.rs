@@ -1,7 +1,221 @@
+//! The navigator: a list of hosts and their yards, a filter for many yards, and the position of
+//! the list.
+use super::rows::{image, set_icon, set_name, set_text, Row, Rows};
+use adw::prelude::*;
 use gtk::glib;
-use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use subyard_veranda::navigator::{NavKey, NavRow};
+use subyard_veranda::status::Icon;
+use subyard_veranda::wording::names;
+
+struct Line {
+    root: gtk::Widget,
+    row: gtk::ListBoxRow,
+    /// Not focusable: Left and Right do the same for the focused host.
+    fold: gtk::Button,
+    open: Cell<Option<bool>>,
+    icon: gtk::Image,
+    label: gtk::Label,
+    mark: gtk::Image,
+    state: RefCell<String>,
+}
+impl Row for Line {
+    fn root(&self) -> &gtk::Widget {
+        &self.root
+    }
+}
+impl Line {
+    fn new(key: &NavKey) -> Self {
+        let (connection, yard) = key;
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let fold = gtk::Button::builder()
+            .icon_name("veranda-open-symbolic")
+            .focusable(false)
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let icon = if yard.is_some() {
+            line.set_margin_start(28);
+            image(Icon::Unknown)
+        } else {
+            line.append(&fold);
+            let icon = gtk::Image::from_icon_name(match connection {
+                None => "veranda-computer-symbolic",
+                Some(_) => "veranda-server-symbolic",
+            });
+            icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+            icon
+        };
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let mark = image(Icon::Attention);
+        line.append(&icon);
+        line.append(&label);
+        line.append(&mark);
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        if yard.is_none() {
+            row.add_css_class("host");
+        }
+        Self {
+            root: row.clone().upcast(),
+            row,
+            fold,
+            open: Cell::new(None),
+            icon,
+            label,
+            mark,
+            state: RefCell::default(),
+        }
+    }
+    fn set(&self, new: &NavRow) {
+        set_text(&self.label, &new.label);
+        set_name(&self.row, &new.name);
+        if *self.state.borrow() != new.state {
+            self.row
+                .update_property(&[gtk::accessible::Property::Description(&new.state)]);
+            self.row.set_tooltip_text(Some(&new.state));
+            *self.state.borrow_mut() = new.state.clone();
+        }
+        if new.key.1.is_some() {
+            set_icon(&self.icon, new.icon);
+            self.mark.set_visible(new.problems);
+            return;
+        }
+        // The glyph of a host tells its kind, so its state stands at the end of the row.
+        set_icon(&self.mark, new.icon);
+        self.mark.set_visible(new.icon != Icon::Ok);
+        if self.open.get() != new.open {
+            self.open.set(new.open);
+            // It keeps its place, so that the names of all hosts line up.
+            self.fold
+                .set_opacity(if new.open.is_some() { 1.0 } else { 0.0 });
+            self.fold.set_sensitive(new.open.is_some());
+            let open = new.open != Some(false);
+            self.fold.set_icon_name(if open {
+                "veranda-open-symbolic"
+            } else {
+                "veranda-next-symbolic"
+            });
+            self.fold.set_tooltip_text(Some(if open {
+                "Hide the yards"
+            } else {
+                "Show the yards"
+            }));
+        }
+    }
+}
+
+pub struct Navigator {
+    pub root: gtk::Box,
+    pub list: gtk::ListBox,
+    pub filter: gtk::SearchEntry,
+    visibility: Visibility,
+    lines: RefCell<Rows<NavKey, Line>>,
+    /// The selection shown by the last update.
+    shown: RefCell<Option<NavKey>>,
+}
+impl Navigator {
+    pub fn new() -> Self {
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        list.add_css_class("navigation-sidebar");
+        list.add_css_class("navigator");
+        list.update_property(&[gtk::accessible::Property::Label(names::NAVIGATOR)]);
+        // Tab leaves the list, where it would select row after row. GTK can do this since 4.18.
+        let item = list.find_property("tab-behavior").and_then(|property| {
+            glib::EnumClass::with_type(property.value_type())?.to_value_by_nick("item")
+        });
+        if let Some(item) = item {
+            list.set_property("tab-behavior", item);
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let filter = gtk::SearchEntry::builder()
+            .placeholder_text(names::FILTER)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(6)
+            .visible(false)
+            .build();
+        filter.update_property(&[gtk::accessible::Property::Label(names::FILTER)]);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&filter);
+        root.append(&scroll);
+        Self {
+            root,
+            visibility: Visibility::new(&list, &scroll),
+            list,
+            filter,
+            lines: RefCell::default(),
+            shown: RefCell::default(),
+        }
+    }
+    pub fn key(&self, row: &gtk::ListBoxRow) -> Option<NavKey> {
+        self.lines.borrow().key(row.index() as usize).cloned()
+    }
+    /// A host whose yards can be folded, and whether they are shown.
+    pub fn foldable(&self, key: &NavKey) -> Option<bool> {
+        self.lines.borrow().get(key)?.open.get()
+    }
+    pub fn focus_selected(&self) -> bool {
+        self.list.selected_row().is_some_and(|row| row.grab_focus())
+    }
+    pub fn stop(&self) {
+        self.visibility.cancel();
+        self.list.set_sensitive(false);
+    }
+    /// The caller ignores the selection signal meanwhile. `fold` gets the host of a clicked fold
+    /// control.
+    pub fn show(&self, new: &[NavRow], selection: &NavKey, fold: &Rc<dyn Fn(Option<String>)>) {
+        let follow = self.visibility.following();
+        let mut lines = self.lines.borrow_mut();
+        let focused = self.list.focus_child();
+        lines.update(
+            &self.list,
+            new.iter().map(|row| row.key.clone()).collect(),
+            |key| {
+                let line = Line::new(key);
+                let (fold, connection) = (fold.clone(), key.0.clone());
+                line.fold.connect_clicked(move |_| fold(connection.clone()));
+                line
+            },
+        );
+        for ((_, line), new) in lines.iter().zip(new) {
+            line.set(new);
+        }
+        // A yard that is hidden with its host leaves the selection to the host.
+        let row = lines
+            .get(selection)
+            .or_else(|| lines.get(&(selection.0.clone(), None)))
+            .map(|line| line.row.clone());
+        drop(lines);
+        let Some(row) = row else {
+            return;
+        };
+        if self.list.selected_row().as_ref() != Some(&row) {
+            self.list.select_row(Some(&row));
+        }
+        // A removed focused row hands its focus to the selection.
+        if focused.is_some_and(|focused| focused.parent().is_none()) {
+            row.grab_focus();
+        }
+        let changed = self.shown.replace(Some(selection.clone())).as_ref() != Some(selection);
+        if changed || follow {
+            self.visibility.reveal(&row);
+        } else {
+            // Keeps the scroll position that the user chose.
+            self.visibility.cancel();
+        }
+    }
+}
 
 struct Pending {
     clock: gtk::gdk::FrameClock,
@@ -159,7 +373,6 @@ impl Drop for Visibility {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     fn rows(navigation: &gtk::ListBox) -> gtk::ListBoxRow {

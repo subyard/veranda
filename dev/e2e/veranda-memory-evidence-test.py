@@ -2057,78 +2057,92 @@ class EvidenceChecks(unittest.TestCase):
                     if scenario == 'manager-dead': self.assertEqual(query.call_count, 1)
                     if scenario in ('timeout', 'ewmh-unready'): self.assertEqual(now[0], .1)
 
-    def test_local_projects_tab_accepts_current_summary_and_rejects_other_focus(self):
+    def test_local_sections_are_reached_by_keyboard_and_other_focus_is_rejected(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
         tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
         # Execute the actual local navigation stage, including its focus allowlist.
+        def stage_of(value):
+            return lambda statement: (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                                      and statement.value.value == value)
         for parent in ast.walk(tree):
             for _, block in ast.iter_fields(parent):
-                if not isinstance(block, list): continue
-                for index, statement in enumerate(block):
-                    if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
-                            and statement.value.value == 'physical-projects-tab'):
-                        start, statements = index, block
-        end = next(index for index in range(start, len(statements))
-                   if isinstance(statements[index], ast.Expr) and isinstance(statements[index].value, ast.Call)
-                   and isinstance(statements[index].value.func, ast.Name)
-                   and statements[index].value.func.id == 'default_key')
-        stage = compile(ast.fix_missing_locations(ast.Module(body=statements[start:end + 1], type_ignores=[])),
-                        'actual-local-projects-stage', 'exec')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37),
+                if isinstance(block, list) and any(map(stage_of('physical-section-tab'), block)):
+                    statements = block[next(index for index, item in enumerate(block)
+                                            if stage_of('physical-section-tab')(item)):]
+        stage = compile(ast.fix_missing_locations(ast.Module(body=statements, type_ignores=[])),
+                        'actual-local-section-stage', 'exec')
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
-        after = '2026-11-30T23:54:07.555961976Z'
-        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
-        for focus in [summary, summary.replace('Kind: container', 'Kind: vm'),
-                      summary.replace(after, 'stale-observation'), 'unrelated selectable label']:
-            with self.subTest(focus=focus):
-                position, keys = [0], []
-                path = [(43, 'Refresh'), (29, focus), (37, 'Projects')]
-                def items(deadline=None):
-                    return [node(32, 'Local owner / default', 'showing', 'selected'),
-                            node(29, 'Local owner / default', 'showing'),
-                            node(*path[position[0]], 'showing', 'focused')]
+        row, check, overview = (32, driver.LOCAL_YARD), (32, 'Projects: 10 in this yard'), (37, 'Overview')
+        for start, after_f6, keys_sent in ((row, check, ['F6', 'shift+Tab', 'Right', 'space', 'Left', 'space']),
+                                           ((43, 'Stop\u2026'), check, []), (row, (43, 'Stop\u2026'), ['F6'])):
+            with self.subTest(start=start, after_f6=after_f6):
+                at, section, keys, result = [start], ['Overview'], [], {}
+                def items():
+                    tabs = [node(37, name, 'showing', *(['selected'] if section[0] == name else []))
+                            for name in ('Overview', 'Settings')]
+                    return [node(32, driver.LOCAL_YARD, 'showing', 'selected'), node(98, 'default', 'showing'),
+                            *tabs, node(*at[0], 'showing', 'focused')]
                 def key(value):
                     keys.append(value)
-                    if value == 'shift+Tab': position[0] += 1
+                    if value == 'F6': at[0] = after_f6
+                    elif value == 'shift+Tab': at[0] = overview
+                    elif value == 'Right': at[0] = (37, 'Settings')
+                    elif value == 'Left': at[0] = overview
+                    else: section[0] = at[0][1]
                 def view(deadline):
                     return driver.default_observation(items(), atspi)
-                def default_key(value, deadline, expected_focus):
-                    driver.default_input(view, expected_focus, deadline, lambda: key(value))
                 def wait(predicate, **kwargs):
-                    result = predicate(); self.assertTrue(result); return result
-                namespace = dict(vars(driver), Atspi=atspi, after=after, default_view=view,
+                    value = predicate(); self.assertTrue(value); return value
+                namespace = dict(vars(driver), Atspi=atspi, default_view=view, wait=wait, result=result,
                                  current_focus=lambda: view(None)['focused'],
-                                 local_key=key, default_key=default_key, wait=wait)
+                                 observe_nodes=lambda observe, site: observe(items()),
+                                 default_key=lambda value, deadline, focus: driver.default_input(
+                                     view, focus, deadline, lambda: key(value)))
                 with patch.object(driver.time, 'monotonic', return_value=0):
-                    if focus == summary:
+                    if len(keys_sent) > 1:
                         exec(stage, namespace)
-                        self.assertEqual(keys, ['shift+Tab', 'shift+Tab', 'space'])
+                        self.assertTrue(result['sections_switched_by_keyboard'])
                     else:
                         with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
                             exec(stage, namespace)
-                        self.assertEqual(keys, ['shift+Tab'])
+                    self.assertEqual(keys, keys_sent)
+
+    def test_state_and_time_come_from_the_descriptions_of_the_row_and_of_refresh(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        atspi = SimpleNamespace(Role=SimpleNamespace(LIST_ITEM=32, PUSH_BUTTON=43),
+                                StateType=SimpleNamespace(SHOWING='showing'))
+        def node(role, name, description, showing=True):
+            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_description=lambda: description,
+                                   get_state_set=lambda: SimpleNamespace(contains=lambda state: showing))
+        self.assertEqual(driver.row_state([node(32, 'This computer', 'Old', False),
+                                           node(32, 'This computer', 'Connected')], atspi, 'This computer'), 'Connected')
+        self.assertIsNone(driver.row_state([node(43, 'This computer', 'Connected')], atspi, 'This computer'))
+        self.assertEqual(driver.read_time([node(43, 'Refresh', 'Refresh (F5) \u00b7 read today 09:54:42')], atspi),
+                         'today 09:54:42')
+        self.assertIsNone(driver.read_time([node(43, 'Refresh', 'Refresh (F5)')], atspi))
 
     def test_default_input_requires_the_actual_body_and_expected_typed_focus(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
-        selected = node(32, 'Local owner / default', 'showing', 'selected')
-        body = node(29, 'Local owner / default', 'showing')
-        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: 2026-10-18T08:47:03Z'
-        for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Projects', 'space'),
-                                         (29, summary, 'shift+Tab')):
+        selected = node(32, 'This computer / default', 'showing', 'selected')
+        body = node(98, 'default', 'showing')
+        for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Overview', 'Right'),
+                                         (32, 'This computer / default', 'Tab')):
             correct = node(role, name, 'showing', 'focused')
-            for items in ([selected, node(29, 'Local owner / fleet-01', 'showing'), correct],
-                          [selected, body, node(43, 'Reconcile', 'showing', 'focused')],
+            for items in ([selected, node(98, 'fleet-01', 'showing'), correct],
+                          [selected, body, node(43, 'More actions', 'showing', 'focused')],
                           [selected, body, node(43 if role == 29 else 29, name, 'showing', 'focused')],
                           [selected, body, node(role, name + ' wrong', 'showing', 'focused')]):
                 with self.subTest(role=role, name=name, items=items), \
@@ -2147,7 +2161,7 @@ class EvidenceChecks(unittest.TestCase):
     def test_a_node_vanishing_in_the_default_scope_discards_the_observation_but_never_repeats_a_key(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         class ApiError(Exception):
             def __init__(self, code, domain='atspi_error'): self.code, self.domain = code, domain
@@ -2158,9 +2172,9 @@ class EvidenceChecks(unittest.TestCase):
             def fail(): raise ApiError(*error)
             return SimpleNamespace(get_role=fail, get_name=fail, get_state_set=fail)
         focus = (43, 'Refresh')
-        body = [node(32, 'Local owner / default', 'showing', 'selected'), node(29, 'Local owner / default', 'showing')]
+        body = [node(32, 'This computer / default', 'showing', 'selected'), node(98, 'default', 'showing')]
         ready = body + [node(*focus, 'showing', 'focused')]
-        other_scope = [body[0], node(29, 'Local owner / fleet-01', 'showing'), ready[2]]
+        other_scope = [body[0], node(98, 'fleet-01', 'showing'), ready[2]]
         other_focus = body + [node(43, 'Stop', 'showing', 'focused')]
         for name, trees, expected, reads in (
                 ('vanished', [[vanished(1)] + ready, [vanished(0)] + ready, ready], None, 3),
@@ -2872,20 +2886,21 @@ class EvidenceChecks(unittest.TestCase):
     def test_package_diagnostic_uses_cached_readiness_without_extra_getters_or_text(self):
         spec=importlib.util.spec_from_file_location('gtk_package',ROOT/'dev/e2e/veranda-package-ui.py')
         package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
-        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43),
+        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43,LIST_ITEM=32,GROUPING=98),
             StateType=SimpleNamespace(SHOWING='showing',ENABLED='enabled',SENSITIVE='sensitive',SELECTED='selected'))
         calls=[]
-        def node(role,name):
+        def node(role,name,state=None):
             return SimpleNamespace(get_state_set=lambda:SimpleNamespace(contains=lambda state:state in ('showing','sensitive')),
-                get_role=lambda:role,get_name=lambda:calls.append(True) or name)
+                get_role=lambda:role,get_name=lambda:calls.append(True) or name,get_description=lambda:state)
+        def host(state):return [node(43,'Refresh'),node(43,'Connect a server'),node(32,'This computer',state)]
         diagnostics={}
-        self.assertEqual(package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),
+        self.assertEqual(package.gtk_ready([*host('Can\u2019t be reached'),
             node(29,'private_error: private detail')],atspi,diagnostics=diagnostics)['kind'],
             'gtk-controllable-actionable-owner-error')
-        for text,ready in (('Needs Subyard 0.42.1 or newer. This server has 0.38.0.',True),
-                ('This server has a newer Subyard that works differently. Update Veranda.',True),('Connecting…',False)):
-            found=package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),node(29,text)],atspi)
-            self.assertEqual(found is not None,ready,text)
+        for state,kind in (('Needs an update','gtk-controllable-actionable-owner-error'),
+                ('Connected','gtk-controllable-fleet'),('Connecting\u2026',None),('Not connected',None)):
+            found=package.gtk_ready(host(state),atspi)
+            self.assertEqual(found and found['kind'],kind,state)
         diagnostics['last_readiness']['private_text']='private detail'
         before=len(calls);observer=SimpleNamespace(diagnostics=diagnostics)
         with contextlib.redirect_stderr(io.StringIO()) as output:
@@ -3080,7 +3095,7 @@ class EvidenceChecks(unittest.TestCase):
             self.assertEqual(owned.call_count, 14)
             key.reset_mock(); text.reset_mock(); owned.reset_mock()
             for arguments in (('-k', 'Tab', '-k'), ('-M', 'alt', '-k', 'r'), ('-k', 'Delete'),
-                              ('-k', 'F5'), ('-M', 'alt', '-k', 'F6'),
+                              ('-k', 'F7'), ('-M', 'alt', '-k', 'F6'),
                               ('-M', 'ctrl', 'text', '-m', 'ctrl'), ('--window', '12')):
                 with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                     driver.x11_keys(77, arguments, owned)

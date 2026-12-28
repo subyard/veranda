@@ -1,28 +1,36 @@
 //! The window: its frame, what it shows and how it follows the worker.
 mod connect;
+mod navigator;
 mod operations;
-use crate::rows::{
-    allow, set_text, ListKey, ListRow, NavigationKey, NavigationRow, OutcomeRow, Rows,
-};
+mod overview;
+pub mod rows;
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
 use gtk::Orientation;
 use gtk::{gio, glib};
+use navigator::Navigator;
+pub use overview::clamped;
+use overview::Overview;
+use rows::{allow, icon_button, set_name, set_text, OutcomeRow, Rows};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use subyard_veranda::model::{Model, ReadAction};
+use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Operation, Phase as OperationPhase, OWNER_BUSY_EXECUTE};
-use subyard_veranda::presentation::{readiness_detail, readiness_summary, Gate};
+use subyard_veranda::presentation::Gate;
 use subyard_veranda::probe::Probe;
 use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
+use subyard_veranda::sections::Section;
 use subyard_veranda::state::{AppState, OperationNote, Scope, StateKey};
+use subyard_veranda::status::{failure, HostState};
+use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
 use veranda_lib::client::product_version;
 use veranda_lib::functions::Function;
-use veranda_lib::local_fleet::LocalYard;
+use veranda_lib::local_fleet::{LocalYard, YardKey};
 
 struct Window {
     probe: Probe,
@@ -35,21 +43,31 @@ struct Window {
     operation: RefCell<Option<Operation>>,
     next_request: Cell<u64>,
     window: ApplicationWindow,
-    navigation: gtk::ListBox,
-    navigation_visibility: crate::navigation::Visibility,
-    heading: gtk::Label,
-    status: gtk::Label,
-    /// In place of every page of a host whose Subyard is not admitted.
-    refused: crate::placeholder::Placeholder,
-    detail: gtk::Label,
-    list: gtk::Box,
-    list_page: gtk::StackPage,
-    stack: gtk::Stack,
-    switcher: gtk::StackSwitcher,
+    toasts: adw::ToastOverlay,
+    /// The message on the screen; another one replaces it.
+    toast: RefCell<Option<adw::Toast>>,
+    split: adw::NavigationSplitView,
+    navigator: Navigator,
+    folded: RefCell<Folded>,
+    content: adw::NavigationPage,
+    title: adw::WindowTitle,
     refresh: gtk::Button,
+    more: gtk::MenuButton,
+    /// What the menu of the selection was made for.
+    menu: RefCell<Option<Menu>>,
+    actions: gio::SimpleActionGroup,
     add_remote: gtk::Button,
-    repair: gtk::Button,
-    remove: gtk::Button,
+    /// The switchers of the sections. A breakpoint shows one of them.
+    tabs: [gtk::Widget; 2],
+    banner: adw::Banner,
+    /// Why the host or the details of the selection could not be read.
+    cause: gtk::Label,
+    details_error: RefCell<Option<String>>,
+    /// In place of every section of a host whose Subyard is not admitted.
+    refused: crate::placeholder::Placeholder,
+    stack: adw::ViewStack,
+    overview: Overview,
+    creation: adw::Dialog,
     remote_panel: gtk::Box,
     workspace_content: gtk::Box,
     destination: gtk::Entry,
@@ -60,11 +78,9 @@ struct Window {
     cancel: gtk::Button,
     flow: RefCell<Option<Flow>>,
     next_flow: Cell<u64>,
-    rows: RefCell<Rows<NavigationKey, NavigationRow>>,
-    list_rows: RefCell<Rows<ListKey, ListRow>>,
     outcome_rows: RefCell<Rows<String, OutcomeRow>>,
-    /// The selection shown by the last render.
-    shown: RefCell<Option<NavigationKey>>,
+    /// The controls that last had the focus in the navigator and in the content.
+    used: [glib::WeakRef<gtk::Widget>; 2],
     /// The control that lost focus because a refresh disabled it.
     lost_focus: glib::WeakRef<gtk::Widget>,
     /// What had focus when the user requested a plan.
@@ -77,6 +93,59 @@ struct Window {
     rendering: Cell<bool>,
     closing: Cell<bool>,
     closed: Cell<bool>,
+}
+
+/// What decides the menu of the selection.
+#[derive(PartialEq)]
+struct Menu {
+    yard: bool,
+    remote: bool,
+    /// The side to update, where the host does not offer what the entries need.
+    changes: Option<String>,
+    sessions: Option<String>,
+}
+impl Menu {
+    fn model(&self) -> gio::Menu {
+        let section = |entries: &[(&str, &str)]| {
+            let section = gio::Menu::new();
+            for (title, action) in entries {
+                section.append(Some(title), Some(&format!("object.{action}")));
+            }
+            section
+        };
+        let menu = gio::Menu::new();
+        let advanced = gio::Menu::new();
+        let sessions = if self.yard {
+            menu.append_section(
+                self.changes.as_deref(),
+                &section(&[("_Apply settings…", "apply")]),
+            );
+            section(&[
+                ("Open a _terminal…", "terminal"),
+                ("_Copy shell command", "copy"),
+            ])
+        } else {
+            if self.remote {
+                menu.append_section(
+                    None,
+                    &section(&[
+                        ("Review server _key…", "review-key"),
+                        ("_Remove server…", "remove"),
+                    ]),
+                );
+            }
+            section(&[
+                ("Open a _terminal on this host", "terminal"),
+                ("Open the system _monitor", "monitor"),
+                ("_Copy shell command", "copy"),
+            ])
+        };
+        advanced.append_section(self.sessions.as_deref(), &sessions);
+        let more = gio::Menu::new();
+        more.append_submenu(Some("A_dvanced"), &advanced);
+        menu.append_section(None, &more);
+        menu
+    }
 }
 
 impl Window {
@@ -162,8 +231,9 @@ impl Window {
 
     fn render_details(&self) {
         let focus = self.focus();
-        let rendered = self.render_pages();
-        self.render_project_actions(rendered);
+        self.render_pages();
+        self.render_overview();
+        self.render_cause();
         self.keep_focus(focus);
     }
 
@@ -187,26 +257,16 @@ impl Window {
             self.lost_focus.set(Some(&before));
         }
         if let Some(widget) = self.lost_focus.upgrade() {
-            if widget.is_mapped() && widget.is_sensitive() && widget.grab_focus() {
+            if !widget.is_mapped() {
+                self.lost_focus.set(None);
+                self.focus_page(&widget);
+            } else if widget.is_sensitive() && widget.grab_focus() {
                 self.lost_focus.set(None);
             }
         }
     }
 
-    /// Sessions of projects use owner descriptors; the rows contain names only.
-    fn render_project_actions(&self, enabled: bool) {
-        let model = self.model.borrow();
-        let Some(snapshot) = &model.host().snapshot else {
-            return;
-        };
-        let ready = enabled && self.flow.borrow().is_none();
-        let gate = Gate::new(&snapshot.subyard, Function::Sessions, ready);
-        for (_, row) in self.list_rows.borrow().iter() {
-            row.set_actions(&gate);
-        }
-    }
-
-    fn render_pages(&self) -> bool {
+    fn render_pages(&self) {
         let scope = self.scope();
         let generation = self.model.borrow().generation;
         let key = self.model.borrow().state_key();
@@ -223,7 +283,6 @@ impl Window {
         if let (Some((_, _, _, details)), Some(key)) = (current, &key) {
             let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
-                &self.stack,
                 crate::pages::PageContext {
                     generation,
                     scope: &scope,
@@ -235,29 +294,14 @@ impl Window {
                 self.state_writable.get(),
                 self.callback(),
             );
-            true
         } else {
             let model = self.model.borrow();
             self.pages.unavailable(
-                &self.stack,
                 generation,
                 &scope,
-                "Details unavailable. Select an available owner or Refresh.",
                 self.state_writable.get(),
                 model.host().snapshot.as_ref().map(|read| &read.subyard),
             );
-            if let Some(snapshot) = &model.host().snapshot {
-                self.pages.render_actions(
-                    &scope,
-                    &snapshot.subyard,
-                    model.host().fresh,
-                    self.state_writable.get(),
-                    &self.callback(),
-                );
-            } else {
-                self.pages.hide_actions();
-            }
-            false
         }
     }
 
@@ -269,91 +313,13 @@ impl Window {
             model.selection.connection_id.clone(),
             model.yard().map(LocalYard::key),
         );
-        self.probe.view_shown(model.generation, &selection);
+        // The connect page takes the place of the selection.
+        if self.flow.borrow().is_none() {
+            self.probe.view_shown(model.generation, &selection);
+        }
         self.render_navigation(&model, &selection);
-        set_text(&self.status, &model.host().status);
         self.render_remote_actions(&model);
-        let mut names = vec![];
-        let list_name;
-        if let Some(yard) = model.yard() {
-            set_text(
-                &self.heading,
-                &format!("{} / {}", model.host().label, yard.name),
-            );
-            set_text(
-                &self.detail,
-                &format!(
-                    "Yard state: {}\nKind: {}{}\n{} projects{}\nObserved: {}",
-                    yard.state,
-                    yard.kind.label(),
-                    yard.role
-                        .as_ref()
-                        .map_or_else(String::new, |role| format!("\nRole: {}", role.label())),
-                    yard.projects.len(),
-                    yard.readiness
-                        .as_ref()
-                        .map_or_else(String::new, |readiness| format!(
-                            "\n{}",
-                            readiness_detail(readiness)
-                        )),
-                    model.host().snapshot.as_ref().unwrap().observed_at
-                ),
-            );
-            list_name = "Projects";
-            for project in &yard.projects {
-                names.push((ListKey::Project(project.id.clone()), project.name.clone()));
-            }
-            if yard.projects.is_empty() {
-                names.push((ListKey::Empty("No projects"), "No projects".into()));
-            }
-        } else {
-            set_text(&self.heading, &model.host().label);
-            list_name = "Yards";
-            if let Some(snapshot) = &model.host().snapshot {
-                set_text(
-                    &self.detail,
-                    &format!(
-                        "Owner: {}\nYard {} · Veranda {}\n{} yards\nObserved: {}",
-                        snapshot.owner.id,
-                        snapshot.engine_version,
-                        product_version(),
-                        snapshot.owner.yards.len(),
-                        snapshot.observed_at
-                    ),
-                );
-                for yard in &snapshot.owner.yards {
-                    let text = format!(
-                        "{} — {} · {}{}",
-                        yard.name,
-                        yard.state,
-                        yard.kind.label(),
-                        yard.role
-                            .as_ref()
-                            .map_or_else(String::new, |role| format!(" · {}", role.label()))
-                    );
-                    names.push((ListKey::Yard(yard.key()), text));
-                }
-                if snapshot.owner.yards.is_empty() {
-                    names.push((ListKey::Empty("No yards"), "No yards".into()));
-                }
-            } else {
-                set_text(
-                    &self.detail,
-                    "Select this owner or Refresh to load its fleet.",
-                );
-            }
-        }
-        self.render_list(names);
-        // Each assignment rebuilds the tab's label, even with an equal text.
-        if self.list_page.name().as_deref() != Some(list_name) {
-            self.list_page.set_title(list_name);
-            self.list_page.set_name(list_name);
-        }
-        self.stack.set_visible_child_name(&model.selection.tab);
-        let refused = model.host().refused().map(|answer| answer.text.as_str());
-        self.refused.show(refused);
-        self.switcher.set_visible(refused.is_none());
-        self.stack.set_visible(refused.is_none());
+        self.render_frame(&model);
         drop(model);
         self.render_details();
         self.render_operation();
@@ -361,80 +327,257 @@ impl Window {
         self.rendering.set(false);
     }
 
-    fn render_navigation(&self, model: &Model, selection: &NavigationKey) {
-        let follow = self.navigation_visibility.following();
-        let mut texts = vec![];
-        for host in &model.hosts {
-            let key = (host.connection.clone(), None);
-            texts.push((key, host.label.clone(), None, None));
-            for yard in host
-                .snapshot
-                .iter()
-                .flat_map(|snapshot| &snapshot.owner.yards)
-            {
-                let readiness = yard.readiness.as_ref().and_then(readiness_summary);
-                texts.push((
-                    (host.connection.clone(), Some(yard.key())),
-                    readiness.as_ref().map_or_else(
-                        || yard.name.clone(),
-                        |readiness| format!("{} · {readiness}", yard.name),
-                    ),
-                    Some(format!("{} / {}", host.label, yard.name)),
-                    readiness.map(|readiness| format!("Readiness: {readiness}")),
-                ));
-            }
-        }
-        let mut rows = self.rows.borrow_mut();
-        let focused = self.navigation.focus_child();
-        rows.update(
-            &self.navigation,
-            texts.iter().map(|(key, ..)| key.clone()).collect(),
-            |(_, yard)| NavigationRow::new(yard.is_some()),
+    fn render_navigation(&self, model: &Model, selection: &NavKey) {
+        let many = navigation::yards(model) > navigation::FILTER_ABOVE;
+        self.navigator.filter.set_visible(many);
+        let filter = self.navigator.filter.text();
+        let rows = navigation::rows(
+            model,
+            &self.folded.borrow(),
+            if many { &filter } else { "" },
+            &|key| self.working(key),
         );
-        for ((_, row), (_, text, accessible, description)) in rows.iter().zip(texts) {
-            row.set(&text, accessible.as_deref(), description);
-        }
-        let Some(row) = rows.get(selection).map(|row| row.row.clone()) else {
+        let weak = self.weak.borrow().clone();
+        let fold: Rc<dyn Fn(Option<String>)> = Rc::new(move |connection| {
+            if let Some(view) = weak.upgrade() {
+                view.fold(connection, None);
+            }
+        });
+        self.navigator.show(&rows, selection, &fold);
+    }
+
+    /// Shows or hides the yards of a host; without a direction, the other of the two.
+    fn fold(&self, connection: Option<String>, open: Option<bool>) {
+        let Some(now) = self.navigator.foldable(&(connection.clone(), None)) else {
             return;
         };
-        drop(rows);
-        if self.navigation.selected_row().as_ref() != Some(&row) {
-            self.navigation.select_row(Some(&row));
+        if open == Some(now) {
+            return;
         }
-        // A removed focused row hands its focus to the selection.
-        if focused.is_some_and(|focused| focused.parent().is_none()) {
-            row.grab_focus();
-        }
-        let changed = self.shown.replace(Some(selection.clone())).as_ref() != Some(selection);
-        if changed || follow {
-            self.navigation_visibility.reveal(&row);
+        if now {
+            self.folded.borrow_mut().insert(connection);
         } else {
-            // Keeps the scroll position that the user chose.
-            self.navigation_visibility.cancel();
+            self.folded.borrow_mut().remove(&connection);
+        }
+        self.render();
+    }
+
+    /// Titles, sections and what stands above them.
+    fn render_frame(&self, model: &Model) {
+        let host = model.host();
+        let yard = model.yard();
+        let failed = failure(host);
+        let (title, subtitle) = match yard {
+            Some(yard) => (&yard.name, &*host.label),
+            None => (&host.label, ""),
+        };
+        if self.flow.borrow().is_none() {
+            self.set_title(title, subtitle);
+        }
+        let time = host.snapshot.as_ref().map(|read| &read.observed_at);
+        let read = time.map(|time| {
+            format!(
+                "{} (F5) · read {}",
+                names::REFRESH,
+                rows::exact_moment(time)
+            )
+        });
+        let read = read.unwrap_or_else(|| format!("{} (F5)", names::REFRESH));
+        if self.refresh.tooltip_text().as_deref() != Some(&read) {
+            self.refresh.set_tooltip_text(Some(&read));
+        }
+        let refused = host.refused().map(|answer| answer.text.as_str());
+        self.refused.show(refused);
+        self.stack.set_visible(refused.is_none());
+        for tabs in &self.tabs {
+            tabs.set_visible(refused.is_none() && self.flow.borrow().is_none());
+        }
+        let waiting = yard.is_some_and(|yard| {
+            subyard_veranda::status::yard_state(yard, None)
+                == subyard_veranda::status::YardState::Waiting
+        });
+        let banner = if refused.is_some() {
+            None
+        } else {
+            failed
+                .and_then(|failed| wording::failure(failed, &host.label, host.snapshot.is_some()))
+                .or_else(|| waiting.then(|| wording::WAITING.into()))
+        };
+        if let Some(text) = &banner {
+            self.banner.set_title(text);
+        }
+        let review = failed == Some(HostState::KeyChanged) && host.connection.is_some();
+        self.banner
+            .set_button_label(review.then_some("Review server key…"));
+        self.banner.set_revealed(banner.is_some());
+
+        let sections = Section::of(yard.is_some());
+        let chosen = Section::named(&model.selection.tab, yard.is_some());
+        // The page that is shown stays there until the next one is.
+        for section in sections {
+            self.section(*section).set_visible(true);
+        }
+        let overview = Section::Overview.icon(yard.is_some());
+        self.section(Section::Overview)
+            .set_icon_name(Some(overview));
+        self.stack.set_visible_child_name(chosen.title());
+        for section in Section::ALL {
+            self.section(section)
+                .set_visible(sections.contains(&section));
+        }
+        self.render_menu(model);
+    }
+
+    fn set_title(&self, title: &str, subtitle: &str) {
+        if self.title.title() != title {
+            self.title.set_title(title);
+            self.content.set_title(title);
+        }
+        if self.title.subtitle() != subtitle {
+            self.title.set_subtitle(subtitle);
         }
     }
 
-    fn render_list(&self, names: Vec<(ListKey, String)>) {
-        let mut rows = self.list_rows.borrow_mut();
-        rows.update(
-            &self.list,
-            names.iter().map(|(key, _)| key.clone()).collect(),
-            |key| {
-                let ListKey::Project(id) = key else {
-                    return ListRow::name("");
-                };
-                let weak = self.weak.borrow().clone();
-                let id = id.clone();
-                ListRow::project(Rc::new(move |kind| {
-                    if let Some(view) = weak.upgrade() {
-                        view.open_project(&id, kind);
-                    }
-                }))
-            },
-        );
-        for ((_, row), (_, text)) in rows.iter().zip(&names) {
-            row.set(text);
+    fn section(&self, section: Section) -> adw::ViewStackPage {
+        let page = self.stack.child_by_name(section.title());
+        self.stack.page(&page.expect("every section has a page"))
+    }
+
+    fn render_menu(&self, model: &Model) {
+        let host = model.host();
+        let reason = |function| {
+            let snapshot = host.snapshot.as_ref()?;
+            snapshot
+                .subyard
+                .offers(function)
+                .err()
+                .map(|answer| answer.text)
+        };
+        let ready = host.fresh && self.flow.borrow().is_none() && !self.closing.get();
+        let menu = Menu {
+            yard: model.yard().is_some(),
+            remote: host.connection.is_some(),
+            changes: reason(Function::Changes),
+            sessions: reason(Function::Sessions),
+        };
+        let sessions = ready && menu.sessions.is_none();
+        let changes = ready && menu.changes.is_none() && self.state_writable.get();
+        self.enable("apply", changes && menu.yard);
+        self.enable("terminal", sessions);
+        self.enable("copy", sessions);
+        self.enable("monitor", sessions && !menu.yard);
+        self.more.set_sensitive(model.initialized);
+        if self.menu.borrow().as_ref() != Some(&menu) {
+            self.more.set_menu_model(Some(&menu.model()));
+            *self.menu.borrow_mut() = Some(menu);
         }
+    }
+
+    fn enable(&self, action: &str, enabled: bool) {
+        let action = self.actions.lookup_action(action);
+        let action = action.and_downcast::<gio::SimpleAction>();
+        action.expect("a known action").set_enabled(enabled);
+    }
+
+    /// The answer of the host in its own words, under the sentence of the banner.
+    fn render_cause(&self) {
+        let model = self.model.borrow();
+        let host = model.host();
+        let cause = match host.error() {
+            Some(error) if error.unavailable.is_none() => Some(error.summary()),
+            Some(_) => None,
+            None => self.details_error.borrow().clone(),
+        };
+        set_text(&self.cause, cause.as_deref().unwrap_or_default());
+        self.cause.set_visible(cause.is_some());
+    }
+
+    /// A short message. What the user has to know for longer stands in the page.
+    fn notice(&self, text: &str) {
+        self.show_toast(text, 5);
+    }
+
+    /// A failure stays until the user closes it or something else is said.
+    fn trouble(&self, text: &str) {
+        self.show_toast(text, 0);
+    }
+
+    fn show_toast(&self, text: &str, seconds: u32) {
+        let toast = rows::toast(text);
+        toast.set_timeout(seconds);
+        if let Some(old) = self.toast.replace(Some(toast.clone())) {
+            old.dismiss();
+        }
+        self.toasts.add_toast(toast);
+    }
+
+    /// Opens an object that the user chose in the navigator or on a page.
+    fn choose(&self, connection: Option<String>, yard: Option<YardKey>) {
+        // The row stands for a yard, not for whichever yard has its name now.
+        let yard = match yard {
+            None => None,
+            Some(key) => match self.model.borrow().yard_name(&connection, &key) {
+                Some(name) => Some(name),
+                None => return,
+            },
+        };
+        let scope = Scope {
+            connection: connection.clone(),
+            yard: yard.clone(),
+        };
+        self.probe.selection_started(&scope);
+        let needs_read = self.model.borrow_mut().select(connection, yard);
+        self.worker
+            .borrow()
+            .save(self.model.borrow().selection.clone());
+        self.details_error.take();
+        self.close_creation();
+        if let Some(old) = self.toast.take() {
+            old.dismiss();
+        }
+        self.render();
+        self.overview.root.vadjustment().set_value(0.0);
+        let shown = self.scope() == scope && self.model.borrow().host().snapshot.is_some();
+        self.probe.selection_finished(&scope, shown);
+        if needs_read {
+            self.read(true);
+        } else {
+            self.request_details();
+        }
+    }
+
+    /// Moves the focus between the navigator and the content, to what was used there last.
+    fn switch_pane(&self) {
+        let focus = self.focus();
+        let in_navigator = focus.is_some_and(|focus| focus.is_ancestor(&self.navigator.root));
+        if self.split.is_collapsed() {
+            self.split.set_show_content(in_navigator);
+        }
+        let used = self.used[usize::from(in_navigator)].upgrade();
+        let used = used.filter(|widget| widget.is_mapped() && widget.is_sensitive());
+        if used.is_some_and(|widget| widget.grab_focus()) {
+            return;
+        }
+        if in_navigator {
+            self.stack.child_focus(gtk::DirectionType::TabForward);
+        } else {
+            self.navigator.focus_selected();
+        }
+    }
+
+    /// The nearest place to a control that is gone, so that the keyboard stays on the page.
+    fn focus_page(&self, gone: &gtk::Widget) {
+        let mut near = gone.parent();
+        while let Some(widget) = near {
+            if widget.is_mapped()
+                && widget.is_ancestor(&self.workspace_content)
+                && widget.grab_focus()
+            {
+                return;
+            }
+            near = widget.parent();
+        }
+        self.stack.child_focus(gtk::DirectionType::TabForward);
     }
 
     /// Closing would end a running operation, so the user decides first.
@@ -479,18 +622,20 @@ impl Window {
         if self.closing.replace(true) {
             return;
         }
-        self.navigation_visibility.cancel();
+        self.navigator.stop();
+        self.close_creation();
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
-        self.repair.set_sensitive(false);
-        self.remove.set_sensitive(false);
+        self.actions
+            .list_actions()
+            .iter()
+            .for_each(|action| self.enable(action, false));
         self.remote_panel.set_sensitive(false);
         self.pages.operation.set_sensitive(false);
         if self.flow.borrow().is_some() {
             self.cancel_remote();
         }
-        self.navigation.set_sensitive(false);
-        self.status.set_text(if self.executing() {
+        self.trouble(if self.executing() {
             "Cancelling the operation. The window closes when the owner reports the outcome…"
         } else {
             "Closing connections…"
@@ -509,8 +654,8 @@ impl Window {
         if admitted {
             // The details are requested once this read is applied.
             drop(model);
-            let status = self.model.borrow_mut().reading();
-            self.status.set_text(status);
+            self.model.borrow_mut().reading();
+            self.render();
         }
     }
 
@@ -530,7 +675,7 @@ impl Window {
                 if changed {
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.save_state();
-                    self.render_operation();
+                    self.render();
                 } else if self.operation.borrow().as_ref().is_some_and(|operation| {
                     operation.operation_id.as_ref() == Some(id)
                         && matches!(
@@ -603,14 +748,13 @@ impl Window {
                 model.initialize(selection.map(|selection| *selection));
                 *self.model.borrow_mut() = model;
                 self.events();
-                self.navigation.set_sensitive(true);
+                self.navigator.list.set_sensitive(true);
                 self.stack.set_sensitive(true);
-                self.switcher.set_sensitive(true);
                 self.refresh.set_sensitive(true);
                 self.render();
                 self.request_details();
                 if let Some(error) = preference_error {
-                    self.status.set_text(&error.summary());
+                    self.trouble(&error.summary());
                 }
             }
             Update::Fleet {
@@ -649,7 +793,7 @@ impl Window {
             Update::Saved { selection, result } => {
                 if selection == self.model.borrow().selection {
                     if let Err(error) = result {
-                        self.status.set_text(&error.summary());
+                        self.trouble(&error.summary());
                     }
                 }
             }
@@ -670,9 +814,10 @@ impl Window {
                             let notice = self.settle_profiles(&details);
                             *self.details.borrow_mut() =
                                 Some((generation, scope, invalidation, details));
+                            self.details_error.take();
                             self.render();
                             if let Some(notice) = notice {
-                                self.status.set_text(notice);
+                                self.trouble(notice);
                             }
                         }
                         Ok(_) => {
@@ -680,8 +825,8 @@ impl Window {
                         }
                         Err(error) => {
                             *self.details.borrow_mut() = None;
+                            *self.details_error.borrow_mut() = Some(error.summary());
                             self.render_details();
-                            self.status.set_text(&error.summary());
                         }
                     }
                 }
@@ -694,7 +839,7 @@ impl Window {
                     if !veranda_lib::client::retryable_not_submitted(&error) {
                         self.state_writable.set(false);
                     }
-                    self.status.set_text(&error.summary());
+                    self.trouble(&error.summary());
                     self.render_operation();
                 }
             }
@@ -715,6 +860,33 @@ impl Window {
     }
 }
 
+/// A bar with the sections, shown by a breakpoint where there is room for it.
+fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(stack)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .halign(gtk::Align::Center)
+        .build();
+    let inner = gtk::Box::new(Orientation::Horizontal, 0);
+    inner.add_css_class("tabs");
+    inner.set_halign(gtk::Align::Center);
+    inner.append(&switcher);
+    let outer = gtk::Box::new(Orientation::Vertical, 0);
+    outer.append(&inner);
+    (outer, inner)
+}
+
+fn about(window: &ApplicationWindow) {
+    adw::AboutDialog::builder()
+        .application_name("Subyard Veranda")
+        .application_icon("org.subyard.Veranda")
+        .version(product_version())
+        .website("https://github.com/subyard/veranda")
+        .license_type(gtk::License::MitX11)
+        .build()
+        .present(Some(window));
+}
+
 pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     if let Some(window) = app.active_window() {
         window.present();
@@ -726,33 +898,102 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .title("Subyard Veranda")
         .default_width(1000)
         .default_height(680)
+        .width_request(360)
+        .height_request(320)
         .build();
     probe.attach(window.upcast_ref());
-    let shell = gtk::Box::new(Orientation::Vertical, 0);
-    let bar = gtk::Box::new(Orientation::Horizontal, 12);
-    bar.set_margin_start(12);
-    bar.set_margin_end(12);
-    bar.set_margin_top(12);
-    bar.set_margin_bottom(12);
-    let title = gtk::Label::new(Some("Subyard Veranda"));
-    title.set_hexpand(true);
-    title.set_xalign(0.0);
-    let refresh = gtk::Button::with_mnemonic("_Refresh");
+
+    // Navigator.
+    let navigator = Navigator::new();
+    navigator.list.set_sensitive(false);
+    let main_menu = gio::Menu::new();
+    main_menu.append(Some("_About Veranda"), Some("window.about"));
+    let menu = gtk::MenuButton::builder()
+        .icon_name("veranda-menu-symbolic")
+        .menu_model(&main_menu)
+        .primary(true)
+        .tooltip_text(names::MENU)
+        .build();
+    set_name(&menu, names::MENU);
+    let side_bar = adw::HeaderBar::new();
+    side_bar.pack_end(&menu);
+    let add_remote = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("veranda-add-symbolic")
+                .label(names::CONNECT)
+                .halign(gtk::Align::Start)
+                .build(),
+        )
+        .css_classes(["flat"])
+        .margin_start(6)
+        .margin_end(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .sensitive(false)
+        .build();
+    set_name(&add_remote, names::CONNECT);
+    let side = adw::ToolbarView::new();
+    side.add_top_bar(&side_bar);
+    side.set_content(Some(&navigator.root));
+    side.add_bottom_bar(&add_remote);
+    side.set_bottom_bar_style(adw::ToolbarStyle::Flat);
+
+    // Content.
+    let stack = adw::ViewStack::new();
+    stack.set_sensitive(false);
+    stack.set_vexpand(true);
+    let overview = Overview::new();
+    let first = Section::Overview;
+    stack.add_titled_with_icon(
+        &overview.root,
+        Some(first.title()),
+        first.title(),
+        first.icon(true),
+    );
+    let pages = crate::pages::Pages::new(&stack);
+    let title = adw::WindowTitle::new("Veranda", "");
+    let refresh = icon_button("veranda-refresh-symbolic", names::REFRESH);
     refresh.set_sensitive(false);
-    bar.append(&title);
-    let add_remote = gtk::Button::with_mnemonic("_Connect remote host");
-    add_remote.set_sensitive(false);
-    let repair = gtk::Button::with_mnemonic("Repair host _key");
-    repair.set_sensitive(false);
-    let remove = gtk::Button::with_mnemonic("Remove connec_tion");
-    remove.set_sensitive(false);
-    bar.append(&remove);
-    bar.append(&repair);
-    bar.append(&refresh);
-    shell.append(&bar);
+    let more = gtk::MenuButton::builder()
+        .icon_name("veranda-more-symbolic")
+        .tooltip_text(names::MORE)
+        .sensitive(false)
+        .build();
+    set_name(&more, names::MORE);
+    let bar = adw::HeaderBar::builder().title_widget(&title).build();
+    bar.pack_end(&more);
+    bar.pack_end(&refresh);
+    let (tabs, wide) = wide_tabs(&stack);
+    let narrow = adw::ViewSwitcherBar::builder().stack(&stack).build();
+    let banner = rows::banner();
+    let cause = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .margin_start(18)
+        .margin_end(18)
+        .margin_top(12)
+        .visible(false)
+        .build();
+    let refused = crate::placeholder::Placeholder::new();
+    refused.label.set_margin_start(18);
+    refused.label.set_margin_end(18);
+    refused.label.set_margin_top(18);
+    pages.operation.set_margin_start(18);
+    pages.operation.set_margin_end(18);
+    pages.operation.set_margin_top(12);
+    let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
+    workspace_content.append(&banner);
+    workspace_content.append(&cause);
+    workspace_content.append(&refused.label);
+    workspace_content.append(&pages.operation);
+    workspace_content.append(&stack);
     let remote_panel = gtk::Box::new(Orientation::Vertical, 8);
     remote_panel.set_margin_start(24);
     remote_panel.set_margin_end(24);
+    remote_panel.set_margin_top(16);
     remote_panel.set_margin_bottom(16);
     let remote_title = gtk::Label::new(None);
     remote_title.set_xalign(0.0);
@@ -778,76 +1019,62 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     remote_panel.append(&remote_detail);
     remote_panel.append(&actions);
     remote_panel.set_visible(false);
-    let body = gtk::Paned::new(Orientation::Horizontal);
-    let navigation = gtk::ListBox::new();
-    navigation.set_selection_mode(gtk::SelectionMode::Single);
-    navigation.set_sensitive(false);
-    navigation.update_property(&[gtk::accessible::Property::Label("Owner hosts and yards")]);
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&navigation)
-        .min_content_width(240)
+    let body = gtk::Box::new(Orientation::Vertical, 0);
+    body.append(&workspace_content);
+    body.append(&remote_panel);
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&body));
+    let page = adw::ToolbarView::new();
+    page.add_top_bar(&bar);
+    page.add_top_bar(&tabs);
+    page.set_content(Some(&toasts));
+    page.add_bottom_bar(&narrow);
+
+    let content = adw::NavigationPage::new(&page, "Veranda");
+    let split = adw::NavigationSplitView::builder()
+        .sidebar(&adw::NavigationPage::new(&side, "Veranda"))
+        .content(&content)
+        .min_sidebar_width(264.0)
+        .max_sidebar_width(264.0)
         .build();
-    let navigator = gtk::Box::new(Orientation::Vertical, 12);
-    scroll.set_vexpand(true);
-    navigator.append(&scroll);
-    navigator.append(&add_remote);
-    body.set_start_child(Some(&navigator));
-    body.set_resize_start_child(false);
-    let workspace = gtk::Box::new(Orientation::Vertical, 16);
-    workspace.set_margin_start(24);
-    workspace.set_margin_end(24);
-    workspace.set_margin_top(16);
-    workspace.set_margin_bottom(16);
-    let heading = gtk::Label::new(Some("This computer"));
-    heading.set_xalign(0.0);
-    heading.add_css_class("title-1");
-    let status = gtk::Label::new(Some("Connecting…"));
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    status.set_selectable(true);
-    let stack = gtk::Stack::new();
-    stack.set_sensitive(false);
-    stack.set_vexpand(true);
-    let switcher = gtk::StackSwitcher::builder()
-        .stack(&stack)
-        .halign(gtk::Align::Start)
+    window.set_content(Some(&split));
+    for (width, folds) in [(900, false), (640, true)] {
+        let condition = adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            f64::from(width),
+            adw::LengthUnit::Px,
+        );
+        let point = adw::Breakpoint::new(condition);
+        point.add_setter(&wide, "visible", Some(&false.to_value()));
+        point.add_setter(&narrow, "reveal", Some(&true.to_value()));
+        if folds {
+            point.add_setter(&split, "collapsed", Some(&true.to_value()));
+        }
+        window.add_breakpoint(point);
+    }
+
+    let form = adw::ToolbarView::new();
+    form.add_top_bar(&adw::HeaderBar::new());
+    form.set_content(Some(&clamped(&pages.creation.root)));
+    let creation = adw::Dialog::builder()
+        .title("Create yard")
+        .content_width(480)
+        .content_height(360)
+        .child(&form)
         .build();
-    switcher.set_sensitive(false);
-    let detail = gtk::Label::new(None);
-    detail.set_xalign(0.0);
-    detail.set_yalign(0.0);
-    detail.set_wrap(true);
-    detail.set_selectable(true);
-    let overview = gtk::Box::new(Orientation::Vertical, 12);
-    overview.append(&detail);
-    stack.add_titled(&overview, Some("Overview"), "Overview");
-    let list = gtk::Box::new(Orientation::Vertical, 12);
-    // A scrollable workspace keeps arbitrarily long typed names visible.
-    let list_content = gtk::Box::new(Orientation::Vertical, 12);
-    list_content.append(&list);
-    let list_scroll = gtk::ScrolledWindow::builder().child(&list_content).build();
-    let list_page = stack.add_titled(&list_scroll, Some("Yards"), "Yards");
-    let pages = crate::pages::Pages::new(&stack);
-    list_content.append(&pages.creation.root);
-    overview.append(&pages.actions);
-    let workspace_content = gtk::Box::new(Orientation::Vertical, 16);
-    workspace_content.set_vexpand(true);
-    workspace_content.append(&heading);
-    workspace_content.append(&status);
-    let refused = crate::placeholder::Placeholder::new();
-    workspace_content.append(&refused.label);
-    workspace_content.append(&switcher);
-    workspace_content.append(&pages.operation);
-    workspace_content.append(&stack);
-    workspace.append(&workspace_content);
-    workspace.append(&remote_panel);
-    body.set_end_child(Some(&workspace));
-    body.set_vexpand(true);
-    shell.append(&body);
-    let frame = adw::ToolbarView::new();
-    frame.add_top_bar(&adw::HeaderBar::new());
-    frame.set_content(Some(&shell));
-    window.set_content(Some(&frame));
+    let actions = gio::SimpleActionGroup::new();
+    window.insert_action_group("object", Some(&actions));
+    let global = gio::SimpleActionGroup::new();
+    let action = gio::SimpleAction::new("about", None);
+    let parent = window.downgrade();
+    action.connect_activate(move |_, _| {
+        if let Some(window) = parent.upgrade() {
+            about(&window);
+        }
+    });
+    global.add_action(&action);
+    window.insert_action_group("window", Some(&global));
+
     let view = Rc::new(Window {
         probe,
         pages,
@@ -859,20 +1086,26 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         operation: RefCell::new(None),
         next_request: Cell::new(0),
         window: window.clone(),
-        navigation_visibility: crate::navigation::Visibility::new(&navigation, &scroll),
-        navigation,
-        heading,
-        status,
-        refused,
-        detail,
-        list,
-        list_page,
-        stack,
-        switcher,
+        toasts,
+        toast: RefCell::new(None),
+        split,
+        navigator,
+        folded: RefCell::default(),
+        content,
+        title,
         refresh,
+        more,
+        menu: RefCell::new(None),
+        actions,
         add_remote,
-        repair,
-        remove,
+        tabs: [tabs.upcast(), narrow.upcast()],
+        banner,
+        cause,
+        details_error: RefCell::new(None),
+        refused,
+        stack,
+        overview,
+        creation,
         remote_panel,
         workspace_content,
         destination,
@@ -883,10 +1116,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         cancel,
         flow: RefCell::new(None),
         next_flow: Cell::new(0),
-        rows: RefCell::default(),
-        list_rows: RefCell::default(),
         outcome_rows: RefCell::default(),
-        shown: RefCell::new(None),
+        used: Default::default(),
         lost_focus: glib::WeakRef::new(),
         plan_focus: glib::WeakRef::new(),
         close_question: RefCell::new(None),
@@ -898,142 +1129,9 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         closed: Cell::new(false),
     });
     *view.weak.borrow_mut() = Rc::downgrade(&view);
-    let weak = Rc::downgrade(&view);
-    view.pages.execute.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade() {
-            view.execute_operation();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.pages.discard.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade() {
-            view.discard_operation();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.pages.cancel.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade() {
-            view.cancel_operation();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.add_remote.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.open_remote(false);
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.repair.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.open_remote(true);
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.remove.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.assess_removal();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.assess.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.assess_remote();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.destination.connect_activate(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.assess_remote();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.accept.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.accept_remote();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.cancel.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.cancel_remote();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.navigation.connect_row_selected(move |_, row| {
-        let Some(view) = weak
-            .upgrade()
-            .filter(|view| !view.rendering.get() && !view.closing.get())
-        else {
-            return;
-        };
-        let Some((connection, yard)) =
-            row.and_then(|row| view.rows.borrow().key(row.index() as usize).cloned())
-        else {
-            return;
-        };
-        // The row stands for a yard, not for whichever yard has its name now.
-        let yard = match yard {
-            None => None,
-            Some(key) => match view.model.borrow().yard_name(&connection, &key) {
-                Some(name) => Some(name),
-                None => return,
-            },
-        };
-        let scope = Scope {
-            connection: connection.clone(),
-            yard: yard.clone(),
-        };
-        view.probe.selection_started(&scope);
-        let needs_read = view.model.borrow_mut().select(connection, yard);
-        view.worker
-            .borrow()
-            .save(view.model.borrow().selection.clone());
-        view.render();
-        let shown = view.scope() == scope && view.model.borrow().host().snapshot.is_some();
-        view.probe.selection_finished(&scope, shown);
-        if needs_read {
-            view.read(true);
-        } else {
-            view.request_details();
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.refresh.connect_clicked(move |_| {
-        if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-            view.read(true);
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    view.stack.connect_visible_child_name_notify(move |stack| {
-        let Some(view) = weak.upgrade().filter(|view| {
-            !view.rendering.get() && !view.closing.get() && view.model.borrow().initialized
-        }) else {
-            return;
-        };
-        if let Some(tab) = stack.visible_child_name() {
-            if view.model.borrow_mut().select_tab(tab.to_string()) {
-                view.worker
-                    .borrow()
-                    .save(view.model.borrow().selection.clone());
-            }
-        }
-    });
-    let weak = Rc::downgrade(&view);
-    window.connect_close_request(move |_| {
-        let Some(view) = weak.upgrade() else {
-            return glib::Propagation::Proceed;
-        };
-        if view.closed.get() {
-            return glib::Propagation::Proceed;
-        }
-        if !view.closing.get() && view.executing() {
-            view.ask_to_close();
-        } else {
-            view.close();
-        }
-        glib::Propagation::Stop
-    });
+    view.connect_signals();
     glib::spawn_future_local(async move {
+        let mut started = false;
         while let Ok(update) = updates.recv().await {
             if matches!(update, Update::Closed) {
                 view.closed.set(true);
@@ -1047,7 +1145,221 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
             // the latest event state on every wake so the final state survives.
             view.events();
             view.apply(update);
+            // The arrow keys work at once.
+            started = started || view.navigator.focus_selected();
         }
     });
     window.present();
+}
+
+impl Window {
+    /// Runs `act` on a click, unless the window closes.
+    fn on_click(&self, button: &gtk::Button, act: fn(&Self)) {
+        let weak = self.weak.borrow().clone();
+        button.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                act(&view);
+            }
+        });
+    }
+
+    fn connect_signals(&self) {
+        self.on_click(&self.pages.execute, Self::execute_operation);
+        self.on_click(&self.pages.discard, Self::discard_operation);
+        self.on_click(&self.pages.cancel, Self::cancel_operation);
+        self.on_click(&self.add_remote, |view| view.open_remote(false));
+        self.on_click(&self.assess, Self::assess_remote);
+        self.on_click(&self.accept, Self::accept_remote);
+        self.on_click(&self.cancel, Self::cancel_remote);
+        self.on_click(&self.refresh, |view| view.read(true));
+        let act = |name: &str, act: fn(&Self)| {
+            let action = gio::SimpleAction::new(name, None);
+            action.set_enabled(false);
+            let weak = self.weak.borrow().clone();
+            action.connect_activate(move |_, _| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    act(&view);
+                }
+            });
+            self.actions.add_action(&action);
+        };
+        act("apply", |view| {
+            let scope = view.scope();
+            view.action(crate::pages::Action::Plan(scope, "init".into(), vec![]));
+        });
+        act("terminal", |view| view.session("shell", false));
+        act("copy", |view| view.session("shell", true));
+        act("monitor", |view| view.session("resources", false));
+        act("review-key", |view| view.open_remote(true));
+        act("remove", Self::assess_removal);
+        let weak = self.weak.borrow().clone();
+        self.banner.connect_button_clicked(move |_| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                view.open_remote(true);
+            }
+        });
+        let weak = self.weak.borrow().clone();
+        self.destination.connect_activate(move |_| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                view.assess_remote();
+            }
+        });
+        self.connect_navigator();
+        let weak = self.weak.borrow().clone();
+        self.stack.connect_visible_child_name_notify(move |stack| {
+            let Some(view) = weak.upgrade().filter(|view| {
+                !view.rendering.get() && !view.closing.get() && view.model.borrow().initialized
+            }) else {
+                return;
+            };
+            if let Some(tab) = stack.visible_child_name() {
+                if view.model.borrow_mut().select_tab(tab.to_string()) {
+                    view.worker
+                        .borrow()
+                        .save(view.model.borrow().selection.clone());
+                }
+            }
+        });
+        let weak = self.weak.borrow().clone();
+        self.window.connect_focus_widget_notify(move |window| {
+            let (Some(view), Some(focus)) = (weak.upgrade(), RootExt::focus(window)) else {
+                return;
+            };
+            if focus.is_ancestor(&view.navigator.root) {
+                view.used[0].set(Some(&focus));
+            } else if focus.is_ancestor(&view.workspace_content) {
+                view.used[1].set(Some(&focus));
+            }
+        });
+        let keys = gtk::ShortcutController::new();
+        keys.set_scope(gtk::ShortcutScope::Global);
+        for (trigger, act) in [
+            ("F5|<Control>r", Self::refresh_by_key as fn(&Self)),
+            ("F6", Self::switch_pane),
+        ] {
+            let weak = self.weak.borrow().clone();
+            let action = gtk::CallbackAction::new(move |_, _| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    act(&view);
+                }
+                glib::Propagation::Stop
+            });
+            keys.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(trigger),
+                Some(action),
+            ));
+        }
+        self.window.add_controller(keys);
+        let weak = self.weak.borrow().clone();
+        self.window.connect_close_request(move |_| {
+            let Some(view) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if view.closed.get() {
+                return glib::Propagation::Proceed;
+            }
+            if !view.closing.get() && view.executing() {
+                view.ask_to_close();
+            } else {
+                view.close();
+            }
+            glib::Propagation::Stop
+        });
+    }
+
+    /// A terminal, the monitor or the command for them, outside of any project.
+    fn session(&self, kind: &str, copy: bool) {
+        self.action(crate::pages::Action::Session(None, kind.into(), copy));
+    }
+
+    fn close_creation(&self) {
+        if self.creation.parent().is_some() {
+            self.creation.close();
+        }
+    }
+
+    fn refresh_by_key(&self) {
+        if self.refresh.is_sensitive() {
+            self.read(true);
+        }
+    }
+
+    fn connect_navigator(&self) {
+        let list = &self.navigator.list;
+        let weak = self.weak.borrow().clone();
+        list.connect_row_selected(move |_, row| {
+            let Some(view) = weak
+                .upgrade()
+                .filter(|view| !view.rendering.get() && !view.closing.get())
+            else {
+                return;
+            };
+            if let Some((connection, yard)) = row.and_then(|row| view.navigator.key(row)) {
+                view.choose(connection, yard);
+            }
+        });
+        // In a narrow window the selected object is behind the list until it is activated.
+        let weak = self.weak.borrow().clone();
+        list.connect_row_activated(move |_, row| {
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            let Some((connection, yard)) = view.navigator.key(row) else {
+                return;
+            };
+            let shown = {
+                let model = view.model.borrow();
+                (
+                    model.selection.connection_id.clone(),
+                    model.selection.yard_key(),
+                )
+            };
+            if shown != (connection.clone(), yard.clone()) {
+                view.choose(connection, yard);
+            }
+            view.split.set_show_content(true);
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak = self.weak.borrow().clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let open = match key {
+                gtk::gdk::Key::Right | gtk::gdk::Key::KP_Right => true,
+                gtk::gdk::Key::Left | gtk::gdk::Key::KP_Left => false,
+                _ => return glib::Propagation::Proceed,
+            };
+            let view = weak.upgrade().filter(|view| !view.closing.get());
+            let row = view.as_ref().and_then(|view| {
+                let row = view.navigator.list.focus_child();
+                view.navigator.key(row?.downcast_ref()?)
+            });
+            if let (Some(view), Some((connection, None))) = (view, row) {
+                view.fold(connection, Some(open));
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        list.add_controller(keys);
+        let weak = self.weak.borrow().clone();
+        self.navigator.filter.connect_search_changed(move |_| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                view.render();
+            }
+        });
+        // Folding shows the object and not the list, and the way back leads to its row.
+        self.split.connect_collapsed_notify(|split| {
+            if split.is_collapsed() {
+                split.set_show_content(true);
+            }
+        });
+        let weak = self.weak.borrow().clone();
+        self.split.connect_show_content_notify(move |split| {
+            if split.is_collapsed() && !split.shows_content() {
+                if let Some(view) = weak.upgrade() {
+                    glib::idle_add_local_once(move || {
+                        view.navigator.focus_selected();
+                    });
+                }
+            }
+        });
+    }
 }

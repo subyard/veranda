@@ -176,10 +176,10 @@ impl ProfileForm {
     pub fn note(&self) -> &str {
         match &self.mode {
             Mode::List => {
-                "A change saves the full list for this yard and takes effect after Reconcile."
+                "A change saves the full list for this yard and takes effect after Apply settings."
             }
             Mode::Levels(_) => {
-                "A change is saved for this yard only and takes effect after Reconcile."
+                "A change is saved for this yard only and takes effect after Apply settings."
             }
             Mode::Blocked(reason) => reason,
         }

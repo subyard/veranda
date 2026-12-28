@@ -1,6 +1,7 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
+use crate::functions::Reason;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -569,9 +570,19 @@ fn released_engines_negotiate_with_native_rust_client() {
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
         for function in Function::ALL.iter().copied() {
+            // Subyard 0.43.0 added these readers; the page of an older one says so.
+            let added = matches!(function, Function::YardChecks | Function::Network);
+            let expected = if added && version.starts_with("0.42.") {
+                Err(Reason::UpdateSubyard)
+            } else {
+                Ok(())
+            };
             assert_eq!(
-                client.subyard.offers(function),
-                Ok(()),
+                client
+                    .subyard
+                    .offers(function)
+                    .map_err(|answer| answer.reason),
+                expected,
                 "{version} {function:?}"
             );
         }
@@ -1367,13 +1378,13 @@ fn failures_to_open_a_session_name_their_cause_without_captured_text() {
             "@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nThe fingerprint is SHA256:private-marker.\nHost key verification failed.\r",
             255,
             "ssh_host_key_changed",
-            "Repair host key",
+            "Review server key",
         ),
         (
             "Unable to negotiate with 192.0.2.1 port 22: no matching host key type found. Their offer: private-marker",
             255,
             "ssh_host_key_changed",
-            "Repair host key",
+            "Review server key",
         ),
         (
             "private-marker@example.test: Permission denied (publickey).",

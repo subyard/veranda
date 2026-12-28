@@ -88,7 +88,7 @@ jobs:
           GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
             XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
             cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-            navigation::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
+            window::navigator::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
             -- --ignored --exact --test-threads=1
           GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
             XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
@@ -113,7 +113,9 @@ jobs:
             a_review_ends_with_its_renewed_or_lost_session \
             rows_and_plans_follow_the_yard_and_not_its_name \
             closing_during_an_operation_asks_and_records_the_real_outcome \
-            unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+            unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
+            a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
+            text_of_a_host_is_never_markup; do
             GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
               XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
               "$checks" "window_tests::$check" --ignored --exact --test-threads=1

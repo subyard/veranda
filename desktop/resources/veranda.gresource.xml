@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/subyard/Veranda">
+    <file>style.css</file>
+    <file>style-dark.css</file>
+    <file>icons/scalable/actions/veranda-add-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-attention-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-busy-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-code-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-computer-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-environments-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-error-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-folder-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-info-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-key-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-menu-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-more-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-next-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-offline-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-ok-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-open-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-power-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-refresh-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-repository-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-running-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-server-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-settings-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-stopped-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-terminal-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-unknown-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-waiting-symbolic.svg</file>
+    <file>icons/scalable/actions/veranda-yard-symbolic.svg</file>
+  </gresource>
+</gresources>

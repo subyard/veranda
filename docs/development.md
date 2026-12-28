@@ -97,8 +97,8 @@ The `release-gui` lane shares the GTK build and runner preparation, then runs
 `/usr/bin/python3 dev/e2e/veranda-release-gui.py --admission GUI ENGINE_VERSION`. It stages
 verified release archives and uses an isolated Xvfb display and session bus, with a configured
 fleet that needs no running containers. The current engine must connect; `refusedEngine` in
-`dev/engines.json` must show the exact text that names the needed release and no enabled mutation buttons.
-The same button check must find enabled Start, Stop and Reconcile controls for the admitted engine.
+`dev/engines.json` must show the exact text that names the needed release and no buttons that change something.
+The admitted engine must show its 20 yards, the sections and `More actions`.
 The separate refused lock does not participate in current/previous selection. On failure it
 uploads private logs, negotiation records and screenshots as `e2e-release-gui-VERSION`.
 The `--growth` and `--wayland-growth` measurement modes need a prepared disposable Debian 13 VM

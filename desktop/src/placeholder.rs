@@ -19,18 +19,18 @@ impl Placeholder {
         Self { label }
     }
     pub fn show(&self, text: Option<&str>) {
-        crate::rows::set_text(&self.label, text.unwrap_or_default());
+        crate::window::rows::set_text(&self.label, text.unwrap_or_default());
         self.label.set_visible(text.is_some());
     }
 }
 
 /// A part of a page: its controls, or the placeholder at the same place.
-pub struct Section {
+pub struct Block {
     pub root: gtk::Box,
     pub content: gtk::Box,
     placeholder: Placeholder,
 }
-impl Section {
+impl Block {
     pub fn new() -> Self {
         let root = gtk::Box::new(Orientation::Vertical, 12);
         let content = gtk::Box::new(Orientation::Vertical, 12);

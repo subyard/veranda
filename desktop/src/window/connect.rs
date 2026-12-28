@@ -10,13 +10,8 @@ impl Window {
             && !self.closing.get();
         self.add_remote.set_sensitive(idle);
         let available = idle && model.selection.connection_id.is_some();
-        self.repair.set_sensitive(available);
-        self.remove.set_sensitive(available);
-        if model.host().host_key_changed() {
-            self.repair.add_css_class("suggested-action");
-        } else {
-            self.repair.remove_css_class("suggested-action");
-        }
+        self.enable("review-key", available);
+        self.enable("remove", available);
     }
 
     /// Asks the native client what removing the selected connection would do.
@@ -31,7 +26,7 @@ impl Window {
         if self.operation.borrow().as_ref().is_some_and(|operation| {
             operation.busy() && operation.scope.connection.as_ref() == Some(&connection)
         }) {
-            self.status.set_text(
+            self.notice(
                 "Finish or discard the current owner operation before removing this connection.",
             );
             return;
@@ -90,11 +85,12 @@ impl Window {
             .expect("flow counter exhausted");
         self.next_flow.set(next);
         *self.flow.borrow_mut() = Some(Flow::new(next, id));
-        self.remote_title.set_text(if repair {
-            "Repair host key"
+        let title = if repair {
+            "Review the server key"
         } else {
-            "Connect remote host"
-        });
+            names::CONNECT
+        };
+        self.remote_title.set_text(title);
         self.destination.set_text(&destination);
         self.destination.set_editable(!repair);
         self.destination.set_sensitive(true);
@@ -105,11 +101,12 @@ impl Window {
         self.remote_panel.set_visible(true);
         self.workspace_content.set_visible(false);
         self.probe.view_hidden();
-        self.navigation.set_sensitive(false);
+        self.navigator.list.set_sensitive(false);
         self.refresh.set_sensitive(false);
-        self.add_remote.set_sensitive(false);
-        self.repair.set_sensitive(false);
-        self.remove.set_sensitive(false);
+        self.close_creation();
+        self.set_title(title, "");
+        self.split.set_show_content(true);
+        self.render();
         self.destination.grab_focus();
     }
 
@@ -167,9 +164,9 @@ impl Window {
         self.flow.borrow_mut().take();
         self.remote_panel.set_visible(false);
         self.workspace_content.set_visible(true);
-        self.navigation.set_sensitive(true);
+        self.navigator.list.set_sensitive(true);
         self.refresh.set_sensitive(true);
-        self.render_remote_actions(&self.model.borrow());
+        self.render();
     }
 
     /// Answers of the worker about a server that is added, repaired or removed.
@@ -274,14 +271,14 @@ impl Window {
                 Ok(removal) => self.review_removal(connection, removal),
                 Err(error) => {
                     self.finish_removal();
-                    self.status.set_text(&error.summary());
+                    self.trouble(&error.summary());
                 }
             },
             Update::RemovalDeclined => self.finish_removal(),
             Update::Removed { connection, result } => {
                 self.finish_removal();
                 if let Err(error) = result {
-                    self.status.set_text(&error.summary());
+                    self.trouble(&error.summary());
                     return;
                 }
                 self.state.borrow_mut().forget_drafts(&connection);
@@ -294,9 +291,7 @@ impl Window {
                 }
                 self.render();
                 if self.focus().is_none() {
-                    if let Some(row) = self.navigation.selected_row() {
-                        row.grab_focus();
-                    }
+                    self.navigator.focus_selected();
                 }
                 if read == Some(true) {
                     self.read(true);

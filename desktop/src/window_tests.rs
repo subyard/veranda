@@ -172,8 +172,10 @@ impl Fixture {
                 "/../contract/yard-rpc/v1/fixtures"
             ),
         );
+        register_resources();
         let app = Application::builder()
             .application_id("org.subyard.VerandaWindowTest")
+            .resource_base_path(RESOURCES)
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(gtk::gio::Cancellable::NONE).unwrap();
@@ -188,11 +190,12 @@ impl Fixture {
         fixture.yards("yards", yards);
         fixture.yards("remote-yards", &["default"]);
         build_ui(&fixture.app, fixture.root.join("state"), probe);
-        fixture.wait("the local owner", || fixture.shows("Connected"));
+        fixture.wait("the local owner", || fixture.connected());
         fixture.wait("the details", || {
-            fixture
-                .button("Start")
-                .is_some_and(|start| start.is_sensitive())
+            fixture.shows("Environments: ")
+                && fixture
+                    .button("Stop…")
+                    .is_some_and(|stop| stop.is_sensitive())
         });
         fixture
     }
@@ -245,6 +248,10 @@ impl Fixture {
     /// Mapped widgets of every open window, dialogs included.
     fn widgets(&self) -> Vec<gtk::Widget> {
         fn collect(widget: gtk::Widget, all: &mut Vec<gtk::Widget>) {
+            // A tooltip comes with the pointer and not with what the test does.
+            if widget.type_().name() == "GtkTooltipWindow" {
+                return;
+            }
             let mut child = widget.first_child();
             while let Some(widget) = child {
                 child = widget.next_sibling();
@@ -278,10 +285,104 @@ impl Fixture {
             .into_iter()
             .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
             .find(|button| {
-                button
-                    .label()
-                    .is_some_and(|label| label.replace('_', "") == name)
+                let label = button.label().map(|label| label.replace('_', ""));
+                label.as_deref() == Some(name) || button.widget_name() == name
             })
+    }
+    fn row(&self, title: &str) -> adw::ActionRow {
+        self.widgets()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<adw::ActionRow>().ok())
+            .find(|row| row.title() == title)
+            .unwrap()
+    }
+    fn stack(&self) -> adw::ViewStack {
+        self.find()
+    }
+    fn find<T: IsA<gtk::Widget>>(&self) -> T {
+        let mut widgets = self.widgets().into_iter();
+        widgets
+            .find_map(|widget| widget.downcast().ok())
+            .expect("the widget is shown")
+    }
+    /// Runs what the window does for a key.
+    fn press(&self, trigger: &str) {
+        let window = self.window();
+        let controllers = window.observe_controllers();
+        let shortcut = (0..controllers.n_items())
+            .filter_map(|index| {
+                let keys = controllers
+                    .item(index)
+                    .and_downcast::<gtk::ShortcutController>()?;
+                (0..keys.n_items())
+                    .filter_map(|index| keys.item(index).and_downcast::<gtk::Shortcut>())
+                    .find(|shortcut| {
+                        shortcut
+                            .trigger()
+                            .is_some_and(|keys| keys.to_str() == trigger)
+                    })
+            })
+            .next()
+            .expect("the key does something");
+        let done =
+            shortcut
+                .action()
+                .unwrap()
+                .activate(gtk::ShortcutActionFlags::EXCLUSIVE, &window, None);
+        assert!(done);
+    }
+    /// An entry of the menu of the selected object.
+    fn act(&self, action: &str) {
+        let action = format!("object.{action}");
+        assert!(WidgetExt::activate_action(&self.window(), &action, None).is_ok());
+    }
+    /// All texts in the menu of the selected object.
+    fn menu(&self) -> String {
+        fn collect(menu: &gtk::gio::MenuModel, text: &mut String) {
+            for index in 0..menu.n_items() {
+                let label = menu.item_attribute_value(index, "label", None);
+                text.push_str(label.as_ref().and_then(|label| label.str()).unwrap_or(""));
+                text.push('\n');
+                for link in ["section", "submenu"] {
+                    if let Some(link) = menu.item_link(index, link) {
+                        collect(&link, text);
+                    }
+                }
+            }
+        }
+        let mut text = String::new();
+        let more = self.widgets().into_iter().find_map(|widget| {
+            let more = widget.downcast::<gtk::MenuButton>().ok()?;
+            (more.widget_name() == "More actions").then_some(more)
+        });
+        collect(&more.unwrap().menu_model().unwrap(), &mut text);
+        text
+    }
+    /// Host and yard in the header, or the title of the page that is there instead.
+    fn page(&self) -> String {
+        let titles = self.widgets().into_iter().filter_map(|widget| {
+            let title = widget.downcast::<adw::WindowTitle>().ok()?;
+            Some(match title.subtitle().as_str() {
+                "" => title.title().to_string(),
+                host => format!("{host} / {}", title.title()),
+            })
+        });
+        titles.last().unwrap_or_default()
+    }
+    /// The state of a navigator row in words.
+    fn state(&self, row: usize) -> String {
+        self.rows()[row].tooltip_text().unwrap_or_default().into()
+    }
+    /// The host of the selection was read and nothing is pending.
+    fn connected(&self) -> bool {
+        let Some(selected) = self.navigation().selected_row() else {
+            return false;
+        };
+        let rows = self.rows();
+        let host = rows[..=selected.index() as usize]
+            .iter()
+            .rfind(|row| row.has_css_class("host"));
+        host.unwrap().tooltip_text().as_deref() == Some("Connected")
     }
     fn click(&self, name: &str) {
         self.wait(name, || {
@@ -298,7 +399,8 @@ impl Fixture {
     fn navigation(&self) -> gtk::ListBox {
         self.widgets()
             .into_iter()
-            .find_map(|widget| widget.downcast().ok())
+            .filter_map(|widget| widget.downcast::<gtk::ListBox>().ok())
+            .find(|list| list.has_css_class("navigator"))
             .unwrap()
     }
     fn rows(&self) -> Vec<gtk::Widget> {
@@ -320,7 +422,7 @@ impl Fixture {
     fn refresh(&self) {
         self.button("Refresh").unwrap().emit_clicked();
         self.pump(Duration::from_millis(400));
-        self.wait("a finished read", || self.shows("Connected"));
+        self.wait("a finished read", || self.connected());
     }
     /// The owner reports a change: actions are disabled until it was read again.
     fn owner_changes(&self, action: &str) {
@@ -332,14 +434,14 @@ impl Fixture {
         };
         self.wait("disabled actions", disabled);
         self.unset("hold-reads");
-        self.wait("enabled actions", || !disabled() && self.shows("Connected"));
+        self.wait("enabled actions", || !disabled() && self.connected());
     }
     fn plan(&self, action: &str) {
         self.click(action);
         self.wait("the review", || self.shows("Confirmation:"));
     }
     fn execute(&self) {
-        self.plan("Stop");
+        self.plan("Stop…");
         self.click("Execute reviewed plan");
         self.wait("a running operation", || {
             self.button("Cancel operation")
@@ -385,7 +487,9 @@ fn refreshes_and_selection_keep_rows_buttons_focus_and_scroll() {
     let before = fixture.rows();
     assert_eq!(before.len(), 32);
     fixture.select(20);
-    fixture.wait("another yard", || fixture.shows("This computer / yard-18"));
+    fixture.wait("another yard", || {
+        fixture.page() == "This computer / yard-18"
+    });
     fixture.refresh();
     assert!(
         fixture.rows() == before,
@@ -414,32 +518,21 @@ fn refreshes_and_selection_keep_rows_buttons_focus_and_scroll() {
     assert_eq!(scroll.value(), 0.0);
 
     // Buttons that a read disables get their focus back.
-    let start = fixture.button("Start").unwrap();
+    let start = fixture.button("Stop…").unwrap();
     start.grab_focus();
-    fixture.owner_changes("Start");
+    fixture.owner_changes("Stop…");
     fixture.wait("focus on the same action", || {
         fixture.focus().as_ref() == Some(start.upcast_ref())
     });
 
-    let stack = fixture
-        .widgets()
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Stack>().ok())
-        .unwrap();
-    stack.set_visible_child_name("Projects");
-    fixture.wait("project actions", || {
-        fixture
-            .button("Code")
-            .is_some_and(|code| code.is_sensitive())
-    });
-    assert!(fixture.shows("yard-18-one"));
-    let code = fixture.button("Code").unwrap();
+    const CODE: &str = "Open yard-18-one in VS Code";
+    let code = fixture.button(CODE).unwrap();
     code.grab_focus();
-    fixture.owner_changes("Code");
+    fixture.owner_changes(CODE);
     fixture.wait("focus on the same project", || {
         fixture.focus().as_ref() == Some(code.upcast_ref())
     });
-    assert!(fixture.button("Code").as_ref() == Some(&code));
+    assert!(fixture.button(CODE).as_ref() == Some(&code));
 }
 
 fn yard_id(digit: char) -> String {
@@ -460,7 +553,7 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     };
     show(&[("default", yard_id('d')), ("work", yard_id('a'))]);
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("This computer / work"));
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
     let before = fixture.rows();
 
     // Renamed, with a check result: the same row with new texts.
@@ -470,8 +563,8 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     );
     show(&[("default", yard_id('d')), ("lab", checked)]);
     assert!(fixture.rows() == before, "a rename replaced rows");
-    assert!(fixture.shows("This computer / lab") && fixture.shows("lab · 2 findings"));
-    assert!(fixture.shows("Readiness: 2 findings") && !fixture.shows("work"));
+    assert!(fixture.page() == "This computer / lab" && !fixture.shows("work-"));
+    assert_eq!(fixture.state(2), "Running, 2 problems");
     let row = &before[2];
     let described = || gtk::test_accessible_has_property(row, gtk::AccessibleProperty::Description);
     assert!(described());
@@ -481,17 +574,17 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
         row.downcast_ref()
     );
     show(&[("default", yard_id('d')), ("lab", yard_id('a'))]);
-    assert!(!fixture.shows("findings") && !described());
+    assert!(described() && fixture.state(2) == "Running");
 
     // Another yard under the same name: a new row, and the selection does not pass on.
     show(&[("default", yard_id('d')), ("lab", yard_id('b'))]);
     let after = fixture.rows();
     assert!(after[..2] == before[..2] && after[2] != before[2]);
-    assert!(fixture.shows("This computer / default"));
+    assert!(fixture.page() == "This computer / default");
     assert_eq!(fixture.focus().as_ref(), Some(&after[1]));
 
     // A reviewed plan cannot reach the yard that took over its name.
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
     assert!(fixture
         .button("Execute reviewed plan")
         .unwrap()
@@ -499,10 +592,10 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     show(&[("default", yard_id('c')), ("lab", yard_id('b'))]);
     fixture.wait("the details of the new yard", || {
         fixture
-            .button("Stop")
+            .button("Stop…")
             .is_some_and(|stop| stop.is_sensitive())
     });
-    assert!(fixture.shows("This computer / default") && fixture.rows()[1] != before[1]);
+    assert!(fixture.page() == "This computer / default" && fixture.rows()[1] != before[1]);
     assert!(!fixture
         .button("Execute reviewed plan")
         .unwrap()
@@ -516,8 +609,9 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
     let quiet = || {
         fixture.wait("usable actions", || {
             fixture
-                .button("Shell")
-                .is_some_and(|shell| shell.is_sensitive())
+                .button("Refresh")
+                .is_some_and(|refresh| refresh.is_sensitive())
+                && fixture.connected()
         });
         fixture.pump(Duration::from_millis(300));
     };
@@ -544,11 +638,7 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
     let fixture = Fixture::open(&["default"]);
-    let stack = fixture
-        .widgets()
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Stack>().ok())
-        .unwrap();
+    let stack = fixture.stack();
     stack.set_visible_child_name("Settings");
     let editor = || {
         fixture
@@ -568,7 +658,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
         fixture.wait("a new session", || count("rpc.negotiate") == 1);
         fixture.wait("usable actions", || {
             fixture
-                .button("Stop")
+                .button("Stop…")
                 .is_some_and(|stop| stop.is_sensitive())
         });
         // Long enough for a loop to show.
@@ -589,7 +679,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
     // Another program updated Subyard: the plan is refused and not sent again.
     fixture.set("requests", "");
     fixture.set("release", "2");
-    fixture.click("Stop");
+    fixture.click("Stop…");
     fixture.wait("the refusal", || fixture.shows("owner_context_changed: "));
     reconnected();
     assert_eq!(
@@ -609,7 +699,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
         (count("operation.plan"), count("operation.execute")),
         (0, 0)
     );
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
 }
 
 #[test]
@@ -617,9 +707,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
 fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     let fixture = Fixture::open(&["default"]);
     let find = || fixture.widgets().into_iter();
-    let stack = find()
-        .find_map(|widget| widget.downcast::<gtk::Stack>().ok())
-        .unwrap();
+    let stack = fixture.stack();
     let editors = || find().filter_map(|widget| widget.downcast::<gtk::TextView>().ok());
     let editor = || editors().next();
     let written = |index| {
@@ -634,20 +722,18 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     let install = |subyard: &str| fixture.install(subyard);
     let settled = |button: &str| {
         fixture.wait("the details", || {
-            fixture.shows("Connected") && fixture.button(button).is_some_and(|b| b.is_sensitive())
+            fixture.connected() && fixture.button(button).is_some_and(|b| b.is_sensitive())
         });
     };
     let tabs = || {
-        [
-            "Overview",
-            "Projects",
-            "Profiles",
-            "Diagnostics",
-            "Settings",
-        ]
-        .into_iter()
-        .filter(|name| fixture.labels().iter().any(|label| label.text() == *name))
-        .count()
+        let pages = stack.pages();
+        let pages = (0..pages.n_items()).filter_map(|index| pages.item(index));
+        let shown = pages.filter(|page| page.property::<bool>("visible"));
+        if stack.is_mapped() {
+            shown.count()
+        } else {
+            0
+        }
     };
     tab("Settings");
     fixture.wait("a settings editor", || editor().is_some());
@@ -658,20 +744,22 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     // Older: the settings, sessions and live updates wait for Subyard, the rest works.
     let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
     install("0.42.1 6 settings-list-v1 session-prepare-v1 ordered-events");
-    settled("Start");
-    assert_eq!(tabs(), 5);
-    assert_eq!(reason("Shell"), (false, Some(old.into())));
-    tab("Projects");
-    assert_eq!(reason("Code"), (false, Some(old.into())));
+    settled("Stop…");
+    assert_eq!(tabs(), 3);
+    assert!(fixture.menu().contains(old));
+    assert_eq!(
+        reason("Open default-one in VS Code"),
+        (false, Some(old.into()))
+    );
     tab("Settings");
     fixture.wait("the placeholder", || fixture.shows(old));
     assert!(editor().is_none() && fixture.button("Review set").is_none());
-    tab("Profiles");
+    tab("Environments");
     fixture.wait("the reason", || {
         fixture.shows("Profiles cannot be changed without the settings of this yard.")
     });
     tab("Overview");
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
     fixture.click("Discard plan");
 
     // Newer: only the reviewed changes wait for Veranda. The draft is still there, and an editor
@@ -679,9 +767,9 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     fixture.set("persist", "changed meanwhile");
     let new = "This server has a newer Subyard that works differently. Update Veranda.";
     install("0.44.0 8 operation-steps-v1");
-    settled("Shell");
-    assert_eq!(reason("Start"), (false, Some(new.into())));
-    assert_eq!(tabs(), 5);
+    settled("Open default-one in VS Code");
+    assert_eq!(reason("Stop…"), (false, Some(new.into())));
+    assert_eq!(tabs(), 3);
     tab("Settings");
     fixture.wait("the editor", || editor().is_some());
     fixture.wait("the reason", || {
@@ -691,18 +779,22 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     assert!(!fixture.stored("desktop").contains("changed meanwhile"));
     tab("Overview");
     fixture.select(0);
-    settled("Shell");
-    tab("Yards");
-    fixture.wait("the placeholder for new yards", || fixture.shows(new));
-    assert!(fixture.button("Review create yard").is_none());
+    fixture.wait("the reason at the row for new yards", || {
+        fixture.connected() && fixture.shows(new)
+    });
 
     // Newer without a difference is no problem.
     install("0.44.0 8");
+    fixture.wait("the row for new yards", || {
+        fixture.connected() && !fixture.shows(new)
+    });
+    ActionRowExt::activate(&fixture.row("Create yard…"));
     fixture.wait("the form for new yards", || {
         fixture
             .button("Review create yard")
             .is_some_and(|create| create.is_sensitive())
     });
+    fixture.find::<adw::Dialog>().force_close();
     assert!(!fixture.shows("Update Veranda") && !fixture.shows("Needs Subyard"));
 
     // Refused: the host stays, and its page is the answer for all of it.
@@ -713,12 +805,12 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
         assert_eq!(fixture.rows().len(), 2);
         assert_eq!(fixture.text().matches(refused).count(), 1);
         assert!(!fixture.shows("incompatible_engine"));
-        assert!(tabs() == 0 && fixture.button("Start").is_none());
+        assert!(tabs() == 0 && fixture.button("Stop…").is_none());
         fixture.select(row);
     }
     fixture.unset("subyard");
     fixture.click("Refresh");
-    settled("Shell");
+    settled("Open default-one in VS Code");
     assert!(tabs() > 0 && !fixture.shows(refused));
 }
 
@@ -727,10 +819,10 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
 fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     let fixture = Fixture::open(&["default", "work"]);
     fixture.install("0.42.1 6 ordered-events cancellation");
-    fixture.wait("the connection", || fixture.shows("Connected"));
+    fixture.wait("the connection", || fixture.connected());
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("This computer / work"));
-    fixture.plan("Stop");
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
+    fixture.plan("Stop…");
     fixture.click("Execute reviewed plan");
     fixture.wait("the operation", || {
         fs::read_to_string(fixture.root.join("requests"))
@@ -746,7 +838,7 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     // Another yard is open when it finishes; the session that ran it is no longer read.
     fixture.select(1);
     fixture.wait("the other yard", || {
-        fixture.shows("This computer / default") && fixture.shows("Connected")
+        fixture.page() == "This computer / default" && fixture.connected()
     });
     fixture.pump(Duration::from_millis(400));
     fixture.yards("yards", &["default", "work", "added"]);
@@ -754,7 +846,7 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     assert_eq!(fixture.rows().len(), 3, "nothing tells about a change");
     fixture.set("finish", "");
     fixture.wait("the inventory after the operation", || {
-        fixture.rows().len() == 4 && fixture.shows("Connected")
+        fixture.rows().len() == 4 && fixture.connected()
     });
 }
 
@@ -765,7 +857,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     let select = |row, yard: &str| {
         fixture.select(row);
         fixture.wait("the yard", || {
-            fixture.shows(&format!("This computer / {yard}"))
+            fixture.page() == format!("This computer / {yard}")
         });
     };
     // Only the owner's session is replaced; the one of the yard runs on.
@@ -775,7 +867,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
         fixture.set("exit-default", "");
         fixture.wait("another Subyard", || {
             let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
-            requests.contains("owner.inventory") && fixture.shows("Connected")
+            requests.contains("owner.inventory") && fixture.connected()
         });
         fixture.pump(Duration::from_millis(400));
     };
@@ -791,7 +883,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     fixture.wait("the outcome", || fixture.shows("cancelled: "));
 
     select(3, "lab");
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
     fixture.click("Execute reviewed plan");
     fixture.wait("the operation", || fixture.shows("The owner is executing"));
     replace_owner("0.43.0 7");
@@ -806,36 +898,37 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
 fn a_review_ends_with_its_renewed_or_lost_session() {
     let fixture = Fixture::open(&["default"]);
     for lost in [false, true] {
-        fixture.plan("Stop");
+        fixture.plan("Stop…");
         fixture.set("requests", "");
         if lost {
             fixture.set("exit", "");
         } else {
             // Another request learns that Subyard was updated.
             fixture.set("release", "2");
-            fixture.click("Shell");
+            fixture.act("terminal");
         }
         fixture.wait("the dropped review", || {
             fixture.shows("Plan discarded.") && fixture.shows("lost or renewed")
         });
         assert!(fixture.button("Execute reviewed plan").is_none());
+        let requests = || fs::read_to_string(fixture.root.join("requests")).unwrap();
         fixture.wait("the new session", || {
-            fixture
-                .button("Stop")
-                .is_some_and(|stop| stop.is_sensitive())
-                && fixture.shows("Connected")
+            requests().contains("rpc.negotiate")
+                && fixture
+                    .button("Stop…")
+                    .is_some_and(|stop| stop.is_sensitive())
+                && fixture.connected()
         });
-        let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
-        assert!(requests.contains("rpc.negotiate") && !requests.contains("operation."));
+        assert!(!requests().contains("operation."));
     }
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
 }
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button() {
     let fixture = Fixture::open(&["default"]);
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
     let focus = fixture.focus().expect("the review has focus");
     let review = focus.downcast::<gtk::Label>().expect("focus is on a text");
     assert!(review.text().contains("Confirmation:"));
@@ -844,7 +937,7 @@ fn a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button() {
     fixture.wait("the discard", || fixture.shows("Plan discarded."));
 
     fixture.set("hold-plan", "");
-    fixture.click("Stop");
+    fixture.click("Stop…");
     let refresh = fixture.button("Refresh").unwrap();
     refresh.grab_focus();
     fixture.unset("hold-plan");
@@ -905,12 +998,12 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     fixture.wait("an unknown outcome", || fixture.shows("Outcome unknown"));
     fixture.unset("crash");
     fixture.wait("the reconnected owner", || {
-        fixture.shows("Connected")
+        fixture.connected()
             && fixture
-                .button("Stop")
+                .button("Stop…")
                 .is_some_and(|stop| stop.is_sensitive())
     });
-    fixture.plan("Stop");
+    fixture.plan("Stop…");
     assert!(fixture.shows("Outcome unknown"));
     fixture.click("Dismiss");
     fixture.wait("the dismissal", || !fixture.shows("Outcome unknown"));
@@ -920,7 +1013,7 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         !fixture.stored("desktop").contains("unknown")
     });
 
-    fixture.click("Connect remote host");
+    fixture.click("Connect a server");
     let destination = fixture
         .widgets()
         .into_iter()
@@ -930,34 +1023,27 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
     fixture.click("Review host key");
     fixture.click("Accept and connect");
     fixture.wait("the remote owner", || {
-        fixture.shows("Owner: remote-owner") && fixture.shows("Connected")
+        fixture.page() == "user@owner.test" && fixture.connected()
     });
     // F6 leaves the navigator for the control last used in the page, and a reply that
     // arrives afterwards does not move the focus.
-    let used = fixture.button("Resources (htop)").unwrap();
+    let used = fixture.button("Stop default").unwrap();
     assert!(used.grab_focus());
-    // Tab leaves the page, which is when the panes note the control.
-    assert!(fixture.window().child_focus(gtk::DirectionType::TabForward));
     fixture.set("hold-reads", "");
     fixture.click("Refresh");
-    fixture.wait("a pending read", || !fixture.shows("Connected"));
+    fixture.wait("a pending read", || !fixture.connected());
     assert!(fixture.navigation().selected_row().unwrap().grab_focus());
-    let panes = fixture
-        .widgets()
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Paned>().ok())
-        .unwrap();
-    assert!(panes.emit_by_name::<bool>("cycle-child-focus", &[&false]));
+    fixture.press("F6");
     assert_eq!(fixture.focus().as_ref(), Some(used.upcast_ref()));
     fixture.unset("hold-reads");
-    fixture.wait("the late reply", || fixture.shows("Connected"));
+    fixture.wait("the late reply", || fixture.connected());
     assert_eq!(fixture.focus().as_ref(), Some(used.upcast_ref()));
     // A removal waits behind a blocked read; no other trust request may replace it.
     fixture.set("hold-reads", "");
     fixture.click("Refresh");
     fixture.pump(Duration::from_millis(100));
-    fixture.click("Remove connection");
-    let add = fixture.button("Connect remote host").unwrap();
+    fixture.act("remove");
+    let add = fixture.button("Connect a server").unwrap();
     assert!(!add.is_sensitive());
     add.emit_clicked();
     assert!(fixture.button("Review host key").is_none());
@@ -970,30 +1056,143 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         "private-marker\nHost key verification failed.\n",
     );
     fixture.wait("the reason and the next action", || {
-        fixture.shows("ssh_host_key_changed: ") && fixture.shows("choose Repair host key")
+        fixture.shows("ssh_host_key_changed: ") && fixture.shows("choose Review server key")
     });
     assert!(!fixture.shows("private-marker"));
-    let repair = fixture.button("Repair host key").unwrap();
-    assert!(repair.is_sensitive() && repair.has_css_class("suggested-action"));
-    fixture.click("Remove connection");
+    fixture.wait("the review of the new key", || {
+        fixture.button("Review server key…").is_some()
+    });
+    fixture.act("remove");
     fixture.wait("the question", || fixture.shows("Remove user@owner.test?"));
     assert!(fixture.shows("The remote host and its yards are unchanged."));
     fixture.click("Keep connection");
     fixture.wait("the kept connection", || {
         fixture
-            .button("Remove connection")
-            .is_some_and(|remove| remove.is_sensitive())
+            .button("Connect a server")
+            .is_some_and(|add| add.is_sensitive())
     });
     assert!(fixture.stored("connections").contains("owner.test"));
-    fixture.click("Remove connection");
+    fixture.act("remove");
     fixture.click("Remove");
     fixture.wait("the local owner", || {
-        !fixture.shows("owner.test") && fixture.shows("This computer / default")
+        !fixture.shows("owner.test") && fixture.page() == "This computer / default"
     });
     assert!(!fixture.stored("connections").contains("owner.test"));
     // The crashed owner runs nothing any more, so closing does not ask.
     fixture.window().close();
     fixture.wait("the closed window", || fixture.app.windows().is_empty());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
+    let fixture = Fixture::open(&["default", "work"]);
+    // The arrow keys work from the start.
+    assert_eq!(
+        fixture.focus().unwrap().widget_name(),
+        "This computer / default"
+    );
+    fixture.select(2);
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
+    let window = fixture.window();
+    let split = fixture.find::<adw::NavigationSplitView>();
+    let width = |width| {
+        window.set_default_size(width, 640);
+        fixture.wait("the width", || split.is_collapsed() == (width < 640));
+        fixture.pump(Duration::from_millis(300));
+    };
+    // Folding shows the open yard, and the way back leads to its row.
+    width(420);
+    assert!(split.shows_content());
+    assert_eq!(fixture.page(), "This computer / work");
+    split.set_show_content(false);
+    fixture.wait("the focus on the row", || {
+        let row = split.sidebar().and_then(|_| fixture.focus());
+        row.is_some_and(|row| row.widget_name() == "This computer / work")
+    });
+    // The focus alone opens nothing; Enter opens the row that has it.
+    let host = fixture.navigation().row_at_index(0).unwrap();
+    host.grab_focus();
+    fixture.pump(Duration::from_millis(100));
+    assert!(!split.shows_content());
+    assert_eq!(fixture.navigation().selected_row().unwrap().index(), 2);
+    host.activate();
+    fixture.wait("the host", || {
+        split.shows_content() && fixture.page() == "This computer"
+    });
+    width(1000);
+    assert_eq!(fixture.page(), "This computer");
+    assert_eq!(fixture.navigation().selected_row().as_ref(), Some(&host));
+
+    // The yards fold away with a key and their selection goes nowhere.
+    let fold = |key| {
+        let controllers = fixture.navigation().observe_controllers();
+        let keys = (0..controllers.n_items()).find_map(|index| {
+            let keys = controllers.item(index)?;
+            let keys = keys.downcast::<gtk::EventControllerKey>().ok()?;
+            Some(keys)
+        });
+        host.grab_focus();
+        let none = gtk::gdk::ModifierType::empty();
+        assert!(keys
+            .unwrap()
+            .emit_by_name::<bool>("key-pressed", &[&key, &0u32, &none]));
+    };
+    let (left, right) = (
+        gtk::gdk::ffi::GDK_KEY_Left as u32,
+        gtk::gdk::ffi::GDK_KEY_Right as u32,
+    );
+    fold(left);
+    assert_eq!(fixture.rows().len(), 1);
+    fold(left);
+    assert_eq!(fixture.rows().len(), 1);
+    fold(right);
+    assert_eq!(fixture.rows().len(), 3);
+    assert_eq!(fixture.focus().as_ref(), Some(host.upcast_ref()));
+
+    // The yard stopped meanwhile: its Stop button is gone, and the focus stays near it.
+    fixture.wait("the actions", || fixture.connected());
+    fixture.button("Stop work").unwrap().grab_focus();
+    let stopped = r#"{"state": "Stopped"}"#.to_owned();
+    fixture.yards_with("yards", &[("default", "{}".into()), ("work", stopped)]);
+    fixture.refresh();
+    fixture.wait("the other action", || {
+        fixture.button("Start work").is_some()
+    });
+    let focus = fixture.focus().expect("the focus is not lost");
+    let near = focus.ancestor(adw::ActionRow::static_type());
+    let near = near.and_downcast::<adw::ActionRow>().unwrap();
+    assert_eq!(near.title(), "work");
+
+    // A section that the next object does not have leads to its Overview.
+    let stack = fixture.stack();
+    stack.set_visible_child_name("Repository");
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default"
+            && stack.visible_child_name().as_deref() == Some("Overview")
+    });
+    assert!(fixture.stored("navigation").contains("Overview"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn text_of_a_host_is_never_markup() {
+    const STATE: &str = "<a href='https://example.test'>on</a> &amp;";
+    let fixture = Fixture::open(&["default"]);
+    let state = format!(r#"{{"state": "{STATE}"}}"#);
+    fixture.yards_with("yards", &[("default", state)]);
+    fixture.refresh();
+    let literal = |text: &str| {
+        let labels = fixture.labels();
+        let mut found = labels.iter().filter(|label| label.text().contains(text));
+        assert!(found.clone().count() > 0, "{text}: {}", fixture.text());
+        assert!(found.all(|label| label.label().contains(text) || !label.uses_markup()));
+    };
+    literal(STATE);
+    fixture.select(0);
+    fixture.wait("the host", || fixture.page() == "This computer");
+    literal(STATE);
 }
 
 #[cfg(feature = "measurement")]
@@ -1043,9 +1242,9 @@ fn a_refresh_is_measured_to_its_own_answer() {
     }
     fixture.wait("the automatic read", || fixture.inventories() == 3);
     fixture.button("Refresh").unwrap().emit_clicked();
-    fixture.wait("the pending read", || !fixture.shows("Connected"));
+    fixture.wait("the pending read", || !fixture.connected());
     fixture.set("release-read", "");
-    fixture.wait("the automatic answer", || fixture.shows("Connected"));
+    fixture.wait("the automatic answer", || fixture.connected());
     fixture.pump(Duration::from_millis(300));
     assert_eq!(fixture.inventories(), 4, "the owner has the refresh");
     assert_eq!(
@@ -1070,19 +1269,21 @@ fn nothing_is_measured_for_a_view_that_was_hidden_or_replaced() {
     fixture.wait("a frame", || fixture.measured("selection").0.len() == 1);
     // Hidden in the same turn, before a frame showed the selection.
     fixture.select(1);
-    fixture.click("Connect remote host");
+    fixture.click("Connect a server");
     fixture.click("Cancel");
-    fixture.wait("the workspace", || fixture.shows("This computer / default"));
+    fixture.wait("the workspace", || {
+        fixture.page() == "This computer / default"
+    });
     fixture.pump(Duration::from_millis(300));
     let (selections, unknown) = fixture.measured("selection");
     assert_eq!((selections.len(), unknown), (1, 1));
 
     // The answer to the refresh puts another yard in the place of the selected one.
     fixture.select(2);
-    fixture.wait("the yard", || fixture.shows("This computer / work"));
+    fixture.wait("the yard", || fixture.page() == "This computer / work");
     fixture.yards("yards", &["default"]);
     fixture.refresh();
-    assert!(fixture.shows("This computer / default"));
+    assert!(fixture.page() == "This computer / default");
     assert_eq!(fixture.measured("local_request"), (vec![], 1));
     fixture.refresh();
     let (requests, unknown) = fixture.measured("local_request");

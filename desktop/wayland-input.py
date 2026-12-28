@@ -215,11 +215,38 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
         raise
 
 
+LOCAL_YARD = 'This computer / default'
+
+
+def row_state(items, atspi, name):
+    """The state that a row of the navigator tells a screen reader."""
+    for node in items:
+        if (node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == name
+                and node.get_state_set().contains(atspi.StateType.SHOWING)):
+            return node.get_description()
+
+
+def read_time(items, atspi):
+    """The time of the shown state, from the tooltip of "Refresh"."""
+    for node in items:
+        if node.get_role() == atspi.Role.PUSH_BUTTON and node.get_name() == 'Refresh':
+            match = re.search(r' · read (.+)', node.get_description() or '')
+            if match: return match[1]
+
+
 def default_scope(items, atspi):
-    assert any(node.get_role() == atspi.Role.LABEL and node.get_name() == 'Local owner / default'
+    # The page has the name of its yard, in every section.
+    assert any(node.get_role() == atspi.Role.GROUPING and node.get_name() == 'default'
                and node.get_state_set().contains(atspi.StateType.SHOWING) for node in items), 'local_scope_changed'
-    assert any(node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == 'Local owner / default'
+    assert any(node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == LOCAL_YARD
                and node.get_state_set().contains(atspi.StateType.SELECTED) for node in items), 'local_scope_changed'
+
+
+def selected_tab(items, atspi):
+    selected = {node.get_name() for node in items if node.get_role() == atspi.Role.PAGE_TAB
+                and node.get_state_set().contains(atspi.StateType.SHOWING)
+                and node.get_state_set().contains(atspi.StateType.SELECTED)}
+    return selected.pop() if len(selected) == 1 else None
 
 
 def focused_controls(items, atspi):
@@ -254,7 +281,7 @@ def default_input(read, expected_focus, deadline, send):
 
 
 def x11_key(pid, key):
-    if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left)', key):
+    if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F5|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left|Right)', key):
         raise ValueError('unsupported X11 key')
     x11_input(pid, ['key', '--clearmodifiers', key])
 
@@ -290,7 +317,7 @@ def x11_keys(pid, arguments, owned):
                 modifiers.remove(name)
             else:
                 key = '+'.join([*modifiers, name])
-                if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left)', key):
+                if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F5|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left|Right)', key):
                     raise ValueError('unsupported X11 key')
                 events.append(('key', key))
         else:
@@ -928,6 +955,9 @@ def main():
         connection.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
             GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
             None, Gio.DBusCallFlags.NONE, 5000, None)
+        if backend == 'x11':
+            # A tooltip under the pointer would be a second window of the application.
+            subprocess.run(['xdotool', 'mousemove', '0', '0'], check=True, timeout=5)
         Atspi.set_timeout(500, 1000)
         Atspi.init()
         context = GLib.MainContext.default()
@@ -1030,9 +1060,9 @@ def main():
                 x11_key(pid, key)
                 result['physical_key_commands'] += 1
             else:
-                keys(*{'alt+r': ('-M', 'alt', '-k', 'r', '-m', 'alt'),
-                       'Tab': ('-k', 'Tab'), 'space': ('-k', 'space'),
+                keys(*{'F5': ('-k', 'F5'), 'F6': ('-k', 'F6'), 'space': ('-k', 'space'),
                        'shift+Tab': ('-M', 'shift', '-k', 'ISO_Left_Tab', '-m', 'shift'),
+                       'Left': ('-k', 'Left'), 'Right': ('-k', 'Right'),
                        'alt+F4': ('-M', 'alt', '-k', 'F4', '-m', 'alt')}[key])
             result['physical_keys'].append(key)
 
@@ -1050,8 +1080,8 @@ def main():
             return observe_nodes(lambda items: focused_controls(items, Atspi), 'default-focus')
 
         def default_key(key, deadline, expected_focus=None):
-            # Mnemonic/window shortcuts do not depend on the current control.
-            assert expected_focus is not None or key in ('alt+r', 'alt+F4')
+            # Window shortcuts do not depend on the current control.
+            assert expected_focus is not None or key in ('F5', 'alt+F4')
             default_input(default_view, expected_focus, deadline, lambda: local_key(key))
 
         def observed():
@@ -1395,40 +1425,46 @@ def main():
             result['local_owner_row_focused'] = True
         else:
             stage = "local-connected"
-            wait(lambda: "Connected" in names())
+            wait(lambda: observe_nodes(lambda items: row_state(items, Atspi, 'This computer'), 'local-state') == 'Connected')
             stage = "local-yard-summary"
-            wait(lambda: any("Yard state: NOT_CREATED" in name and "10 projects" in name for name in names()))
+            wait(lambda: observe_nodes(lambda items: row_state(items, Atspi, LOCAL_YARD), 'local-state') == 'Not created')
+            wait(lambda: 'Projects: 10 in this yard' in names())
             stage = "local-observed"
-            before = wait(observed)
+            def shown_time():
+                return observe_nodes(lambda items: read_time(items, Atspi), 'observed')
+            before = wait(shown_time)
             result["local_default_selected"] = True
             stage = "physical-refresh"
             deadline = time.monotonic() + 20
             time.sleep(1.1)
-            default_key('alt+r', deadline)
-            # Shared mnemonics focus the button instead of activating it.
-            wait(lambda: any(name == 'Refresh' for _, name in current_focus()), deadline=deadline)
-            default_key('space', deadline, (Atspi.Role.PUSH_BUTTON, 'Refresh'))
-            after = wait(lambda: (value if (value := observed()) and value != before else None), deadline=deadline)
+            default_key('F5', deadline)
+            after = wait(lambda: (value if (value := shown_time()) and value != before else None), deadline=deadline)
             result["refresh_observation_changed"] = after != before
-            stage = "physical-projects-tab"
-            deadline = time.monotonic() + 20
-            allowed = {(Atspi.Role.PUSH_BUTTON, name) for name in ('Refresh', 'Shell', 'Copy shell command',
-                       'Start', 'Stop', 'Reconcile', 'Connect remote host')}
-            allowed.update((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Projects', 'Profiles', 'Diagnostics', 'Settings'))
-            allowed.add((Atspi.Role.LABEL, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after))
-            for count in range(65):
-                current = default_view(deadline)['focused']
-                assert len(current) == 1 and current <= allowed, 'focus_target_unavailable'
-                if current == {(Atspi.Role.PAGE_TAB, 'Projects')}: break
-                assert count < 64, 'focus_target_unavailable'
-                previous_focus = next(iter(current))
-                default_key('shift+Tab', deadline, previous_focus)
-                wait(lambda: current_focus() - {previous_focus}, deadline=deadline)
-            default_key('space', deadline, (Atspi.Role.PAGE_TAB, 'Projects'))
+            stage = "local-projects"
             expected = {f"project-00-{index:02}" for index in range(10)}
             wait(lambda: expected <= default_view(deadline)['names'], deadline=deadline)
-            default_view(deadline)
             result["visible_real_project_names"] = 10
+            stage = "physical-section-tab"
+            deadline = time.monotonic() + 20
+            overview, settings = ((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Settings'))
+            row = (Atspi.Role.LIST_ITEM, LOCAL_YARD)
+            assert default_view(deadline)['focused'] == {row}, 'focus_target_unavailable'
+            default_key('F6', deadline, row)
+            # The first check of the page; what it says depends on the engine.
+            check = next(iter(wait(lambda: current_focus() - {row}, deadline=deadline)))
+            assert check[0] == Atspi.Role.LIST_ITEM, 'focus_target_unavailable'
+            default_key('shift+Tab', deadline, check)
+            wait(lambda: current_focus() == {overview}, deadline=deadline)
+            def shown_section():
+                return observe_nodes(lambda items: selected_tab(items, Atspi), 'section')
+            for key, before_key, target in (('Right', overview, settings), ('Left', settings, overview)):
+                deadline = time.monotonic() + 20
+                default_key(key, deadline, before_key)
+                wait(lambda: current_focus() == {target}, deadline=deadline)
+                default_key('space', deadline, target)
+                wait(lambda: shown_section() == target[1], deadline=deadline)
+            default_view(deadline)
+            result["sections_switched_by_keyboard"] = True
 
         if os.environ.get('VERANDA_GTK_UI') == '1' or scenario == 'profile-diagnostic':
             unicode_draft = '庭院 مرحبا α'

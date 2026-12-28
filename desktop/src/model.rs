@@ -1,3 +1,4 @@
+use crate::sections::Section;
 use crate::state::StateKey;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
@@ -22,7 +23,6 @@ pub struct Host {
     host_id: Option<String>,
     pub label: String,
     pub snapshot: Option<LocalFleetSnapshot>,
-    pub status: String,
     pub phase: Phase,
     pub fresh: bool,
     /// The last failure, kept until a read succeeds.
@@ -37,11 +37,6 @@ pub enum Link {
 }
 
 impl Host {
-    pub fn host_key_changed(&self) -> bool {
-        self.error
-            .as_ref()
-            .is_some_and(|error| error.code == "ssh_host_key_changed")
-    }
     pub fn error(&self) -> Option<&NativeError> {
         self.error.as_ref()
     }
@@ -52,21 +47,6 @@ impl Host {
     /// Set while Veranda does not admit the Subyard of this host: what its page says instead.
     pub fn refused(&self) -> Option<&Unavailable> {
         self.error.as_ref()?.unavailable.as_ref()
-    }
-    fn failure(error: &NativeError) -> String {
-        if error.unavailable.is_some() {
-            // The page of the host says it.
-            String::new()
-        } else {
-            error.summary()
-        }
-    }
-    fn reading(&self) -> &'static str {
-        if self.error.is_none() && self.snapshot.is_some() {
-            "Refreshing…"
-        } else {
-            "Connecting…"
-        }
     }
     fn yard_named(&self, name: &str) -> Option<&LocalYard> {
         self.snapshot.as_ref()?.owner.yard(name)
@@ -102,7 +82,6 @@ impl Model {
             host_id: None,
             label: crate::wording::names::LOCAL.into(),
             snapshot: None,
-            status: "Connecting…".into(),
             phase: Phase::Reading,
             fresh: false,
             error: None,
@@ -112,7 +91,6 @@ impl Model {
             host_id: Some(connection.host_id),
             label: connection.destination,
             snapshot: None,
-            status: "Not connected".into(),
             phase: Phase::Idle,
             fresh: false,
             error: None,
@@ -200,7 +178,6 @@ impl Model {
         host.phase = Phase::Idle;
         match result {
             Ok(snapshot) => {
-                host.status = "Connected".into();
                 host.host_id = Some(snapshot.owner.id.clone());
                 host.snapshot = Some(snapshot);
                 host.fresh = true;
@@ -208,7 +185,6 @@ impl Model {
             }
             Err(error) => {
                 // Retain the last authoritative view, visibly marked unavailable.
-                host.status = Host::failure(&error);
                 host.fresh = false;
                 host.error = Some(error);
             }
@@ -246,28 +222,18 @@ impl Model {
             return false;
         };
         host.fresh = false;
-        if host.error.is_none() {
-            host.status = "Inventory changed; refreshing…".into();
-        }
         self.initialized
             && self.selection.connection_id == *connection
             && (host.error.is_none() || available)
     }
 
     /// Shows a read of the selected owner that has started.
-    pub fn reading(&mut self) -> &'static str {
+    pub fn reading(&mut self) {
         let selected = self.selection.connection_id.clone();
-        let Some(host) = self
-            .hosts
-            .iter_mut()
-            .find(|host| host.connection == selected)
-        else {
-            return "Connecting…";
-        };
-        let status = host.reading();
-        host.phase = Phase::Reading;
-        host.status = status.into();
-        status
+        let mut hosts = self.hosts.iter_mut();
+        if let Some(host) = hosts.find(|host| host.connection == selected) {
+            host.phase = Phase::Reading;
+        }
     }
 
     /// Shows an automatic reconnect. The cause of the last failure stays visible.
@@ -283,16 +249,9 @@ impl Model {
             Link::Reconnecting => Phase::Reconnecting,
             Link::Failed(_) => Phase::Idle,
         };
-        host.status = match link {
-            Link::Reconnecting => host.error.as_ref().map_or_else(
-                || "Reconnecting…".into(),
-                |error| {
-                    let text = format!("Reconnecting…\n{}", Host::failure(error));
-                    text.trim_end().into()
-                },
-            ),
-            Link::Failed(error) => Host::failure(host.error.insert(error)),
-        };
+        if let Link::Failed(error) = link {
+            host.error = Some(error);
+        }
     }
 
     pub fn read_complete(
@@ -379,7 +338,6 @@ impl Model {
                 .unwrap();
             host.fresh = false;
             host.phase = Phase::Reading;
-            host.status = host.reading().into();
         }
         changed_owner || !self.host().fresh
     }
@@ -407,23 +365,9 @@ impl Model {
             }
             self.select_yard(yard);
         }
-        let list_tab = if self.selection.yard_name.is_some() {
-            "Projects"
-        } else {
-            "Yards"
-        };
-        if self.selection.tab != "Overview"
-            && self.selection.tab != list_tab
-            && self.selection.tab != "Settings"
-            && self.selection.tab != "Diagnostics"
-            && self.selection.tab
-                != if self.selection.yard_name.is_some() {
-                    "Profiles"
-                } else {
-                    "Sync"
-                }
-        {
-            self.selection.tab = "Overview".into();
+        let tab = Section::named(&self.selection.tab, self.selection.yard_name.is_some());
+        if self.selection.tab != tab.title() {
+            self.selection.tab = tab.title().into();
         }
     }
 
@@ -448,7 +392,6 @@ impl Model {
                 host_id: Some(connection.host_id),
                 label: connection.destination,
                 snapshot: None,
-                status: "Connecting…".into(),
                 phase: Phase::Reading,
                 fresh: false,
                 error: None,
@@ -465,6 +408,14 @@ fn name_and_id(yard: &LocalYard) -> (String, Option<String>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::status::{host_state, HostState};
+
+    fn state(model: &Model) -> HostState {
+        host_state(model.host())
+    }
+    fn cause(model: &Model) -> String {
+        model.host().error().unwrap().summary()
+    }
     use veranda_lib::compatibility::{admit, Protocol};
     use veranda_lib::local_fleet::{LocalOwnerHost, LocalProject};
     pub(crate) fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
@@ -526,20 +477,21 @@ pub(crate) mod tests {
         let text = |model: &Model| model.host().refused().map(|answer| answer.text.clone());
         let old = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
         assert_eq!(text(&model).as_deref(), Some(old));
-        assert_eq!(model.host().status, "");
+        assert_eq!(state(&model), HostState::Incompatible);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Reconnecting…");
+        assert_eq!(state(&model), HostState::Reconnecting);
         model.link(&connection, Link::Failed(refusal(8)));
         assert!(text(&model).unwrap().ends_with("Update Veranda."));
         // Any other failure is a connection error.
         let lost = NativeError::new("disconnected", "Lost.");
         model.link(&connection, Link::Failed(lost));
         assert_eq!(text(&model), None);
-        assert_eq!(model.host().status, "disconnected: Lost.");
+        assert_eq!(state(&model), HostState::Unreachable);
+        assert_eq!(cause(&model), "disconnected: Lost.");
         model.update(&connection, Err(refusal(5)));
         model.update(&connection, Ok(fleet(connection.clone())));
         assert_eq!(text(&model), None);
-        assert_eq!(model.host().status, "Connected");
+        assert_eq!(state(&model), HostState::Connected);
     }
     #[test]
     fn project_sessions_use_ids_even_when_labels_are_other_ids_or_unicode() {
@@ -680,13 +632,13 @@ pub(crate) mod tests {
         );
     }
     #[test]
-    fn restores_available_remote_and_projects_tab() {
+    fn restores_an_available_remote_and_its_section() {
         let mut model = Model::new(vec![remote()]);
         model.update(&None, Ok(fleet(None)));
         model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
         let saved = NavigationSelection {
             yard_name: Some("default".into()),
-            ..NavigationSelection::new(Some("remote".into()), "Projects")
+            ..NavigationSelection::new(Some("remote".into()), "Environments")
         };
         model.restore(Some(saved.clone()));
         assert_eq!(model.selection, saved);
@@ -697,18 +649,9 @@ pub(crate) mod tests {
         for (yard, tabs) in [
             (
                 Some("default"),
-                vec![
-                    "Overview",
-                    "Projects",
-                    "Profiles",
-                    "Diagnostics",
-                    "Settings",
-                ],
+                vec!["Overview", "Settings", "Environments"],
             ),
-            (
-                None,
-                vec!["Overview", "Yards", "Sync", "Diagnostics", "Settings"],
-            ),
+            (None, vec!["Overview", "Settings", "Repository"]),
         ] {
             for tab in tabs {
                 let mut model = Model::new(vec![]);
@@ -718,7 +661,14 @@ pub(crate) mod tests {
                     ..NavigationSelection::new(None, tab)
                 }));
                 assert_eq!(model.selection.tab, tab);
-                model.select_tab(if yard.is_some() { "Sync" } else { "Profiles" }.into());
+                model.select_tab(
+                    if yard.is_some() {
+                        "Repository"
+                    } else {
+                        "Environments"
+                    }
+                    .into(),
+                );
                 assert_eq!(model.selection.tab, "Overview");
             }
         }
@@ -731,7 +681,7 @@ pub(crate) mod tests {
             model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
             let saved = NavigationSelection {
                 yard_name: name,
-                ..NavigationSelection::new(Some(connection.into()), "Projects")
+                ..NavigationSelection::new(Some(connection.into()), "Environments")
             };
             model.restore(Some(saved));
             assert_eq!(model.selection.connection_id, None);
@@ -748,13 +698,13 @@ pub(crate) mod tests {
         );
         model.initialize(Some(NavigationSelection {
             yard_name: Some("default".into()),
-            ..NavigationSelection::new(Some("remote".into()), "Projects")
+            ..NavigationSelection::new(Some("remote".into()), "Environments")
         }));
         assert_eq!(model.selection.connection_id, None);
         assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
         assert_eq!(model.hosts.len(), 2);
         assert!(model.select(Some("remote".into()), None));
-        assert_eq!(model.host().status, "Connecting…");
+        assert_eq!(state(&model), HostState::Connecting);
     }
 
     #[test]
@@ -763,27 +713,25 @@ pub(crate) mod tests {
         let connection = Some("remote".to_string());
         model.initialize(None);
         assert!(model.select(connection.clone(), None));
-        assert_eq!(model.reading(), "Connecting…");
+        model.reading();
+        assert_eq!(state(&model), HostState::Connecting);
         model.update(&connection, Ok(fleet(connection.clone())));
-        assert_eq!(model.reading(), "Refreshing…");
+        model.reading();
+        assert_eq!(state(&model), HostState::Refreshing);
         // A late monitor event cannot replace the state of a live connection.
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Refreshing…");
+        assert_eq!(state(&model), HostState::Refreshing);
         model.invalidate(&connection, false);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Reconnecting…");
+        assert_eq!(state(&model), HostState::Reconnecting);
         let failure = NativeError::new("ssh_host_key_changed", "Repair the key.");
         model.link(&connection, Link::Failed(failure));
-        assert_eq!(model.host().status, "ssh_host_key_changed: Repair the key.");
-        assert!(model.host().host_key_changed());
+        assert_eq!(state(&model), HostState::KeyChanged);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(
-            model.host().status,
-            "Reconnecting…\nssh_host_key_changed: Repair the key."
-        );
+        assert_eq!(state(&model), HostState::Reconnecting);
+        assert_eq!(cause(&model), "ssh_host_key_changed: Repair the key.");
         model.update(&connection, Ok(fleet(connection.clone())));
-        assert_eq!(model.host().status, "Connected");
-        assert!(!model.host().host_key_changed());
+        assert_eq!(state(&model), HostState::Connected);
     }
 
     #[test]
@@ -818,7 +766,7 @@ pub(crate) mod tests {
             incomplete: false,
         });
         model.update(&Some("remote".into()), Err(error));
-        let status = &model.hosts[1].status;
+        let status = model.hosts[1].error().unwrap().summary();
         assert_eq!(
             status,
             "owner_repair_required: Repair the owner.\n• yard default has a pending configuration change\n  Next: run yard migrate"
@@ -863,7 +811,7 @@ pub(crate) mod tests {
             )),
         );
         assert_eq!(model.host().snapshot.as_ref().unwrap().owner.yards.len(), 1);
-        assert!(model.host().status.contains("incompatible_engine"));
+        assert_eq!(state(&model), HostState::Incompatible);
     }
 
     #[test]
@@ -955,7 +903,7 @@ pub(crate) mod tests {
         assert!(model.selection.yard_name.is_none()); // Navigation is gated.
         model.initialize(None);
         model.select(None, Some("default".into()));
-        model.selection.tab = "Projects".into();
+        model.selection.tab = "Environments".into();
         let user = model.selection.clone();
         let generation = model.generation;
         model.initialize(None); // Even a duplicate initialization is harmless.
@@ -967,12 +915,12 @@ pub(crate) mod tests {
     fn startup_tab_choice_cannot_save_before_selection_restoration() {
         let mut model = Model::new(vec![]);
         let initial = model.selection.clone();
-        assert!(!model.select_tab("Yards".into()));
+        assert!(!model.select_tab("Repository".into()));
         assert_eq!(model.selection, initial);
         model.update(&None, Ok(fleet(None)));
         model.initialize(None);
-        assert!(model.select_tab("Projects".into()));
-        assert_eq!(model.selection.tab, "Projects");
+        assert!(model.select_tab("Environments".into()));
+        assert_eq!(model.selection.tab, "Environments");
     }
 
     #[test]
@@ -991,7 +939,7 @@ pub(crate) mod tests {
             ),
             ReadAction::Applied
         );
-        assert!(model.host().status.contains("disconnected"));
+        assert_eq!(state(&model), HostState::Unreachable);
         for _ in 0..3 {
             hints.hint(None, false);
             assert!(!model.invalidate(&None, false));

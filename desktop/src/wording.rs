@@ -1,5 +1,7 @@
 //! The sentences of the window, and the names that tests drive it by. Words of the engine are
 //! turned into words of the user here and nowhere else.
+use crate::status::HostState;
+use veranda_lib::client::Fact;
 use veranda_lib::local_fleet::LocalYard;
 use veranda_lib::protocol::ProjectMode;
 use veranda_lib::readiness::Finding;
@@ -34,6 +36,14 @@ pub fn yard_name(host: &str, yard: &str) -> String {
     format!("{host} / {yard}")
 }
 
+/// Where a yard is, within a sentence.
+pub fn on(host: &str) -> String {
+    match host {
+        names::LOCAL => "on this computer".into(),
+        _ => format!("on {host}"),
+    }
+}
+
 pub fn kind(yard: &LocalYard) -> &str {
     match yard.kind.as_str() {
         "vm" => "virtual machine",
@@ -49,6 +59,50 @@ pub fn origin(mode: Option<&ProjectMode>) -> Option<&'static str> {
         ProjectMode::Bound => Some("folder used in place"),
         ProjectMode::Unknown(_) => None,
     }
+}
+
+/// What stands above the sections while the host cannot be used. `seen` says that they show an
+/// earlier read.
+pub fn failure(state: HostState, host: &str, seen: bool) -> Option<String> {
+    let mut text = match state {
+        HostState::Unreachable => format!("{host} can’t be reached."),
+        HostState::KeyChanged => format!(
+            "{host} answers with another key than the one you confirmed. Nothing was sent to it."
+        ),
+        HostState::SignIn => format!("{host} did not accept the sign-in."),
+        HostState::Incompatible => format!("{host} and this Veranda do not fit together."),
+        _ => return None,
+    };
+    if seen && state != HostState::KeyChanged {
+        text.push_str(" This is what was last seen.");
+    }
+    Some(text)
+}
+
+pub const WAITING: &str = "Starting: the yard is running and waiting for its network address.";
+
+/// The facts of a yard that no other part of its page shows.
+pub fn details(facts: &[Fact]) -> Vec<(String, String)> {
+    let known = facts.iter().filter_map(|fact| {
+        let (label, value) = (fact.label(), fact.value());
+        let yes = |value: &str| match value {
+            "true" => "yes".into(),
+            "false" => "no".into(),
+            _ => value.to_owned(),
+        };
+        Some(match label {
+            "State" | "Projects" | "Initialized" => return None,
+            "IP" if value.is_empty() => ("Address".into(), "none".into()),
+            _ if value.is_empty() => return None,
+            "IP" => ("Address".into(), value.into()),
+            "Incus autostart" => ("Starts with its host".into(), yes(value)),
+            "Desired power" => ("Expected state".into(), value.into()),
+            "Dev user" => ("User in the yard".into(), value.into()),
+            "SSH configured" => ("SSH access is set up".into(), yes(value)),
+            _ => (label.into(), value.into()),
+        })
+    });
+    known.collect()
 }
 
 /// The name of an app from the name of its profile.

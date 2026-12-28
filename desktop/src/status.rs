@@ -50,7 +50,8 @@ impl Icon {
     pub fn style(self) -> &'static str {
         match self {
             Self::Running | Self::Ok => "success",
-            Self::Attention | Self::Unknown | Self::Waiting => "warning",
+            Self::Attention | Self::Unknown => "warning",
+            Self::Waiting => "accent",
             Self::Error | Self::Key => "error",
             Self::Stopped | Self::Busy | Self::Offline | Self::Info => "dim-label",
         }
@@ -97,36 +98,38 @@ impl HostState {
             Self::Incompatible => Icon::Attention,
         }
     }
-    /// The read ended and the user has to know or to do something.
-    pub fn failed(self) -> bool {
-        matches!(
-            self,
-            Self::Unreachable | Self::KeyChanged | Self::SignIn | Self::Incompatible
-        )
-    }
-    /// Another machine may answer behind a changed key, so nothing known of the old one is shown.
-    pub fn hides_yards(self) -> bool {
-        self == Self::KeyChanged
-    }
+}
+
+/// Why the last read of a host failed. It holds while another attempt is under way, so that
+/// neither its yards nor their actions come back before the host has answered.
+pub fn failure(host: &Host) -> Option<HostState> {
+    let error = host.error()?;
+    Some(match error.code.as_str() {
+        _ if error.unavailable.is_some() => HostState::Incompatible,
+        "ssh_host_key_changed" | "host_identity_changed" => HostState::KeyChanged,
+        "ssh_authentication_failed" | "ssh_agent_unavailable" => HostState::SignIn,
+        "incompatible_engine" | "capability_missing" => HostState::Incompatible,
+        _ => HostState::Unreachable,
+    })
+}
+
+/// Another machine may answer behind a changed key, so nothing known of the old one is shown.
+pub fn hides_yards(host: &Host) -> bool {
+    failure(host) == Some(HostState::KeyChanged)
 }
 
 pub fn host_state(host: &Host) -> HostState {
-    match (host.phase, host.error()) {
-        (Phase::Reconnecting, _) => HostState::Reconnecting,
-        (Phase::Reading, None) if host.snapshot.is_some() => HostState::Refreshing,
-        (Phase::Reading, _) => HostState::Connecting,
-        (Phase::Idle, Some(error)) => match error.code.as_str() {
-            _ if error.unavailable.is_some() => HostState::Incompatible,
-            "ssh_host_key_changed" | "host_identity_changed" => HostState::KeyChanged,
-            "ssh_authentication_failed" | "ssh_agent_unavailable" => HostState::SignIn,
-            "incompatible_engine" | "capability_missing" => HostState::Incompatible,
-            _ => HostState::Unreachable,
-        },
-        (Phase::Idle, None) => match &host.snapshot {
+    match host.phase {
+        Phase::Reconnecting => HostState::Reconnecting,
+        Phase::Reading if host.snapshot.is_some() && host.error().is_none() => {
+            HostState::Refreshing
+        }
+        Phase::Reading => HostState::Connecting,
+        Phase::Idle => failure(host).unwrap_or(match &host.snapshot {
             None => HostState::NotLoaded,
             Some(_) if host.fresh => HostState::Connected,
             Some(_) => HostState::Changed,
-        },
+        }),
     }
 }
 
@@ -188,6 +191,16 @@ pub fn yard_state(yard: &LocalYard, working: Option<&'static str>) -> YardState 
     }
 }
 
+/// What a list says of a yard. What was seen before the connection failed is no state of today.
+pub fn shown(host: &Host, yard: &YardState) -> (Icon, String) {
+    if failure(host).is_some() {
+        let seen = yard.label().to_lowercase();
+        (Icon::Unknown, format!("Last seen {seen}"))
+    } else {
+        (yard.icon(), yard.label())
+    }
+}
+
 /// What a submitted command does, in a word for the state of its yard.
 pub fn working(command: &str) -> &'static str {
     match command {
@@ -233,8 +246,8 @@ mod tests {
         ] {
             host.set_error(NativeError::new(code, "x"));
             assert_eq!(host_state(&host), state, "{code}");
-            assert!(state.failed(), "{code}");
-            assert_eq!(state.hides_yards(), state == HostState::KeyChanged);
+            assert_eq!(failure(&host), Some(state), "{code}");
+            assert_eq!(hides_yards(&host), state == HostState::KeyChanged);
         }
         // A refused version is an answer for the whole host, whatever its code is.
         let mut refused = NativeError::new("later", "x");
@@ -242,11 +255,12 @@ mod tests {
         refused.unavailable = old.offers(Function::Inventory).err();
         host.set_error(refused);
         assert_eq!(host_state(&host), HostState::Incompatible);
-        // An attempt that is under way hides the last cause.
+        // An attempt that is under way is the state; the last cause stays known.
         host.phase = Phase::Reading;
         assert_eq!(host_state(&host), HostState::Connecting);
         host.phase = Phase::Reconnecting;
         assert_eq!(host_state(&host), HostState::Reconnecting);
+        assert_eq!(failure(&host), Some(HostState::Incompatible));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 use crate::state::Scope;
 use veranda_lib::client::{HostSyncStatus, Provenance, Setting};
 use veranda_lib::functions::{Function, Subyard, UNKNOWN};
-use veranda_lib::local_fleet::YardReadiness;
 #[derive(Default)]
 pub struct FormLifetime {
     key: Option<(u64, Scope)>,
@@ -139,84 +138,9 @@ pub fn toggle_profile(chosen: &mut Vec<String>, name: &str, active: bool) {
         chosen.push(name.into());
     }
 }
-/// Facts of the owner's last check worth reading in a yard list. None means
-/// nothing to report, including a yard that was never checked.
-pub fn readiness_summary(readiness: &YardReadiness) -> Option<String> {
-    let mut facts = Vec::new();
-    if readiness.security_fail {
-        facts.push("security failure".to_owned());
-    }
-    match readiness.findings {
-        0 => {}
-        1 => facts.push("1 finding".into()),
-        count => facts.push(format!("{count} findings")),
-    }
-    if readiness.unknown > 0 {
-        facts.push(format!("{} unknown", readiness.unknown));
-    }
-    if !matches!(readiness.freshness.as_str(), "absent" | "current") {
-        facts.push(format!("check {}", readiness.freshness.label()));
-    }
-    (!facts.is_empty()).then(|| facts.join(", "))
-}
-/// The Overview line, which also names the time of the check.
-pub fn readiness_detail(readiness: &YardReadiness) -> String {
-    let summary = readiness_summary(readiness);
-    if summary.is_none() && readiness.freshness.as_str() == "absent" {
-        return "Readiness: not checked yet".into();
-    }
-    format!(
-        "Readiness: {}{}",
-        summary.as_deref().unwrap_or("no findings"),
-        readiness
-            .observed_at
-            .as_ref()
-            .map_or_else(String::new, |time| format!(" · Checked: {time}"))
-    )
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn readiness_is_plain_text_and_an_absent_check_is_not_alarming() {
-        let readiness = |value| serde_json::from_value::<YardReadiness>(value).unwrap();
-        for (value, summary, detail) in [
-            (
-                serde_json::json!({"freshness":"absent","findings":0,"unknown":0}),
-                None,
-                "Readiness: not checked yet",
-            ),
-            (
-                serde_json::json!({"freshness":"current","observedAt":"T","findings":0,"unknown":0}),
-                None,
-                "Readiness: no findings · Checked: T",
-            ),
-            (
-                serde_json::json!({"freshness":"current","findings":1,"unknown":0}),
-                Some("1 finding"),
-                "Readiness: 1 finding",
-            ),
-            (
-                serde_json::json!({"freshness":"stale","observedAt":"T","findings":2,"unknown":3,"securityFail":true}),
-                Some("security failure, 2 findings, 3 unknown, check stale"),
-                "Readiness: security failure, 2 findings, 3 unknown, check stale · Checked: T",
-            ),
-            (
-                serde_json::json!({"freshness":"outdated","findings":0,"unknown":0}),
-                Some("check outdated"),
-                "Readiness: check outdated",
-            ),
-            (
-                serde_json::json!({"freshness":"future-freshness","findings":0,"unknown":0}),
-                Some("check unknown"),
-                "Readiness: check unknown",
-            ),
-        ] {
-            let readiness = readiness(value);
-            assert_eq!(readiness_summary(&readiness).as_deref(), summary);
-            assert_eq!(readiness_detail(&readiness), detail);
-        }
-    }
     #[test]
     fn reads_and_inactive_hints_retain_editors_until_deliberate_navigation() {
         let host = Scope {

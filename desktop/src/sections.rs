@@ -8,6 +8,12 @@ pub enum Section {
     Repository,
 }
 impl Section {
+    pub const ALL: [Self; 4] = [
+        Self::Overview,
+        Self::Settings,
+        Self::Environments,
+        Self::Repository,
+    ];
     /// The title, which is also the name in the saved selection.
     pub fn title(self) -> &'static str {
         match self {
@@ -17,9 +23,10 @@ impl Section {
             Self::Repository => "Repository",
         }
     }
-    pub fn icon(self) -> &'static str {
+    pub fn icon(self, yard: bool) -> &'static str {
         match self {
-            Self::Overview => "veranda-overview-symbolic",
+            Self::Overview if yard => "veranda-yard-symbolic",
+            Self::Overview => "veranda-server-symbolic",
             Self::Settings => "veranda-settings-symbolic",
             Self::Environments => "veranda-environments-symbolic",
             Self::Repository => "veranda-repository-symbolic",

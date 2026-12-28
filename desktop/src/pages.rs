@@ -1,7 +1,7 @@
 //! GTK keeps draft widgets alive while authoritative facts and action gates change.
-use crate::placeholder::Section;
-use crate::rows::allow;
-use gtk::prelude::*;
+use crate::placeholder::Block;
+use crate::window::rows::allow;
+use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -10,16 +10,25 @@ use subyard_veranda::presentation::{
     setting_access, sync_notes, FormLifetime, Gate, SettingAccess,
 };
 use subyard_veranda::profiles::{hidden_choices, is_profile_setting, ProfileForm};
+use subyard_veranda::sections::Section;
 use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
-use veranda_lib::client::{Fact, HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
+use veranda_lib::client::{HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
 use veranda_lib::functions::{Function, Subyard};
+use veranda_lib::local_fleet::YardKey;
 
 #[derive(Clone)]
 pub enum Action {
     Draft(String, String),
     Plan(Scope, String, Vec<String>),
     Session(Option<String>, String, bool),
+    /// Start or stop a yard of the selected host.
+    Power(YardKey, &'static str),
+    /// Open a project of the selected yard.
+    Project(String, &'static str),
+    Open(Section),
+    Select(YardKey),
+    Create,
     Error(String),
 }
 pub type Callback = Rc<dyn Fn(Action)>;
@@ -62,14 +71,6 @@ struct Synchronization {
     repository: gtk::Entry,
     git_actions: [gtk::Button; 3],
     keys: gtk::Button,
-}
-/// An Overview action. The buttons exist once, so a refresh or another selection
-/// keeps their focus and accessible objects.
-struct ActionButton {
-    button: gtk::Button,
-    /// Offered for hosts (false), yards (true) or both.
-    yard: Option<bool>,
-    plans: bool,
 }
 /// Reviewed changes of a rendered page.
 struct Changes<'a> {
@@ -136,25 +137,20 @@ impl Forms {
 }
 
 pub struct Pages {
-    pub actions: gtk::Box,
-    pub creation: Section,
-    profiles: Section,
-    settings: Section,
-    sync: Section,
+    pub creation: Block,
+    profiles: Block,
+    settings: Block,
+    sync: Block,
     pub operation: gtk::Box,
     pub operation_text: gtk::Label,
     operation_scroll: gtk::ScrolledWindow,
     pub outcomes: gtk::Box,
     pub outcomes_scroll: gtk::ScrolledWindow,
-    action_buttons: Vec<ActionButton>,
-    /// The selection the kept action buttons act on.
-    action_target: Rc<RefCell<Option<(Scope, Callback)>>>,
     pub execute: gtk::Button,
     pub discard: gtk::Button,
     pub cancel: gtk::Button,
     forms: RefCell<Forms>,
     updating: Rc<Cell<bool>>,
-    diagnostic_facts: gtk::Label,
 }
 fn column() -> gtk::Box {
     gtk::Box::new(Orientation::Vertical, 12)
@@ -246,40 +242,21 @@ fn profile_fact(profile: &Profile) -> String {
         profile.resources().join(", ")
     )
 }
-fn diagnostics(facts: &[Fact]) -> String {
-    facts
-        .iter()
-        .map(|fact| {
-            format!(
-                "{}: {}",
-                fact.label(),
-                if fact.value().is_empty() {
-                    "Unavailable"
-                } else {
-                    fact.value()
-                }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 impl Pages {
-    pub fn new(stack: &gtk::Stack) -> Self {
-        let profiles = Section::new();
-        let settings = Section::new();
-        let diagnostics = column();
-        let sync = Section::new();
-        for (name, widget) in [
-            ("Profiles", &profiles.root),
-            ("Sync", &sync.root),
-            ("Diagnostics", &diagnostics),
-            ("Settings", &settings.root),
+    /// Adds the sections after the Overview.
+    pub fn new(stack: &adw::ViewStack) -> Self {
+        let profiles = Block::new();
+        let settings = Block::new();
+        let sync = Block::new();
+        for (section, block) in [
+            (Section::Settings, &settings),
+            (Section::Environments, &profiles),
+            (Section::Repository, &sync),
         ] {
-            let scroll = gtk::ScrolledWindow::builder().child(widget).build();
-            stack.add_titled(&scroll, Some(name), name);
+            let scroll = crate::window::clamped(&block.root);
+            let title = section.title();
+            stack.add_titled_with_icon(&scroll, Some(title), title, section.icon(true));
         }
-        let diagnostic_facts = label(&diagnostics, "Unavailable");
         let operation = column();
         let operation_text = gtk::Label::new(None);
         operation_text.set_xalign(0.0);
@@ -307,42 +284,8 @@ impl Pages {
         operation.append(&row);
         operation.append(&outcomes_scroll);
         operation.set_visible(false);
-        let actions = gtk::Box::new(Orientation::Horizontal, 8);
-        let action_target = Rc::new(RefCell::new(None::<(Scope, Callback)>));
-        let action_buttons = [
-            ("_Shell", None, "shell", false),
-            ("_Copy shell command", None, "shell", true),
-            ("_Start", Some(true), "start", false),
-            ("S_top", Some(true), "stop", false),
-            ("_Reconcile", Some(true), "init", false),
-            ("_Resources (htop)", Some(false), "resources", false),
-        ]
-        .into_iter()
-        .map(|(title, yard, name, copy)| {
-            let plans = yard == Some(true);
-            let button = gtk::Button::with_mnemonic(title);
-            let target = action_target.clone();
-            button.connect_clicked(move |_| {
-                let Some((scope, callback)) = target.borrow().clone() else {
-                    return;
-                };
-                callback(if plans {
-                    plan(&scope, name, &[])
-                } else {
-                    Action::Session(None, name.into(), copy)
-                });
-            });
-            actions.append(&button);
-            ActionButton {
-                button,
-                yard,
-                plans,
-            }
-        })
-        .collect();
         Self {
-            actions,
-            creation: Section::new(),
+            creation: Block::new(),
             profiles,
             settings,
             sync,
@@ -351,14 +294,11 @@ impl Pages {
             operation_scroll: scroll,
             outcomes,
             outcomes_scroll,
-            action_buttons,
-            action_target,
             execute,
             discard,
             cancel,
             forms: RefCell::new(Forms::default()),
             updating: Rc::new(Cell::new(false)),
-            diagnostic_facts,
         }
     }
     fn context(&self, generation: u64, scope: &Scope) {
@@ -376,32 +316,16 @@ impl Pages {
                 ..Forms::default()
             };
         }
-        self.creation.root.set_visible(scope.yard.is_none());
-    }
-    /// A tab depends on what is selected, never on the Subyard of the host.
-    fn visibility(&self, stack: &gtk::Stack, scope: &Scope) {
-        for (name, visible) in [
-            ("Profiles", scope.yard.is_some()),
-            ("Sync", scope.yard.is_none()),
-        ] {
-            stack
-                .page(&stack.child_by_name(name).unwrap())
-                .set_visible(visible);
-        }
     }
     /// No details are known. `subyard` is what the host reported, if it was read before.
     pub fn unavailable(
         &self,
-        stack: &gtk::Stack,
         generation: u64,
         scope: &Scope,
-        message: &str,
         mutable: bool,
         subyard: Option<&Subyard>,
     ) {
         self.context(generation, scope);
-        self.visibility(stack, scope);
-        self.diagnostic_facts.set_text(message);
         let forms = self.forms.borrow();
         forms.profiles_unavailable(mutable);
         forms.settings_unavailable(mutable);
@@ -419,39 +343,12 @@ impl Pages {
             }
         }
     }
-    pub fn render_actions(
-        &self,
-        scope: &Scope,
-        subyard: &Subyard,
-        enabled: bool,
-        mutable: bool,
-        callback: &Callback,
-    ) {
-        let changes = Gate::new(subyard, Function::Changes, enabled && mutable);
-        let sessions = Gate::new(subyard, Function::Sessions, enabled);
-        *self.action_target.borrow_mut() = Some((scope.clone(), callback.clone()));
-        for action in &self.action_buttons {
-            action
-                .button
-                .set_visible(action.yard.is_none_or(|yard| yard == scope.yard.is_some()));
-            let gate = if action.plans { &changes } else { &sessions };
-            allow(&action.button, gate, true);
-        }
-    }
-    /// Without a known owner there is nothing to act on.
-    pub fn hide_actions(&self) {
-        self.action_target.borrow_mut().take();
-        for action in &self.action_buttons {
-            action.button.set_visible(false);
-        }
-    }
     pub fn set_operation_text(&self, text: &str) {
-        crate::rows::set_text(&self.operation_text, text);
+        crate::window::rows::set_text(&self.operation_text, text);
         self.operation_scroll.set_visible(!text.is_empty());
     }
     pub fn render(
         &self,
-        stack: &gtk::Stack,
         context: PageContext<'_>,
         details: &Details,
         enabled: bool,
@@ -462,14 +359,12 @@ impl Pages {
             generation, scope, ..
         } = context;
         self.context(generation, scope);
-        self.visibility(stack, scope);
         let subyard = details.subyard();
         let changes = Changes {
             gate: Gate::new(subyard, Function::Changes, enabled && mutable),
             mutable,
             subyard,
         };
-        self.render_actions(scope, subyard, enabled, mutable, &callback);
         self.updating.set(true);
         let mut forms = self.forms.borrow_mut();
         match details {
@@ -488,11 +383,6 @@ impl Pages {
                     &changes,
                     &callback,
                 );
-                self.diagnostic_facts
-                    .set_text(&match details.diagnostics().value() {
-                        Ok(facts) => diagnostics(facts),
-                        Err(text) => text,
-                    });
             }
             Details::Host(details) => {
                 self.settings(
@@ -502,8 +392,6 @@ impl Pages {
                     &changes,
                     &callback,
                 );
-                self.diagnostic_facts
-                    .set_text(&diagnostics(details.diagnostics()));
                 let creation = subyard.offers(Function::YardCreation);
                 if let Err(answer) = creation {
                     self.creation.unavailable(&answer.text);
@@ -991,7 +879,7 @@ mod tests {
     #[ignore = "requires isolated GTK display; run exact owning test single-threaded"]
     fn an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why() {
         gtk::init().unwrap();
-        let pages = Pages::new(&gtk::Stack::new());
+        let pages = Pages::new(&adw::ViewStack::new());
         let mut forms = Forms::default();
         let scope = Scope {
             connection: None,

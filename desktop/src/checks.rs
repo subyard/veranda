@@ -234,7 +234,7 @@ fn secrets(sync: &HostSyncStatus) -> Check {
         let text = format!("the last exchange with {} failed", list(&failing));
         check(CheckState::Attention, &text).detail(shared)
     } else if peers.is_empty() {
-        check(CheckState::Info, "kept on this host only").detail(shared)
+        check(CheckState::Info, "kept on this host only").detail(plural(records as usize, "secret"))
     } else {
         check(CheckState::Ok, "in sync").detail(shared)
     }

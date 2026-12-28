@@ -241,8 +241,10 @@ engines that offer the streams.
 - [`profile_setup.rs`](../client/src/profile_setup.rs) builds the form from `setup` of `profile.list`.
   Every field of the contract is required and none is secret; the secret is the value of the stream. A
   form with an unknown field kind is not shown, and Veranda asks for its own update. `profile enable` is
-  a separate ordinary plan. `progress` tells which of the two steps is done; a plan of `profile setup`
-  without fields and without changes means connected.
+  a separate ordinary plan. For GitHub a third step lets ordinary Git in the yard use it: the setting
+  `GITHUB_GIT_MODE` with the values that the host allows, then the operation that applies it.
+  `progress` tells which steps are done. A plan of `profile setup` without fields and without changes
+  means connected, and `convergence` tells whether the yard has the saved settings of the profile.
 - A plan without consequences is refused, because they name who can read the secret. Show all of them.
 
 ## Administrator password

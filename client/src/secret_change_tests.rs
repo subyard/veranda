@@ -264,8 +264,92 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
     let nothing_known = Progress {
         connected: Step::Unknown(None),
         enabled: Step::Unknown(None),
+        git: None,
     };
     assert_eq!(nothing_known.next(), Next::Connect);
+}
+
+/// The third step of GitHub, for every state that somebody can have left behind.
+#[test]
+fn git_uses_github_only_after_the_choice_is_saved_and_applied() {
+    let fixture = ManagerFixture::new("manager-offers-all");
+    with_yard(&fixture);
+    let mut steps = tests::fixture("operation-exact")["plan"]["steps"].clone();
+    for step in steps.as_array_mut().unwrap() {
+        step["decision"] = json!("skip");
+    }
+    let connected = json!({ "steps": steps });
+    let refused = json!({"error":"plan_failed"});
+    let state = |plan: &Value, selected: bool, convergence: &str, mode: Option<&str>| {
+        let mut list = tests::fixture("profile-list");
+        list["profiles"][0]["name"] = json!("github");
+        list["profiles"][0]["selected"] = json!(selected);
+        list["profiles"][0]["convergence"] = json!(convergence);
+        let mut settings = tests::fixture("settings-list");
+        if let Some(mode) = mode {
+            let mut setting = settings["settings"][0].clone();
+            setting["name"] = json!("GITHUB_GIT_MODE");
+            setting["type"] = json!("string");
+            setting["application"] = json!("yard init");
+            // "chosen off": saved by somebody, not the default.
+            let value = mode.trim_start_matches("chosen ");
+            setting["value"] = json!(value);
+            let level = if mode == "off" { "default" } else { "yard" };
+            setting["provenance"] =
+                json!([{"scope":level,"role":"r","status":"effective","value":value}]);
+            setting["enum"] = json!(["off", "broker-first"]);
+            settings["settings"].as_array_mut().unwrap().push(setting);
+        }
+        answers(&fixture, "operation.plan", plan);
+        answers(&fixture, "profile.list", &list);
+        answers(&fixture, "settings.list", &settings);
+        profile_setup::progress(&fixture.client, None, "default".into(), "github")
+    };
+    let on = Some("broker-first");
+    let off = Some("off");
+    let back = Some("chosen off");
+    for (plan, selected, convergence, mode, next) in [
+        (&refused, true, "current", on, Next::Connect),
+        (&connected, false, "unknown", on, Next::Enable),
+        (&connected, true, "changes-required", off, Next::Enable),
+        (&connected, true, "unknown", off, Next::Enable),
+        (&connected, true, "current", off, Next::SaveGit),
+        // Offered with the reason why it cannot be done here.
+        (&connected, true, "current", None, Next::SaveGit),
+        (&connected, true, "current", Some("made-up"), Next::SaveGit),
+        // Saved, but the yard still has the old choice, or is stopped.
+        (&connected, true, "changes-required", on, Next::ApplyGit),
+        (&connected, true, "unknown", on, Next::ApplyGit),
+        (&connected, true, "current", on, Next::Nothing),
+        // The way back is a choice that has to reach the yard too.
+        (&connected, true, "changes-required", back, Next::ApplyGit),
+        (&connected, true, "current", back, Next::SaveGit),
+    ] {
+        let progress = state(plan, selected, convergence, mode);
+        assert_eq!(progress.next(), next, "{selected} {convergence} {mode:?}");
+        let git = progress.git.as_ref().unwrap();
+        assert_eq!(git.turn_on.is_ok(), mode.is_some());
+        assert_eq!(git.applied == Step::Done, convergence == "current");
+        // A later step that is open leaves the earlier ones.
+        let text = progress.text();
+        let stored = text.starts_with("The connection");
+        assert_eq!(stored, !matches!(next, Next::Connect | Next::Nothing));
+    }
+
+    // A difference can be only the mode, which nobody can read here.
+    state(&connected, true, "changes-required", on);
+    answers(&fixture, "settings.list", &json!({"error":"internal"}));
+    let read = profile_setup::progress(&fixture.client, None, "default".into(), "github");
+    assert!(matches!(
+        read.git.as_ref().unwrap().saved,
+        Step::Unknown(Some(_))
+    ));
+    assert_eq!(
+        (&read.enabled, read.next()),
+        (&Step::Unknown(None), Next::Enable)
+    );
+    let other = profile_setup::progress(&fixture.client, None, "default".into(), "sample");
+    assert_eq!(other.git, None, "only GitHub has this step");
 }
 
 /// Looks for the bytes everywhere outside the pipe: what both owners received, the logs and state
@@ -439,6 +523,17 @@ fn a_released_engine_describes_a_known_form_or_does_not_offer_it() {
         let ledger = decode::<credentials::Ledger>(answer("credential.status")).unwrap();
         assert!(ledger.accept().unwrap().own().is_none(), "no list yet");
         let github = list.profiles.iter().find(|entry| entry.name() == "github");
+        let settings = decode::<SettingsList>(answer("settings.list")).unwrap();
+        let mode = settings.settings.iter();
+        let mode = mode.filter(|setting| setting.name() == "GITHUB_GIT_MODE");
+        let [mode] = mode.collect::<Vec<_>>()[..] else {
+            panic!("{version}: no mode of Git");
+        };
+        assert!(mode.choices().iter().any(|value| value == "broker-first"));
+        assert_eq!(
+            (mode.value(), mode.application()),
+            (Some("off"), "yard init")
+        );
         match Form::of(&rpc.subyard, github.unwrap()) {
             Ok(form) => {
                 assert_eq!(form.unwrap().fields().len(), 2, "{version}");

@@ -108,6 +108,68 @@ fn a_selected_profile_counts_as_enabled_only_when_the_host_found_it_installed() 
         (true, "current", Step::Done),
     ] {
         let profile = profile(json!({"selected":selected,"convergence":convergence}));
-        assert_eq!(enabled(&profile), step, "{selected} {convergence}");
+        assert_eq!(enabled(&profile, false), step, "{selected} {convergence}");
     }
+}
+
+/// As both released engines describe it.
+fn mode(change: Value) -> Setting {
+    let mut setting = json!({
+        "name":"GITHUB_GIT_MODE", "kind":"scalar", "type":"string", "default":"off",
+        "value":"off", "valueAvailable":true, "aliases":[], "scopes":["shipped","yard","command"],
+        "syncable":true, "merge":"replace", "application":"yard init", "owner":"profile:github",
+        "enum":["off","broker-first","broker-last"], "minimum":0, "maximum":0, "optional":false,
+        "editable":true, "provenance":[
+            {"scope":"default","role":"shipped defaults","status":"effective","value":"off"},
+            {"scope":"command","role":"command override","status":"unset"},
+        ],
+    });
+    for (name, value) in change.as_object().unwrap() {
+        setting[name] = value.clone();
+    }
+    serde_json::from_value(setting).unwrap()
+}
+
+#[test]
+fn the_choice_for_git_comes_from_the_values_and_the_state_of_the_host() {
+    let git = |change: Value| Git::of(Some(&mode(change)), Step::Done);
+    let set = |value| {
+        operation(
+            "config",
+            &["set", GIT_MODE, value, "--scope", "yard", "--local"],
+        )
+    };
+    let offered = git(json!({}));
+    assert_eq!(offered.saved, Step::NotDone);
+    assert_eq!(offered.turn_on, Ok(set("broker-first")));
+    assert_eq!(offered.turn_off, Ok(set("off")));
+    assert_eq!(offered.apply, Some(operation("init", &[])));
+    for (value, saved) in [
+        ("broker-first", Step::Done),
+        ("broker-last", Step::Done),
+        ("made-up", Step::Unknown(None)),
+    ] {
+        assert_eq!(git(json!({ "value": value })).saved, saved, "{value}");
+    }
+    let missing = git(json!({"enum":["off","made-up"]}));
+    assert!(missing.turn_on.is_err() && missing.turn_off.is_ok());
+    let fixed = json!([{"scope":"command","role":"r","status":"effective","value":"off"}]);
+    for change in [
+        json!({"editable":false}),
+        json!({"scopes":["host"]}),
+        json!({"provenance":fixed}),
+    ] {
+        let refused = git(change.clone());
+        assert!(
+            refused.turn_on.is_err() && refused.turn_off.is_err(),
+            "{change}"
+        );
+    }
+    let unknown = git(json!({"application":"made-up"}));
+    assert_eq!((unknown.turn_on, unknown.apply), (Err(UNKNOWN), None));
+    let next_command = git(json!({"application":"next command"}));
+    assert_eq!(next_command.apply, None);
+    let absent = Git::of(None, Step::Done);
+    assert_eq!(absent.saved, Step::Unknown(None));
+    assert!(absent.turn_on.is_err());
 }

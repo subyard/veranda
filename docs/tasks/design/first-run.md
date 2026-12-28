@@ -49,5 +49,7 @@ only for a yard on this computer. "Private repository? Connect GitHub first" lea
 **Secret.** A hidden field or a file, never both; where it is stored and which yards see it, from the plan. For a file
 offer to delete the downloaded copy after success.
 
-**GitHub.** Fields from `setup` in `profile.list`; plan, then the key file as a secret; then the switch for the yard as a
-second plan.
+**GitHub.** Fields from `setup` in `profile.list`; plan, then the key file as a secret. Then one switch, "Use GitHub for Git
+in this yard": `profile enable` for the yard, the setting `GITHUB_GIT_MODE` with the value `broker-first`, and `init`, which
+applies it. Each is a plan of its own and can be repeated alone. If a later one fails, the earlier ones stay, and the text says
+so. "Off" is the way back.

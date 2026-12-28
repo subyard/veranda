@@ -1795,6 +1795,20 @@ impl Client {
             .as_ref(),
         )
     }
+    /// Only the settings of a yard.
+    pub fn settings(
+        &self,
+        connection: Option<String>,
+        yard: String,
+    ) -> Result<Part<Vec<Setting>>, NativeError> {
+        self.settings_part(
+            self.session(SessionKey {
+                connection,
+                yard: Some(yard),
+            })?
+            .as_ref(),
+        )
+    }
     /// The credentials that a host knows and the hosts that share them.
     pub fn credentials(
         &self,

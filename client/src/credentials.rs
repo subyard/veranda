@@ -62,6 +62,7 @@ pub struct Credential {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
+    actor_id: Option<String>,
     signing_fingerprint: Option<String>,
     age_fingerprint: Option<String>,
     pq: Option<PostQuantum>,
@@ -96,7 +97,11 @@ impl Ledger {
             })
         };
         let identity = |identity: &Identity| {
-            fingerprint(&identity.signing_fingerprint)
+            identity
+                .actor_id
+                .as_ref()
+                .is_none_or(|id| transport::identity(id))
+                && fingerprint(&identity.signing_fingerprint)
                 && fingerprint(&identity.age_fingerprint)
                 && identity
                     .pq
@@ -142,6 +147,13 @@ impl Ledger {
     pub fn hosts(&self) -> &[Host] {
         &self.peers
     }
+    fn names(&self) -> Names {
+        let own = self.own.iter().map(|own| (own, "This server"));
+        let peers = self.peers.iter().map(|host| (&host.identity, &*host.name));
+        own.chain(peers)
+            .filter_map(|(identity, name)| Some((identity.actor_id.clone()?, name.into())))
+            .collect()
+    }
 }
 impl Credential {
     pub fn id(&self) -> &str {
@@ -161,6 +173,12 @@ impl Credential {
     }
     pub fn state(&self) -> &str {
         &self.state
+    }
+    /// Their order says nothing.
+    fn sorted_heads(&self) -> Vec<&String> {
+        let mut heads: Vec<_> = self.heads.iter().collect();
+        heads.sort();
+        heads
     }
     /// Why its value cannot be replaced here.
     pub fn replaceable(&self) -> Result<(), &'static str> {
@@ -294,16 +312,32 @@ impl Change {
             .cloned()
             .collect()
     }
-    /// What the list has now and did not have before.
-    fn news(&self, before: &[Credential], now: &[Credential]) -> Vec<Credential> {
-        let mut news = self.concerned(now);
-        news.retain(|credential| {
-            !before.iter().any(|old| {
-                old.credential_id == credential.credential_id
-                    && (matches!(self, Self::Add(_)) || old.heads == credential.heads)
-            })
-        });
-        news
+    fn compare(&self, before: &[Credential], now: &[Credential]) -> Seen {
+        let mut now = self.concerned(now);
+        match self {
+            Self::Add(_) => now.retain(|credential| {
+                !before
+                    .iter()
+                    .any(|old| old.credential_id == credential.credential_id)
+            }),
+            Self::Replace(_) if now.is_empty() => return Seen::Missing,
+            Self::Replace(_) => now.retain(|credential| {
+                !before.iter().any(|old| {
+                    old.sorted_heads() == credential.sorted_heads()
+                        && (&old.state, old.conflict, old.needs_merge)
+                            == (
+                                &credential.state,
+                                credential.conflict,
+                                credential.needs_merge,
+                            )
+                })
+            }),
+        }
+        if now.is_empty() {
+            Seen::Unchanged
+        } else {
+            Seen::Changed(now)
+        }
     }
 }
 
@@ -313,12 +347,13 @@ pub(crate) struct Origin {
     connection: Option<String>,
     change: Change,
     before: Vec<Credential>,
+    names: Names,
 }
 impl Origin {
-    fn list(client: &Client, connection: &Option<String>) -> Result<Vec<Credential>, NativeError> {
+    fn list(client: &Client, connection: &Option<String>) -> Result<Ledger, NativeError> {
         let read = client.credentials(connection.clone())?;
         match read.ledger {
-            Part::Read(ledger) => Ok(ledger.credentials),
+            Part::Read(ledger) => Ok(ledger),
             Part::Unavailable(unavailable) => {
                 Err(NativeError::new("capability_missing", unavailable.text))
             }
@@ -327,10 +362,7 @@ impl Origin {
     }
     fn look(&self) -> Seen {
         match Self::list(&self.client, &self.connection) {
-            Ok(now) => match self.change.news(&self.before, &now) {
-                news if news.is_empty() => Seen::NotYet,
-                news => Seen::Changed(news),
-            },
+            Ok(now) => self.change.compare(&self.before, &now.credentials),
             Err(error) => Seen::Unread(error),
         }
     }
@@ -339,6 +371,7 @@ impl Origin {
 /// A change to confirm. It names who can read the secret, and it is used once.
 pub struct Review {
     stream: protected::Plan,
+    readers: Readers,
     origin: Origin,
 }
 
@@ -358,7 +391,8 @@ pub(crate) fn prepare(
     connection: Option<String>,
     change: Change,
 ) -> Result<Origin, NativeError> {
-    let before = change.concerned(&Origin::list(client, &connection)?);
+    let ledger = Origin::list(client, &connection)?;
+    let before = change.concerned(&ledger.credentials);
     if matches!(change, Change::Replace(_)) {
         let refused = match before.first() {
             Some(credential) => credential.replaceable().err(),
@@ -373,6 +407,7 @@ pub(crate) fn prepare(
         connection,
         change,
         before,
+        names: ledger.names(),
     })
 }
 impl Origin {
@@ -387,29 +422,99 @@ impl Origin {
         }
     }
     pub(crate) fn review(self, stream: protected::Plan) -> Result<Review, NativeError> {
-        names_readers(stream.review())?;
         Ok(Review {
+            readers: Readers::of(stream.review(), &self.names)?,
             stream,
             origin: self,
         })
     }
 }
 
-/// The consequences name every host that can read the value. A plan without any is not shown.
-pub(crate) fn names_readers(plan: &OperationPlan) -> Result<(), NativeError> {
-    if plan.consequences().is_empty() {
-        return Err(NativeError::new(
-            "readers_unknown",
-            "This server does not say who can read the value, so Veranda does not send it.",
-        ));
+/// Names of the hosts that share credentials, by the ID that a plan uses.
+pub(crate) type Names = Vec<(String, String)>;
+
+/// Without an answer the hosts are shown by their IDs. Blocks.
+pub(crate) fn names(client: &Client, connection: &Option<String>) -> Names {
+    Origin::list(client, connection).map_or_else(|_| vec![], |ledger| ledger.names())
+}
+
+/// Who can read the value, from the consequences of a plan. They are free text: one exact form is
+/// known, and every other line is kept as it is.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Readers {
+    hosts: Vec<Reader>,
+    other: Vec<String>,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reader {
+    id: String,
+    name: Option<String>,
+}
+impl Readers {
+    /// A plan without any line is refused.
+    pub(crate) fn of(plan: &OperationPlan, names: &Names) -> Result<Self, NativeError> {
+        if plan.consequences().is_empty() {
+            return Err(NativeError::new(
+                "readers_unknown",
+                "This server does not say who can read the value, so Veranda does not send it.",
+            ));
+        }
+        let (mut hosts, mut other) = (vec![], vec![]);
+        for line in plan.consequences() {
+            let id = line
+                .strip_prefix("host ")
+                .and_then(|rest| rest.strip_suffix(" can read the value"))
+                .filter(|id| transport::identity(id));
+            let Some(id) = id else {
+                other.push(line.clone());
+                continue;
+            };
+            let mut found = names.iter().filter(|(known, _)| known == id);
+            hosts.push(Reader {
+                id: id.into(),
+                // Two hosts with one ID are not told apart.
+                name: match (found.next(), found.next()) {
+                    (Some((_, name)), None) => Some(name.clone()),
+                    _ => None,
+                },
+            });
+        }
+        Ok(Self { hosts, other })
     }
-    Ok(())
+    pub fn hosts(&self) -> &[Reader] {
+        &self.hosts
+    }
+    /// Every other line of the plan. Show all of them.
+    pub fn other(&self) -> &[String] {
+        &self.other
+    }
+    /// Shown as a warning above the lines. The safe answer then has the focus.
+    pub fn warning(&self) -> Option<&'static str> {
+        self.hosts
+            .is_empty()
+            .then_some("Subyard does not say in a form Veranda knows who can read this.")
+    }
+}
+impl Reader {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    /// The name that Veranda knows, or the ID beside an unknown host.
+    pub fn text(&self) -> String {
+        match &self.name {
+            Some(name) => name.clone(),
+            None => format!("Unknown host ({})", self.id),
+        }
+    }
 }
 
 impl Review {
-    /// Show all of its consequences: they say where the secret goes and who can read it.
     pub fn plan(&self) -> &OperationPlan {
         self.stream.review()
+    }
+    /// All consequences of the plan, with the hosts that can read the secret set apart.
+    pub fn readers(&self) -> &Readers {
+        &self.readers
     }
     /// The limit for `secret_input`.
     pub fn max_input(&self) -> usize {
@@ -447,9 +552,11 @@ pub enum Finished {
 /// What the list shows after an unknown outcome. It is an observation: another computer can have
 /// made the change, and the host can still be storing the value.
 pub enum Seen {
-    /// Credentials that are new, or that have a new version.
+    /// Credentials that are new, or that differ from the time of the plan.
     Changed(Vec<Credential>),
-    NotYet,
+    Unchanged,
+    /// The credential to replace is not in the list.
+    Missing,
     Unread(NativeError),
 }
 
@@ -460,6 +567,7 @@ pub struct Unsettled {
     origin: Origin,
 }
 impl Unsettled {
+    /// The cause, for the details.
     pub fn error(&self) -> &NativeError {
         &self.error
     }
@@ -474,19 +582,22 @@ impl Unsettled {
     pub fn text(&self) -> &'static str {
         match (&self.origin.change, &self.seen) {
             (Change::Add(_), Seen::Changed(_)) => {
-                "The answer of the server was lost. The list now has a new credential with this name. Check it before you add it again."
+                "The change is unconfirmed. The list now has a new credential with this name. Check it before you add it again."
             }
-            (Change::Add(_), Seen::NotYet) => {
-                "The answer of the server was lost. The list has no new credential with this name so far, but the server may still be storing it. Look again before you add it once more, otherwise it can be stored twice."
+            (Change::Add(_), Seen::Unchanged | Seen::Missing) => {
+                "The change is unconfirmed. The list has no new credential with this name so far, but the server may still be storing it. Look again before you add it once more, otherwise it can be stored twice."
             }
             (Change::Replace(_), Seen::Changed(_)) => {
-                "The answer of the server was lost. The list now has a new version of this credential."
+                "The change is unconfirmed. This credential has changed in the list, by this change or by another one. Check it before you replace it again."
             }
-            (Change::Replace(_), Seen::NotYet) => {
-                "The answer of the server was lost. The list still has the old version of this credential, but the server may still be storing the new one. Look again before you replace it once more."
+            (Change::Replace(_), Seen::Unchanged) => {
+                "The change is unconfirmed. The list shows this credential unchanged so far, but the server may still be storing the new value. Look again before you replace it once more."
+            }
+            (Change::Replace(_), Seen::Missing) => {
+                "The change is unconfirmed. This credential is not in the list now. Look again before you do anything else."
             }
             (_, Seen::Unread(_)) => {
-                "The answer of the server was lost, and the list cannot be read now. Read it before you try again."
+                "The change is unconfirmed, and the list cannot be read now. Read it before you try again."
             }
         }
     }

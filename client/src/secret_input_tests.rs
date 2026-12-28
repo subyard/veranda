@@ -60,6 +60,13 @@ fn only_an_ordinary_file_is_read_and_no_error_names_it() {
         );
         assert!(!format!("{error:?}").contains("INVENTED"));
     }
+    #[cfg(unix)]
+    {
+        let (file, link) = (root.join("value"), root.join("link"));
+        std::fs::write(&file, invented()).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(from_file(&link, 100).unwrap().expose(), invented());
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -3,7 +3,7 @@
 //! ordinary Git use it, and the operation that applies it. Every step can be repeated alone. The form
 //! comes from the host. Its texts are plain text: show them without markup and without links.
 use crate::client::{required, Client, OperationPlan, Part, Profile, Provenance, Setting};
-use crate::credentials::names_readers;
+use crate::credentials::{names, Names, Readers};
 use crate::functions::{Function, Subyard, Unavailable, UNKNOWN};
 use crate::local_fleet::NativeError;
 use crate::protected::{self, Cancel, Kind, Outcome, Secret};
@@ -21,7 +21,8 @@ pub enum FieldKind {
     PositiveInteger,
 }
 /// The contract has no optional field and no secret one: every field is needed, and the secret is
-/// a value of its own beside them.
+/// a value of its own beside them. A field with any other member is not understood, because that
+/// can mark it as secret.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Field {
     name: String,
@@ -42,6 +43,7 @@ struct WireForm {
     fields: Vec<WireField>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireField {
     name: String,
     label: String,
@@ -63,6 +65,9 @@ impl Form {
             .ok_or_else(Unavailable::update_veranda)
     }
     fn accept(profile: &str, wire: WireForm) -> Option<Self> {
+        if wire.fields.len() > MAX_ITEMS {
+            return None;
+        }
         let mut fields: Vec<Field> = vec![];
         for WireField { name, label, kind } in wire.fields {
             let kind = match kind.as_str() {
@@ -76,8 +81,7 @@ impl Form {
             }
             fields.push(Field { name, label, kind });
         }
-        let known = fields.len() <= MAX_ITEMS
-            && wire.instructions.len() <= MAX_ITEMS
+        let known = wire.instructions.len() <= MAX_ITEMS
             && required(&wire.title, 8192)
             && wire.instructions.iter().all(|line| required(line, 8192));
         known.then(|| Self {
@@ -141,13 +145,15 @@ impl Field {
 /// The first plan: it stores the fields and the secret.
 pub struct Review {
     stream: protected::Plan,
+    readers: Readers,
     origin: Origin,
 }
 pub(crate) struct Origin {
-    pub client: Arc<Client>,
-    pub connection: Option<String>,
-    pub yard: String,
-    pub profile: String,
+    client: Arc<Client>,
+    connection: Option<String>,
+    yard: String,
+    profile: String,
+    names: Names,
 }
 
 /// Plans the connection of a profile on a protected stream. Blocks.
@@ -159,16 +165,26 @@ pub fn plan(
     values: &[String],
     cancel: &Cancel,
 ) -> Result<Review, NativeError> {
-    let origin = Origin {
-        client: client.clone(),
-        connection,
-        yard,
-        profile: form.profile.clone(),
-    };
+    let origin = Origin::new(client, connection, yard, form);
     let stream = client.plan_protected(origin.request(form, values)?, cancel)?;
     origin.review(stream)
 }
 impl Origin {
+    /// Reads the names of the hosts before the plan, whose time is limited.
+    pub(crate) fn new(
+        client: &Arc<Client>,
+        connection: Option<String>,
+        yard: String,
+        form: &Form,
+    ) -> Self {
+        Self {
+            names: names(client, &connection),
+            client: client.clone(),
+            connection,
+            yard,
+            profile: form.profile.clone(),
+        }
+    }
     pub(crate) fn request(
         &self,
         form: &Form,
@@ -183,8 +199,8 @@ impl Origin {
         })
     }
     pub(crate) fn review(self, stream: protected::Plan) -> Result<Review, NativeError> {
-        names_readers(stream.review())?;
         Ok(Review {
+            readers: Readers::of(stream.review(), &self.names)?,
             stream,
             origin: self,
         })
@@ -199,9 +215,12 @@ impl Origin {
     }
 }
 impl Review {
-    /// Show all of its consequences: they say where the secret goes and who can read it.
     pub fn plan(&self) -> &OperationPlan {
         self.stream.review()
+    }
+    /// All consequences of the plan, with the hosts that can read the secret set apart.
+    pub fn readers(&self) -> &Readers {
+        &self.readers
     }
     /// The limit for `secret_input`.
     pub fn max_input(&self) -> usize {
@@ -221,7 +240,8 @@ pub enum Finished {
     /// Only the first step is done. Read the progress and offer the next one.
     Connected,
     Unchanged(NativeError),
-    /// With what the host shows now. Trying again is safe: the host refuses to replace a
+    /// The change is unconfirmed: the cause, for the details, and what the host shows now. Trying
+    /// again is safe: the host refuses to replace a
     /// connection that exists.
     Unknown(NativeError, Box<Progress>),
 }
@@ -269,7 +289,7 @@ pub struct Git {
     /// The plans that save a choice, or why it cannot be made here.
     pub turn_on: Result<Operation, &'static str>,
     pub turn_off: Result<Operation, &'static str>,
-    /// The operation that applies the saved choice. `None` if it needs none.
+    /// The operation that applies the saved choice, if Veranda knows one.
     pub apply: Option<Operation>,
     /// Somebody saved a choice, which can be "off".
     chosen: bool,
@@ -278,60 +298,60 @@ pub struct Git {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Progress {
     pub connected: Step,
+    /// The yard is set to have the profile. Without a third step it also has it.
     pub enabled: Step,
     /// Only for GitHub.
     pub git: Option<Git>,
 }
-/// What to offer next.
+/// What to offer next: a step that is known to be open after steps that are known to be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Connect,
     Enable,
     SaveGit,
     ApplyGit,
+    /// A step is not known. Read the progress again.
+    CheckAgain,
     Nothing,
 }
 impl Progress {
     pub fn next(&self) -> Next {
-        if self.connected != Step::Done {
-            return Next::Connect;
-        }
-        let Some(git) = &self.git else {
-            return if self.enabled == Step::Done {
-                Next::Nothing
-            } else {
-                Next::Enable
-            };
-        };
-        match (&self.enabled, &git.saved, &git.applied) {
-            (Step::NotDone, ..) => Next::Enable,
-            (Step::Done, Step::Done, Step::Done) => Next::Nothing,
-            // It installs the profile too.
-            (_, Step::Done, _) => Next::ApplyGit,
-            // "Off" is saved, but the yard can still have the old choice.
-            (_, Step::NotDone, Step::NotDone | Step::Unknown(_)) if git.chosen => Next::ApplyGit,
-            (Step::Done, ..) => Next::SaveGit,
-            (Step::Unknown(_), ..) => Next::Enable,
-        }
+        self.stand().0
     }
     /// What is done and what is left. Read the progress again after a step that failed, then this
     /// says what stays.
     pub fn text(&self) -> &'static str {
-        match self.next() {
-            Next::Connect => "The host does not show a connection.",
-            Next::Enable => {
-                "The connection is stored on the host and stays there. This yard does not use it yet."
-            }
-            Next::SaveGit => {
-                "The connection is stored and this yard has it. Git in this yard does not use it yet."
-            }
-            Next::ApplyGit => {
-                "The connection and the choice for Git are saved. This yard has to be updated before the choice takes effect."
-            }
-            Next::Nothing => "Everything is set up.",
+        self.stand().1
+    }
+    fn stand(&self) -> (Next, &'static str) {
+        match &self.connected {
+            Step::Done => (),
+            Step::NotDone => return (Next::Connect, "The connection is not complete on the host."),
+            // A host without a connection answers the same as one that cannot tell.
+            Step::Unknown(_) => return (Next::CheckAgain, "Veranda cannot tell whether the host has a connection. Check again, or fill in the form: the host does not replace a connection that exists."),
+        }
+        match &self.enabled {
+            Step::Done => (),
+            Step::NotDone => return (Next::Enable, "The connection is stored on the host and stays there. This yard still has to be set up for it."),
+            Step::Unknown(_) => return (Next::CheckAgain, "The connection is stored on the host. Veranda cannot tell whether this yard uses it. A stopped yard cannot be checked. Check again."),
+        }
+        let done = (Next::Nothing, "Everything is set up.");
+        let Some(git) = &self.git else {
+            return done;
+        };
+        match (&git.saved, &git.applied) {
+            (Step::Unknown(_), _) => (Next::CheckAgain, "The connection is stored on the host. Veranda cannot read whether Git in this yard is set to use it. Check again."),
+            (Step::Done, Step::Done) => done,
+            // "Off" is a choice too, and the yard can still have the old one.
+            (Step::NotDone, _) if !git.chosen => (Next::SaveGit, SAVE_GIT),
+            (Step::NotDone, Step::Done) => (Next::SaveGit, SAVE_GIT),
+            (_, Step::NotDone) => (Next::ApplyGit, "The connection and the choice for Git are saved. This yard has to be updated before the choice takes effect."),
+            (_, Step::Unknown(_)) => (Next::CheckAgain, "The connection and the choice for Git are saved. Veranda cannot tell whether this yard has the choice yet. A stopped yard cannot be checked. Check again."),
         }
     }
 }
+const SAVE_GIT: &str =
+    "The connection is stored on the host and stays there. Git in this yard is not set to use it.";
 
 /// Asks the host for every step. Nothing is changed. Blocks.
 pub fn progress(
@@ -351,42 +371,45 @@ pub fn progress(
         Ok(Part::Unavailable(_)) => (None, None),
         Ok(Part::Failed(error)) | Err(error) => (None, Some(error.clone())),
     };
+    let unknown = || Step::Unknown(error.clone());
     let git = settings.map(|settings| {
-        let applied = found.map_or(Step::Unknown(error.clone()), installed);
+        let applied = found.map_or_else(unknown, applied);
         match settings {
             Ok(Part::Read(list)) => Git::of(
                 list.iter().find(|setting| setting.name() == GIT_MODE),
                 applied,
             ),
-            Ok(Part::Unavailable(_)) => Git::of(None, applied),
-            Ok(Part::Failed(error)) | Err(error) => Git {
-                saved: Step::Unknown(Some(error)),
-                ..Git::of(None, applied)
-            },
+            Ok(Part::Unavailable(_)) => Git::unread(None),
+            Ok(Part::Failed(error)) | Err(error) => Git::unread(Some(error)),
         }
     });
-    let open = git
-        .as_ref()
-        .is_some_and(|git| git.chosen || matches!(git.saved, Step::Unknown(_)));
     Progress {
         connected,
-        enabled: found.map_or(Step::Unknown(error), |entry| enabled(entry, open)),
+        enabled: found.map_or_else(unknown, |entry| enabled(entry, git.is_some())),
         git,
     }
 }
 
 impl Git {
+    /// Without the setting nothing is known about the choice.
+    fn unread(error: Option<NativeError>) -> Self {
+        let text = if error.is_some() {
+            "This choice cannot be read now."
+        } else {
+            "This server does not offer this choice."
+        };
+        Self {
+            saved: Step::Unknown(error.clone()),
+            applied: Step::Unknown(error),
+            turn_on: Err(text),
+            turn_off: Err(text),
+            apply: None,
+            chosen: false,
+        }
+    }
     fn of(setting: Option<&Setting>, applied: Step) -> Self {
         let Some(setting) = setting else {
-            let missing = "This server does not offer this choice.";
-            return Self {
-                saved: Step::Unknown(None),
-                applied,
-                turn_on: Err(missing),
-                turn_off: Err(missing),
-                apply: None,
-                chosen: false,
-            };
+            return Self::unread(None);
         };
         let change = |value: &str| {
             writable(setting)?;
@@ -396,18 +419,23 @@ impl Git {
             let words = ["set", GIT_MODE, value, "--scope", "yard", "--local"];
             Ok(operation("config", &words))
         };
+        // Another value of the host, such as another order, is a choice that Veranda keeps.
+        let saved = match setting.value() {
+            Some(OFF) => Step::NotDone,
+            Some(value) if setting.choices().iter().any(|choice| choice == value) => Step::Done,
+            _ => Step::Unknown(None),
+        };
         Self {
-            // Another value of the host, such as another order, is a choice that Veranda keeps.
-            saved: match setting.value() {
-                Some(OFF) => Step::NotDone,
-                Some(value) if setting.choices().iter().any(|choice| choice == value) => Step::Done,
-                _ => Step::Unknown(None),
+            // Nobody can say that the yard has a choice that is not known.
+            applied: match &saved {
+                Step::Unknown(_) => Step::Unknown(None),
+                _ => applied,
             },
+            saved,
             chosen: setting
                 .provenance()
                 .iter()
                 .any(|level| level.scope() != "default" && level.status() != "unset"),
-            applied,
             turn_on: change(ON),
             turn_off: change(OFF),
             apply: match setting.application() {
@@ -454,8 +482,7 @@ fn connected(client: &Client, connection: Option<String>, yard: String, profile:
         Err(error) => Step::Unknown(Some(error)),
     }
 }
-/// Whether the running yard has the profile as it is configured now. The host's check compares the
-/// yard with the evaluated settings of the profile, for GitHub also with the mode of Git.
+/// Whether the running yard has the profile as it is configured now.
 fn installed(profile: &Profile) -> Step {
     match profile.converged() {
         Convergence::Current => Step::Done,
@@ -463,13 +490,25 @@ fn installed(profile: &Profile) -> Step {
         _ => Step::Unknown(None),
     }
 }
-/// A difference does not say what is missing. If a choice for Git is saved or cannot be read, it can
-/// be only that.
-fn enabled(profile: &Profile, git_open: bool) -> Step {
-    match installed(profile) {
-        _ if !profile.selected() => Step::NotDone,
-        Step::NotDone if git_open => Step::Unknown(None),
-        step => step,
+/// Whether the yard has the saved mode of Git. This is the only place that relies on an assumption:
+/// the contract does not say that `convergence` covers the mode, only the check of the released
+/// profile compares it. A trial with a real host has to confirm it.
+fn applied(profile: &Profile) -> Step {
+    // The check of a profile that is not selected asks whether it is absent.
+    if profile.selected() {
+        installed(profile)
+    } else {
+        Step::Unknown(None)
+    }
+}
+/// With a third step, the operation that applies the mode also installs a selected profile.
+fn enabled(profile: &Profile, third_step: bool) -> Step {
+    if !profile.selected() {
+        Step::NotDone
+    } else if third_step {
+        Step::Done
+    } else {
+        installed(profile)
     }
 }
 

@@ -85,6 +85,16 @@ fn a_form_that_veranda_does_not_understand_says_so_and_is_not_guessed() {
         *form.pointer_mut(place).unwrap() = value;
         forms.push(form);
     }
+    // Any other member can say that the value is a secret.
+    for member in ["secret", "made-up"] {
+        let mut form = setup();
+        form["fields"][0][member] = json!(true);
+        forms.push(form);
+    }
+    let mut form = setup();
+    let field = |n| json!({"name":format!("f{n}"),"label":"L","kind":"numeric-string"});
+    form["fields"] = (0..65).map(field).collect();
+    forms.push(form);
     for form in forms {
         // The rest of the profile stays readable.
         let profile = profile(json!({"setup": form}));
@@ -171,5 +181,46 @@ fn the_choice_for_git_comes_from_the_values_and_the_state_of_the_host() {
     assert_eq!(next_command.apply, None);
     let absent = Git::of(None, Step::Done);
     assert_eq!(absent.saved, Step::Unknown(None));
+    assert_eq!(absent.applied, Step::Unknown(None));
+    let strange = git(json!({"value":"made-up"}));
+    assert_eq!(
+        strange.applied,
+        Step::Unknown(None),
+        "nobody knows the choice"
+    );
     assert!(absent.turn_on.is_err());
+}
+
+#[test]
+fn only_a_step_that_is_known_to_be_open_is_offered() {
+    let steps = || [Step::Done, Step::NotDone, Step::Unknown(None)];
+    for connected in steps() {
+        for enabled in steps() {
+            for saved in steps() {
+                for applied in steps() {
+                    let progress = Progress {
+                        connected: connected.clone(),
+                        enabled: enabled.clone(),
+                        git: Some(Git {
+                            saved: saved.clone(),
+                            applied: applied.clone(),
+                            chosen: saved == Step::Done,
+                            ..Git::unread(None)
+                        }),
+                    };
+                    let facts = [&connected, &enabled, &saved, &applied];
+                    let first = facts.iter().position(|step| **step != Step::Done);
+                    let offers = [Next::Connect, Next::Enable, Next::SaveGit, Next::ApplyGit];
+                    let expected = match first {
+                        None => Next::Nothing,
+                        Some(open) if *facts[open] == Step::NotDone => offers[open],
+                        Some(_) => Next::CheckAgain,
+                    };
+                    assert_eq!(progress.next(), expected, "{progress:?}");
+                    let again = progress.text().contains("Check again");
+                    assert_eq!(again, expected == Next::CheckAgain, "{progress:?}");
+                }
+            }
+        }
+    }
 }

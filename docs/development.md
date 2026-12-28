@@ -232,20 +232,27 @@ engines that offer the streams.
 ### Changes that need a secret
 
 - [`secret_input.rs`](../client/src/secret_input.rs) makes a `Secret` of typed text or of a file. A file
-  is read once and only if it is a regular one. The bytes are not changed: the contract stores exactly
+  is read once and only if it is a regular one or a link to one. The bytes are not changed: the contract stores exactly
   what is sent. `ends_with_line_break` is for a hint.
 - [`credentials.rs`](../client/src/credentials.rs) reads `credential.status` and plans `keys add` and
   `keys rotate`. The list is read before every plan, so an addition shows the credentials that already
-  have its name. After an unknown outcome the list is read again and only described: another computer can
-  have made the change, and the host can still be storing the value.
+  have its name. After an unknown outcome the change is called unconfirmed, and the list is read again and
+  only described as changed, unchanged, without the credential, or unreadable: another computer can have
+  made the change, and the host can still be storing the value.
 - [`profile_setup.rs`](../client/src/profile_setup.rs) builds the form from `setup` of `profile.list`.
   Every field of the contract is required and none is secret; the secret is the value of the stream. A
-  form with an unknown field kind is not shown, and Veranda asks for its own update. `profile enable` is
+  form with an unknown field kind or an unknown member of a field, which could mark it as secret, is not
+  shown, and Veranda asks for its own update. `profile enable` is
   a separate ordinary plan. For GitHub a third step lets ordinary Git in the yard use it: the setting
   `GITHUB_GIT_MODE` with the values that the host allows, then the operation that applies it.
-  `progress` tells which steps are done. A plan of `profile setup` without fields and without changes
-  means connected, and `convergence` tells whether the yard has the saved settings of the profile.
-- A plan without consequences is refused, because they name who can read the secret. Show all of them.
+  `progress` tells which steps are done, open or not known, and offers only a step that is known to be
+  open after steps that are known to be done. A plan of `profile setup` without fields and without
+  changes means connected. A refused one proves nothing, also on a host without a connection. That
+  `convergence` of the profile covers the mode of Git is an assumption, which only `applied` makes.
+- `Readers` finds the hosts that can read the secret in the consequences of the plan by one exact line,
+  `host ID can read the value`, and names them from `credential.status`. All other lines are shown
+  unchanged. If no line has this form, the plan is shown with a warning, because a later Subyard may word
+  it differently. A plan without consequences is refused.
 
 ## Administrator password
 

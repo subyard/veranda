@@ -2,7 +2,7 @@
 //! answers. No secret stands in the source, where a secret scanner would find it.
 use super::client_tests::ManagerFixture;
 use super::*;
-use crate::credentials::{self, Change, Finished, NewCredential, Seen};
+use crate::credentials::{self, Change, Finished, NewCredential, Reader, Readers};
 use crate::profile_setup::{self, Form, Next, Progress, Step};
 use crate::protected::protected_tests::{contains, files, StreamOwner};
 use crate::protected::{Kind, Secret};
@@ -19,7 +19,7 @@ fn secret() -> Secret {
 }
 /// A stream whose plan names a reader.
 fn stream(kind: Kind, then: &[&str]) -> StreamOwner {
-    let planned = json!({"consequences": ["host example-owner can read the value"]});
+    let planned = json!({"consequences": ["host host-0123456789abcdef can read the value"]});
     StreamOwner::new(kind, then).with("planned", planned)
 }
 /// Puts an answer of the session beside the owner.
@@ -28,8 +28,16 @@ fn answers(fixture: &ManagerFixture, method: &str, answer: &Value) {
     let path = fixture.owner.store_root().with_file_name(name);
     std::fs::write(path, answer.to_string()).unwrap();
 }
+/// Every host has its own fingerprints and trust here.
 fn ledger() -> Value {
-    tests::fixture("credential-status")
+    let mut list = tests::fixture("credential-status");
+    for (host, letter) in [("/self", "A"), ("/peers/0", "B"), ("/peers/1", "C")] {
+        let host = list.pointer_mut(host).unwrap();
+        host["signingFingerprint"] = json!(format!("SHA256:{}", letter.repeat(43)));
+        host["ageFingerprint"] = json!(format!("pq:SHA256:{}", letter.repeat(43)));
+    }
+    list["peers"][1]["trusted"] = json!(false);
+    list
 }
 /// The list with one more credential.
 fn with(label: &str, id: &str) -> Value {
@@ -67,11 +75,22 @@ fn planned(
 #[test]
 fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
     let fixture = ManagerFixture::new("manager-offers-all");
-    let readers = ["host example-owner can read the value", "host b can read"];
+    let readers = [
+        "add encrypted credential \"example-token\"",
+        "host host-0123456789abcdef can read the value",
+        "host host-fedcba9876543210 can read the value",
+        "host host-none can read the value",
+        "host b can read",
+    ];
     let owner = stream(Kind::Credential, &["ready", "take", "ok"])
         .with("planned", json!({"consequences": readers}));
     let review = planned(&fixture, &owner, add("example-token")).unwrap();
     assert_eq!(review.plan().consequences(), readers);
+    let shown = |review: &Readers| -> Vec<_> { review.hosts().iter().map(Reader::text).collect() };
+    let known = ["This server", "example-build", "Unknown host (host-none)"];
+    assert_eq!(shown(review.readers()), known);
+    assert_eq!(review.readers().other(), [readers[0], readers[4]]);
+    assert_eq!(review.readers().warning(), None);
     let same: Vec<_> = review.same_name().iter().map(|same| same.id()).collect();
     assert_eq!(same, [ID], "another one would be stored beside it");
     assert!(matches!(review.confirm(secret()), Finished::Done));
@@ -90,7 +109,24 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
         json!(["rotate", ID])
     );
 
-    // Nobody named: the plan is not offered.
+    // A new wording is shown with a warning, and does not block the function.
+    for line in [
+        "kind: token",
+        "host a b can read the value",
+        "host  can read the value",
+        "the host a can read the value",
+        "host a can read the value.",
+    ] {
+        let owner = stream(Kind::Credential, &["ready", "take", "ok"])
+            .with("planned", json!({"consequences": [line, "zone: staging"]}));
+        let review = planned(&fixture, &owner, add("new")).unwrap();
+        assert_eq!(review.readers().other(), [line, "zone: staging"]);
+        assert!(shown(review.readers()).is_empty());
+        let warning = review.readers().warning().unwrap();
+        assert!(warning.contains("who can read this"));
+    }
+
+    // No line at all: the plan is not offered.
     let owner = stream(Kind::Credential, &["ready", "take", "ok"])
         .with("planned", json!({"consequences": []}));
     let refused = planned(&fixture, &owner, add("new")).err().unwrap();
@@ -101,39 +137,92 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
 
 #[test]
 fn after_an_unknown_outcome_the_list_is_read_and_nothing_is_sent_again() {
-    for (change, now, changed) in [
-        (add("example-token"), with("example-token", "cred-2"), true),
-        (add("example-token"), ledger(), false),
-        (add("example-token"), with("another", "cred-2"), false),
-        // A new version of an old credential is no addition.
-        (add("example-token"), with_heads("host-2"), false),
-        (Change::Replace(ID.into()), with_heads("host-2"), true),
-        (Change::Replace(ID.into()), ledger(), false),
+    let replace = || Change::Replace(ID.into());
+    let changed = |name: &str, value: Value| {
+        let mut list = ledger();
+        list["credentials"][0][name] = value;
+        list
+    };
+    let two = |heads: [&str; 2]| changed("heads", json!(heads));
+    let new = "now has a new credential";
+    let no_new = "has no new credential";
+    let differs = "has changed in the list";
+    let same = "unchanged so far";
+    let gone = "is not in the list now";
+    for (change, before, now, says) in [
         (
-            Change::Replace(ID.into()),
+            add("example-token"),
+            ledger(),
             with("example-token", "cred-2"),
-            false,
+            new,
+        ),
+        (add("example-token"), ledger(), ledger(), no_new),
+        (
+            add("example-token"),
+            ledger(),
+            with("another", "cred-2"),
+            no_new,
+        ),
+        // A new version of an old credential is no addition.
+        (add("example-token"), ledger(), with_heads("host-2"), no_new),
+        (replace(), ledger(), with_heads("host-2"), differs),
+        (
+            replace(),
+            ledger(),
+            changed("state", json!("revoked")),
+            differs,
+        ),
+        (
+            replace(),
+            ledger(),
+            changed("conflict", json!(true)),
+            differs,
+        ),
+        (replace(), ledger(), ledger(), same),
+        (replace(), two(["a", "b"]), two(["b", "a"]), same),
+        (replace(), ledger(), with("example-token", "cred-2"), same),
+        (
+            replace(),
+            ledger(),
+            changed("credentialId", json!("cred-2")),
+            gone,
         ),
     ] {
-        let fixture = ManagerFixture::new("manager-offers-all");
-        let owner = stream(Kind::Credential, &["ready", "take", "exit"]);
-        let review = planned(&fixture, &owner, change).unwrap();
-        answers(&fixture, "credential.status", &now);
-        let Finished::Unknown(mut open) = review.confirm(secret()) else {
-            panic!("the answer was lost");
-        };
-        assert_eq!(matches!(open.seen(), Seen::Changed(_)), changed, "{now}");
-        assert!(open.text().contains("answer of the server was lost"));
-        assert_eq!(owner.frames().len(), 2, "one plan and one execution");
-        assert_eq!(owner.file("received"), value().as_bytes(), "sent once");
+        // The owner can also answer: neither case confirms anything.
+        for (ending, cause) in [
+            ("exit", None),
+            ("error:plan_stale", Some("plan_stale")),
+            ("error:internal", Some("owner_request_failed")),
+        ] {
+            let fixture = ManagerFixture::new("manager-offers-all");
+            answers(&fixture, "credential.status", &before);
+            let owner = stream(Kind::Credential, &["ready", "take", ending]);
+            let review = planned(&fixture, &owner, change.clone()).unwrap();
+            answers(&fixture, "credential.status", &now);
+            let Finished::Unknown(mut open) = review.confirm(secret()) else {
+                panic!("nothing was confirmed");
+            };
+            let check = |open: &credentials::Unsettled, says: &str| {
+                let text = open.text();
+                assert!(text.starts_with("The change is unconfirmed"), "{text}");
+                assert!(text.contains(says), "{text}: {now}");
+                assert!(!text.contains("lost"), "{text}");
+            };
+            check(&open, says);
+            if let Some(code) = cause {
+                assert_eq!(open.error().code, code, "the cause stays");
+            }
+            assert_eq!(owner.frames().len(), 2, "one plan and one execution");
+            assert_eq!(owner.file("received"), value().as_bytes(), "sent once");
 
-        answers(&fixture, "credential.status", &json!({"error":"internal"}));
-        open.look_again();
-        assert!(matches!(open.seen(), Seen::Unread(_)));
-        answers(&fixture, "credential.status", &now);
-        open.look_again();
-        assert_eq!(matches!(open.seen(), Seen::Changed(_)), changed, "{now}");
-        assert_eq!(owner.frames().len(), 2);
+            answers(&fixture, "credential.status", &json!({"error":"internal"}));
+            open.look_again();
+            check(&open, "cannot be read now");
+            answers(&fixture, "credential.status", &now);
+            open.look_again();
+            check(&open, says);
+            assert_eq!(owner.frames().len(), 2);
+        }
     }
 }
 
@@ -186,13 +275,9 @@ fn connecting(
     let read = fixture.client.profiles(None, "default".into())?;
     let list = read.value().unwrap();
     let form = Form::of(&fixture.session.rpc.subyard, &list.profiles[0]);
-    let origin = profile_setup::Origin {
-        client: fixture.client.clone(),
-        connection: None,
-        yard: "default".into(),
-        profile: "sample".into(),
-    };
-    let request = origin.request(&form.unwrap().unwrap(), &["7".into()])?;
+    let form = form.unwrap().unwrap();
+    let origin = profile_setup::Origin::new(&fixture.client, None, "default".into(), &form);
+    let request = origin.request(&form, &["7".into()])?;
     let stream = fixture.client.plan_on_stream(
         fixture.session.clone(),
         owner.command(),
@@ -221,14 +306,14 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
             Some(false),
             Next::Enable,
         ),
-        (step("skip"), "unknown", true, None, Next::Enable),
+        (step("skip"), "unknown", true, None, Next::CheckAgain),
         (step("apply"), "current", false, Some(true), Next::Connect),
         (
             json!({"error":"plan_failed"}),
             "current",
             false,
             Some(true),
-            Next::Connect,
+            Next::CheckAgain,
         ),
     ] {
         let fixture = ManagerFixture::new("manager-offers-all");
@@ -240,8 +325,10 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
         answers(&fixture, "operation.plan", &plan);
         let owner = stream(Kind::ProfileSetup, &["ready", "take", "exit"]);
         let review = connecting(&fixture, &owner).unwrap();
+        let reader = &review.readers().hosts()[0];
+        assert_eq!(reader.text(), "This server");
         let profile_setup::Finished::Unknown(_, progress) = review.confirm(secret()) else {
-            panic!("the answer was lost");
+            panic!("nothing was confirmed");
         };
         assert_eq!(progress.connected == Step::Done, connected, "{plan}");
         let known = match &progress.enabled {
@@ -266,7 +353,7 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
         enabled: Step::Unknown(None),
         git: None,
     };
-    assert_eq!(nothing_known.next(), Next::Connect);
+    assert_eq!(nothing_known.next(), Next::CheckAgain);
 }
 
 /// The third step of GitHub, for every state that somebody can have left behind.
@@ -309,17 +396,27 @@ fn git_uses_github_only_after_the_choice_is_saved_and_applied() {
     let off = Some("off");
     let back = Some("chosen off");
     for (plan, selected, convergence, mode, next) in [
-        (&refused, true, "current", on, Next::Connect),
+        (&refused, true, "current", on, Next::CheckAgain),
         (&connected, false, "unknown", on, Next::Enable),
-        (&connected, true, "changes-required", off, Next::Enable),
-        (&connected, true, "unknown", off, Next::Enable),
+        // Here "current" means that the yard does not have it.
+        (&connected, false, "current", on, Next::Enable),
+        // Applying the choice also installs the selected profile.
+        (&connected, true, "changes-required", off, Next::SaveGit),
+        (&connected, true, "unknown", off, Next::SaveGit),
         (&connected, true, "current", off, Next::SaveGit),
-        // Offered with the reason why it cannot be done here.
-        (&connected, true, "current", None, Next::SaveGit),
-        (&connected, true, "current", Some("made-up"), Next::SaveGit),
-        // Saved, but the yard still has the old choice, or is stopped.
+        (&connected, true, "current", None, Next::CheckAgain),
+        (
+            &connected,
+            true,
+            "current",
+            Some("made-up"),
+            Next::CheckAgain,
+        ),
+        // Saved, but the yard still has the old choice.
         (&connected, true, "changes-required", on, Next::ApplyGit),
-        (&connected, true, "unknown", on, Next::ApplyGit),
+        // A stopped yard.
+        (&connected, true, "unknown", on, Next::CheckAgain),
+        (&connected, true, "unknown", back, Next::CheckAgain),
         (&connected, true, "current", on, Next::Nothing),
         // The way back is a choice that has to reach the yard too.
         (&connected, true, "changes-required", back, Next::ApplyGit),
@@ -329,25 +426,32 @@ fn git_uses_github_only_after_the_choice_is_saved_and_applied() {
         assert_eq!(progress.next(), next, "{selected} {convergence} {mode:?}");
         let git = progress.git.as_ref().unwrap();
         assert_eq!(git.turn_on.is_ok(), mode.is_some());
-        assert_eq!(git.applied == Step::Done, convergence == "current");
+        let readable = mode.is_some_and(|mode| mode != "made-up");
+        let applied = readable && selected && convergence == "current";
+        assert_eq!(git.applied == Step::Done, applied);
         // A later step that is open leaves the earlier ones.
-        let text = progress.text();
-        let stored = text.starts_with("The connection");
-        assert_eq!(stored, !matches!(next, Next::Connect | Next::Nothing));
+        let stored = progress.text().starts_with("The connection");
+        assert_eq!(stored, plan == &connected && next != Next::Nothing);
     }
 
-    // A difference can be only the mode, which nobody can read here.
-    state(&connected, true, "changes-required", on);
-    answers(&fixture, "settings.list", &json!({"error":"internal"}));
-    let read = profile_setup::progress(&fixture.client, None, "default".into(), "github");
-    assert!(matches!(
-        read.git.as_ref().unwrap().saved,
-        Step::Unknown(Some(_))
-    ));
-    assert_eq!(
-        (&read.enabled, read.next()),
-        (&Step::Unknown(None), Next::Enable)
-    );
+    let read = || profile_setup::progress(&fixture.client, None, "default".into(), "github");
+    for convergence in ["current", "changes-required"] {
+        state(&connected, true, convergence, on);
+        answers(&fixture, "settings.list", &json!({"error":"internal"}));
+        let read = read();
+        let git = read.git.as_ref().unwrap();
+        assert!(matches!(git.saved, Step::Unknown(Some(_))));
+        assert!(matches!(git.applied, Step::Unknown(Some(_))), "unreadable");
+        assert_eq!(
+            (&read.enabled, read.next()),
+            (&Step::Done, Next::CheckAgain)
+        );
+    }
+    state(&connected, true, "current", on);
+    answers(&fixture, "profile.list", &json!({"error":"internal"}));
+    let unread = read();
+    assert!(matches!(unread.enabled, Step::Unknown(Some(_))));
+    assert_eq!(unread.next(), Next::CheckAgain);
     let other = profile_setup::progress(&fixture.client, None, "default".into(), "sample");
     assert_eq!(other.git, None, "only GitHub has this step");
 }
@@ -469,12 +573,22 @@ fn hosts_show_their_fingerprints_trust_and_the_cause_of_an_error() {
         let ledger = details_read.ledger().value().unwrap();
         let host = &ledger.hosts()[0];
         assert!(host.trusted() && host.host_id() == Some("example-build"));
-        let print = host.identity().signing_fingerprint().unwrap();
-        assert!(print.starts_with("SHA256:"));
+        let prints = |identity: &credentials::Identity| {
+            let signing = identity.signing_fingerprint().unwrap().to_string();
+            let age = identity.age_fingerprint().unwrap().to_string();
+            (signing, age)
+        };
+        let of = |letter: &str| {
+            let print = letter.repeat(43);
+            (format!("SHA256:{print}"), format!("pq:SHA256:{print}"))
+        };
+        assert_eq!(prints(ledger.own().unwrap()), of("A"));
+        assert_eq!(prints(host.identity()), of("B"));
+        assert_eq!(prints(ledger.hosts()[1].identity()), of("C"));
+        assert!(!ledger.hosts()[1].trusted());
         let problem = host.problem().unwrap();
         assert_eq!((problem.text, problem.details.as_deref()), (text, details));
         assert!(ledger.hosts()[1].problem().is_none(), "it did not fail");
-        assert!(ledger.own().unwrap().age_fingerprint().is_some());
         assert_eq!(details_read.trust(), Ok(()));
     }
     // An empty Go list is null, and a host without a list of credentials has no keys yet.

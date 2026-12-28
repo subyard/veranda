@@ -1544,8 +1544,8 @@ fn environments_are_turned_on_together_and_set_up_one_by_one() {
     fixture.check("sample").set_active(true);
     fixture.wait("the plan for the setup", || {
         // A press meets a full queue while the discard is on its way, and says so.
-        if let Some(button) = fixture.button("Set up sample") {
-            button.emit_clicked();
+        if !fixture.shows("Set up sample in yard default") {
+            fixture.click("Set up sample");
             fixture.pump(Duration::from_millis(100));
         }
         fixture.shows("Set up sample in yard default on this computer?")
@@ -2597,6 +2597,14 @@ fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
         assert_eq!(list.selected_row().as_ref(), Some(&host));
     }
     assert_ne!(places[0], places[1]);
+    // The way back selects the row of the open object once more, which leaves its section open.
+    fixture.press("<Alt>2");
+    let section = || fixture.stack().visible_child_name();
+    assert_eq!(section().as_deref(), Some("Settings"));
+    list.emit_by_name::<()>("row-selected", &[&host]);
+    fixture.pump(Duration::from_millis(100));
+    assert_eq!(section().as_deref(), Some("Settings"));
+    fixture.press("<Alt>1");
 
     // The yards fold away with a key and their selection goes nowhere.
     let fold = |key| {

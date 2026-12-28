@@ -1853,6 +1853,20 @@ impl Window {
         }
     }
 
+    /// The object or page of a row is the open one.
+    fn opened(&self, target: &Target) -> bool {
+        let model = self.model.borrow();
+        let selection = &model.selection;
+        match target {
+            Target::All => self.everything.get(),
+            Target::Object((connection, yard)) => {
+                !self.everything.get()
+                    && selection.connection_id == *connection
+                    && selection.yard_key() == *yard
+            }
+        }
+    }
+
     fn connect_navigator(&self) {
         let list = &self.navigator.list;
         let weak = self.weak.borrow().clone();
@@ -1863,7 +1877,9 @@ impl Window {
             else {
                 return;
             };
+            // The focus that comes back to the list selects its row once more. That opens nothing.
             match row.and_then(|row| view.navigator.target(row)) {
+                Some(target) if view.opened(&target) => {}
                 Some(Target::Object((connection, yard))) => view.choose(connection, yard),
                 Some(Target::All) => view.show_everything(),
                 None => {}
@@ -1875,24 +1891,15 @@ impl Window {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
                 return;
             };
-            let (connection, yard) = match view.navigator.target(row) {
-                Some(Target::Object(key)) => key,
-                Some(Target::All) => {
-                    view.show_everything();
-                    view.split.set_show_content(true);
-                    return;
-                }
-                None => return,
+            let Some(target) = view.navigator.target(row) else {
+                return;
             };
-            let shown = {
-                let model = view.model.borrow();
-                (
-                    model.selection.connection_id.clone(),
-                    model.selection.yard_key(),
-                )
-            };
-            if view.everything.get() || shown != (connection.clone(), yard.clone()) {
-                view.choose(connection, yard);
+            // A page in place of the object ends with this.
+            let covered = view.model.borrow().gone.is_some() || view.flow.borrow().is_some();
+            match target {
+                target if view.opened(&target) && !covered => {}
+                Target::Object((connection, yard)) => view.choose(connection, yard),
+                Target::All => view.show_everything(),
             }
             view.split.set_show_content(true);
         });

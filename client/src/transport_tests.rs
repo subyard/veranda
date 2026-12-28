@@ -101,6 +101,11 @@ elif mode.startswith('manager-revision-'):
     revision, missing = mode.removeprefix('manager-revision-').removesuffix('-slow-unwind').split('-', 1)
     result['contractRevision'] = int(revision)
     if missing != 'complete': result['capabilities'].remove(missing)
+elif mode.startswith('manager-root-'):
+    # manager-root-JSON: what the plan says about root and how the operation is refused.
+    root = json.loads(mode.removeprefix('manager-root-'))
+    result['contractRevision'] = 7
+    result['capabilities'] += root['capabilities']
 elif mode.startswith('manager-answers-'):
     # manager-answers-REVISION-FAULT-METHOD: one answer that does not follow the contract.
     revision, answer_fault, answer_method = mode.removeprefix('manager-answers-').split('-', 2)
@@ -261,6 +266,8 @@ while True:
                 exact['expiresAt'] = 'not-a-date'
             elif mode == 'manager-long-expiry':
                 exact['expiresAt'] = (expiry + datetime.timedelta(days=1)).isoformat(timespec='seconds')
+            if mode.startswith('manager-root-') and root.get('privilege'):
+                exact['plan']['privilege'] = root['privilege']
             plans[operation] = exact
             if mode == 'manager-gap-plan':
                 event(1)
@@ -282,6 +289,10 @@ while True:
                 os._exit(0)
             if mode == 'manager-cancel' or mode.endswith('-slow-unwind'):
                 held_requests[operation] = request
+                continue
+            if mode.startswith('manager-root-') and root.get('refusal'):
+                reply(request, error={'code':'operation_failed', 'message':'private owner text', 'data':{'schemaVersion':1,
+                    'refusals':[{'source':'host', 'code':root['refusal'], 'text':'a step needs root'}]}})
                 continue
             exact = plans.pop(operation)
             exact['plan']['confirmed'] = True
@@ -630,6 +641,7 @@ fn released_engines_negotiate_with_native_rust_client() {
                     | Function::Credentials
                     | Function::ProfileConnection
                     | Function::PairingLinks
+                    | Function::PasswordNotice
                     | Function::RootPassword
             )
         };

@@ -3685,3 +3685,34 @@ fn a_new_yard_is_planned_through_the_owner_session_on_a_stream_too() {
         "new-yard"
     );
 }
+
+/// An owner whose plans say this about root.
+fn root_owner(registered: bool, capabilities: &[&str], script: Value) -> ManagerFixture {
+    let mut script = script;
+    script["capabilities"] = json!(capabilities);
+    ManagerFixture::with_registration(&format!("manager-root-{script}"), registered)
+}
+fn root_plan(manager: &ManagerFixture) -> OperationPlan {
+    let connection = manager.session.key.connection.clone();
+    let plan = manager.client.plan(connection, None, "init".into(), vec![]);
+    plan.unwrap()
+}
+
+#[test]
+fn a_plan_tells_about_root_only_for_an_owner_that_offers_the_notice() {
+    let script = json!({"privilege":{"root":"required","authorization":"prompt","steps":[]}});
+    let notice = "root-authorization-v1";
+    let password = "root-password-input-v1";
+    for (registered, capabilities, told, possible) in [
+        (false, &[notice][..], true, true),
+        (false, &[password], false, false),
+        (true, &[notice], true, false),
+        (true, &[notice, password], true, true),
+    ] {
+        let plan = root_plan(&root_owner(registered, capabilities, script.clone()));
+        assert_eq!(plan.privilege().is_some(), told, "{capabilities:?}");
+        let refused = plan.no_password().map(|answer| answer.text.as_str());
+        let text = "This server does not offer this.";
+        assert_eq!(refused, (!possible).then_some(text), "{capabilities:?}");
+    }
+}

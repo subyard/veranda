@@ -195,6 +195,11 @@ they are built only there.
   try. Only a helper without an operation to cancel is told that nobody answers.
 - The helper prints the answer or nothing. It never explains itself.
 
+[`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
+the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown
+values refuse nothing. A restart of the host is read from the `desired` text of `init.stage.network`,
+because the contract has no code for it.
+
 `cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
 asks as the real tool does, and the built helper. It searches everything that is written for the password.
 

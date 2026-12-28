@@ -1,0 +1,160 @@
+use super::*;
+use serde_json::{json, Value};
+use veranda_lib::protected::Password;
+
+const SERVER: Place = Place::Server("atlas.example");
+const NO_OBSTACLE: Obstacle = Obstacle {
+    helper: None,
+    started_over_ssh: false,
+};
+
+fn step(id: &str, decision: &str, desired: &str) -> Step {
+    serde_json::from_value(json!({
+        "id":id, "target":"host", "observed":"absent", "desired":desired, "decision":decision,
+        "verify":"read it", "consequence":null
+    }))
+    .unwrap()
+}
+fn steps() -> Vec<Step> {
+    ["init.stage.a", "init.stage.b"]
+        .map(|id| step(id, "apply", "present"))
+        .into()
+}
+fn noticed(privilege: Value, place: Place, way: Way) -> Notice {
+    let privilege: Option<Privilege> = serde_json::from_value(privilege).unwrap();
+    Notice::new(privilege.as_ref(), &steps(), place, &way)
+}
+fn here(privilege: Value) -> Notice {
+    noticed(privilege, Place::Here, Way::Helper(NO_OBSTACLE))
+}
+fn root(root: &str, authorization: Value, reason: Value) -> Value {
+    json!({"root":root,"authorization":authorization,"reason":reason,
+        "steps":["init.stage.b","of-no-step"]})
+}
+
+#[test]
+fn a_plan_without_root_says_nothing() {
+    for privilege in [Value::Null, json!({"root":"none","steps":["init.stage.b"]})] {
+        let nothing = Notice {
+            text: None,
+            steps: vec![],
+            restart: None,
+            confirm: true,
+        };
+        assert_eq!(here(privilege), nothing);
+    }
+}
+
+#[test]
+fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
+    let asks = "ask for the administrator password of this computer, for the marked steps.";
+    let may_ask = format!("May {asks}");
+    let uses = "use administrator rights for the marked steps. No password is asked.";
+    for (use_, authorization, text) in [
+        ("required", "ready", uses.replacen("use", "Uses", 1)),
+        ("conditional", "ready", format!("May {uses}")),
+        ("required", "prompt", asks.replacen("ask", "Asks", 1)),
+        ("conditional", "prompt", may_ask.clone()),
+        // Of a newer Subyard.
+        ("later", "prompt", may_ask),
+        (
+            "required",
+            "later",
+            "Subyard may need administrator rights on this computer for the marked steps.".into(),
+        ),
+    ] {
+        let notice = here(root(use_, json!(authorization), Value::Null));
+        assert_eq!(notice.text, Some(text), "{use_} {authorization}");
+        assert_eq!(notice.steps, ["init.stage.b"], "only steps of the plan");
+        assert!(notice.confirm);
+    }
+    let unnamed = here(json!({"root":"required","authorization":"prompt","steps":["of-no-step"]}));
+    assert!(unnamed.steps.is_empty());
+    assert!(unnamed.text.unwrap().ends_with("for some steps."));
+}
+
+#[test]
+fn a_review_that_cannot_get_the_rights_names_the_cause() {
+    let unavailable = |use_: &str, reason: &str| root(use_, json!("unavailable"), json!(reason));
+    let over_ssh = Obstacle {
+        helper: Some(Problem::Missing),
+        started_over_ssh: true,
+    };
+    let helper = |problem| Obstacle {
+        helper: Some(problem),
+        started_over_ssh: false,
+    };
+    let no_tool = "This computer has no sudo, so Subyard cannot do the marked steps.";
+    let restart = "Restart Veranda and plan again.";
+    for (reason, obstacle, part) in [
+        ("no-sudo", NO_OBSTACLE, no_tool),
+        ("no-helper", over_ssh, "Veranda was started over SSH"),
+        ("no-helper", helper(Problem::Missing), "Reinstall Veranda."),
+        ("no-helper", helper(Problem::Unsafe), "Reinstall Veranda."),
+        ("unsafe-helper", NO_OBSTACLE, "Reinstall Veranda."),
+        ("no-helper", helper(Problem::NoSocket), restart),
+        ("no-helper", NO_OBSTACLE, restart),
+    ] {
+        for (use_, confirm) in [("required", false), ("conditional", true)] {
+            let way = Way::Helper(obstacle);
+            let notice = noticed(unavailable(use_, reason), Place::Here, way);
+            assert!(notice.text.as_ref().unwrap().contains(part), "{notice:?}");
+            assert_eq!(notice.confirm, confirm, "{reason} {use_}");
+        }
+    }
+    // A reason of a newer Subyard is not explained and refuses nothing.
+    let newer = here(unavailable("required", "later"));
+    assert!(newer.text.unwrap().starts_with("Subyard may need"));
+    assert!(newer.confirm);
+}
+
+#[test]
+fn a_server_is_asked_after_the_confirmation_and_once() {
+    let unavailable = |reason: &str| root("required", json!("unavailable"), json!(reason));
+    let asks = "After you confirm, Veranda asks for the administrator password of atlas.example and sends it once.";
+    let needed = noticed(
+        unavailable("no-helper"),
+        SERVER,
+        Way::Stream(Password::Needed),
+    );
+    assert_eq!(needed.text.as_deref(), Some(asks));
+    assert_eq!((needed.steps.len(), needed.confirm), (1, true));
+    // A plan that says nothing about root, too: the user can decide.
+    for privilege in [
+        Value::Null,
+        root("conditional", json!("prompt"), Value::Null),
+    ] {
+        let notice = noticed(privilege, SERVER, Way::Stream(Password::Optional));
+        let text = format!("{asks} The operation may turn out not to need it.");
+        assert_eq!(notice.text, Some(text));
+    }
+    let not_asked = |privilege| noticed(privilege, SERVER, Way::Stream(Password::NotNeeded));
+    let ready = not_asked(root("required", json!("ready"), Value::Null));
+    assert!(ready.text.unwrap().ends_with("No password is asked."));
+    let without = not_asked(unavailable("no-sudo"));
+    assert_eq!(
+        without.text.as_deref(),
+        Some("atlas.example has no sudo, so Subyard cannot do the marked steps.")
+    );
+    assert!(!without.confirm);
+    let older = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let closed = noticed(unavailable("no-helper"), SERVER, Way::Closed(older.into()));
+    assert!(closed.text.unwrap().ends_with(older));
+}
+
+#[test]
+fn a_restart_of_the_host_is_told_from_the_network_step() {
+    let told = |step: Step| Notice::new(None, &[step], SERVER, &Way::Helper(NO_OBSTACLE)).restart;
+    let desired = "NetworkManager reads the guard; reboot the host once";
+    let text = told(step(NETWORK_STEP, "apply", desired)).unwrap();
+    assert!(text.starts_with("atlas.example may have to be restarted"));
+    assert!(text.contains("the administrator password is asked once more"));
+    assert!(told(step(NETWORK_STEP, "conditional", desired)).is_some());
+    for other in [
+        step(NETWORK_STEP, "skip", desired),
+        step(NETWORK_STEP, "apply", "the bridge is ready"),
+        step("init.stage.storage", "apply", desired),
+    ] {
+        assert_eq!(told(other), None);
+    }
+}

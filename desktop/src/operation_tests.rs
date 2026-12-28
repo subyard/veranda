@@ -618,6 +618,8 @@ fn the_password_is_promised_only_as_far_as_the_plan_says() {
     let privilege = |root: &str, authorization: Option<&str>| Privilege {
         root: root.into(),
         authorization: authorization.map(RootAuthorization::from),
+        reason: None,
+        steps: vec![],
     };
     for (plan, text) in [
         (None, "may be asked"),

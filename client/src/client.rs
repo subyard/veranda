@@ -1541,7 +1541,19 @@ impl Client {
                     let cancellation = session.rpc.subyard.offers(Function::Cancellation).err();
                     exact.review(&operation_id, &command, session.rpc.ended(), cancellation)
                 }) {
-                Ok(reviewed) => reviewed,
+                Ok((mut plan, expires)) => {
+                    let subyard = &session.rpc.subyard;
+                    if subyard.offers(Function::PasswordNotice).is_err() {
+                        plan.privilege = None;
+                    }
+                    let asks = if session.key.connection.is_none() {
+                        Function::PasswordNotice
+                    } else {
+                        Function::RootPassword
+                    };
+                    plan.no_password = subyard.offers(asks).err();
+                    (plan, expires)
+                }
                 Err(error) => {
                     let _ = session.rpc.discard(&operation_id);
                     return Err(error);
@@ -3023,6 +3035,7 @@ impl ExactPlan {
             confirmation_request: self.plan.confirmation_request,
             session,
             cancellation,
+            no_password: None,
         };
         Ok((plan, expires))
     }
@@ -3051,6 +3064,7 @@ impl ExactPlan {
             || self.plan.steps.is_empty()
             || self.plan.steps.len() > MAX_ARRAY_ITEMS
             || self.plan.consequences.len() > MAX_ARRAY_ITEMS
+            || !self.plan.privilege.as_ref().is_none_or(Privilege::valid)
             || self
                 .plan
                 .consequences
@@ -3119,6 +3133,8 @@ pub struct OperationPlan {
     /// Why the operation cannot be cancelled: another session of the owner can differ.
     #[serde(skip)]
     cancellation: Option<Unavailable>,
+    #[serde(skip)]
+    no_password: Option<Unavailable>,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -3641,6 +3657,10 @@ impl OperationPlan {
     /// Why the session that runs this plan cannot cancel it.
     pub fn cancellation(&self) -> Option<&Unavailable> {
         self.cancellation.as_ref()
+    }
+    /// Why no administrator password can reach this host, whatever the plan needs.
+    pub fn no_password(&self) -> Option<&Unavailable> {
+        self.no_password.as_ref()
     }
     pub fn target(&self) -> &str {
         self.target.label()

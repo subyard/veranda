@@ -1,6 +1,6 @@
 //! The navigator: a list of hosts and their yards, a filter for many yards, and the position of
 //! the list.
-use super::rows::{image, set_icon, set_name, set_text, Row, Rows};
+use super::rows::{describe, image, set_icon, set_name, set_text, set_tooltip, Row, Rows};
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -94,9 +94,8 @@ impl Line {
         set_text(&self.label, &new.label);
         set_name(&self.row, &new.name);
         if *self.state.borrow() != new.state {
-            self.row
-                .update_property(&[gtk::accessible::Property::Description(&new.state)]);
-            self.row.set_tooltip_text(Some(&new.state));
+            describe(&self.row, &new.state);
+            set_tooltip(&self.row, Some(&new.state));
             *self.state.borrow_mut() = new.state.clone();
         }
         if new.key.1.is_some() {

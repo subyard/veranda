@@ -49,7 +49,7 @@ impl KeysPage {
             .menu_model(&entries)
             .build();
         let name = "More actions for this connection";
-        menu.set_tooltip_text(Some(name));
+        set_tooltip(&menu, Some(name));
         set_name(&menu, name);
         own.row.add_suffix(&menu);
         let connection: Group<(), Line> = Group::new("This Veranda");

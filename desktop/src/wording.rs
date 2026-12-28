@@ -224,11 +224,11 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     (
         "push the initial approved configuration commit without force",
-        "Adds the approved first settings to the repository. Changes of other hosts are kept.",
+        "Adds the approved first settings to the repository. The history of other hosts is kept; a later value replaces an earlier one.",
     ),
     (
         "push HEAD to exact upstream without force",
-        "Adds the changes of this host to the repository. Changes of other hosts are kept.",
+        "Adds the changes of this host to the repository. The history of other hosts is kept; a later value replaces an earlier one.",
     ),
     (
         "update versioned configuration manifest metadata",
@@ -333,7 +333,7 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     ),
     (
         "host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID {uid}; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)",
-        "Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number {uid} on the host gets access to the lock of the network rules. If NetworkManager is on, the host needs one full restart: at the first setup, or at a migration without proof of an earlier restart. A soft restart does not count.",
+        "Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number {uid} on the host gets access to the lock of the network rules. If NetworkManager is on, the whole computer of the host must be restarted once: at the first setup, or at a migration without proof of an earlier restart. Restarting only the services is not enough.",
     ),
     (
         "Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)",
@@ -556,7 +556,7 @@ fn shown(kind: &str, value: &str) -> Option<String> {
         "old" | "new" if short(200) => match serde_json::from_str::<String>(value).ok()? {
             value if value.is_empty() => "empty".into(),
             value if value.contains(|c: char| c.is_control() || "{}".contains(c)) => return None,
-            value => format!("“{}”", words::visible(&value).replace(['“', '”'], "\"")),
+            value => format!("“{}”", value.replace(['“', '”'], "\"")),
         },
         "part" => match value {
             "git-fetch-runtime" => "fetching with Git",
@@ -757,12 +757,6 @@ mod tests {
             assert!(!shown.starts_with("Subyard says"), "{shown}");
             assert!(seen.insert(shown), "{text}");
         }
-        // A character that nobody sees is a sign that everybody sees.
-        assert_eq!(
-            consequence("receive GIT_USER_NAME in host settings: \"\\u202ea\" -> \"b\""),
-            "Changes “Author name for Git commits made in the yard” for this host: “‹U+202E›a” → “b”."
-        );
-        assert_eq!(consequence("\u{202e}KO"), "Subyard says: “‹U+202E›KO”");
     }
 
     /// The detector itself, with the texts that it has to find when they are not quoted.

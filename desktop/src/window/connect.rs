@@ -270,7 +270,7 @@ impl Window {
 
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
         let question = adw::AlertDialog::new(
-            Some(&format!("Remove {}?", removal.connection().destination)),
+            Some(&visible(&format!("Remove {}?", removal.connection().destination))),
             Some("Veranda forgets this server, its confirmed key and what you typed for it. Nothing changes on the server."),
         );
         question.add_responses(&[("keep", "Keep server"), ("remove", "Remove server")]);

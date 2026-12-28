@@ -6,6 +6,10 @@ mod detector;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
+use subyard_veranda::repository::ADDRESS;
+use subyard_veranda::settings::DRAFT;
+use subyard_veranda::state::CREATE_NAME;
+use veranda_lib::words::{hidden, title, visible};
 
 /// Acts as `yard`, or as `ssh` to a remote owner. Files in its directory steer it.
 const OWNER: &str = r#"#!/usr/bin/env python3
@@ -33,7 +37,22 @@ test = os.getppid()
 def fixture(name):
     with open(os.path.join(fixtures, name + '.frame'), 'rb') as source:
         return json.loads(source.read()[4:])['result']
+# Not free text: names that the contract restricts, words that it lists, times, digests and echoes.
+EXACT = """yardName projectId hostId kind type scope scopes role status decision id command arguments confirmation effect
+recovery operationId digest head createdAt expiresAt observedAt lastFetch time target cachedAt fingerprint key relation
+worktree registration automation fetch fetchFailure change application freshness convergence eligibility provisionScope
+action default root protocol mode accessKind yardKind yardInstanceName devUser initialized desired incusAutostart owner
+requested effective resources aliases merge list aliases security space""".split()
+def turn(value, exact=''):
+    if isinstance(value, str): return value and value[:1] + '\u202e' + value[1:]
+    if isinstance(value, list): return [turn(part, exact) for part in value]
+    if not isinstance(value, dict): return value
+    return {key: part if key in EXACT or key in exact else turn(part, exact) for key, part in value.items()}
 def reply(request, result=None, code=None):
+    if result and request['method'] != 'rpc.negotiate' and os.path.exists(path('turned')):
+        # Elsewhere a name is one that the contract restricts.
+        free = request['method'].startswith(('host.sync', 'network', 'yard.readiness'))
+        result = turn(result, '' if free else 'name')
     value = dict(version=1, type='response', id=request['id'])
     if code: value['error'] = dict(code=code, message='synthetic ' + code)
     else: value['result'] = result
@@ -82,6 +101,7 @@ def history(request):
         result.update(fetch='fresh', ahead=0, behind=3)
     reply(request, result)
 def plan(request):
+    with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
     if os.path.exists(path('refuse')):
         with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:
@@ -225,8 +245,6 @@ struct Fixture {
     app: Application,
     /// Whether advanced details are shown.
     advanced: std::cell::Cell<bool>,
-    /// The fields whose first text was looked at.
-    fields: std::cell::RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     #[cfg(feature = "measurement")]
     probe: Probe,
 }
@@ -279,7 +297,6 @@ impl Fixture {
             root,
             app,
             advanced: false.into(),
-            fields: Default::default(),
             #[cfg(feature = "measurement")]
             probe: probe.clone(),
         };
@@ -334,6 +351,13 @@ impl Fixture {
     /// While advanced details are off nothing on the screen is a raw name or a command. Every
     /// check looks at every state that it waits for.
     fn reads_plain(&self, what: &str) {
+        for text in self
+            .said()
+            .into_iter()
+            .chain(self.fields().map(|(_, text)| text))
+        {
+            assert!(!text.contains(hidden), "{what}: hidden in {text:?}");
+        }
         if self.advanced.get() {
             return;
         }
@@ -378,6 +402,14 @@ impl Fixture {
                 texts.extend(menu.lines().map(|entry| entry.replacen('_', "", 1)));
             } else if let Some(entry) = widget.downcast_ref::<gtk::SearchEntry>() {
                 texts.extend(entry.placeholder_text().map(String::from));
+            } else if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+                // The choices, of which only one is on the screen.
+                let items = row.model().unwrap();
+                let items = (0..items.n_items()).filter_map(|index| items.item(index));
+                let items = items.filter_map(|item| item.downcast::<gtk::StringObject>().ok());
+                texts.extend(items.map(|item| item.string().into()));
+            } else if let Some(page) = widget.downcast_ref::<adw::NavigationPage>() {
+                texts.push(page.title().into());
             }
         }
         texts
@@ -393,36 +425,49 @@ impl Fixture {
         all.map(|setting| setting["name"].as_str().unwrap().into())
             .collect()
     }
-    /// What fields start with. What a test types, and a draft of it, are the words of the user.
-    fn prefilled(&self) -> Vec<String> {
-        let mut texts = vec![];
-        let mut seen = self.fields.borrow_mut();
-        seen.retain(|field| field.upgrade().is_some());
-        for widget in self.widgets() {
-            let text: String = if let Some(row) = widget.downcast_ref::<adw::EntryRow>() {
-                row.text().into()
-            } else if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
-                entry.text().into()
-            } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
-                let buffer = view.buffer();
-                let (start, end) = buffer.bounds();
-                buffer.text(&start, &end, false).into()
+    /// The fields on the screen: the name of the draft that each one has, and its text.
+    fn fields(&self) -> impl Iterator<Item = (String, String)> {
+        let widgets = self.widgets();
+        let titles = widgets.iter().filter_map(|widget| {
+            let title = widget.has_css_class("title-2");
+            let label = widget.downcast_ref::<gtk::Label>().filter(|_| title)?;
+            Some(String::from(label.text()))
+        });
+        let titles: Vec<_> = titles.collect();
+        let names = self.setting_names().into_iter();
+        let setting = names.into_iter().find(|name| {
+            let title = visible(&title(name).0).into_owned();
+            titles.contains(&title)
+        });
+        let setting = setting.map(|name| format!("{DRAFT}{name}"));
+        let fields = widgets.into_iter().filter_map(move |widget| {
+            if let Some(row) = widget.downcast_ref::<adw::EntryRow>() {
+                let draft = match &*row.title() {
+                    "Yard name" => CREATE_NAME.into(),
+                    "Git address of the repository" => ADDRESS.into(),
+                    _ => setting.clone().unwrap_or_default(),
+                };
+                Some((draft, row.text().into()))
             } else {
-                continue;
-            };
-            if seen
-                .iter()
-                .any(|field| field.upgrade().as_ref() == Some(&widget))
-            {
-                continue;
+                let buffer = widget.downcast_ref::<gtk::TextView>()?.buffer();
+                let (start, end) = buffer.bounds();
+                let text = buffer.text(&start, &end, false).into();
+                Some((setting.clone().unwrap_or_default(), text))
             }
-            seen.push(widget.downgrade());
-            let quoted = serde_json::to_string(&text).unwrap();
-            if !text.is_empty() && !self.stored("desktop").contains(&quoted) {
-                texts.push(text);
-            }
-        }
-        texts
+        });
+        fields.collect::<Vec<_>>().into_iter()
+    }
+    /// What fields were filled with. Only the draft of the same field is of the user.
+    fn prefilled(&self) -> Vec<String> {
+        let state = self.stored("desktop");
+        let state = serde_json::from_str(&state).unwrap_or(serde_json::Value::Null);
+        let drafts = state["drafts"].as_array().cloned().unwrap_or_default();
+        let fields = self.fields().filter(|(field, text)| {
+            let own =
+                |draft: &serde_json::Value| draft["field"] == **field && draft["value"] == **text;
+            !text.is_empty() && !drafts.iter().any(own)
+        });
+        fields.map(|(_, text)| text).collect()
     }
     fn show_advanced(&self) {
         assert!(WidgetExt::activate_action(&self.window(), "window.advanced", None).is_ok());
@@ -3692,4 +3737,151 @@ fn a_dialog_has_the_height_that_its_width_and_its_note_need() {
             window.width() > 1000 && widgets.any(|widget| widget.has_css_class("navigator"))
         });
     }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_hidden_character_of_a_host_is_a_sign_wherever_it_is_drawn() {
+    // `Fixture::wait` finds the character itself in every text, choice and field that it sees.
+    const SIGN: &str = "‹U+202E›";
+    let fixture = Fixture::open(&["default"]);
+    fixture.yards_with(
+        "yards",
+        &[
+            ("default", yard_id('d')),
+            ("lab", r#"{"state": "Odd"}"#.into()),
+        ],
+    );
+    fixture.set("profiles", PRESETS);
+    fixture.set("settings", r#"[{"name": "ENVIRONMENT_PROFILES", "type": "name-list", "value": "sample", "application": "yard init"},
+        {"name": "LIMITS_CPU", "summary": "Words", "type": "string", "value": "6"},
+        {"name": "E2E_VM_CPU", "summary": "Words", "type": "string", "value": "one", "enum": ["one", "two"]}]"#);
+    fixture.set("new-text", "");
+    fixture.set("turned", "");
+    fixture.refresh();
+    let signs = |what: &str| {
+        fixture.wait(what, || {
+            fixture.said().iter().any(|text| text.contains(SIGN))
+        });
+        fixture.pump(Duration::from_millis(200));
+        fixture.wait(what, || true);
+    };
+    for advanced in [false, true] {
+        fixture.select(1);
+        fixture.wait("the yard", || {
+            fixture.page() == "This computer / default" && fixture.is_open("Stop…")
+        });
+        for section in ["Overview", "Environments"] {
+            fixture.stack().set_visible_child_name(section);
+            fixture.pump(Duration::from_millis(300));
+            fixture.wait(section, || true);
+        }
+        for title in [
+            "Number of CPUs the yard may use",
+            "Default CPU count of a test VM",
+        ] {
+            fixture.edit(title);
+            signs(title);
+            fixture.leave();
+        }
+        fixture.stack().set_visible_child_name("Settings");
+        signs("the settings");
+        fixture.stack().set_visible_child_name("Overview");
+        fixture.plan("Stop…");
+        signs("the plan");
+        fixture.discard();
+        fixture.select(2);
+        fixture.wait("the other yard", || fixture.page() == "This computer / lab");
+        signs("a state");
+        fixture.select(0);
+        fixture.wait("the host", || {
+            fixture.page() == "This computer" && fixture.connected()
+        });
+        signs("the host");
+        for section in ["Repository", "Keys and secrets", "Network"] {
+            fixture.stack().set_visible_child_name(section);
+            signs(section);
+        }
+        fixture.click("Search");
+        fixture.wait("the hosts", || fixture.shows("Go to"));
+        fixture.pump(Duration::from_millis(200));
+        fixture.wait("the results", || true);
+        let mut entries = fixture.widgets().into_iter();
+        let entry = entries.find_map(|widget| {
+            let entry = widget.downcast::<gtk::SearchEntry>().ok()?;
+            (entry.placeholder_text()? == "Hosts, yards, settings…").then_some(entry)
+        });
+        entry.unwrap().set_text("lab");
+        fixture.wait("the yard in the results", || fixture.shows("Yards"));
+        fixture.pump(Duration::from_millis(300));
+        signs("the results");
+        fixture.leave();
+        fixture.select(-1);
+        fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+        signs("all hosts");
+        if !advanced {
+            fixture.show_advanced();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_draft_is_drawn_with_signs_and_sent_as_it_is_and_the_next_setting_is_looked_at_anew() {
+    const CPU: &str = "Number of CPUs the yard may use";
+    const MEMORY: &str = "Memory the yard may use";
+    let fixture = Fixture::open(&["default"]);
+    // A value that looks like a name of a setting is told below what it is.
+    fixture.show_advanced();
+    let settings = |cpu: &str| {
+        let text = r#"[{"name": "LIMITS_CPU", "summary": "x", "type": "string", "value": "normal", "enum": CPU},
+            {"name": "LIMITS_MEMORY", "summary": "x", "type": "string", "value": "take SSH_PORT"}]"#;
+        fixture.set("settings", &text.replace("CPU}", &format!("{cpu}}}")));
+        fixture.refresh();
+    };
+    settings(r#"["normal", "a\u202eb"]"#);
+    fixture.edit(CPU);
+    fixture.find::<adw::ComboRow>().set_selected(1);
+    let ready = || fixture.is_open("Review change");
+    fixture.wait("the draft", ready);
+    let sent = || {
+        fixture.click("Review change");
+        fixture.wait("the plan", || fixture.button("Discard").is_some());
+        let asked = fs::read_to_string(fixture.root.join("asked")).unwrap();
+        let asked: Vec<String> = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked[2], "a\u{202e}b");
+        fixture.click("Discard");
+        fixture.wait("the discard", || fixture.dialogs() == 0);
+    };
+    sent();
+    // The choice is gone, and later the setting has no choices at all.
+    settings(r#"["normal"]"#);
+    fixture.edit(CPU);
+    fixture.wait("the choice", || {
+        let gone = "a‹U+202E›b (not offered any more)";
+        fixture.said().iter().any(|text| text == gone)
+    });
+    fixture.leave();
+    settings("[]");
+    fixture.edit(CPU);
+    fixture.wait("the text", ready);
+    let line = fixture.find::<adw::EntryRow>();
+    assert_eq!((&*line.text(), line.is_editable()), ("a‹U+202E›b", false));
+    sent();
+    fixture.edit(CPU);
+    fixture.click("Discard draft");
+    fixture.wait("the value", || {
+        line.text() == "normal" && line.is_editable()
+    });
+
+    // The same text is the draft of one setting and the value of the next one in the same field.
+    line.set_text("take SSH_PORT");
+    fixture.wait("the draft", || {
+        fixture.stored("desktop").contains("take SSH_PORT") && fixture.prefilled().is_empty()
+    });
+    fixture.leave();
+    fixture.edit(MEMORY);
+    let field = fixture.find::<adw::EntryRow>();
+    assert!(field == line, "the dialog keeps its field");
+    assert_eq!(fixture.prefilled(), ["take SSH_PORT"]);
 }

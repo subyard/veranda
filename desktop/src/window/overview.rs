@@ -66,9 +66,7 @@ impl CheckRow {
         // What belongs to the row above is told by its place.
         self.icon.set_opacity(if check.nested { 0.0 } else { 1.0 });
         let state = (check.state != CheckState::Info).then(|| check.state.label());
-        if self.row.tooltip_text().as_deref() != state {
-            self.row.set_tooltip_text(state);
-        }
+        set_tooltip(&self.row, state);
         self.target.set(check.target);
         self.next.set_visible(check.target.is_some());
         self.row.set_activatable(check.target.is_some());

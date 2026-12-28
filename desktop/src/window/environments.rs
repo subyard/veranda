@@ -136,7 +136,7 @@ impl EnvironmentsPage {
 
     fn line(&self, name: &str) -> EnvironmentLine {
         let row = row();
-        row.set_title(name);
+        set_row(&row, name, "");
         let check = gtk::CheckButton::builder()
             .valign(gtk::Align::Center)
             .build();

@@ -21,8 +21,8 @@ save yard profile selection	Saves which environments the yard has.
 # Shared settings
 register the approved owner configuration source	Sets the approved repository as the source of the settings of this host.
 install or initialize the prepared private Git checkout	Sets up a private copy of the repository on the host.
-push the initial approved configuration commit without force	Adds the approved first settings to the repository. Changes of other hosts are kept.
-push HEAD to exact upstream without force	Adds the changes of this host to the repository. Changes of other hosts are kept.
+push the initial approved configuration commit without force	Adds the approved first settings to the repository. The history of other hosts is kept; a later value replaces an earlier one.
+push HEAD to exact upstream without force	Adds the changes of this host to the repository. The history of other hosts is kept; a later value replaces an earlier one.
 update versioned configuration manifest metadata	Updates the file that describes the shared settings.
 add .sync/settings/config.env	Adds a file to the repository: the settings for this host.
 update .sync/settings/config.env	Updates a file in the repository: the settings for this host.
@@ -67,7 +67,7 @@ Install or upgrade Incus, initialize storage and grant the operator native socke
 record owner HostID example-owner	Gives this host the lasting name example-owner.
 record owner host ID example-owner	Gives this host the lasting name example-owner.
 Create the Incus project "subyard"	Creates the project “subyard” in Incus.
-host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID 1000; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)	Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number 1000 on the host gets access to the lock of the network rules. If NetworkManager is on, the host needs one full restart: at the first setup, or at a migration without proof of an earlier restart. A soft restart does not count.
+host NetworkManager and route safety; bridge DHCP/DNS and forwarding rules if UFW is active; native policy lock access for operator UID 1000; with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)	Protects NetworkManager and the network routes of the host. If the firewall UFW is on, it gets rules for the network of the yards: for addresses, names and forwarding. The account with number 1000 on the host gets access to the lock of the network rules. If NetworkManager is on, the whole computer of the host must be restarted once: at the first setup, or at a migration without proof of an earlier restart. Restarting only the services is not enough.
 Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)	Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on.
 Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled); if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host	Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on. If the host is then without saved network rules or any instance in Incus, the separation of the yards is turned on, as on a new host.
 Import desired-power state for registered local yards	Takes over for the known yards of this host whether they should run.

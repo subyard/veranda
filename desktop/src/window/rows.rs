@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
+pub use veranda_lib::words::visible;
 
 pub trait Parent {
     fn place(&self, child: &gtk::Widget, index: usize, previous: Option<&gtk::Widget>);
@@ -96,24 +97,53 @@ pub fn allow(button: &gtk::Button, gate: &Gate, usable: bool) {
     button.set_sensitive(gate.open && usable);
     let name = button.icon_name().map(|_| button.widget_name());
     let text = gate.reason.as_deref().or(name.as_deref());
-    if button.tooltip_text().as_deref() != text {
-        button.set_tooltip_text(text);
+    set_tooltip(button, text);
+}
+
+// What the window draws comes through these functions, which make each hidden character of a host
+// visible. The data behind them stays as it was received.
+
+/// Whether it is another one now.
+pub fn set_tooltip(widget: &impl IsA<gtk::Widget>, text: Option<&str>) -> bool {
+    let text = text.map(visible);
+    let new = widget.tooltip_text().as_deref() != text.as_deref();
+    if new {
+        widget.set_tooltip_text(text.as_deref());
     }
+    new
+}
+/// What assistive tools read after the name.
+pub fn describe(widget: &impl IsA<gtk::Accessible>, text: &str) {
+    widget.update_property(&[gtk::accessible::Property::Description(&visible(text))]);
+}
+/// The items of a row with a choice.
+pub fn choices<'a>(names: impl Iterator<Item = &'a str>) -> gtk::StringList {
+    let list = gtk::StringList::new(&[]);
+    names.for_each(|name| list.append(&visible(name)));
+    list
+}
+/// The text of a field. If it has a hidden character, the field shows it with signs and cannot be
+/// edited, so nobody saves the signs.
+pub fn fill(field: &impl IsA<gtk::Editable>, text: &str) {
+    let drawn = visible(text);
+    if field.text() != *drawn {
+        field.set_text(&drawn);
+    }
+    field.set_editable(drawn == text);
 }
 
 /// Writes a label only when its text differs, so an unchanged row stays silent.
 pub fn set_text(label: &gtk::Label, text: &str) {
-    if label.text() != text {
-        label.set_text(text);
+    let text = visible(text);
+    if label.text() != *text {
+        label.set_text(&text);
     }
 }
 
 /// The same for a label that may be cut: the tooltip has all of it, as assistive tools do.
 pub fn set_cut_text(label: &gtk::Label, text: &str) {
-    if label.text() != text {
-        label.set_text(text);
-        label.set_tooltip_text(Some(text));
-    }
+    set_text(label, text);
+    set_tooltip(label, Some(text));
 }
 
 /// Parts of rows, which come and go, that lie differently in a narrow window.
@@ -158,7 +188,7 @@ pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.add_css_class("flat");
     button.set_valign(gtk::Align::Center);
-    button.set_tooltip_text(Some(name));
+    set_tooltip(&button, Some(name));
     set_name(&button, name);
     button
 }
@@ -168,9 +198,10 @@ pub fn set_name(widget: &impl IsA<gtk::Accessible>, name: &str) {
     let Some(widget) = widget.dynamic_cast_ref::<gtk::Widget>() else {
         return;
     };
-    if widget.widget_name() != name {
-        widget.set_widget_name(name);
-        widget.update_property(&[gtk::accessible::Property::Label(name)]);
+    let name = visible(name);
+    if widget.widget_name() != *name {
+        widget.set_widget_name(&name);
+        widget.update_property(&[gtk::accessible::Property::Label(&name)]);
     }
 }
 
@@ -196,11 +227,12 @@ pub fn row() -> adw::ActionRow {
         .build()
 }
 pub fn set_row(row: &adw::ActionRow, title: &str, subtitle: &str) {
-    if row.title() != title {
-        row.set_title(title);
+    let (title, subtitle) = (visible(title), visible(subtitle));
+    if row.title() != *title {
+        row.set_title(&title);
     }
-    if row.subtitle().unwrap_or_default() != subtitle {
-        row.set_subtitle(subtitle);
+    if row.subtitle().unwrap_or_default() != *subtitle {
+        row.set_subtitle(&subtitle);
     }
 }
 /// The mark of a row that opens something.
@@ -306,10 +338,11 @@ pub fn set_status(page: &adw::StatusPage, icon: Icon, title: &str, text: &str) {
     if page.icon_name().as_deref() != Some(icon.name()) {
         page.set_icon_name(Some(icon.name()));
     }
-    if page.title() != title {
-        page.set_title(title);
+    let title = visible(title);
+    if page.title() != *title {
+        page.set_title(&title);
     }
-    let text = glib::markup_escape_text(text);
+    let text = glib::markup_escape_text(&visible(text));
     if page.description().as_deref() != Some(&*text) {
         page.set_description(Some(&text));
     }
@@ -319,6 +352,9 @@ pub fn banner() -> adw::Banner {
     reveal(&banner, false);
     banner
 }
+pub fn set_banner(banner: &adw::Banner, text: &str) {
+    banner.set_title(&visible(text));
+}
 /// A banner that is only folded away still tells assistive tools its text.
 pub fn reveal(banner: &adw::Banner, shown: bool) {
     banner.set_visible(shown);
@@ -327,7 +363,7 @@ pub fn reveal(banner: &adw::Banner, shown: bool) {
 /// A toast cuts its title off, so the text is a label of its own.
 pub fn toast(text: &str) -> adw::Toast {
     let label = gtk::Label::builder()
-        .label(text)
+        .label(&*visible(text))
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.0)

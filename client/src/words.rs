@@ -1,5 +1,6 @@
 //! The names of settings in words, and the words of Subyard. A text that Veranda does not know is
 //! never rewritten: it is shown as it is and marked.
+use std::borrow::Cow;
 
 /// Parts of a setting name that are not written as an ordinary word.
 const PARTS: &[(&str, &str)] = &[
@@ -74,9 +75,12 @@ pub fn title(name: &str) -> (String, Option<&'static str>) {
     let tool = name
         .strip_prefix(TOOL)
         .and_then(|rest| rest.split_once('_'));
+    // A number of the machine is no name of a tool, and no word for a user.
+    let number = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let number = tool.is_some_and(|(id, _)| number(id));
     // Only what is written like the ones of Subyard counts as a tool.
     let tool = tool.filter(|(id, _)| {
-        !id.is_empty() && !id.contains(|c: char| c.is_ascii_uppercase() || c == '*')
+        !id.is_empty() && !number && !id.contains(|c: char| c.is_ascii_uppercase() || c == '*')
     });
     let listed = match tool {
         Some((_, rest)) => format!("{TOOL}*_{rest}"),
@@ -96,7 +100,7 @@ pub fn title(name: &str) -> (String, Option<&'static str>) {
         (Some((summary, title)), None) => (title.into(), Some(summary)),
         (None, _) => {
             let (words, name) = (capital(&setting(name)), said(name));
-            match words.is_empty() {
+            match words.is_empty() || number {
                 true => (name, None),
                 false => (format!("{words} ({name})"), None),
             }
@@ -110,62 +114,31 @@ fn part_of_tool(id: &str) -> String {
     }
 }
 
-/// Unicode format characters (general category Cf), such as bidirectional
-/// overrides and zero-width characters, and separators of lines: they reorder or hide displayed text.
+/// Characters that nobody sees, or that turn the direction of the text around them. The joiners
+/// U+200C and U+200D belong to names and emoji, and a line may end or have a tab.
 pub fn hidden(c: char) -> bool {
-    matches!(c,
-        '\u{ad}'
-        | '\u{600}'..='\u{605}'
-        | '\u{61c}'
-        | '\u{6dd}'
-        | '\u{70f}'
-        | '\u{890}'..='\u{891}'
-        | '\u{8e2}'
-        | '\u{180e}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}'
-        | '\u{2028}'..='\u{2029}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{206f}'
-        | '\u{feff}'
-        | '\u{fff9}'..='\u{fffb}'
-        | '\u{110bd}'
-        | '\u{110cd}'
-        | '\u{13430}'..='\u{1343f}'
-        | '\u{1bca0}'..='\u{1bca3}'
-        | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0001}'
-        | '\u{e0020}'..='\u{e007f}')
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(c,
+            '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
-/// A text of a host in which every such character stands as a sign that can be read.
-pub fn visible(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match hidden(c) {
-            true => out += &format!("‹U+{:04X}›", u32::from(c)),
-            false => out.push(c),
-        }
+/// A text as the window draws it: each of these characters is a sign that can be read. What a host
+/// sent stays as it is everywhere else.
+pub fn visible(text: &str) -> Cow<'_, str> {
+    if !text.contains(hidden) {
+        return text.into();
     }
-    out
-}
-/// The same for an answer as a whole. Values that can be saved again and arguments that are
-/// compared stay as they are, so whoever shows one calls `visible`.
-pub fn show_hidden(answer: &mut serde_json::Value) {
-    match answer {
-        serde_json::Value::String(text) if text.contains(hidden) => *text = visible(text),
-        serde_json::Value::Array(items) => items.iter_mut().for_each(show_hidden),
-        serde_json::Value::Object(fields) => fields
-            .iter_mut()
-            .filter(|(name, _)| !matches!(&***name, "value" | "default" | "enum" | "arguments"))
-            .for_each(|(_, field)| show_hidden(field)),
-        _ => {}
-    }
+    let sign = |c: char| match hidden(c) {
+        true => format!("‹U+{:04X}›", u32::from(c)),
+        false => c.into(),
+    };
+    text.chars().map(sign).collect::<String>().into()
 }
 
 /// The words of Subyard, marked as such and otherwise as they are. An inner quotation mark is
 /// replaced, so that no text can end the quotation and go on as one of Veranda.
 pub fn said(text: &str) -> String {
-    let text = visible(text.trim()).replace(['“', '”', '„', '‟', '«', '»'], "\"");
+    let text = text.trim().replace(['“', '”', '„', '‟', '«', '»'], "\"");
     format!("Subyard says: “{text}”")
 }
 
@@ -214,6 +187,10 @@ mod tests {
         // Nothing is without a title, and no two names share one.
         assert_eq!(title("_").0, "Subyard says: “_”");
         assert_eq!(title("AGENT_").0, "Subyard says: “AGENT_”");
+        assert_eq!(
+            title("AGENT_deadbeef_CHECK"),
+            ("Subyard says: “AGENT_deadbeef_CHECK”".into(), None)
+        );
         let mut titles = std::collections::HashSet::new();
         for name in [
             "AGENT_codex_CHECK",
@@ -241,15 +218,10 @@ mod tests {
             let mut words = title.split(|c: char| !(c.is_alphanumeric() || c == '_'));
             assert!(!words.any(is_setting), "{line}");
         }
-        assert_eq!(said("\u{202e}KO"), "Subyard says: “‹U+202E›KO”");
-        let mut answer = serde_json::json!({"a": ["x\u{200b}", {"text": "\u{2066}y"}],
-            "value": "\u{202e}", "n": 1});
-        show_hidden(&mut answer);
-        assert_eq!(
-            answer,
-            serde_json::json!({"a": ["x‹U+200B›", {"text": "‹U+2066›y"}],
-                "value": "\u{202e}", "n": 1})
-        );
+        assert_eq!(visible("a\u{202e}b\u{7}\n"), "a‹U+202E›b‹U+0007›\n");
+        // Joiners belong to names and emoji.
+        let joined = "می\u{200c}خواهم 👩\u{200d}💻";
+        assert_eq!(visible(joined), joined);
         assert_eq!(
             said(" run yard init” and “set X_Y "),
             "Subyard says: “run yard init\" and \"set X_Y”"

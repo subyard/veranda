@@ -207,13 +207,7 @@ pub fn launch(
                         ("userdata/User/settings.json", &settings),
                     ],
                 )?;
-                let mut command = Command::new(code_program());
-                command
-                    .args(["--wait", "--new-window", "--user-data-dir"])
-                    .arg(root.join("userdata"))
-                    .args(["--remote", &format!("ssh-remote+veranda-{editor_id}")])
-                    .arg(&target.folder_path);
-                command
+                open_folder(&root, editor_id, target)
             } else {
                 from_arguments(
                     descriptor
@@ -253,6 +247,15 @@ pub fn launch(
         count.fetch_sub(1, Ordering::AcqRel);
     }
     result
+}
+fn open_folder(root: &Path, editor_id: &str, target: &CodeTarget) -> Command {
+    let mut command = Command::new(code_program());
+    command
+        .args(["--wait", "--new-window", "--user-data-dir"])
+        .arg(root.join("userdata"))
+        .args(["--remote", &format!("ssh-remote+veranda-{editor_id}")])
+        .arg(&target.folder_path);
+    command
 }
 fn from_arguments(arguments: &[String]) -> Result<Command, NativeError> {
     let (program, arguments) = arguments.split_first().ok_or_else(transport::invalid)?;
@@ -447,6 +450,25 @@ mod tests {
                 .validate(kind, "another", false, Some("Demo"))
                 .is_err());
         }
+    }
+    #[test]
+    fn the_folder_is_opened_exactly_as_the_host_names_it() {
+        let folder = "/projects/a\u{200c}b\u{202e}/src";
+        let fixture = include_str!("../../contract/yard-rpc/v1/fixtures/session-vscode.json");
+        let mut answer: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        answer["result"]["vscode"]["folderPath"] = serde_json::json!(folder);
+        // As it comes from the host.
+        let mut frame = vec![];
+        crate::local_fleet::write_frame(&mut frame, &answer).unwrap();
+        let answer: serde_json::Value =
+            crate::local_fleet::read_frame(&mut frame.as_slice()).unwrap();
+        let descriptor: Descriptor = serde_json::from_value(answer["result"].clone()).unwrap();
+        descriptor
+            .validate("vscode", "default", false, Some("Demo"))
+            .unwrap();
+        let target = descriptor.vscode.unwrap();
+        let command = open_folder(Path::new("/profile"), "one", &target);
+        assert_eq!(command.get_args().last().unwrap(), folder);
     }
     #[test]
     fn unknown_session_kind_and_scope_decode_but_cannot_launch() {

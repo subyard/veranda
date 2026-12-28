@@ -181,17 +181,10 @@ fn a_refusal_from_an_unknown_source_keeps_its_text_and_shows_unknown() {
 
 #[test]
 fn format_characters_are_detected_and_ordinary_text_is_accepted() {
-    for c in [
-        '\u{ad}',
-        '\u{61c}',
-        '\u{200e}',
-        '\u{2066}',
-        '\u{feff}',
-        '\u{e0041}',
-    ] {
+    for c in ['\u{61c}', '\u{200e}', '\u{2066}', '\u{feff}', '\u{202e}'] {
         assert!(hidden(c), "{c:?}");
     }
-    assert!(text("café — ok", MAX_TEXT));
+    assert!(text("café — می\u{200c}خواهم", MAX_TEXT));
     assert!(!text("a\u{2069}b", MAX_TEXT));
 }
 

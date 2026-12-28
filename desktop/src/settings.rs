@@ -5,7 +5,7 @@ use crate::state::{AppState, Scope, StateKey};
 use crate::wording::{self, plural};
 use veranda_lib::client::{Provenance, Setting};
 use veranda_lib::functions::{Subyard, UNKNOWN};
-use veranda_lib::words::{capital, hidden, visible};
+use veranda_lib::words::{capital, hidden};
 
 /// The role of the settings that `config set --local` writes. A level also has Git settings,
 /// which are kept in the repository.
@@ -126,7 +126,6 @@ fn shown(setting: &Setting, value: Option<&str>) -> String {
     let Some(value) = value else {
         return "not shown".into();
     };
-    let value = &*visible(value);
     match (setting.value_type(), value) {
         ("boolean", "1") => return "yes".into(),
         ("boolean", "0") => return "no".into(),
@@ -351,15 +350,17 @@ pub fn view(
     let allowed = change(setting, level);
     let yes_no = [("1", "yes"), ("0", "no")].map(|(value, text)| (value.into(), text.into()));
     // An editor would not show such a character, and its text would read as another value.
-    let concealed = [setting.value(), own(setting, level)]
-        .into_iter()
-        .flatten()
-        .any(|value| value.contains(hidden));
+    let chosen = setting.value_type() == "boolean" || !setting.choices().is_empty();
+    let concealed = !chosen
+        && [setting.value(), own(setting, level)]
+            .into_iter()
+            .flatten()
+            .any(|value| value.contains(hidden));
     let editor = (allowed == Change::Allowed && !concealed).then(|| match setting.choices() {
         _ if setting.value_type() == "boolean" => Editor::Choice(yes_no.to_vec()),
         [] if multiline(setting) => Editor::Text,
         [] => Editor::Line,
-        choices => Editor::Choice(choices.iter().map(|v| (v.clone(), visible(v))).collect()),
+        choices => Editor::Choice(choices.iter().map(|v| (v.clone(), v.clone())).collect()),
     });
     let file = setting.kind() == "file" || setting.value_type() == "regular-file";
     let missing = (allowed == Change::Refused && file).then(|| {

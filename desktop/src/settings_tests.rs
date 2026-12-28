@@ -269,7 +269,7 @@ fn a_shared_level_is_named_as_one_of_those_that_share_also_when_a_reset_leads_th
 }
 
 #[test]
-fn an_invisible_character_in_a_value_is_shown_and_never_edited_unseen() {
+fn a_value_with_a_hidden_character_stays_as_it_is_and_is_never_edited_unseen() {
     let mut raw = levels(&[SHIPPED, ("yard", LOCAL_ROLE, "effective", "a\u{202e}b")]);
     raw["value"] = json!("a\u{202e}b");
     raw["type"] = json!("string");
@@ -280,10 +280,22 @@ fn an_invisible_character_in_a_value_is_shown_and_never_edited_unseen() {
         &subyard(CONTRACT_REVISION),
         false,
     );
-    assert_eq!(shown.layers[0].value, "a‹U+202E›b");
+    assert_eq!(shown.layers[0].value, "a\u{202e}b");
     assert!(shown.layers[0].reset.is_some());
-    assert!(shown.origin.ends_with("a‹U+202E›b"));
+    assert!(shown.origin.ends_with("a\u{202e}b"));
     assert!(shown.editor.is_none() && shown.locked.is_some());
+    // Joiners belong to names.
+    let mut raw = levels(&[SHIPPED, ("yard", LOCAL_ROLE, "effective", "a\u{200c}b")]);
+    raw["value"] = json!("a\u{200c}b");
+    raw["type"] = json!("string");
+    let shown = view(
+        &setting(raw),
+        &yard(),
+        "atlas",
+        &subyard(CONTRACT_REVISION),
+        false,
+    );
+    assert_eq!(shown.editor, Some(Editor::Line));
 }
 
 #[test]

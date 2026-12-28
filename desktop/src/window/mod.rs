@@ -36,7 +36,7 @@ pub use overview::clamped;
 use overview::Overview;
 use popup::Popup;
 use repository::{Look, RepositoryPage};
-use rows::{find, icon_button, reveal, set_name, set_row, set_text};
+use rows::{find, icon_button, reveal, set_name, set_row, set_text, set_tooltip};
 use search::SearchDialog;
 use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
@@ -69,6 +69,7 @@ use veranda_lib::functions::Function;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
 use veranda_lib::protocol::ReadinessFreshness;
+use veranda_lib::words::visible;
 
 struct Window {
     probe: Probe,
@@ -658,9 +659,7 @@ impl Window {
             )
         });
         let read = read.unwrap_or_else(|| format!("{} (F5)", names::REFRESH));
-        if self.refresh.tooltip_text().as_deref() != Some(&read) {
-            self.refresh.set_tooltip_text(Some(&read));
-        }
+        set_tooltip(&self.refresh, Some(&read));
         let page = match &model.gone {
             _ if everything => None,
             Some(name) if failed.is_none() => {
@@ -711,7 +710,7 @@ impl Window {
             (None, None) => waiting.then(|| wording::WAITING.into()),
         };
         if let Some(text) = &banner {
-            self.banner.set_title(text);
+            rows::set_banner(&self.banner, text);
         }
         let again = failed.is_some() && host.phase == subyard_veranda::model::Phase::Idle;
         self.banner.set_button_label(again.then_some("Try again"));
@@ -735,12 +734,13 @@ impl Window {
     }
 
     fn set_title(&self, title: &str, subtitle: &str) {
-        if self.title.title() != title {
-            self.title.set_title(title);
-            self.content.set_title(title);
+        let (title, subtitle) = (visible(title), visible(subtitle));
+        if self.title.title() != *title {
+            self.title.set_title(&title);
+            self.content.set_title(&title);
         }
-        if self.title.subtitle() != subtitle {
-            self.title.set_subtitle(subtitle);
+        if self.title.subtitle() != *subtitle {
+            self.title.set_subtitle(&subtitle);
         }
     }
 
@@ -762,12 +762,10 @@ impl Window {
             for _ in 0..place.unwrap_or_default() {
                 button = button.and_then(|button| button.next_sibling());
             }
-            if let Some(button) =
-                button.filter(|button| button.tooltip_text() != text.as_deref().map(Into::into))
-            {
-                button.set_tooltip_text(text.as_deref());
-                let text = text.as_deref().unwrap_or_default();
-                button.update_property(&[gtk::accessible::Property::Description(text)]);
+            if let Some(button) = button {
+                if set_tooltip(&button, text.as_deref()) {
+                    rows::describe(&button, text.as_deref().unwrap_or_default());
+                }
             }
         }
     }

@@ -605,23 +605,12 @@ pub(crate) fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> Result<
     reader.read_exact(&mut payload).map_err(|error| {
         NativeError::io("Veranda could not read a whole answer of Subyard", error)
     })?;
-    decode_frame(&payload).map_err(|_| {
+    serde_json::from_slice(&payload).map_err(|_| {
         NativeError::new(
             "invalid_frame",
             "Subyard sent an answer that Veranda cannot read.",
         )
     })
-}
-
-/// Every text of a host comes through here, so none can hide or reorder what stands beside it.
-fn decode_frame<T: DeserializeOwned>(payload: &[u8]) -> serde_json::Result<T> {
-    let plain = payload.is_ascii() && !payload.windows(2).any(|pair| pair == b"\\u");
-    if plain {
-        return serde_json::from_slice(payload);
-    }
-    let mut answer = serde_json::from_slice(payload)?;
-    crate::words::show_hidden(&mut answer);
-    serde_json::from_value(answer)
 }
 
 fn invalid_response(message: &'static str) -> NativeError {
@@ -828,20 +817,6 @@ mod tests {
                     .code,
                 "invalid_frame"
             );
-        }
-    }
-
-    #[test]
-    fn an_answer_cannot_hide_a_character() {
-        // Written as it is, and as an escape.
-        for text in [
-            r#"{"text":"\u202eKO"}"#.to_owned(),
-            "{\"text\":\"\u{202e}KO\"}".into(),
-        ] {
-            let mut frame = (text.len() as u32).to_be_bytes().to_vec();
-            frame.extend(text.bytes());
-            let answer: Value = read_frame(&mut Cursor::new(frame)).unwrap();
-            assert_eq!(answer["text"], "‹U+202E›KO");
         }
     }
 

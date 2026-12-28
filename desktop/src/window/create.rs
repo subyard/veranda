@@ -177,8 +177,7 @@ impl CreateDialog {
         let index = index.unwrap_or(0) as u32;
         if *self.presets.borrow() != presets {
             let names = presets.iter().map(|name| name.as_deref().unwrap_or(CHOOSE));
-            let names: Vec<_> = names.collect();
-            self.preset.set_model(Some(&gtk::StringList::new(&names)));
+            self.preset.set_model(Some(&choices(names)));
             *self.presets.borrow_mut() = presets;
         }
         if self.preset.selected() != index {

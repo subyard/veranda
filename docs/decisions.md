@@ -63,7 +63,9 @@ Current decisions only. Change an entry in place when a decision changes.
 - Every other text is shown word for word and marked: `Subyard says: “…”`. This holds with advanced
   details off, and also if the text has a setting name or a command: a user decides on the true words.
   It is the only place where the ordinary interface shows either.
-- An invisible character or one that turns the direction of a text is shown as a sign, such as `‹U+202E›`.
+- What a host sent stays as it is: it can be a path to open or a value to save. Only the window draws an
+  invisible character, or one that turns the direction of a text, as a sign such as `‹U+202E›`. The joiners
+  U+200C and U+200D belong to names and emoji and stay.
 - A setting that Veranda does not know has its raw name beside its title, marked as a word of Subyard.
 - A setting has one title everywhere. The search also finds it by its raw name and by Subyard's summary.
 

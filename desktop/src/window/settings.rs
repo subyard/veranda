@@ -18,6 +18,7 @@ use subyard_veranda::status::Icon;
 use subyard_veranda::wording;
 use veranda_lib::client::Setting;
 use veranda_lib::functions::Subyard;
+use veranda_lib::words::hidden;
 
 /// The open object, for a page and its dialog.
 #[derive(Clone, Copy)]
@@ -102,7 +103,7 @@ impl SettingLine {
         self.value.set_visible(!narrow);
         self.below.set_visible(narrow && !setting.value.is_empty());
         // Only a value that is longer than its place is cut.
-        let chars = (setting.value.chars().count() as i32).min(VALUE_CHARS);
+        let chars = (visible(&setting.value).chars().count() as i32).min(VALUE_CHARS);
         if self.value.width_chars() != chars {
             self.value.set_width_chars(chars);
         }
@@ -391,6 +392,8 @@ pub struct SettingDialog {
     view: RefCell<Option<SettingView>>,
     /// The values of the choice.
     values: RefCell<Vec<String>>,
+    /// A text that the editor shows with signs and does not let edit.
+    raw: RefCell<Option<String>>,
     /// The program writes into the editors.
     writing: Cell<bool>,
     sender: Sender,
@@ -468,6 +471,7 @@ impl SettingDialog {
             open: RefCell::default(),
             view: RefCell::default(),
             values: RefCell::default(),
+            raw: RefCell::default(),
             writing: Cell::new(false),
             sender: sender.clone(),
         });
@@ -523,6 +527,9 @@ impl SettingDialog {
     }
     fn written_text(&self) -> Option<String> {
         Some(match self.editor()? {
+            Editor::Line | Editor::Text if self.raw.borrow().is_some() => {
+                self.raw.borrow().clone()?
+            }
             Editor::Line => self.line.text().into(),
             Editor::Text => {
                 let buffer = self.text.buffer();
@@ -645,33 +652,39 @@ impl SettingDialog {
             _ => None,
         };
         self.choice.set_visible(choices.is_some());
+        *self.raw.borrow_mut() =
+            (choices.is_none() && text.contains(hidden)).then(|| text.to_owned());
         match &shown.editor {
             Some(Editor::Line) => {
                 if self.line.title() != label {
                     self.line.set_title(&label);
                 }
-                if self.line.text() != text {
-                    self.line.set_text(text);
-                }
+                fill(&self.line, text);
             }
             Some(Editor::Text) => {
                 set_text(&self.text_label, &label);
                 let buffer = self.text.buffer();
                 let (start, end) = buffer.bounds();
-                if buffer.text(&start, &end, true) != text {
-                    buffer.set_text(text);
+                let drawn = visible(text);
+                if buffer.text(&start, &end, true) != *drawn {
+                    buffer.set_text(&drawn);
                 }
+                self.text.set_editable(drawn == text);
             }
             Some(Editor::Choice(choices)) => {
                 let mut choices = choices.clone();
-                // A value that the host does not offer any more is still the one in force.
+                // A value that the host does not offer any more can still be in force or a draft.
                 if !choices.iter().any(|(value, _)| value == text) {
-                    choices.insert(0, (text.to_owned(), format!("{text} (now)")));
+                    let state = match text == shown.value {
+                        true => "now",
+                        false => "not offered any more",
+                    };
+                    choices.insert(0, (text.to_owned(), format!("{text} ({state})")));
                 }
                 let values: Vec<_> = choices.iter().map(|(value, _)| value.clone()).collect();
                 if *self.values.borrow() != values {
-                    let names: Vec<_> = choices.iter().map(|(_, name)| &**name).collect();
-                    self.choice.set_model(Some(&gtk::StringList::new(&names)));
+                    let names = choices.iter().map(|(_, name)| &**name);
+                    self.choice.set_model(Some(&super::rows::choices(names)));
                     *self.values.borrow_mut() = values;
                 }
                 let values = self.values.borrow();
@@ -701,6 +714,10 @@ impl SettingDialog {
         }
         if !current {
             self.note.old(object.reading);
+        } else if draft && self.raw.borrow().is_some() {
+            self.note.say(
+                "The text has an invisible character, shown as a sign. Discard the draft to write another one.",
+            );
         } else if draft {
             self.note
                 .say("Your text is kept here until it is saved on the host.");

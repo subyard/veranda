@@ -271,7 +271,7 @@ struct OwnerProject {
 
 #[cfg(test)]
 pub fn load_from_yard() -> Result<LocalFleetSnapshot, NativeError> {
-    let mut child = Command::new("yard")
+    let mut child = Command::new(crate::engine::local()?)
         .args(["rpc", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

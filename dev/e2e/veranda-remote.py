@@ -31,6 +31,46 @@ ssh_fixture = load('remote_ssh_fixture', 'desktop/ssh-fixture.py')
 ssh_owner_argv = partial(ssh_fixture.ssh_owner_argv, agent_only=True)
 
 
+def login_shell(state, runtime, env, sshd, details, service, probe, run, version):
+    """The account's own login shell, with the engine only in ~/.local/bin of a private home."""
+    root, home, account = state / 'login', state / 'login/home', details['account']
+    probe.private_dir(root)
+    probe.private_dir(home)
+    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', root / 'host-key'])
+    served = dict(HOME=str(home), **{name: env[name] for name in (
+        'SUBYARD_CONFIG_HOME', 'SUBYARD_HOME', 'SUBYARD_OPERATOR_HOME', 'SUBYARD_NO_AUDIT')})
+    config = ['ListenAddress 127.0.0.1', 'HostKey ' + str(root / 'host-key'), 'PidFile none',
+              'AuthorizedKeysFile ' + str(state / 'authorized_keys'), 'AllowUsers ' + account,
+              'AuthenticationMethods publickey', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
+              'UsePAM no', 'StrictModes no', 'AllowTcpForwarding no', 'AllowAgentForwarding no', 'X11Forwarding no',
+              'PermitTTY no', 'PermitUserRC no', 'LogLevel VERBOSE',
+              'SetEnv ' + ' '.join('"' + name + '=' + value + '"' for name, value in served.items())]
+    if details['sshd_per_source_penalties']:
+        config.append('PerSourcePenalties no')
+    probe.private_file(root / 'sshd_config', '\n'.join(config) + '\n')
+    helper = 'source "$1"\nstart_loopback_sshd "$2" "$3" 43781 || exit 1\n'
+    helper += 'trap \'kill "$sshd_pid"; wait "$sshd_pid" || true\' EXIT\n'
+    helper += 'printf "%s" "$port" > "$2/port.next"\nmv "$2/port.next" "$2/port"\nwait "$sshd_pid"\n'
+    listener, _ = service('login-listener', ['/bin/bash', '-c', helper, 'listener',
+                                             str(ROOT / 'dev/e2e/loopback-sshd.sh'), str(root), sshd])
+    deadline = time.monotonic() + 15
+    while not (root / 'port').exists():
+        assert listener.poll() is None and time.monotonic() < deadline
+        time.sleep(.05)
+    fingerprint = subprocess.check_output(['ssh-keygen', '-lf', root / 'host-key.pub', '-E', 'sha256'], text=True).split()[1]
+    check = [state / 'target/debug/examples/remote_check', root / 'client']
+    target = [account + '@127.0.0.1:' + (root / 'port').read_text(), fingerprint, version]
+    client_env = dict(env, HOME=str(home), PATH='/usr/bin:/bin')
+    # The local start needs no variable that names the engine.
+    for name in ('SUBYARD_REPOSITORY_ROOT', 'YARD_ENGINE_PATH'):
+        del client_env[name]
+    run(check + ['absent', *target], client_env)
+    (home / '.local/bin').mkdir(parents=True)
+    (home / '.local/bin/yard').symlink_to(runtime / 'bin/yard')
+    run(check + ['trust', *target], client_env)
+    run(check + ['local', *target], client_env)
+
+
 def main(version):
     validate_version(version)
     sshd = shutil.which('sshd') or '/usr/sbin/sshd'
@@ -104,6 +144,7 @@ def main(version):
             time.sleep(.05)
         run(prefix + ['changed', destination, fingerprint, version], env)
         assert 'Accepted publickey' not in (state / 'sshd.log').read_text()
+        login_shell(state, runtime, env, sshd, details, service, probe, run, version)
     print('VERANDA_REMOTE ' + version + ' passed')
 
 

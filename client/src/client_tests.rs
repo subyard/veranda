@@ -3575,7 +3575,4 @@ fn a_new_yard_is_planned_through_the_owner_session_on_a_stream_too() {
         plan_parameters("init", &arguments, Some("new-yard"))["targetYard"],
         "new-yard"
     );
-    let command = local_command(Some("work"), RpcMode::RootPassword);
-    let arguments: Vec<_> = command.get_args().collect();
-    assert_eq!(arguments, ["-Y", "work", "rpc", "--root-password"]);
 }

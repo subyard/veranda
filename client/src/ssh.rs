@@ -335,6 +335,7 @@ pub(crate) fn rpc_command(
     } else {
         format!("yard rpc {}", mode.flag())
     };
+    let remote_command = crate::engine::remote(&remote_command);
     command.args(["--", &endpoint.host, &remote_command]);
     // The transport reads OpenSSH's fixed phrases; this environment is not sent.
     command.env("LC_ALL", "C");
@@ -353,11 +354,14 @@ pub(crate) fn owner_command(
         return Err(invalid_launch());
     }
     let mut command = pinned_command(endpoint, pin_file, alias, key, tty)?;
-    let remote_command = arguments
+    let mut remote_command = arguments
         .iter()
         .map(|argument| shell_quote(argument))
         .collect::<Vec<_>>()
         .join(" ");
+    if arguments[0] == "yard" {
+        remote_command = crate::engine::remote(&remote_command);
+    }
     command.args(["--", &endpoint.host, &remote_command]);
     Ok(command)
 }
@@ -409,7 +413,7 @@ fn valid_owner_arguments(arguments: &[String]) -> bool {
     }
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 fn invalid_launch() -> NativeError {
@@ -632,7 +636,7 @@ mod tests {
         assert!(args.contains(&"-tt".into()));
         assert_eq!(
             args.last().unwrap(),
-            "'yard' '-Y' 'default' 'shell' 'project-1' '--' 'htop'"
+            &crate::engine::remote("'yard' '-Y' 'default' 'shell' 'project-1' '--' 'htop'")
         );
         for invalid in [
             vec!["ssh", "-i", "private.pem"],
@@ -757,7 +761,8 @@ mod tests {
         assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
         assert!(args.contains(&"GlobalKnownHostsFile=none".into()));
         assert!(args.contains(&"UserKnownHostsFile=\"/synthetic pin\"".into()));
-        assert_eq!(&args[args.len() - 3..], ["--", "host", "yard rpc --stdio"]);
+        let words = crate::engine::remote("yard rpc --stdio");
+        assert_eq!(&args[args.len() - 3..], ["--", "host", &words]);
         // Another mode changes the fixed flag and nothing of the trust.
         for (mode, flag) in [
             (RpcMode::ProtectedInput, "--protected-input"),
@@ -777,7 +782,8 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(stream[..stream.len() - 1], args[..args.len() - 1]);
-            assert_eq!(stream.last().unwrap(), &format!("yard -Y work rpc {flag}"));
+            let words = crate::engine::remote(&format!("yard -Y work rpc {flag}"));
+            assert_eq!(stream.last().unwrap(), &words);
         }
     }
     #[test]

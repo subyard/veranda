@@ -3,7 +3,7 @@ use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
 };
-use crate::diagnostics::DiagnosticLog;
+use crate::diagnostics::{Class, DiagnosticLog};
 use crate::functions::{Function, Subyard, Unavailable};
 use crate::history::{self, History};
 use crate::hosts::KnownHosts;
@@ -553,12 +553,24 @@ impl Client {
         let command = if let Some(pin) = &pin {
             pin.command(key.yard.as_deref())?
         } else {
-            local_command(key.yard.as_deref(), RpcMode::Session)
+            self.local_command(key.yard.as_deref(), RpcMode::Session, "rpc.negotiate")?
         };
         if pin.is_some() {
             crate::ssh::require_agent()?;
         }
         self.launch_session(key, pin, command)
+    }
+
+    fn local_command(
+        &self,
+        yard: Option<&str>,
+        mode: RpcMode,
+        method: &str,
+    ) -> Result<Command, NativeError> {
+        local_command(yard, mode).inspect_err(|error| {
+            self.diagnostics
+                .record(Class::TransportUnavailable, method, &error.code, "")
+        })
     }
 
     fn launch_session(
@@ -1558,7 +1570,7 @@ impl Client {
                     .registered_ssh_command_bound(bound)?
                     .rpc_command(session.key.yard.as_deref(), mode)?
             }
-            None => local_command(session.key.yard.as_deref(), mode),
+            None => self.local_command(session.key.yard.as_deref(), mode, "operation.plan")?,
         };
         self.plan_on_stream(session, command, request, target, cancel)
     }
@@ -2148,13 +2160,13 @@ pub(crate) fn review_plan(
         // The end of its input cancels a stream, which no owner can lack.
         .review(operation, command, session, None)
 }
-fn local_command(yard: Option<&str>, mode: RpcMode) -> Command {
-    let mut command = Command::new("yard");
+pub(crate) fn local_command(yard: Option<&str>, mode: RpcMode) -> Result<Command, NativeError> {
+    let mut command = Command::new(crate::engine::local()?);
     if let Some(yard) = yard {
         command.args(["-Y", yard]);
     }
     command.args(["rpc", mode.flag()]);
-    command
+    Ok(command)
 }
 /// Checks what is sent to plan and returns the new yard that an owner session creates.
 /// Command authorization and target assessment remain authoritative on the owner.

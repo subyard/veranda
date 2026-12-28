@@ -927,11 +927,12 @@ class EvidenceChecks(unittest.TestCase):
                 fields = ['0'] * 22; fields[0] = 'S'; fields[1] = str(parent); fields[19] = str(start)
                 (path / 'stat').write_text(str(pid) + ' (fixture) ' + ' '.join(fields))
                 (path / 'exe').symlink_to(binary)
-                (path / 'cmdline').write_bytes('\0'.join(['ssh', '-o', 'HostKeyAlias=' + alias, '--', '127.0.0.1', 'yard rpc --stdio', '']).encode())
+                (path / 'cmdline').write_bytes('\0'.join(['ssh', '-o', 'HostKeyAlias=' + alias, '--', '127.0.0.1', "exec sh -c 'fixed \"$@\"' yard rpc --stdio", '']).encode())
                 (path / 'fd/3').symlink_to('socket:[42]')
             (proc / 'net/tcp').write_text('header\n 0: 0100007F:ABE0 0100007F:AAFB 01 0:0 00:0 0 1000 0 42\n')
             gui = {'pid': 7, 'start': 10}; clients = helper.owned_ssh(gui, proc)
             self.assertEqual([row['pid'] for row in clients], [9])
+            self.assertEqual(clients[0]['route'], helper.HOST_RPC)
             self.assertEqual(clients[0]['peers'], [['127.0.0.1', 44000, '127.0.0.1', 43771]])
             with self.assertRaises(AssertionError): helper.owned_ssh({'pid': 7, 'start': 99}, proc)
             arm = {'nonce': 'a' * 32, 'gui': gui, 'port': 43771, 'baseline': []}

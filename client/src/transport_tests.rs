@@ -1467,10 +1467,16 @@ fn failures_to_open_a_session_name_their_cause_without_captured_text() {
             "ssh-add",
         ),
         (
-            "bash: line 1: yard: command not found private-marker",
+            "private-marker of a login script\nveranda: yard not found",
             127,
             "yard_not_installed",
             "Install Subyard",
+        ),
+        (
+            "yard: 1: exec: private-marker: not found",
+            127,
+            "transport_unavailable",
+            "Repair",
         ),
         ("private-marker", 255, "disconnected", "Reconnect"),
         (

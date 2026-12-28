@@ -370,7 +370,7 @@ fn spawn(
         .unwrap_or_default()
         .to_os_string();
     let mut child = OwnedChild::spawn(&mut command).map_err(|error| {
-        let error = not_started(&tool, &error);
+        let error = not_started(command.get_program(), &error);
         if let Some(log) = &diagnostics {
             log.record(Class::TransportUnavailable, method, &error.code, "");
         }
@@ -1082,14 +1082,15 @@ fn disconnected() -> NativeError {
     )
 }
 
-fn not_started(tool: &std::ffi::OsStr, error: &std::io::Error) -> NativeError {
+fn not_started(program: &std::ffi::OsStr, error: &std::io::Error) -> NativeError {
     let missing = error.kind() == std::io::ErrorKind::NotFound;
-    let (code, message) = if missing && tool == "yard" {
-        (
-            "yard_not_found",
-            "Veranda could not find the yard command on this computer. Install Subyard, or add yard to PATH and reopen Veranda.",
-        )
-    } else if missing && tool == "ssh" {
+    let path = std::path::Path::new(program);
+    let tool = path.file_stem().unwrap_or_default();
+    // A file that is there but whose interpreter is not gives the same error.
+    if missing && tool == "yard" && !path.exists() {
+        return crate::engine::absent();
+    }
+    let (code, message) = if missing && tool == "ssh" {
         (
             "ssh_tool_unavailable",
             "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
@@ -1106,15 +1107,20 @@ fn not_started(tool: &std::ffi::OsStr, error: &std::io::Error) -> NativeError {
 /// Why ssh ended before a session opened, when its exit code and one of its fixed
 /// phrases say so. The captured text never leaves this function.
 fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
-    // OpenSSH exits with 255 for its own failures and otherwise with the remote
-    // status, which is 127 when the remote shell does not find the command.
+    // OpenSSH exits with 255 for its own failures and otherwise with the remote status. A
+    // shell reports 126 or 127 for what it could not start, also for an engine it found.
+    let stderr = String::from_utf8_lossy(stderr);
+    let absent = |line: &str| line.trim() == crate::engine::REMOTE_ABSENT;
     let (code, message) = match code {
-        127 => (
+        127 if stderr.lines().any(absent) => (
             "yard_not_installed",
-            "SSH connected, but the owner has no yard command. Install Subyard there, or add yard to the PATH of its non-interactive shell, then try again.",
+            "SSH connected, but the owner has no yard command. Install Subyard there, then try again.",
+        ),
+        126 | 127 => (
+            "transport_unavailable",
+            "SSH connected, but the owner could not start its yard command. Repair the Subyard installation there, then try again.",
         ),
         255 => {
-            let stderr = String::from_utf8_lossy(stderr);
             // The last matching line decides: a server banner comes earlier.
             stderr.lines().rev().find_map(|line| ssh_failure(line.trim()))?
         }

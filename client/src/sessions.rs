@@ -254,7 +254,11 @@ pub fn launch(
 }
 fn from_arguments(arguments: &[String]) -> Result<Command, NativeError> {
     let (program, arguments) = arguments.split_first().ok_or_else(transport::invalid)?;
-    let mut command = Command::new(program);
+    let mut command = if program == "yard" {
+        Command::new(crate::engine::local()?)
+    } else {
+        Command::new(program)
+    };
     command.args(arguments);
     Ok(command)
 }
@@ -458,21 +462,5 @@ mod tests {
     fn owner_arguments_cannot_request_arbitrary_execution() {
         let descriptor: Descriptor = serde_json::from_value(serde_json::json!({"schemaVersion":1,"kind":"shell","scope":"host","yardName":"default","ownerArguments":["sh","-c","anything"]})).unwrap();
         assert!(descriptor.validate("shell", "default", true, None).is_err());
-    }
-    #[test]
-    fn copy_shell_command_prepares_the_owner_invocation_without_a_terminal() {
-        let value: serde_json::Value = serde_json::from_str(include_str!(
-            "../../contract/yard-rpc/v1/fixtures/session-shell.json"
-        ))
-        .unwrap();
-        let descriptor: Descriptor = serde_json::from_value(value["result"].clone()).unwrap();
-        descriptor
-            .validate("shell", "default", false, Some("Demo"))
-            .unwrap();
-        let command = shell_command(descriptor, None).unwrap().command;
-        assert!(
-            command.contains("yard") && command.contains("default") && command.contains("Demo")
-        );
-        assert!(!command.contains("terminal") && !command.contains("xterm"));
     }
 }

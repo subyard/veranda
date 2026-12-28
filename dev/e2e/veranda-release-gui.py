@@ -1923,7 +1923,7 @@ def main():
             source = 'import json,os,pathlib,shlex,sys\n'
             source += 'root=pathlib.Path(' + repr(str(fixture)) + ')\nyard=' + repr(yard) + '\n'
             source += 'args=' + ('sys.argv[1:]' if transport == 'local' else 'shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND",""))') + '\n'
-            if transport == 'remote': source += 'assert args and args[0]=="yard"\nargs=args[1:]\n'
+            if transport == 'remote': source += 'if args[:3]==["exec","sh","-c"]: args=args[4:]\nassert args and args[0]=="yard"\nargs=args[1:]\n'
             source += 'assert args in [["rpc","--stdio"],["-Y","default","rpc","--stdio"],["-Y",yard,"rpc","--stdio"]]\n'
             source += 'version=(root/' + repr(transport + '-version') + ').read_text().strip()\nassert version in ["0.1.0","0.1.1"]\n'
             source += 'route="default" if args[0]!="-Y" else "default-yard" if args[1]=="default" else "named"\n'

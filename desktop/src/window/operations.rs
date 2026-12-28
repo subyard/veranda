@@ -7,13 +7,16 @@ use subyard_veranda::operation::{causes, unknown_bar, Ask, Button, Closed};
 pub(super) const NOT_SAVED: &str =
     "Veranda cannot save on this computer, so nothing can be changed. Close Veranda and open it again.";
 
-const GONE: &str = "This yard is gone, or another one has its name now. Nothing was asked for it.";
+pub(super) const GONE: &str =
+    "This yard is gone, or another one has its name now. Nothing was asked for it.";
 const REMOVED: &str = "This server was removed from Veranda.";
 const LOST: &str =
     "The server was removed from Veranda, so its state cannot be read from here any more.";
+const BUSY: &str = "Veranda is still waiting for another answer. Try again in a moment.";
 const OPENED: &str = "Opened. Ask again when it is read.";
-const READING: &str = "It is being read. Ask again in a moment.";
-const SILENT: &str = "The server does not answer now, so nothing was asked.";
+pub(super) const READING: &str = "The host is being read. Ask again in a moment.";
+pub(super) const CONNECTING: &str = "A server is being connected. Finish or cancel that first.";
+pub(super) const SILENT: &str = "The server does not answer now, so nothing was asked.";
 
 /// An operation that nobody knows the outcome of.
 struct Unresolved {
@@ -25,7 +28,7 @@ struct Unresolved {
 }
 
 impl Window {
-    pub(super) fn open_project(&self, id: &str, kind: &str) {
+    fn open_project(&self, made_from: Option<&Basis>, id: &str, kind: &str) {
         let project = self
             .model
             .borrow()
@@ -33,19 +36,25 @@ impl Window {
             .and_then(|yard| yard.projects.iter().find(|project| project.id == id))
             .map(subyard_veranda::model::session_project);
         if project.is_some() {
-            self.action(crate::pages::Action::Session(project, kind.into(), false));
+            self.action(made_from, Action::Session(project, kind.into(), false));
+        } else {
+            self.notice("This project is not in the yard any more.");
         }
     }
 
-    pub(super) fn action(&self, action: crate::pages::Action) {
+    /// `made_from` is what the page or the menu showed when it was made.
+    pub(super) fn action(&self, made_from: Option<&Basis>, action: Action) {
+        // The window says that it closes.
         if self.closing.get() {
             return;
         }
         match action {
-            crate::pages::Action::Draft(field, value) => {
+            Action::Draft(field, value) => {
+                // The banner says that nothing can be saved, and the editors are closed.
                 if !self.state_writable.get() {
                     return;
                 }
+                // Without its key a page was never filled, so that there is nothing to write into.
                 let Some(key) = self.model.borrow().state_key() else {
                     return;
                 };
@@ -58,7 +67,7 @@ impl Window {
                 }
                 self.save_state();
             }
-            crate::pages::Action::Power(yard, command) => {
+            Action::Power(yard, command) => {
                 let connection = self.scope().connection;
                 let name = self.model.borrow().yard_name(&connection, &yard);
                 if name.is_some() {
@@ -66,18 +75,21 @@ impl Window {
                         connection,
                         yard: name,
                     };
-                    self.action(crate::pages::Action::Plan(scope, command.into(), vec![]));
+                    self.action(made_from, Action::Plan(scope, command.into(), vec![]));
+                } else {
+                    self.notice(GONE);
                 }
             }
-            crate::pages::Action::Project(id, kind) => self.open_project(&id, kind),
-            crate::pages::Action::Open(section) => {
+            Action::Project(id, kind) => self.open_project(made_from, &id, kind),
+            Action::Open(section) => {
                 self.stack.set_visible_child_name(section.title());
             }
-            crate::pages::Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
-            crate::pages::Action::Create => self.creation.present(&self.window),
-            crate::pages::Action::Error(message) => self.notice(&message),
-            crate::pages::Action::Session(project, kind, copy) => {
-                if !self.gates(&self.model.borrow()).sessions.open {
+            Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
+            Action::Create => self.creation.present(&self.window),
+            Action::Error(message) => self.notice(&message),
+            Action::Session(project, kind, copy) => {
+                if let Some(reason) = self.refusal(made_from, Function::Sessions) {
+                    self.notice(&reason);
                     return;
                 }
                 if !self.worker.borrow().owner(OwnerCommand::Launch {
@@ -87,20 +99,27 @@ impl Window {
                     kind,
                     copy,
                 }) {
-                    self.notice(
-                        "Another owner request is being prepared. Try again after it finishes.",
-                    );
+                    self.notice(BUSY);
                 }
             }
-            crate::pages::Action::Plan(scope, command, arguments) => {
-                self.request_plan(scope, command, arguments);
+            Action::Plan(scope, command, arguments) => {
+                if let Err(reason) = self.request_plan(made_from, scope, command, arguments) {
+                    self.notice(&reason);
+                }
             }
         }
     }
 
-    fn request_plan(&self, scope: Scope, command: String, arguments: Vec<String>) {
-        if !self.gates(&self.model.borrow()).changes.open {
-            return;
+    /// Asks for a plan, or says why not.
+    fn request_plan(
+        &self,
+        made_from: Option<&Basis>,
+        scope: Scope,
+        command: String,
+        arguments: Vec<String>,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.refusal(made_from, Function::Changes) {
+            return Err(reason);
         }
         let busy = self
             .operation
@@ -108,8 +127,7 @@ impl Window {
             .as_ref()
             .is_some_and(Operation::busy);
         if busy {
-            self.notice("Finish or discard the current operation first.");
-            return;
+            return Err("Finish or discard the current operation first.".into());
         }
         let (key, from) = {
             let model = self.model.borrow();
@@ -117,7 +135,7 @@ impl Window {
             (key, model.opened())
         };
         let Some(key) = key else {
-            return;
+            return Err(GONE.into());
         };
         let request = self
             .next_request
@@ -131,8 +149,7 @@ impl Window {
             command: command.clone(),
             arguments: arguments.clone(),
         }) {
-            self.notice("Veranda is still waiting for another answer. Try again in a moment.");
-            return;
+            return Err(BUSY.into());
         }
         let operation = {
             let model = self.model.borrow();
@@ -167,6 +184,7 @@ impl Window {
         *self.operation.borrow_mut() = Some(operation);
         self.creation.close();
         self.render_operation();
+        Ok(())
     }
 
     /// Asks for the same plan once more, for the same object. That is decided now and never later:
@@ -181,9 +199,14 @@ impl Window {
                 )
             })
         });
-        let Some((key, command, arguments)) = again.filter(|_| self.flow.borrow().is_none()) else {
+        // Without an operation there is no button either.
+        let Some((key, command, arguments)) = again else {
             return;
         };
+        if self.flow.borrow().is_some() {
+            self.say(CONNECTING);
+            return;
+        }
         let (known, open, read, silent, scope) = {
             let model = self.model.borrow();
             (
@@ -205,7 +228,10 @@ impl Window {
             None => self.say(GONE),
             Some(scope) => {
                 self.go_to(&key);
-                self.request_plan(scope, command, arguments);
+                let now = self.model.borrow().basis();
+                if let Err(reason) = self.request_plan(now.as_ref(), scope, command, arguments) {
+                    self.say(&reason);
+                }
             }
         }
     }
@@ -373,6 +399,7 @@ impl Window {
 
     /// Reads the host of the last unknown outcome again. It stays until it is dismissed.
     pub(super) fn refresh_unknown(&self) {
+        // The line says why, where none of them can be looked up.
         let last = self.unresolved().into_iter().rfind(|note| note.known);
         let Some(note) = last else {
             return;
@@ -523,6 +550,7 @@ impl Window {
     }
 
     fn dismiss_outcome(&self, id: &str) {
+        // The banner says that nothing can be saved.
         if !self.state_writable.get() || self.closing.get() {
             return;
         }
@@ -551,7 +579,7 @@ impl Window {
     }
 
     pub(super) fn execute_operation(&self) {
-        if !self.state_writable.get() || self.closing.get() {
+        if self.closing.get() {
             return;
         }
         let mut operations = self.operation.borrow_mut();

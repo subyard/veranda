@@ -17,6 +17,8 @@ impl Window {
     /// Asks the native client what removing the selected connection would do.
     pub(super) fn assess_removal(&self) {
         let model = self.model.borrow();
+        // The menu of this computer has no such entry, and during a connection or another removal
+        // the one is on the screen that has to be finished.
         let Some(connection) = model.selection.connection_id.clone() else {
             return;
         };
@@ -66,6 +68,7 @@ impl Window {
     }
 
     pub(super) fn open_remote(&self, repair: bool) {
+        // The page or the question that has to be finished first is on the screen.
         if self.flow.borrow().is_some() || self.removing.get() || !self.model.borrow().initialized {
             return;
         }

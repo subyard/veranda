@@ -1,5 +1,6 @@
 //! GTK keeps draft widgets alive while authoritative facts and action gates change.
 use crate::placeholder::Block;
+use crate::window::action::{Action, Callback, Sender};
 use crate::window::rows::allow;
 use adw::prelude::*;
 use gtk::Orientation;
@@ -13,23 +14,6 @@ use subyard_veranda::state::{repository_url, AppState, Scope, StateKey};
 use subyard_veranda::worker::Details;
 use veranda_lib::client::{HostSyncStatus, Part, Profile, Profiles, Provenance, Setting};
 use veranda_lib::functions::{Function, Subyard};
-use veranda_lib::local_fleet::YardKey;
-
-#[derive(Clone)]
-pub enum Action {
-    Draft(String, String),
-    Plan(Scope, String, Vec<String>),
-    Session(Option<String>, String, bool),
-    /// Start or stop a yard of the selected host.
-    Power(YardKey, &'static str),
-    /// Open a project of the selected yard.
-    Project(String, &'static str),
-    Open(Section),
-    Select(YardKey),
-    Create,
-    Error(String),
-}
-pub type Callback = Rc<dyn Fn(Action)>;
 
 #[derive(Clone, Copy)]
 pub struct PageContext<'a> {
@@ -141,6 +125,7 @@ pub struct Pages {
     sync: Block,
     forms: RefCell<Forms>,
     updating: Rc<Cell<bool>>,
+    sender: Sender,
 }
 fn column() -> gtk::Box {
     gtk::Box::new(Orientation::Vertical, 12)
@@ -254,6 +239,7 @@ impl Pages {
             sync,
             forms: RefCell::new(Forms::default()),
             updating: Rc::new(Cell::new(false)),
+            sender: Sender::default(),
         }
     }
     fn context(&self, generation: u64, scope: &Scope) {
@@ -310,6 +296,10 @@ impl Pages {
             generation, scope, ..
         } = context;
         self.context(generation, scope);
+        // The controls are made once and send what the last answers allow.
+        self.sender.set(callback);
+        let sender = self.sender.clone();
+        let callback: Callback = Rc::new(move |action| sender.send(action));
         let subyard = details.subyard();
         let changes = Changes {
             gate,

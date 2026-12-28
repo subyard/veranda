@@ -143,6 +143,7 @@ while True:
         with open(path('persist')) as source: result['settings'][1]['value'] = source.read()
     if remote and 'hostId' in result: result['hostId'] = 'remote-owner'
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
+    if method == 'settings.list' and os.path.exists(path('wrong-yard')): result['yardName'] = 'another'
     if method == 'yard.status': result['context']['yardName'] = selected
     reply(request, result)
 for thread in threads: thread.join()
@@ -514,7 +515,8 @@ impl Fixture {
         for entry in fs::read_dir(self.root.join("state")).unwrap() {
             let entry = entry.unwrap();
             if entry.file_name().to_string_lossy().contains(file) {
-                text.push_str(&fs::read_to_string(entry.path()).unwrap());
+                // A file that is just being replaced is gone in between.
+                text.push_str(&fs::read_to_string(entry.path()).unwrap_or_default());
             }
         }
         text
@@ -1221,6 +1223,89 @@ fn an_answer_counts_only_for_the_inventory_it_was_asked_with() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
+    let fixture = Fixture::open(&["default"]);
+    let stack = fixture.stack();
+    stack.set_visible_child_name("Settings");
+    let ready = || {
+        let set = fixture.button("Review set");
+        set.is_some_and(|set| set.is_sensitive())
+    };
+    fixture.wait("the form", ready);
+    fixture.find::<gtk::TextView>().buffer().set_text("2300");
+    fixture.set("hold-reads", "");
+    fixture.set("hold-details", "");
+    fixture.set("requests", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the read", || fixture.requested("owner.inventory") == 1);
+    // The keyboard presses it now, and it answers a moment later.
+    assert!(ready());
+    fixture.button("Review set").unwrap().emit_activate();
+    fixture.unset("hold-reads");
+    fixture.wait("the reason", || {
+        fixture.shows("The host is being read. Ask again in a moment.")
+    });
+    assert!(!ready() && fixture.connected());
+    fixture.unset("hold-details");
+    fixture.wait("the form", ready);
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    fixture.click("Review set");
+    fixture.wait("the plan", || fixture.button("Save change").is_some());
+    fixture.click("Discard");
+    fixture.wait("the discard", || fixture.button("Discard").is_none());
+
+    // A failed read says so until it is asked again, and not of what comes after it.
+    stack.set_visible_child_name("Overview");
+    fixture.set("wrong-yard", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    let failed = || fixture.shows("returned an unsupported response");
+    fixture.wait("the failure", failed);
+    fixture.unset("wrong-yard");
+    fixture.set("hold-details", "");
+    fixture.set("requests", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the next question", || {
+        fixture.requested("settings.list") == 1
+    });
+    fixture.wait("the checks", || fixture.shows("Settings: being checked"));
+    assert!(!failed());
+    fixture.unset("hold-details");
+    fixture.wait("the answers", || !fixture.shows("being checked"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("plan-seconds", "1");
+    fixture.click("Stop…");
+    fixture.wait("the end", || fixture.button("Review again").is_some());
+    fixture.stack().set_visible_child_name("Settings");
+    let draft: gtk::TextView = fixture.find();
+    fixture.wait("the form", || draft.is_mapped() && draft.is_sensitive());
+    draft.buffer().set_text("2300");
+    let file = fixture.root.join("state/desktop.json");
+    fixture.wait("the draft", || fixture.stored("desktop").contains("2300"));
+    // Another program writes there.
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{text} ")).unwrap();
+    draft.buffer().set_text("2301");
+    fixture.wait("the closed editor", || !draft.is_sensitive());
+    assert!(!fixture.button("Review set").unwrap().is_sensitive());
+    let reason = "Veranda cannot save on this computer";
+    let told = || {
+        let text = fixture.text();
+        text.lines().filter(|line| line.contains(reason)).count()
+    };
+    let before = told();
+    fixture.set("requests", "");
+    fixture.click("Review again");
+    fixture.wait("the reason", || told() > before);
+    assert_eq!(fixture.requested("operation.plan"), 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn review_again_asks_for_the_same_yard_at_the_press_and_never_later() {
     let fixture = Fixture::open(&["default"]);
     let show = |name: &str, id: char| {
@@ -1271,7 +1356,7 @@ fn review_again_asks_for_the_same_yard_at_the_press_and_never_later() {
     fixture.wait("the change", || !fixture.connected());
     fixture.click("Review again");
     fixture.wait("the reason", || {
-        fixture.shows("It is being read. Ask again in a moment.")
+        fixture.shows("The host is being read. Ask again in a moment.")
     });
     fixture.unset("hold-reads");
     fixture.wait("the read", || fixture.connected());
@@ -1296,6 +1381,7 @@ fn review_again_asks_for_the_same_yard_at_the_press_and_never_later() {
     assert!(!again.is_sensitive());
     again.emit_clicked();
     unasked();
+    assert!(fixture.shows("Finish or cancel that first."));
     fixture.click("Cancel");
     fixture.click("Review again");
     fixture.wait("the server", || {

@@ -1,7 +1,7 @@
 //! The Overview of a host or a yard: header, checks, yards or projects, details.
+use super::action::{Action, Sender};
 use super::rows::*;
 use super::*;
-use crate::pages::{Action, Callback};
 use subyard_veranda::checks::{
     host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, Known, When, YardFacts,
 };
@@ -14,18 +14,6 @@ use veranda_lib::local_fleet::YardKey;
 
 /// Opens the plan that creates a yard which Subyard only knows by its settings.
 const CREATE: &str = "Create…";
-
-/// The callback of the last render. The widgets are made once and send through it.
-#[derive(Clone, Default)]
-struct Sender(Rc<RefCell<Option<Callback>>>);
-impl Sender {
-    fn send(&self, action: Action) {
-        let callback = self.0.borrow().clone();
-        if let Some(callback) = callback {
-            callback(action);
-        }
-    }
-}
 
 struct CheckRow {
     root: gtk::Widget,
@@ -414,7 +402,7 @@ impl Window {
         let failed = failure(host).is_some();
         let hidden = hides_yards(host);
         let scope = self.scope();
-        *page.sender.0.borrow_mut() = Some(self.callback());
+        page.sender.set(self.callback(model.basis()));
         // A page keeps the last answers for its object while they are read again.
         let details = self.details.borrow();
         let (current, known) = known(&model, &details).unzip();
@@ -423,7 +411,8 @@ impl Window {
         let (slow_current, slow) = super::known(&model, &slow).unzip();
         let slow_current = slow_current.unwrap_or(false);
         let fresh = model.basis().is_some();
-        let asked = !failed && self.details_error.borrow().is_none();
+        let asked = !failed && !matches!(&known, Some(Err(_)) if current);
+        let known = known.and_then(|details| details.as_ref().ok());
         fn part<T>(part: Option<&Part<T>>, current: bool, asked: bool) -> Known<'_, T> {
             Known {
                 part,

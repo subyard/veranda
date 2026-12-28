@@ -1,4 +1,5 @@
 //! The window: its frame, what it shows and how it follows the worker.
+pub mod action;
 mod connect;
 mod navigator;
 mod operation_bar;
@@ -6,6 +7,7 @@ mod operations;
 mod overview;
 mod popup;
 pub mod rows;
+use action::{Action, Callback};
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
 use gtk::Orientation;
@@ -34,14 +36,14 @@ use subyard_veranda::worker::{Details, OwnerCommand};
 use subyard_veranda::worker::{Update, Worker};
 use veranda_lib::client::{product_version, SlowParts};
 use veranda_lib::functions::Function;
-use veranda_lib::local_fleet::{LocalYard, YardKey};
+use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
 
 struct Window {
     probe: Probe,
     pages: crate::pages::Pages,
     weak: RefCell<Weak<Window>>,
     /// The last answers for a page, with what they stand on. Only `known` reads them.
-    details: RefCell<Option<(Basis, Details)>>,
+    details: RefCell<Option<Answer<Details>>>,
     state: RefCell<AppState>,
     state_writable: Cell<bool>,
     state_revision: Cell<u64>,
@@ -76,7 +78,6 @@ struct Window {
     banner: adw::Banner,
     /// Why the host or the details of the selection could not be read.
     cause: gtk::Label,
-    details_error: RefCell<Option<String>>,
     /// In place of every section of a host whose Subyard is not admitted.
     refused: crate::placeholder::Placeholder,
     stack: adw::ViewStack,
@@ -109,6 +110,9 @@ struct Window {
     closing: Cell<bool>,
     closed: Cell<bool>,
 }
+
+/// What a question about the open object brought, or why it failed. Both stand on the same.
+type Answer<T> = (Basis, Result<T, NativeError>);
 
 /// What decides the menu of the selection.
 #[derive(PartialEq)]
@@ -189,6 +193,39 @@ impl Window {
         Gates::new(snapshot.map(|read| &read.subyard), now)
     }
 
+    /// The one question before anything is sent. A press can arrive after its button was disabled,
+    /// so the look of a control never answers it. `made_from` is what the control showed.
+    fn refusal(&self, made_from: Option<&Basis>, function: Function) -> Option<String> {
+        let model = self.model.borrow();
+        let gates = self.gates(&model);
+        let gate = match function {
+            Function::Sessions => gates.sessions,
+            _ => gates.changes,
+        };
+        let current = made_from.is_some_and(|basis| model.standing(basis) == Standing::Current);
+        if gate.open && current {
+            return None;
+        }
+        Some(gate.reason.unwrap_or_else(|| {
+            if self.flow.borrow().is_some() {
+                operations::CONNECTING
+            } else if model.basis().is_none() && failure(model.host()).is_some() {
+                operations::SILENT
+            } else if model.basis().is_some() && !self.state_writable.get() {
+                operations::NOT_SAVED
+            } else {
+                operations::READING
+            }
+            .into()
+        }))
+    }
+
+    /// Does what an entry of the menu says, which stands for the open object as it is now.
+    fn act(&self, action: Action) {
+        let now = self.model.borrow().basis();
+        self.action(now.as_ref(), action);
+    }
+
     fn current(&self, generation: u64, scope: &Scope) -> bool {
         !self.closing.get()
             && self.model.borrow().generation == generation
@@ -245,16 +282,19 @@ impl Window {
         (converted == Some(false)).then_some("There are too many unsaved drafts to keep the earlier profile selection. Select the profiles again.")
     }
 
-    fn callback(&self) -> crate::pages::Callback {
+    /// What the controls of a page call. `made_from` is what the page shows; None while nothing
+    /// can be sent from it.
+    fn callback(&self, made_from: Option<Basis>) -> Callback {
         let weak = self.weak.borrow().clone();
         let scope = self.scope();
         let generation = self.model.borrow().generation;
         Rc::new(move |action| {
+            // A late press for an object that is not open any more needs no words: the user left it.
             if let Some(view) = weak
                 .upgrade()
                 .filter(|view| view.current(generation, &scope))
             {
-                view.action(action);
+                view.action(made_from.as_ref(), action);
             }
         })
     }
@@ -300,8 +340,10 @@ impl Window {
         let generation = self.model.borrow().generation;
         let key = self.model.borrow().state_key();
         let details = self.details.borrow();
-        let current = known(&self.model.borrow(), &details).filter(|(current, _)| *current);
-        if let (Some((_, details)), Some(key)) = (current, &key) {
+        let details_basis = details.as_ref().map(|(basis, _)| basis.clone());
+        let current = known(&self.model.borrow(), &details)
+            .and_then(|(current, details)| details.as_ref().ok().filter(|_| current));
+        if let (Some(details), Some(key)) = (current, &key) {
             self.pages.render(
                 crate::pages::PageContext {
                     generation,
@@ -312,7 +354,7 @@ impl Window {
                 details,
                 &self.gates(&self.model.borrow()).changes,
                 self.state_writable.get(),
-                self.callback(),
+                self.callback(details_basis),
             );
         } else {
             let model = self.model.borrow();
@@ -504,10 +546,11 @@ impl Window {
     fn render_cause(&self) {
         let model = self.model.borrow();
         let host = model.host();
-        let cause = match host.error() {
-            Some(error) if error.unavailable.is_none() => Some(error.summary()),
-            Some(_) => None,
-            None => self.details_error.borrow().clone(),
+        let details = self.details.borrow();
+        let cause = match (host.error(), known(&model, &details)) {
+            (Some(error), _) if error.unavailable.is_none() => Some(error.summary()),
+            (None, Some((true, Err(error)))) => Some(error.summary()),
+            _ => None,
         };
         set_text(&self.cause, cause.as_deref().unwrap_or_default());
         self.cause.set_visible(cause.is_some());
@@ -539,7 +582,10 @@ impl Window {
             None => None,
             Some(key) => match self.model.borrow().yard_name(&connection, &key) {
                 Some(name) => Some(name),
-                None => return,
+                None => {
+                    self.notice(operations::GONE);
+                    return;
+                }
             },
         };
         let scope = Scope {
@@ -551,7 +597,6 @@ impl Window {
         self.worker
             .borrow()
             .save(self.model.borrow().selection.clone());
-        self.details_error.take();
         self.creation.close();
         if let Some(old) = self.toast.take() {
             old.dismiss();
@@ -814,21 +859,12 @@ impl Window {
                 if self.model.borrow().standing(&basis) != Standing::Current {
                     return;
                 }
-                match result {
-                    Ok(details) => {
-                        let notice = self.settle_profiles(&details);
-                        *self.details.borrow_mut() = Some((basis, details));
-                        self.details_error.take();
-                        self.render();
-                        if let Some(notice) = notice {
-                            self.trouble(notice);
-                        }
-                    }
-                    Err(error) => {
-                        *self.details.borrow_mut() = None;
-                        *self.details_error.borrow_mut() = Some(error.summary());
-                        self.render_details();
-                    }
+                let details = result.as_ref().ok();
+                let notice = details.and_then(|details| self.settle_profiles(details));
+                *self.details.borrow_mut() = Some((basis, result));
+                self.render();
+                if let Some(notice) = notice {
+                    self.trouble(notice);
                 }
             }
             Update::Slow { basis, parts } => {
@@ -854,7 +890,7 @@ impl Window {
                         self.state_writable.set(false);
                     }
                     self.trouble(&error.summary());
-                    self.render_operation();
+                    self.render();
                 }
             }
             Update::Events => {}
@@ -1140,7 +1176,6 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         tabs: [tabs.upcast(), narrow.upcast()],
         banner,
         cause,
-        details_error: RefCell::new(None),
         refused,
         stack,
         overview,
@@ -1240,7 +1275,7 @@ impl Window {
         };
         act("apply", |view| {
             let scope = view.scope();
-            view.action(crate::pages::Action::Plan(scope, "init".into(), vec![]));
+            view.act(Action::Plan(scope, "init".into(), vec![]));
         });
         act("terminal", |view| view.session("shell", false));
         act("copy", |view| view.session("shell", true));
@@ -1324,7 +1359,7 @@ impl Window {
 
     /// A terminal, the monitor or the command for them, outside of any project.
     fn session(&self, kind: &str, copy: bool) {
-        self.action(crate::pages::Action::Session(None, kind.into(), copy));
+        self.act(Action::Session(None, kind.into(), copy));
     }
 
     fn refresh_by_key(&self) {

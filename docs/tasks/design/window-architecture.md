@@ -101,7 +101,7 @@ struct Review { heading, facts: [Fact; 3], consequences, steps, digest, valid_un
 
 `Basis` names what an answer stands on: the open object and the number of the inventory that was shown when it
 was asked for. `Model::basis()` gives it, and nothing while the host is not fresh. Every stored and every arriving
-answer is `(Basis, T)`, and every place asks `Model::standing(&Basis)`:
+answer is `(Basis, Result<T, Error>)`, as a failure stands on the same as the data, and every place asks `Model::standing(&Basis)`:
 
 | Place | `Current` | `Earlier` | `Other` |
 | --- | --- | --- | --- |
@@ -109,6 +109,9 @@ answer is `(Basis, T)`, and every place asks `Model::standing(&Basis)`:
 | a page | rows, conclusions, changes | rows stay, "being checked", no changes | not shown |
 
 - Everything that sends something or draws a conclusion needs an open gate and a `Current` part.
+- An action carries the basis of what it was made from, and `Window::refusal(basis, function)` answers for all of
+  them at the moment of sending. A disabled button is only the picture of that answer, because a key press reaches
+  a button after it was disabled. A refusal always has a sentence.
 - A draft needs only storage that can be written, so typing survives every refresh. It stays bound to its yard
   and never moves to another one. When a new answer changes the value below it, the review is made from the new
   value.
@@ -176,7 +179,8 @@ row, and a refresh keeps both; a list view offers none of this, and the number o
 
 - Saved on each change by scope and field, never rewritten by a refresh, never a secret.
 - An editor reads the draft, or else the value, when it opens. "Discard" removes the draft.
-- Storage that cannot be written disables editing and execution, with one banner.
+- Storage that cannot be written disables editing and execution, with one banner. The whole window is rendered when
+  that changes.
 
 ## Background loading
 

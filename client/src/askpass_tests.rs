@@ -88,9 +88,8 @@ pub(super) mod linux {
             let mut random = [0; 6];
             getrandom::fill(&mut random).unwrap();
             let name: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-            let root = fs::canonicalize(std::env::temp_dir())
-                .unwrap()
-                .join(format!("vap-{name}"));
+            // A socket path has a limit, and the temporary directory of a test run can be long.
+            let root = Path::new("/tmp").join(format!("vap-{name}"));
             fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
             Self(root)
         }
@@ -280,7 +279,12 @@ pub(super) mod linux {
             ("prompt", changed(40, 0xff)),
             ("more", [&bytes[..], b"x"].concat()),
         ] {
-            assert_eq!(Question::decode(&bytes), Err(()), "{name}");
+            let why = if name == "version" {
+                wire::Unread::OtherVersion
+            } else {
+                wire::Unread::Foreign
+            };
+            assert_eq!(Question::decode(&bytes), Err(why), "{name}");
         }
     }
 
@@ -310,7 +314,8 @@ pub(super) mod linux {
             let ask: Ask = std::sync::Arc::new(move |event| {
                 let _ = sender.send(event);
             });
-            let (broker, thread) = broker::Broker::start(None, user, wait, ask).unwrap();
+            let (broker, thread) =
+                broker::Broker::start(None, &std::env::temp_dir(), user, wait, ask).unwrap();
             broker.admit(TOKEN.into(), Some("work".into()), rpc.operations());
             let ended = broker.clone();
             rpc.on_end(move || ended.forget(TOKEN));
@@ -387,7 +392,12 @@ pub(super) mod linux {
             self.stream
                 .set_read_timeout(Some(Duration::from_millis(300)))
                 .unwrap();
-            let error = self.stream.read(&mut [0]).unwrap_err();
+            let error = loop {
+                match self.stream.read(&mut [0]).unwrap_err() {
+                    error if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    error => break error,
+                }
+            };
             assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
         }
     }
@@ -566,7 +576,8 @@ pub(super) mod linux {
         let shared = place.0.join("subyard-veranda");
         let start = || {
             let (broker, thread) =
-                broker::Broker::start(Some(&place.0), wire::user(), WAIT, ask.clone()).unwrap();
+                broker::Broker::start(Some(&place.0), &place.0, wire::user(), WAIT, ask.clone())
+                    .unwrap();
             let socket = broker.socket().to_owned();
             (
                 move || {
@@ -660,5 +671,178 @@ pub(super) mod linux {
         fs::remove_dir(&packaged).unwrap();
         std::os::unix::fs::symlink(&beside, &packaged).unwrap();
         assert_eq!(find(), Ok(beside));
+    }
+
+    #[test]
+    fn a_new_operation_never_inherits_a_used_up_count() {
+        let window = Window::new("manager-cancel");
+        let _long = window.execute("operation-long");
+        let failed = window.execute("operation-1");
+        for _ in 0..3 {
+            let mut helper = window.helper(PROMPT);
+            window.asked().reply.send(secret(VALUE)).ok().unwrap();
+            assert_eq!(helper.rest()[0], 1);
+        }
+        assert_eq!(window.helper(PROMPT).rest(), [0], "used up");
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(failed, Duration::from_secs(5));
+        let _again = window.execute("operation-2");
+        let _helper = window.helper(PROMPT);
+        let asked = window.asked();
+        assert_eq!(asked.operations, ["operation-2", "operation-long"]);
+        assert!(!asked.repeated, "nobody answered for it yet");
+    }
+
+    #[test]
+    fn a_closed_dialog_ends_only_the_operations_that_it_named() {
+        let window = Window::new("manager-cancel");
+        let named = window.execute("operation-1");
+        let mut helper = window.helper(PROMPT);
+        let asked = window.asked();
+        assert_eq!(asked.operations, ["operation-1"]);
+        let later = window.execute("operation-later");
+        let first = asked.id;
+        drop(asked);
+        let ended = window.rpc.wait(named, Duration::from_secs(5));
+        assert_eq!(ended.unwrap_err().code, "cancelled");
+        // This helper still waits, so it does for the other one, which is named now.
+        let again = window.asked();
+        assert_ne!(again.id, first);
+        assert_eq!(again.operations, ["operation-later"]);
+        assert!(again.reply.send(secret(VALUE)).is_ok());
+        assert_eq!(helper.rest(), answered(VALUE.as_bytes()));
+        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
+        window.rpc.cancel("operation-later").unwrap();
+        let _ = window.rpc.wait(later, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_dialog_whose_operations_ended_cancels_no_other() {
+        let window = Window::new("manager-cancel");
+        let named = window.execute("operation-1");
+        let _helper = window.helper(PROMPT);
+        let asked = window.asked();
+        let _later = window.execute("operation-later");
+        window.rpc.cancel("operation-1").unwrap();
+        let _ = window.rpc.wait(named, Duration::from_secs(5));
+        drop(asked);
+        assert_eq!(window.asked().operations, ["operation-later"]);
+    }
+
+    #[test]
+    fn a_helper_of_another_version_is_a_problem_that_a_restart_solves() {
+        let place = Place::new();
+        let owner = crate::transport::transport_tests::OwnerFixture::new();
+        let ask: Ask = std::sync::Arc::new(|_| panic!("no dialog"));
+        let passwords = broker::Passwords::new(Ok("/invented/helper".into()), ask);
+        let mut command = owner.command("manager-cancel");
+        let _ticket = passwords.prepare(&mut command).unwrap();
+        let socket = command
+            .get_envs()
+            .find(|(name, _)| *name == wire::SOCKET)
+            .and_then(|(_, value)| value)
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        assert_eq!(Helper::new(&socket, b"other program").rest(), b"");
+        assert_eq!(passwords.problem(), None);
+        assert_eq!(Helper::new(&socket, b"VAP\x02later form").rest(), b"");
+        assert_eq!(passwords.problem(), Some(Problem::OtherVersion));
+        passwords.stop();
+        drop(place);
+    }
+
+    #[test]
+    fn the_directory_of_a_killed_window_is_removed_at_the_next_start() {
+        let place = Place::new();
+        let ask: Ask = std::sync::Arc::new(|_| {});
+        let start =
+            || broker::Broker::start(None, &place.0, wire::user(), WAIT, ask.clone()).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let make = |name: String| {
+            let directory = place.0.join(name);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+            directory
+        };
+        let killed = make(format!("subyard-veranda-{}-00", ended.id()));
+        let socket = format!("askpass-{}-00.sock", ended.id());
+        drop(UnixListener::bind(killed.join(&socket)).unwrap());
+        let empty = make(format!("subyard-veranda-{}-01", ended.id()));
+        let used = make(format!("subyard-veranda-{}-02", ended.id()));
+        let _living = UnixListener::bind(used.join(&socket)).unwrap();
+        let foreign = make("subyard-veranda-other".into());
+        let (first, first_thread) = start();
+        assert!(!killed.exists() && !empty.exists());
+        assert!(used.join(&socket).exists() && foreign.exists());
+        let (second, second_thread) = start();
+        assert!(first.socket().exists(), "of a window that runs");
+        for (broker, thread) in [(first, first_thread), (second, second_thread)] {
+            broker.stop();
+            thread.join().unwrap();
+        }
+    }
+
+    /// Runs alone in a process of its own, because it takes every descriptor away.
+    #[test]
+    #[ignore = "started by the test of the full descriptor table"]
+    fn full_descriptor_table() {
+        let window = Window::new("manager-cancel");
+        let _call = window.execute("operation-1");
+        // SAFETY: a new socket without an owner, closed with the stream below.
+        let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        assert!(raw >= 0);
+        let mut stream: UnixStream = unsafe { std::os::fd::FromRawFd::from_raw_fd(raw) };
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let path = std::os::unix::ffi::OsStrExt::as_bytes(window.broker.socket().as_os_str());
+        for (to, from) in address.sun_path.iter_mut().zip(path) {
+            *to = *from as libc::c_char;
+        }
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        // SAFETY: valid pointers. Three descriptors are always open, so no other can be.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+        let none = libc::rlimit {
+            rlim_cur: 3,
+            ..limit
+        };
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) };
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        // SAFETY: the address is valid for its size.
+        let connected = unsafe { libc::connect(raw, (&raw const address).cast(), size) };
+        assert_eq!(connected, 0);
+        let used = || {
+            let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+            unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+            Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        };
+        let before = used();
+        thread::sleep(Duration::from_millis(600));
+        let spent = used() - before;
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        assert!(spent < Duration::from_millis(150), "{spent:?}");
+        // The helper that could not be accepted is served now.
+        stream
+            .write_all(&question(PROMPT).encode().unwrap())
+            .unwrap();
+        let asked = window.asked();
+        assert!(asked.reply.send(secret(VALUE)).is_ok());
+        let mut line = vec![];
+        stream.read_to_end(&mut line).unwrap();
+        assert_eq!(line, answered(VALUE.as_bytes()));
+    }
+    #[test]
+    fn a_full_descriptor_table_costs_no_time_and_passes() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("askpass::tests::linux::full_descriptor_table")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}{errors}");
+        assert!(text.contains("1 passed"), "{text}");
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! One thread waits on the socket. It wakes for a helper, a changed state or the limit of an
 //! open question, so nothing runs while no question is open.
-use super::wire::{self, Question as Wire, ANSWERED, DECLINED, SESSION, SOCKET, WAIT};
+use super::wire::{self, Question as Wire, Unread, ANSWERED, DECLINED, SESSION, SOCKET, WAIT};
 use super::{Ask, Asks, Event, Problem, Question, Reply, MAX_ANSWER};
 use crate::protected::Secret;
 use crate::transport::{Operations, RpcClient};
@@ -19,11 +19,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// How often one question is asked while operations of a session overlap, as often as the tool
-/// itself asks for a password.
+/// How often one question is asked after the last start of an operation in the session, as often
+/// as the tool itself asks for a password. A new operation never finds the count used up.
 const TRIES: u32 = 3;
 /// How long a helper may take to say what it asks. It sends everything at once.
 const OPENING: Duration = Duration::from_secs(10);
+/// How often to look whether the operations of a closed dialog have ended while its helper waits.
+const CANCELLING: Duration = Duration::from_millis(100);
+/// How long no helper is accepted after that failed, as without a free descriptor.
+const PAUSE: Duration = Duration::from_secs(1);
+/// The directory in the runtime directory, and the start of the name of one in the temporary one.
+const FOLDER: &str = "subyard-veranda";
 const NAME: &str = "askpass-";
 const SUFFIX: &str = ".sock";
 
@@ -53,7 +59,14 @@ impl Passwords {
     pub(crate) fn problem(&self) -> Option<Problem> {
         match &self.helper {
             Err(problem) => Some(*problem),
-            Ok(_) => matches!(*lock(&self.state), State::Closed).then_some(Problem::NoSocket),
+            Ok(_) => match &*lock(&self.state) {
+                State::Unused => None,
+                State::Open(broker, _) => {
+                    let other = lock(&broker.inner).other_version;
+                    other.then_some(Problem::OtherVersion)
+                }
+                State::Closed => Some(Problem::NoSocket),
+            },
         }
     }
     /// Tells a local session how to ask. No variable of an outer program stays: only Veranda
@@ -66,7 +79,9 @@ impl Passwords {
         let mut state = lock(&self.state);
         if matches!(*state, State::Unused) {
             let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-            *state = match Broker::start(runtime.as_deref(), wire::user(), WAIT, self.ask.clone()) {
+            let temporary = std::env::temp_dir();
+            let ask = self.ask.clone();
+            *state = match Broker::start(runtime.as_deref(), &temporary, wire::user(), WAIT, ask) {
                 Ok((broker, thread)) => State::Open(broker, thread),
                 Err(_) => State::Closed,
             };
@@ -121,9 +136,10 @@ struct Place {
     own: Option<PathBuf>,
 }
 impl Place {
-    fn bind(runtime: Option<&Path>) -> io::Result<(Self, UnixListener)> {
+    fn bind(runtime: Option<&Path>, temporary: &Path) -> io::Result<(Self, UnixListener)> {
+        remove_abandoned(temporary);
         let shared = runtime.filter(|runtime| runtime.is_absolute());
-        if let Some(directory) = shared.map(|runtime| runtime.join("subyard-veranda")) {
+        if let Some(directory) = shared.map(|runtime| runtime.join(FOLDER)) {
             // It usually exists; what counts is the check of what is there.
             let _ = DirBuilder::new().mode(0o700).create(&directory);
             if wire::private(&directory, wire::user()) {
@@ -133,8 +149,8 @@ impl Place {
                 }
             }
         }
-        let name = random::<8>().ok_or(ErrorKind::Other)?;
-        let directory = std::env::temp_dir().join(format!("subyard-veranda-{name}"));
+        let name = random::<4>().ok_or(ErrorKind::Other)?;
+        let directory = temporary.join(format!("{FOLDER}-{}-{name}", std::process::id()));
         DirBuilder::new().mode(0o700).create(&directory)?;
         let bound = if wire::private(&directory, wire::user()) {
             listen(&directory)
@@ -165,8 +181,10 @@ impl Drop for Place {
     }
 }
 
+/// The names are short, because the whole path has a limit of about 100 bytes. The directory is
+/// private, so they need not be secret.
 fn listen(directory: &Path) -> io::Result<(PathBuf, UnixListener)> {
-    let random = random::<8>().ok_or(ErrorKind::Other)?;
+    let random = random::<4>().ok_or(ErrorKind::Other)?;
     let name = format!("{NAME}{}-{random}{SUFFIX}", std::process::id());
     let socket = directory.join(name);
     let listener = UnixListener::bind(&socket)?;
@@ -179,28 +197,45 @@ fn listen(directory: &Path) -> io::Result<(PathBuf, UnixListener)> {
 fn remove_stale(directory: &Path) {
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let process = name
+        let own = name
             .to_str()
-            .and_then(|name| {
-                name.strip_prefix(NAME)?
-                    .strip_suffix(SUFFIX)?
-                    .split_once('-')
-            })
-            .and_then(|(process, _)| process.parse::<i32>().ok())
-            .filter(|process| *process > 0);
-        let gone = process.is_some_and(|process| {
-            // SAFETY: signal 0 only asks whether the process exists.
-            let found = unsafe { libc::kill(process, 0) };
-            found != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        });
+            .and_then(|name| name.strip_prefix(NAME)?.strip_suffix(SUFFIX));
         // A process that this one cannot see, as in a container, still answers here.
-        if gone
+        if own.is_some_and(gone)
             && UnixStream::connect(entry.path())
                 .is_err_and(|error| error.kind() == ErrorKind::ConnectionRefused)
         {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Removes the directories that killed windows made for themselves. One with a living socket is
+/// not empty and stays.
+fn remove_abandoned(temporary: &Path) {
+    for entry in fs::read_dir(temporary).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let own = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(FOLDER)?.strip_prefix('-'));
+        if own.is_some_and(gone) && wire::private(&entry.path(), wire::user()) {
+            remove_stale(&entry.path());
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+}
+
+/// Whether the process that a name of the form PID-RANDOM starts with has ended.
+fn gone(name: &str) -> bool {
+    let process = name
+        .split_once('-')
+        .and_then(|(process, _)| process.parse::<i32>().ok())
+        .filter(|process| *process > 0);
+    process.is_some_and(|process| {
+        // SAFETY: signal 0 only asks whether the process exists.
+        let found = unsafe { libc::kill(process, 0) };
+        found != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    })
 }
 
 pub(super) struct Broker {
@@ -220,6 +255,8 @@ struct Inner {
     /// Dialogs that ended without the user, which the thread reports.
     closed: Vec<u64>,
     last: u64,
+    /// A helper of another version was here.
+    other_version: bool,
     quiet: bool,
     stopped: bool,
 }
@@ -228,7 +265,7 @@ struct Inner {
 struct Served {
     yard: Option<String>,
     operations: Operations,
-    /// Since when at least one operation runs, and what was asked since then.
+    /// The last start of an operation, and what was asked since then.
     run: u64,
     asked: HashMap<String, Asked>,
 }
@@ -245,6 +282,9 @@ struct Waiting {
     prompt: String,
     stream: Arc<UnixStream>,
     deadline: Instant,
+    /// The operations that its dialog named.
+    operations: Vec<String>,
+    repeated: bool,
     /// Its dialog is open. Otherwise its operations are being cancelled, and the engine ends
     /// the helper, which the computer does not count as a failed try.
     shown: bool,
@@ -260,17 +300,19 @@ struct Arriving {
 enum Verdict {
     Refuse,
     Hold,
-    Show(Question),
+    /// The operations to name, and whether an answer was wrong.
+    Show(Vec<String>, bool),
 }
 
 impl Broker {
     pub(super) fn start(
         runtime: Option<&Path>,
+        temporary: &Path,
         user: u32,
         wait: Duration,
         ask: Ask,
     ) -> io::Result<(Arc<Self>, JoinHandle<()>)> {
-        let (place, listener) = Place::bind(runtime)?;
+        let (place, listener) = Place::bind(runtime, temporary)?;
         let (wake, woken) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
@@ -359,10 +401,20 @@ impl Broker {
                 }
                 send(&waiting.stream, Some(&value));
             }
-            None if session.is_some_and(|session| session.operations.cancel()) => {
-                waiting[place].shown = false;
+            None => {
+                let named = &mut waiting[place].operations;
+                let running = session
+                    .as_ref()
+                    .map_or_else(Vec::new, |session| session.operations.running());
+                named.retain(|operation| running.contains(operation));
+                // If only others run, the helper waits for them, and the thread asks again.
+                let asked = session.is_some_and(|session| session.operations.cancel(named));
+                if asked && !running.is_empty() {
+                    waiting[place].shown = false;
+                } else {
+                    send(&waiting.remove(place).stream, None);
+                }
             }
-            None => send(&waiting.remove(place).stream, None),
         }
         drop(inner);
         self.wake();
@@ -370,15 +422,19 @@ impl Broker {
 
     fn serve(self: &Arc<Self>, listener: &UnixListener, woken: &UnixStream) {
         let mut arriving: Vec<Arriving> = vec![];
+        let mut paused: Option<Instant> = None;
         loop {
-            let (closed, stopped, waiting) = {
+            self.ask_again();
+            let (closed, stopped, cancelling, waiting) = {
                 let mut inner = lock(&self.inner);
                 let waiting: Vec<_> = inner
                     .waiting
                     .iter()
                     .map(|one| (one.id, one.stream.clone(), one.deadline))
                     .collect();
-                (std::mem::take(&mut inner.closed), inner.stopped, waiting)
+                let cancelling = !inner.quiet && inner.waiting.iter().any(|one| !one.shown);
+                let closed = std::mem::take(&mut inner.closed);
+                (closed, inner.stopped, cancelling, waiting)
             };
             for id in closed {
                 (self.ask)(Event::Closed(id));
@@ -390,8 +446,17 @@ impl Broker {
                 .iter()
                 .map(|one| (one.stream.as_raw_fd(), one.deadline))
                 .chain(waiting.iter().map(|one| (one.1.as_raw_fd(), one.2)));
-            let deadline = streams.clone().map(|one| one.1).min();
-            let mut watched: Vec<_> = [woken.as_raw_fd(), listener.as_raw_fd()]
+            let now = Instant::now();
+            paused = paused.filter(|until| *until > now);
+            let deadline = streams
+                .clone()
+                .map(|one| one.1)
+                .chain(cancelling.then(|| now + CANCELLING))
+                .chain(paused)
+                .min();
+            // A negative descriptor is not watched.
+            let accepts = paused.map_or(listener.as_raw_fd(), |_| -1);
+            let mut watched: Vec<_> = [woken.as_raw_fd(), accepts]
                 .into_iter()
                 .chain(streams.map(|one| one.0))
                 .map(|fd| libc::pollfd {
@@ -421,12 +486,23 @@ impl Broker {
                 match one.question(*ready) {
                     Ok(Some(question)) => self.asked(question, one.stream),
                     Ok(None) if one.deadline > now => arriving.push(one),
-                    // It does not speak this version, so it gets no answer.
-                    _ => {}
+                    // Gone, too slow or not understood: it gets no answer.
+                    Ok(None) | Err(Unread::Foreign) => {}
+                    Err(Unread::OtherVersion) => lock(&self.inner).other_version = true,
                 }
             }
             if own[1] {
-                while let Ok((stream, _)) = listener.accept() {
+                loop {
+                    let stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(error) => {
+                            // Any other error can stay, and the helper stays in the queue.
+                            if error.kind() != ErrorKind::WouldBlock {
+                                paused = Some(now + PAUSE);
+                            }
+                            break;
+                        }
+                    };
                     if wire::peer(&stream) == Some(self.user)
                         && stream.set_nonblocking(true).is_ok()
                     {
@@ -444,63 +520,105 @@ impl Broker {
     fn asked(self: &Arc<Self>, question: Wire, stream: UnixStream) {
         let mut inner = lock(&self.inner);
         let id = inner.last + 1;
-        let verdict = self.judge(&mut inner, &question, id);
-        let shown = match verdict {
+        let (operations, repeated, shown) = match judge(&mut inner, &question) {
             Verdict::Refuse => return send(&stream, None),
-            Verdict::Hold => None,
-            Verdict::Show(question) => Some(question),
+            Verdict::Hold => (vec![], false, false),
+            Verdict::Show(operations, repeated) => (operations, repeated, true),
         };
         inner.last = id;
-        inner.waiting.push(Waiting {
+        let waiting = Waiting {
             id,
             token: question.token,
             prompt: question.prompt,
             stream: Arc::new(stream),
             deadline: Instant::now() + self.wait,
-            shown: shown.is_some(),
-        });
+            operations,
+            repeated,
+            shown,
+        };
+        let shown = shown.then(|| self.question(&inner, &waiting));
+        inner.waiting.push(waiting);
         drop(inner);
         if let Some(question) = shown {
             (self.ask)(Event::Asked(question));
         }
     }
-
-    /// A helper is served only for an open session that runs a confirmed operation.
-    fn judge(self: &Arc<Self>, inner: &mut Inner, question: &Wire, id: u64) -> Verdict {
-        let Some(session) = inner.sessions.get_mut(&question.token) else {
-            return Verdict::Refuse;
-        };
-        let operations = session.operations.running();
-        if operations.is_empty() {
-            return Verdict::Refuse;
+    /// The dialog of these helpers was closed and its operations have ended, but the helper still
+    /// waits, so it does for operations that the dialog did not name.
+    fn ask_again(self: &Arc<Self>) {
+        let mut inner = lock(&self.inner);
+        if inner.quiet || inner.stopped {
+            return;
         }
-        if inner.quiet || session.operations.ending() {
-            return Verdict::Hold;
+        let mut questions = vec![];
+        for place in 0..inner.waiting.len() {
+            let waiting = &inner.waiting[place];
+            let Some(session) = inner.sessions.get(&waiting.token) else {
+                continue;
+            };
+            let running = session.operations.running();
+            let named = |operation| waiting.operations.contains(operation);
+            if waiting.shown
+                || running.is_empty()
+                || running.iter().any(named)
+                || session.operations.ending()
+            {
+                continue;
+            }
+            inner.last += 1;
+            let id = inner.last;
+            let waiting = &mut inner.waiting[place];
+            waiting.id = id;
+            waiting.operations = running;
+            waiting.shown = true;
+            questions.push(self.question(&inner, &inner.waiting[place]));
         }
-        let run = session.operations.run();
-        if session.run != run {
-            session.run = run;
-            session.asked.clear();
+        drop(inner);
+        for question in questions {
+            (self.ask)(Event::Asked(question));
         }
-        let asked = session.asked.entry(question.prompt.clone()).or_default();
-        if asked.times == TRIES {
-            return Verdict::Refuse;
-        }
-        asked.times += 1;
-        let broker = Arc::downgrade(self);
-        Verdict::Show(Question {
+    }
+    fn question(self: &Arc<Self>, inner: &Inner, waiting: &Waiting) -> Question {
+        let (broker, id) = (Arc::downgrade(self), waiting.id);
+        let session = inner.sessions.get(&waiting.token);
+        Question {
             id,
-            yard: session.yard.clone(),
-            operations,
-            asks: Asks::from_prompt(&question.prompt),
-            repeated: asked.answered,
+            yard: session.and_then(|session| session.yard.clone()),
+            operations: waiting.operations.clone(),
+            asks: Asks::from_prompt(&waiting.prompt),
+            repeated: waiting.repeated,
             reply: Reply::new(MAX_ANSWER, move |value| {
                 if let Some(broker) = broker.upgrade() {
                     broker.answer(id, value);
                 }
             }),
-        })
+        }
     }
+}
+
+/// A helper is served only for an open session that runs a confirmed operation.
+fn judge(inner: &mut Inner, question: &Wire) -> Verdict {
+    let Some(session) = inner.sessions.get_mut(&question.token) else {
+        return Verdict::Refuse;
+    };
+    let operations = session.operations.running();
+    if operations.is_empty() {
+        return Verdict::Refuse;
+    }
+    if inner.quiet || session.operations.ending() {
+        return Verdict::Hold;
+    }
+    let run = session.operations.run();
+    if session.run != run {
+        session.run = run;
+        session.asked.clear();
+    }
+    let asked = session.asked.entry(question.prompt.clone()).or_default();
+    if asked.times == TRIES {
+        return Verdict::Refuse;
+    }
+    asked.times += 1;
+    Verdict::Show(operations, asked.answered)
 }
 
 impl Inner {
@@ -521,7 +639,7 @@ impl Inner {
 }
 
 impl Arriving {
-    fn question(&mut self, ready: bool) -> Result<Option<Wire>, ()> {
+    fn question(&mut self, ready: bool) -> Result<Option<Wire>, Unread> {
         if !ready {
             return Ok(None);
         }
@@ -536,7 +654,7 @@ impl Arriving {
             {
                 Ok(None)
             }
-            _ => Err(()),
+            _ => Err(Unread::Foreign),
         }
     }
 }
@@ -565,6 +683,10 @@ fn poll(watched: &mut [libc::pollfd], deadline: Option<Instant>) -> bool {
     });
     // SAFETY: the pointer and the count describe the same slice.
     let result = unsafe { libc::poll(watched.as_mut_ptr(), watched.len() as libc::nfds_t, limit) };
+    if result < 0 && io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+        // It would fail again at once.
+        thread::sleep(PAUSE);
+    }
     result >= 0
 }
 

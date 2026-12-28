@@ -138,7 +138,7 @@ impl Operations {
             running
         })
     }
-    /// Changes when an operation starts while no other one runs.
+    /// Changes with every operation that starts.
     pub(crate) fn run(&self) -> u64 {
         let engine = self.0.upgrade();
         engine.map_or(0, |engine| engine.shared.runs.load(Ordering::Acquire))
@@ -148,10 +148,9 @@ impl Operations {
         let engine = self.0.upgrade();
         engine.is_none_or(|engine| engine.shared.closing.load(Ordering::Acquire))
     }
-    /// Asks the owner to cancel everything that runs. False if it was not asked.
-    pub(crate) fn cancel(&self) -> bool {
-        let running = self.running();
-        let Some(engine) = self.0.upgrade().filter(|_| !running.is_empty()) else {
+    /// Asks the owner to cancel these operations. False if it was not asked.
+    pub(crate) fn cancel(&self, operations: &[String]) -> bool {
+        let Some(engine) = self.0.upgrade() else {
             return false;
         };
         if !engine.shared.cancels.load(Ordering::Acquire) {
@@ -164,7 +163,7 @@ impl Operations {
             // Closing the session has cancelled them.
             return true;
         };
-        running.iter().all(|operation| {
+        operations.iter().all(|operation| {
             let frame = cancellation(&engine.request_id(), operation);
             outgoing.try_send(frame).is_ok()
         })
@@ -176,7 +175,7 @@ struct Shared {
     /// Admitted operation.execute requests the owner has not answered, including
     /// those whose waiter timed out, with their operations.
     executing: Mutex<HashMap<String, String>>,
-    /// Counts the times that `executing` stopped being empty.
+    /// Counts the executions.
     runs: AtomicU64,
     /// Told once when the session is over.
     on_end: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -196,6 +195,24 @@ struct Shared {
 }
 
 impl Shared {
+    /// The output ended or cannot be read any more.
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let told = self.on_end.lock().ok().and_then(|mut told| told.take());
+        if let Some(told) = told {
+            told();
+        }
+    }
+    /// Tells it once, at once if it has happened.
+    fn on_end(&self, told: impl FnOnce() + Send + 'static) {
+        if let Ok(mut slot) = self.on_end.lock() {
+            if !self.closed.load(Ordering::Acquire) {
+                *slot = Some(Box::new(told));
+                return;
+            }
+        }
+        told();
+    }
     fn executing(&self) -> bool {
         self.executing
             .lock()
@@ -657,11 +674,7 @@ impl RpcClient {
                     _ => break,
                 }
             }
-            reader_shared.closed.store(true, Ordering::Release);
-            let told = reader_shared.on_end.lock();
-            if let Some(told) = told.ok().and_then(|mut told| told.take()) {
-                told();
-            }
+            reader_shared.close();
             if let Ok(mut pending) = reader_shared.pending.lock() {
                 for (_, waiter) in pending.drain() {
                     let _ = waiter.sender.try_send(Err(disconnected()));
@@ -978,9 +991,7 @@ impl RpcClient {
         if executes {
             let shared = &self.engine.shared;
             let mut executing = shared.executing.lock().map_err(|_| disconnected())?;
-            if executing.is_empty() {
-                shared.runs.fetch_add(1, Ordering::AcqRel);
-            }
+            shared.runs.fetch_add(1, Ordering::AcqRel);
             executing.insert(id.clone(), operation_id.into());
         }
         let request = json!({"version":PROTOCOL_VERSION,"type":kind,"id":id,"method":method,"operationId":operation_id,"params":params});
@@ -1019,14 +1030,7 @@ impl RpcClient {
     /// Tells when the owner's output ended or cannot be read any more, at once if it has.
     #[cfg(target_os = "linux")]
     pub(crate) fn on_end(&self, told: impl FnOnce() + Send + 'static) {
-        let shared = &self.engine.shared;
-        if let Ok(mut slot) = shared.on_end.lock() {
-            if !shared.closed.load(Ordering::Acquire) {
-                *slot = Some(Box::new(told));
-                return;
-            }
-        }
-        told();
+        self.engine.shared.on_end(told);
     }
     pub fn take_stale(&self) -> bool {
         self.engine.shared.stale.swap(false, Ordering::AcqRel)

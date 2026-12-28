@@ -45,18 +45,21 @@ pub enum Problem {
     Unsafe,
     /// There is no private place for the socket.
     NoSocket,
+    /// The helper program is of another version: Veranda was updated while it was open.
+    OtherVersion,
 }
 
 /// A question that waits for the user.
 pub struct Question {
     pub id: u64,
     pub yard: Option<String>,
-    /// The operations that wait for the answer. They share it.
+    /// The operations that wait for the answer. They share it. One that starts later is not
+    /// among them; if it waits for the same answer, it is asked for in a question of its own.
     pub operations: Vec<String>,
     pub asks: Asks,
     /// The same question was answered before, so an answer was wrong.
     pub repeated: bool,
-    /// Dropping it cancels the operations.
+    /// Dropping it cancels these operations and no other.
     pub reply: Reply,
 }
 pub enum Event {
@@ -121,23 +124,29 @@ impl Drop for Reply {
 
 /// Asks for the password of a server instead. The answer confirms the plan on a thread of its own,
 /// which tells how that ended; without an answer the plan is dropped and nothing was changed.
-/// Gives a plan back that takes no password.
+/// `lost` tells that the stream is over, so an open dialog waits for nothing. Both come from
+/// threads of their own, never from within a call of the window. Gives a plan back that takes no
+/// password.
 pub fn for_stream(
     plan: Box<Plan>,
+    lost: impl FnOnce() + Send + 'static,
     ended: impl FnOnce(Option<Outcome>) + Send + 'static,
 ) -> Result<Reply, Box<Plan>> {
     let limit = plan.max_input().unwrap_or(0);
     if limit == 0 || plan.password() == Password::NotNeeded {
         return Err(plan);
     }
-    Ok(Reply::new(limit, move |answer| match answer {
-        Some(value) => {
-            std::thread::spawn(move || ended(Some(plan.confirm(Some(value)))));
-        }
-        None => {
-            drop(plan);
-            ended(None);
-        }
+    plan.on_end(move || {
+        std::thread::spawn(lost);
+    });
+    Ok(Reply::new(limit, move |answer| {
+        std::thread::spawn(move || match answer {
+            Some(value) => ended(Some(plan.confirm(Some(value)))),
+            None => {
+                drop(plan);
+                ended(None);
+            }
+        });
     }))
 }
 
@@ -171,6 +180,13 @@ mod wire {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
     }
 
+    /// Why bytes are no question.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Unread {
+        /// A helper of Veranda, but not of this version.
+        OtherVersion,
+        Foreign,
+    }
     /// The question of one helper run for the session with this token.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Question {
@@ -194,10 +210,15 @@ mod wire {
             Some(bytes)
         }
         /// `Ok(None)` while bytes are missing.
-        pub fn decode(bytes: &[u8]) -> Result<Option<Self>, ()> {
+        pub fn decode(bytes: &[u8]) -> Result<Option<Self>, Unread> {
             let known = bytes.len().min(MAGIC.len());
             if bytes[..known] != MAGIC[..known] {
-                return Err(());
+                let name = MAGIC.len() - 1;
+                return Err(if bytes.len() > name && bytes[..name] == MAGIC[..name] {
+                    Unread::OtherVersion
+                } else {
+                    Unread::Foreign
+                });
             }
             let Some(length) = bytes.get(HEAD - 1) else {
                 return Ok(None);
@@ -208,9 +229,10 @@ mod wire {
             }
             let session = &bytes[MAGIC.len()..HEAD - 1];
             if bytes.len() > end || !token(session) {
-                return Err(());
+                return Err(Unread::Foreign);
             }
-            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| ());
+            let text =
+                |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| Unread::Foreign);
             Ok(Some(Self {
                 token: text(session)?,
                 prompt: text(&bytes[HEAD..end])?,

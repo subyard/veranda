@@ -38,7 +38,8 @@ impl Place<'_> {
     }
 }
 
-/// Why this Veranda cannot ask for the password of this computer.
+/// Why this Veranda cannot ask for the password of this computer. Ask the client each time: it can
+/// learn it while an operation runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Obstacle {
     pub helper: Option<Problem>,
@@ -53,6 +54,9 @@ impl Obstacle {
             started_over_ssh: std::env::var_os("SSH_CONNECTION").is_some(),
         }
     }
+    fn updated(self) -> bool {
+        self.helper == Some(Problem::OtherVersion)
+    }
     /// The cause and the way out, as far as Veranda or the owner knows them.
     fn text(self, reason: Option<&NoAuthorization>) -> &'static str {
         if self.started_over_ssh {
@@ -61,6 +65,8 @@ impl Obstacle {
             || reason == Some(&NoAuthorization::UnsafeHelper)
         {
             "The part of Veranda that asks for the administrator password is missing or could be changed by others. Reinstall Veranda."
+        } else if self.updated() {
+            "Veranda was updated while it was open, so it cannot ask for the administrator password. Restart Veranda and plan again."
         } else {
             "Veranda cannot ask for the administrator password now. Restart Veranda and plan again."
         }
@@ -107,10 +113,23 @@ impl Notice {
     }
 
     fn new(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
+        let mut notice = Self::rights(privilege, steps, place, way);
+        let asked = match way {
+            Way::Stream(asked) => *asked != protected::Password::NotNeeded,
+            Way::Helper(_) => privilege.is_some_and(|privilege| {
+                privilege.root != RootUse::None
+                    && privilege.authorization == Some(RootAuthorization::Prompt)
+            }),
+            Way::Closed(_) => false,
+        };
+        notice.restart = restart(steps, place, asked);
+        notice
+    }
+    fn rights(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
         let mut notice = Self {
             text: None,
             steps: vec![],
-            restart: restart(steps, place),
+            restart: None,
             confirm: true,
         };
         if let Way::Stream(asked @ (protected::Password::Needed | protected::Password::Optional)) =
@@ -156,6 +175,10 @@ impl Notice {
             (_, Way::Closed(answer)) => {
                 format!("Subyard needs administrator rights for {marked}, but Veranda cannot send a password to {place}. {answer}")
             }
+            (_, Way::Helper(obstacle)) if obstacle.updated() => {
+                notice.confirm = !required;
+                obstacle.text(None).into()
+            }
             (Some(RootAuthorization::Unavailable), Way::Helper(obstacle))
                 if *obstacle != Obstacle::default()
                     || matches!(
@@ -177,13 +200,18 @@ impl Notice {
 }
 
 /// Taken from the plan, because the refusal that follows has no code.
-fn restart(steps: &[Step], place: Place) -> Option<String> {
+fn restart(steps: &[Step], place: Place, asked: bool) -> Option<String> {
     let stops = steps.iter().any(|step| {
         step.id() == NETWORK_STEP && step.decision() != "skip" && step.desired().contains("reboot")
     });
     stops.then(|| {
         let first = place.first_word();
-        format!("{first} may have to be restarted during this operation. The operation then stops. Restart {place} and plan again; the administrator password is asked once more.")
+        let password = if asked {
+            "is asked once more"
+        } else {
+            "can be needed after the restart"
+        };
+        format!("{first} may have to be restarted during this operation. The operation then stops. Restart {place} and plan again; the administrator password {password}.")
     })
 }
 
@@ -368,6 +396,16 @@ impl Queue {
         });
         expired
     }
+    /// The stream of this dialog ended, as [`veranda_lib::askpass::for_stream`] tells. `None` if
+    /// the dialog has ended before.
+    pub fn lose(&mut self, key: &Key, now: Instant) -> Option<Told> {
+        let expires = self.take(key)?.dialog.expires;
+        // The end of its time ends the stream too.
+        Some(match expires {
+            Some(expires) if expires <= now => plan_expired(),
+            _ => stream_lost(),
+        })
+    }
     /// The window closes.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -384,12 +422,15 @@ pub enum Next {
     PlanAgain,
     /// Plans on a stream that takes the password.
     EnterPassword,
+    /// Reads the current state of the host.
+    Refresh,
 }
 impl Next {
     pub fn label(self) -> &'static str {
         match self {
             Self::PlanAgain => "Plan again",
             Self::EnterPassword => "Enter the password and plan again",
+            Self::Refresh => "Refresh",
         }
     }
 }
@@ -416,15 +457,13 @@ pub const SERVER_RUNS: &str =
 /// What was known about the password when the plan was made. Kept to explain a refusal.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
-    pub obstacle: Obstacle,
     pub reason: Option<NoAuthorization>,
     /// Why the host takes no password.
     pub closed: Option<String>,
 }
 impl Known {
-    pub fn new(plan: &OperationPlan, obstacle: Obstacle) -> Self {
+    pub fn new(plan: &OperationPlan) -> Self {
         Self {
-            obstacle,
             reason: plan
                 .privilege()
                 .and_then(|privilege| privilege.reason.clone()),
@@ -433,9 +472,10 @@ impl Known {
     }
 }
 
-/// The owner's own next step is a command for a terminal, so it is not part of the text.
-pub fn refused(refusal: RootRefusal, place: Place, known: &Known) -> Told {
-    let (cause, next) = cause(refusal, place, known);
+/// The owner's own next step is a command for a terminal, so it is not part of the text. The
+/// obstacle is the one of now, not of the plan.
+pub fn refused(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) -> Told {
+    let (cause, next) = cause(refusal, place, known, obstacle);
     Told::new(&cause, STAY_DONE, next)
 }
 /// The user closed the dialog, which cancelled the operation.
@@ -450,15 +490,29 @@ pub fn dialog_cancelled() -> Told {
 pub fn plan_expired() -> Told {
     Told::new("The plan expired.", UNCHANGED, Next::PlanAgain)
 }
-/// How the operation of a stream ended. `None` if it is done.
-pub fn ended(outcome: &Outcome, place: Place, known: &Known) -> Option<Told> {
+/// The stream of a server ended while its dialog waited.
+fn stream_lost() -> Told {
+    Told::new(
+        "The connection to the server was lost.",
+        UNCHANGED,
+        Next::PlanAgain,
+    )
+}
+/// How the operation of a server's stream ended. `None` if it is done. `given` tells whether the
+/// user gave a password for it.
+pub fn ended(outcome: &Outcome, server: &str, known: &Known, given: bool) -> Option<Told> {
+    let place = Place::Server(server);
     let (error, rest) = match outcome {
         Outcome::Done(_) => return None,
         Outcome::Unchanged(error) => (error, UNCHANGED),
         Outcome::Unknown(error) => (error, STAY_DONE),
     };
     if let Some(refusal) = error.refusals.as_ref().and_then(|refusals| refusals.root()) {
-        let (cause, next) = cause(refusal, place, known);
+        if given && refusal == RootRefusal::Unavailable && matches!(outcome, Outcome::Unknown(_)) {
+            let text = format!("The password was used, but a step on {place} still got no administrator rights. The result is unknown: read the current state before you plan again.");
+            return Some(Told::new(&text, rest, Next::Refresh));
+        }
+        let (cause, next) = cause(refusal, place, known, Obstacle::default());
         return Some(Told::new(&cause, rest, next));
     }
     let cause = match (outcome, error.code.as_str()) {
@@ -472,8 +526,12 @@ pub fn ended(outcome: &Outcome, place: Place, known: &Known) -> Option<Told> {
     };
     Some(Told::new(&cause, rest, Next::PlanAgain))
 }
-fn cause(refusal: RootRefusal, place: Place, known: &Known) -> (String, Next) {
+fn cause(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) -> (String, Next) {
     let text: String = match (refusal, place) {
+        // Its helper got no answer from this window, which counts as a failed try.
+        (RootRefusal::Unavailable | RootRefusal::Failed, Place::Here) if obstacle.updated() => {
+            obstacle.text(None).into()
+        }
         (RootRefusal::Unavailable, _) if known.closed.is_some() => {
             let answer = known.closed.as_deref().unwrap_or_default();
             format!("Veranda cannot send the administrator password to {place}. {answer}")
@@ -482,7 +540,7 @@ fn cause(refusal: RootRefusal, place: Place, known: &Known) -> (String, Next) {
             format!("{} has no sudo.", place.first_word())
         }
         (RootRefusal::Unavailable, Place::Here) => {
-            known.obstacle.text(known.reason.as_ref()).into()
+            obstacle.text(known.reason.as_ref()).into()
         }
         (RootRefusal::Unavailable, Place::Server(_)) => {
             let text = "This server needs the administrator password.";

@@ -190,14 +190,20 @@ they are built only there.
   gets the helper, the path of the window's socket and a token of its own in its environment. Sessions
   over SSH get nothing.
 - The broker answers only a helper of the same user, with the token of an open session that runs an
-  operation, and the same question at most three times. Dropping a `Question` cancels every
-  operation that shares it; the engine then ends the helper, which the computer does not count as a failed
-  try. Only a helper without an operation to cancel is told that nobody answers.
+  operation, and the same question at most three times after the last start of an operation. Dropping a
+  `Question` cancels the operations that it named; the engine then ends the helper, which the computer does
+  not count as a failed try. A helper that still waits for a later operation makes a new `Question`. Only
+  a helper without an operation to cancel is told that nobody answers.
+- A helper of another version gets no answer. `Client::password_problem` then says that Veranda was
+  updated while it was open, so ask it again when an operation is refused.
+- Each start removes the sockets and directories of windows that were killed.
 - The helper prints the answer or nothing. It never explains itself.
 
 For a server `Client::plan_authorized` plans in the session first. If that plan lacks the administrator
 rights and the server takes a password, it is dropped and the operation is planned again on a `--root-password`
-stream. `askpass::for_stream` turns that plan into the reply of the dialog, so an answer can be sent only once.
+stream. `askpass::for_stream` turns that plan into the reply of the dialog, so an answer can be sent only once. It
+also tells when the stream is over, so that `Queue::lose` closes the dialog. Its callbacks come from other
+threads, never from within a call of the queue.
 
 [`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
 the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown

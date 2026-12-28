@@ -61,6 +61,9 @@ Current decisions only. Change an entry in place when a decision changes.
   can read the window's memory and its keys anyway.
 - Every question that the computer asks through the helper is shown in the same dialog, also one for a
   one-time code.
+- A password dialog names the operations that run when it opens, and closing it cancels exactly these.
+  An operation that starts later is not added to it. If the computer still waits after that, it is asked
+  for in a new dialog that names the later operation.
 - Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
   verified download, after showing the changes.
 

@@ -150,7 +150,6 @@ fn a_restart_of_the_host_is_told_from_the_network_step() {
     let desired = "NetworkManager reads the guard; reboot the host once";
     let text = told(step(NETWORK_STEP, "apply", desired)).unwrap();
     assert!(text.starts_with("atlas.example may have to be restarted"));
-    assert!(text.contains("the administrator password is asked once more"));
     assert!(told(step(NETWORK_STEP, "conditional", desired)).is_some());
     for other in [
         step(NETWORK_STEP, "skip", desired),
@@ -336,24 +335,10 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
         closed: Some("Needs Subyard 0.43.0 or newer. This server has 0.42.1.".into()),
         ..Known::default()
     };
-    let missing = Known {
-        obstacle: Obstacle {
-            helper: Some(Problem::Missing),
-            started_over_ssh: false,
-        },
-        ..Known::default()
-    };
     let again = "Plan again";
     let enter = "Enter the password and plan again";
     for (refusal, place, known, part, button) in [
         (Unavailable, Place::Here, &nothing, "Restart Veranda", again),
-        (
-            Unavailable,
-            Place::Here,
-            &missing,
-            "Reinstall Veranda.",
-            again,
-        ),
         (
             Unavailable,
             Place::Here,
@@ -414,7 +399,7 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
             again,
         ),
     ] {
-        let told = refused(refusal, place, known);
+        let told = refused(refusal, place, known, NO_OBSTACLE);
         assert!(
             told.text.contains(part),
             "{refusal:?} {place}: {}",
@@ -464,7 +449,7 @@ fn the_end_of_a_stream_says_whether_something_changed() {
             ..NativeError::new("owner_request_failed", "Fixed text.")
         }
     };
-    let told = |outcome| ended(&outcome, SERVER, &known);
+    let told = |outcome| ended(&outcome, "atlas.example", &known, false);
     assert_eq!(told(Outcome::Done(None)), None);
     for (outcome, start, end) in [
         (
@@ -509,4 +494,83 @@ fn the_end_of_a_stream_says_whether_something_changed() {
         assert!(told.text.ends_with(end), "{}", told.text);
         assert!(!told.text.contains("run it"), "no command of the owner");
     }
+}
+
+#[test]
+fn an_updated_or_missing_helper_explains_a_refusal_of_this_computer() {
+    let known = Known::default();
+    let now = |problem| Obstacle {
+        helper: Some(problem),
+        started_over_ssh: false,
+    };
+    for refusal in [RootRefusal::Unavailable, RootRefusal::Failed] {
+        let updated = refused(refusal, Place::Here, &known, now(Problem::OtherVersion));
+        assert!(updated.text.contains("was updated while it was open"));
+        assert!(updated.text.contains("Restart Veranda"));
+        assert!(!updated.text.contains("not accepted"));
+    }
+    let missing = now(Problem::Missing);
+    let told = refused(RootRefusal::Unavailable, Place::Here, &known, missing);
+    assert!(told.text.contains("Reinstall Veranda."));
+    // The next review says it before the confirmation.
+    for (use_, confirm) in [("required", false), ("conditional", true)] {
+        let way = Way::Helper(now(Problem::OtherVersion));
+        let notice = noticed(root(use_, json!("prompt"), Value::Null), Place::Here, way);
+        assert!(notice.text.unwrap().contains("Restart Veranda"));
+        assert_eq!(notice.confirm, confirm);
+    }
+}
+
+#[test]
+fn the_restart_notice_agrees_with_what_the_plan_asks() {
+    let steps = [step(NETWORK_STEP, "apply", "guard; reboot the host once")];
+    let told = |privilege: Value, place, way: Way| {
+        let privilege: Option<Privilege> = serde_json::from_value(privilege).unwrap();
+        let notice = Notice::new(privilege.as_ref(), &steps, place, &way);
+        notice.restart.unwrap()
+    };
+    let again = "the administrator password is asked once more.";
+    let later = "the administrator password can be needed after the restart.";
+    let helper = || Way::Helper(NO_OBSTACLE);
+    let prompt = root("required", json!("prompt"), Value::Null);
+    let ready = root("required", json!("ready"), Value::Null);
+    assert!(told(prompt.clone(), Place::Here, helper()).ends_with(again));
+    assert!(told(prompt, SERVER, Way::Stream(Password::Needed)).ends_with(again));
+    assert!(told(ready.clone(), Place::Here, helper()).ends_with(later));
+    assert!(told(ready, SERVER, Way::Stream(Password::NotNeeded)).ends_with(later));
+    assert!(told(Value::Null, Place::Here, helper()).ends_with(later));
+}
+
+#[test]
+fn a_used_password_is_not_asked_for_again_at_once() {
+    let data = json!({"schemaVersion":1,"refusals":[
+        {"source":"host","code":"root-authorization-unavailable","text":"t"}]});
+    let refused = || NativeError {
+        refusals: veranda_lib::refusals::parse(&data).ok(),
+        ..NativeError::new("owner_request_failed", "Fixed text.")
+    };
+    let known = Known::default();
+    let told = |outcome, given| ended(&outcome, "atlas.example", &known, given).unwrap();
+    let used = told(Outcome::Unknown(refused()), true);
+    assert!(used.text.starts_with("The password was used"));
+    assert!(used.text.contains("unknown") && used.text.contains("read the current state"));
+    assert_eq!((used.next, used.next.label()), (Next::Refresh, "Refresh"));
+    let none = told(Outcome::Unknown(refused()), false);
+    assert_eq!(none.next, Next::EnterPassword);
+}
+
+#[test]
+fn a_dialog_of_a_server_ends_with_its_stream() {
+    let start = Instant::now();
+    let (mut queue, answers) = filled(&[10, 20]);
+    let lost = queue.lose(&Key::Question(10), start).unwrap();
+    assert_eq!(
+        lost.text,
+        "The connection to the server was lost. Nothing was changed."
+    );
+    assert_eq!(answers.try_recv(), Ok((10, None)));
+    assert_eq!(queue.lose(&Key::Question(10), start), None);
+    let late = start + Duration::from_secs(25);
+    assert_eq!(queue.lose(&Key::Question(20), late), Some(plan_expired()));
+    assert_eq!(shown(&queue), None);
 }

@@ -456,7 +456,7 @@ fn read(
         }
     }
     exchange.end(End::Closed);
-    shared.closed.store(true, Ordering::Release);
+    shared.close();
     // The owner may still unwind an operation; reading on keeps its writes from failing.
     // What it sends now can still be a link.
     let mut rest = Secret::new(vec![0; 4096]);
@@ -477,6 +477,11 @@ impl Plan {
     /// When it can no longer be confirmed.
     pub fn expires(&self) -> Instant {
         self.reviewed().expires
+    }
+    /// Tells once, on another thread or at once, that nothing more comes from the owner: it is
+    /// lost, the plan expired, or its execution is over.
+    pub fn on_end(&self, told: impl FnOnce() + Send + 'static) {
+        self.engine.shared.on_end(told);
     }
     /// Whether this plan needs the administrator password.
     pub fn password(&self) -> Password {

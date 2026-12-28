@@ -3792,6 +3792,20 @@ fn only_a_server_that_lacks_the_rights_is_planned_again_on_a_stream() {
     }
 }
 
+/// Ends the scripted owner as a lost connection would.
+fn end_process(process: i32) {
+    #[cfg(unix)]
+    // SAFETY: the process is the scripted owner of this test.
+    unsafe {
+        libc::kill(process, libc::SIGKILL)
+    };
+    #[cfg(windows)]
+    Command::new("taskkill")
+        .args(["/F", "/PID", &process.to_string()])
+        .status()
+        .unwrap();
+}
+
 #[test]
 fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
     use crate::askpass::for_stream;
@@ -3805,16 +3819,18 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         };
         assert!(plan.expires() > Instant::now());
         let (sender, ended) = mpsc::channel();
-        let reply = for_stream(plan, move |outcome| {
+        let (losing, lost) = mpsc::channel();
+        let losing = move || losing.send(()).unwrap();
+        let reply = for_stream(plan, losing, move |outcome| {
             let told = outcome.map(|outcome| match outcome {
                 Outcome::Done(_) => "done".to_string(),
                 Outcome::Unchanged(error) => format!("unchanged {}", error.code),
                 Outcome::Unknown(error) => format!("unknown {}", error.code),
             });
-            sender.send(told).unwrap();
+            sender.send((told, thread::current().id())).unwrap();
         });
         let reply = reply.unwrap_or_else(|_| panic!("the plan takes no password"));
-        (manager, owner, reply, ended)
+        (manager, owner, reply, ended, lost)
     };
     let secret = |value: &str| Secret::new(value.as_bytes().to_vec());
     for (then, expected) in [
@@ -3826,13 +3842,13 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         (&["ready", "take", "exit"], "unknown disconnected"),
         (&["exit"], "unknown disconnected"),
     ] {
-        let (_manager, owner, reply, ended) = ask(then);
+        let (_manager, owner, reply, ended, _lost) = ask(then);
         // An unfit value is not sent and does not use the only try up.
         let (reply, _) = reply.send(secret("two\nlines")).err().unwrap();
         let (reply, _) = reply.send(secret(&"x".repeat(1025))).err().unwrap();
         assert_eq!(owner.frames().len(), 1);
         assert!(reply.send(secret(VALUE)).is_ok());
-        let told = ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (told, _) = ended.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(told.as_deref(), Some(expected), "{then:?}");
         owner.assert_ends();
         assert!(ended.recv().is_err(), "it ends once");
@@ -3841,11 +3857,27 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         let received = owner.file("received");
         assert_eq!(received == VALUE.as_bytes(), then.contains(&"take"));
     }
-    let (_manager, owner, reply, ended) = ask(&["ready", "take", "ok"]);
+    let (_manager, owner, reply, ended, _lost) = ask(&["ready", "take", "ok"]);
     drop(reply);
-    assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(None));
+    let (told, from) = ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(told, None);
+    assert_ne!(from, thread::current().id(), "no call back into the queue");
     owner.assert_ends();
     assert_eq!(owner.frames().len(), 1, "only the plan");
+
+    // The owner dies while the dialog waits.
+    let (_manager, owner, reply, ended, lost) = ask(&["ready", "take", "ok"]);
+    assert_eq!(lost.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let process: i32 = String::from_utf8(owner.file("child.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    end_process(process);
+    lost.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(reply.send(secret(VALUE)).is_ok());
+    let (told, _) = ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(told.unwrap().starts_with("unchanged"));
+    assert_eq!(owner.file("received"), b"");
 
     // Without a request for it the plan comes back to be confirmed as it is.
     let manager = root_owner(true, BOTH, told_to_ask());
@@ -3853,6 +3885,6 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
     let Planned::Stream(plan) = planned(&manager, &owner) else {
         panic!("no stream");
     };
-    let plan = for_stream(plan, |_| panic!("nothing was asked")).err();
+    let plan = for_stream(plan, || {}, |_| panic!("nothing was asked")).err();
     assert!(matches!(plan.unwrap().confirm(None), Outcome::Done(None)));
 }

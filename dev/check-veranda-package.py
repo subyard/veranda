@@ -55,7 +55,8 @@ def main():
     fields=dict(line.split(': ',1) for line in control['control'].decode().splitlines() if line and not line.startswith(' '))
     assert fields['Package']=='subyard-veranda' and fields['Version']==manifest['productVersion']
     assert fields['Architecture']=={'x86_64-unknown-linux-gnu':'amd64','aarch64-unknown-linux-gnu':'arm64'}[manifest['target']]
-    assert fields['Depends']==manifest['runtimeDepends'] and 'openssh-client' in fields['Depends'].split(', ')
+    assert fields['Depends']==manifest['runtimeDepends']
+    assert {'openssh-client','librsvg2-common','adwaita-icon-theme'}<=set(fields['Depends'].split(', '))
     payload=checked_archive(archive,'fsys')
     files={name:data for name,data in payload.items() if data is not None}
     assert all(name=='usr/bin/subyard-veranda' or name.startswith(('usr/share/doc/subyard-veranda/','usr/share/icons/hicolor/scalable/apps/','usr/share/applications/','usr/share/metainfo/')) for name in files)

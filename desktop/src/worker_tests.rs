@@ -172,6 +172,7 @@ fn reopen_actor() {
     };
     for index in 0..40 {
         assert!(worker.owner(OwnerCommand::Plan {
+            cancel: Default::default(),
             request: index,
             scope: scope.clone(),
             command: "config".into(),
@@ -205,7 +206,7 @@ fn reopen_actor() {
         }
         assert!(worker.owner(OwnerCommand::Execute {
             request: index,
-            plan: Box::new(plan),
+            plan,
             state: state.clone()
         }));
         loop {
@@ -253,6 +254,7 @@ fn reopen_actor() {
         }
     };
     assert!(worker.owner(OwnerCommand::Plan {
+        cancel: Default::default(),
         request: 1,
         scope: scope.clone(),
         command: "config".into(),
@@ -286,7 +288,7 @@ fn reopen_actor() {
     );
     assert!(worker.owner(OwnerCommand::Execute {
         request: 2,
-        plan: Box::new(plan.clone()),
+        plan: plan.clone(),
         state: state.clone()
     }));
     loop {
@@ -314,7 +316,7 @@ fn reopen_actor() {
         .unwrap();
     assert!(worker.owner(OwnerCommand::Execute {
         request: 2,
-        plan: Box::new(plan),
+        plan,
         state: state.clone()
     }));
     let mut started = false;

@@ -34,6 +34,17 @@ fn each_function_is_offered_or_names_the_side_to_update() {
             newer.text,
             "This server has a newer Subyard that works differently. Update Veranda."
         );
+        for (revision, text) in [
+            (
+                CONTRACT_REVISION - 1,
+                "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.",
+            ),
+            (CONTRACT_REVISION, "This computer does not offer this."),
+        ] {
+            let mut here = without(function, revision);
+            here.set_local();
+            assert_eq!(here.offers(function).unwrap_err().text, text);
+        }
         // The revision alone refuses nothing.
         for revision in [0, CONTRACT_REVISION, CONTRACT_REVISION + 1] {
             let all = Capability::ALL.iter().map(|has| has.as_str().into());
@@ -45,14 +56,15 @@ fn each_function_is_offered_or_names_the_side_to_update() {
 
 #[test]
 fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
-    let answer = without(Function::RootPassword, 6).offers(Function::RootPassword);
-    assert_eq!(
-        answer.unwrap_err().text,
-        "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
-    );
-    assert_eq!(Function::RootPassword.first_release(), "0.43.0");
-    // The other functions need only what the first supported contract has, so a revision
-    // before that one stands for an older host.
+    for newer in [Function::Network, Function::RootPassword] {
+        let answer = without(newer, 6).offers(newer);
+        assert_eq!(
+            answer.unwrap_err().text,
+            "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+        );
+        assert_eq!(newer.first_release(), "0.43.0");
+    }
+    // The same for a function that every supported host has.
     let answer = without(Function::YardCreation, 2).offers(Function::YardCreation);
     assert_eq!(
         answer.unwrap_err().text,

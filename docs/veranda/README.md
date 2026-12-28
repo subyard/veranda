@@ -1,227 +1,114 @@
-# Veranda UX design
+# Veranda UX contract
 
-Veranda is the graphical Subyard client for users who prefer not to use the terminal for routine
-configuration, navigation, monitoring, and diagnostics. Its native UI uses **GTK4 through gtk4-rs**,
-retaining the existing Rust client and Go engine. Framework research and comparative measurements
-are complete; the [native comparison](native-framework-comparison.md) is retained as history.
-The measured GTK prototype used C plus a Rust bridge, not gtk4-rs. Full application qualification
-remains pending. Tauri/WebKitGTK is excluded; its historical
-[memory measurements](webview-memory-reference.md) remain for reference.
+Veranda is the graphical Subyard client for people who prefer not to use a terminal to set up, find and
+check their yards. Its native interface uses **GTK4 and libadwaita through gtk4-rs** on top of the shared
+Rust client; the engine stays Subyard's. The [native comparison](native-framework-comparison.md) and the
+[memory measurements of a web view](webview-memory-reference.md) are kept as history.
 
-This directory records the initial UX contract. It is a planning artifact, not a promise that every
-illustrated control is implemented by the current engine. A surface must remain hidden or disabled
-until capability negotiation establishes its typed owner-side RPC support.
+This page says what the window promises. [`wireframes.html`](wireframes.html) shows its screens in outline,
+[the design](../tasks/design/window.md) has the rules for sections, plans and words, and
+[how the window is built](../tasks/design/window-architecture.md) names the modules.
+[`desktop/README.md`](../../desktop/README.md) describes the program and its checks.
 
-Open [`wireframes.html`](wireframes.html) in a browser to review the approved low-fidelity screens.
-
-## Current implementation
-
-The shared client under [`client/`](../../client/) retains local/SSH fleet,
-registration and trust, profile selection/convergence, typed host/yard settings and diagnostics,
-synchronization, exact operation review/cancellation, yard creation and shell/editor launch
-contracts. Native UI parity and physical behavior remain qualification work. Persistent RPC sessions handle bounded
-requests and ordered events; a lost or inconsistent stream triggers an authoritative refresh.
-An interrupted mutation stays unknown until the owner provides a confirmed result; the user can dismiss it, which never
-retries it.
-
-The native boundary checks the
-[engine admission](../development.md#engine-admission) (RPC v1, contract revision 6 or newer) and
-required capabilities before exposing each surface. The language-neutral contracts and production-codec fixtures live in
-[`contract/yard-rpc/v1/`](../../contract/yard-rpc/v1/), the mirror of Subyard's `api/yard-rpc/v1`; the client requirements are recorded in
-[`compatibility.json`](../../compatibility.json). The frontend receives narrow
-validated DTOs and never parses human CLI output. First-use and replacement host keys require
-explicit native consent; domain mutations execute the digest of the reviewed owner plan once.
-
-Authentication currently uses the system SSH agent. Remote VS Code additionally requires its
-Remote - SSH extension and an agent key already authorized in the selected yard. Veranda does
-not transfer the owner's private guest key or grant guest access implicitly. Native Windows/macOS
-builds, interactive launch behavior, signed delivery, package upgrade/rollback, and resource
-acceptance still require their platform checks. A successful candidate build alone does not
-establish release readiness. Development and verification commands are documented in
-[`docs/development.md`](../development.md).
-
-## Product model
-
-The interface is object-centric:
+## Objects
 
 ```text
-Owner host
+Host (this computer, or a server)
 └── Yard
     └── Project
 ```
 
-The persistent fleet navigator shows only owner hosts and yards. Projects remain inside the selected
-yard's `Projects` tab so that the navigator stays compact.
+The navigator lists `Hosts and yards`, then each host with its yards. Projects are in the Overview of
+their yard. The state stands at the object it belongs to, as a shape and a word, never as a colour alone.
+The state of a yard is not the state of its projects.
 
-On startup, Veranda restores the last available selection. If it is unavailable, the application
-selects the current local owner host and its current/default yard. Remote onboarding never replaces
-the normal startup screen.
+At the start Veranda opens what was open last. If that is gone or does not answer, it opens the current
+yard of this computer. A yard that disappears while it is open gets a page that says so; no other yard is
+opened in its place. Connecting a server never replaces the start of the application.
 
-## Application shell
+`Hosts and yards` shows every host with its yards on one page, with filters. It leads to objects and starts
+nothing. The search (Ctrl+K) opens hosts, yards, sections and the settings of the open object; it starts
+nothing either.
 
-The left side contains the persistent owner-host and yard fleet. The right side shows the selected
-object. Actions are always scoped to that selected object.
+## Sections
 
-When an owner host is selected, the available tabs are:
+| Object | Sections |
+| --- | --- |
+| Host | Overview, Settings, Repository, Keys and secrets, Network |
+| Yard | Overview, Settings, Environments |
 
-- `Overview`
-- `Yards`
-- `Sync`
-- `Diagnostics`
-- `Settings`
+- **Overview** turns the facts of the host into checks: one line each, with its problems and the time of the
+  check. It holds the yards of a host, or the projects of a yard. A project opens in VS Code or in a
+  terminal. A check is shown as passed only when the host said so. There is no health score.
+- **Settings** shows the values in force, where each comes from and what the user wrote but did not save.
+  Secrets, projects and observed facts are not settings and are never listed there.
+- **Environments** turns the toolchains of a yard on and off together, and sets one up. "On" is what the
+  host found in the running yard, not what was chosen. Reading it never starts a stopped yard. The host
+  decides what is chosen; Veranda reads no profile files and has no list of its own.
+- **Repository** tells how the settings that the host keeps in Git stand to the shared ones, and receives or
+  saves them. The host holds the access to Git.
+- **Keys and secrets** shows the connection of this computer, the servers that the host knows and the hosts
+  that it exchanges secrets with. Values of secrets never reach the window.
+- **Network** tells how the yards of a host are kept apart. It is there while there is something to say.
 
-Host actions include opening a host shell, copying its shell command, and opening a terminal window
-that runs `htop` for CPU and memory inspection. Veranda does not introduce a metrics backend for this
-initial slice. If `htop` is unavailable, it offers a normal host shell and does not install packages.
+Veranda shows no agent status and guesses no activity of a project.
 
-When a yard is selected, the available tabs are:
+## Operations
 
-- `Overview`
-- `Projects`
-- `Profiles`
-- `Diagnostics`
-- `Settings`
+- Every change is a plan of the host that the user sees first: whether it can be undone, what it changes,
+  whether the administrator password is needed. The window adds what it knows itself in words of its own.
+- The plan works once and for a limited time. The confirming button names the action and never takes the
+  focus by itself.
+- One operation runs at a time. Its bar stays while the user moves between objects.
+- An interrupted operation stays unknown until the host tells its outcome. The user can dismiss it.
+  Veranda repeats nothing.
+- Terminal, `htop` and VS Code are ways into a yard or host and no operations. If `htop` is missing, a shell
+  opens; nothing is installed. VS Code on a server needs its Remote - SSH extension and an agent key that
+  the yard already accepts. Veranda never copies the key of the host and grants no access silently.
 
-Yard actions include opening a yard shell and copying its shell command. The header may show the
-yard's authoritative RPC/Incus state, such as `RUNNING` or `STOPPED`. That state belongs to the yard
-and must not be attributed to its projects.
-Starting, stopping and reconciling a yard are explicit owner operations with exact-plan review.
-Creating a named yard selects a reported profile preset and prepares its bootstrap through an
-existing owner session; opening an unknown yard is never a substitute for creation.
+## Connecting a server
 
-## Projects
+`Connect a server` is a page in the window with three steps:
 
-The first project surface is deliberately small. It displays an ordinary list of project names with
-two actions per row:
+1. **Address.** A name or `user@host`, with a port if needed.
+2. **Key.** Before anything is signed in, the window shows the fingerprint of the server and says whether it is
+   new or the confirmed one. A new key needs `Accept and connect`.
+3. **Sign-in.** Veranda signs in with the SSH agent of the system, checks the
+   [engine](../development.md#engine-admission), finds the yards and saves the server.
 
-- `Open in VS Code`
-- `Shell`
+Each step can be cancelled, and a cancelled one saves nothing. A changed key of a saved server hides its
+yards until the user compares both keys and accepts the new one. One entry stands for one host; its yards
+are not saved one by one.
 
-The UI does not infer whether an agent is using a project. It does not invent project health,
-activity, or running state. Additional project facts require an explicit typed API contract.
-Remote VS Code requires a client agent key already authorized in the yard, in addition to trust
-and authentication for the owner host.
+Veranda has a store of its own for connections and confirmed keys on Linux, Windows and macOS, private to
+the user. It never reads or changes those of the CLI, and it handles no private keys, passphrases or tokens.
+A connected server is not trusted with secrets by that; Subyard decides about secrets separately.
 
-## Profiles
+## Hosts that fail and other versions
 
-The selected yard's `Profiles` tab shows a simple list containing:
+A host that cannot be used says why in place of its sections, with the step that helps and the facts for
+support. What was read before stays below, marked as seen earlier and without actions.
 
-- selection checkbox;
-- profile name and short description;
-- `Applied` or `Available` state;
-- `Details` action.
+At the start Veranda reads every saved server once and closes the connection again. Such a server and its
+yards say when they were seen ("Seen at 10:42") until it is opened; "Connected" stands for an open
+connection, which also tells of changes.
 
-The first version uses Subyard's current shipped profile model through a narrow typed owner-side
-RPC projection. It includes profiles with an optional `profile.json` descriptor, profiles without a
-descriptor, and resource-only profiles. A future component registry is not a prerequisite. The UI
-does not discover profile files, execute hooks, or maintain its own profile allowlist.
+If the versions of Subyard and Veranda differ, everything that both know works. A section or block that the
+host does not offer stays in its place and says whether Subyard or Veranda needs an update; a single
+button is disabled with the same text. An engine that is not admitted keeps its host in the navigator, and
+the page of the host is that text. The rules are in
+[Functions and versions](../development.md#functions-and-versions). A missing fact is said to be missing,
+and a word that Veranda does not know is shown as unknown.
 
-Changing a checkbox updates selection through the server-side exact-plan and confirmation contract.
-Deselecting a profile does not uninstall its artifacts. Provisioning or reconciliation remains a
-separate explicit owner-side operation. Desired selection, effective selection, and provenance come
-from the owner; the UI never becomes a second desired-state authority.
+## Boundaries
 
-`Applied` requires an observed owner-side check; selection alone is insufficient. An unavailable or
-inapplicable check displays `Unavailable` or `Not applicable`. Reading status never starts a stopped
-yard. Only confirmed owner data supplies profile details and descriptions.
+- The interface receives validated values of the [Yard RPC contract](../../contract/yard-rpc/v1/) and never
+  reads the output of a command. Each new field needs a source in that contract.
+- It has no general access to a shell or to files.
+- Text that comes from a host is shown as text and never as markup.
+- Everything works with the keyboard. Moving the focus alone selects nothing, and a refresh keeps the
+  focus, the scroll position and what is being written.
+- Colours follow the system unless the user chooses light or dark. Motion follows the setting of the system.
 
-When the versions of Subyard and Veranda differ, everything that both know works. A section or block
-that the owner does not offer stays in its place and says whether Subyard or Veranda needs an update; a
-single button is disabled with the same text. An engine that is not admitted keeps its host in the
-navigator, and the page of the host is that text. The rules are in
-[Functions and versions](../development.md#functions-and-versions). The UI does not migrate an unknown schema or fall back to
-parsing human CLI output.
-
-## Diagnostics
-
-The selected yard's diagnostic surface renders typed RPC facts without deriving a composite health
-score. Its initial fields include:
-
-- yard state and desired power;
-- initialization and autostart;
-- SSH configuration, IP, and development user;
-- VS Code and service readiness;
-- storage, managed mounts, and security facts.
-
-Yard readiness is what the owner reported at the last inventory read: the owner may refresh its check
-after that read without an event, so newer results appear with the next refresh.
-
-Missing facts are displayed as `Unavailable`. Unrecognized enumerated response values are
-displayed as `unknown`; they do not invalidate the response.
-
-The host has its own `Diagnostics` tab. Host diagnostics must likewise use typed owner-side facts or
-an explicitly launched host terminal tool rather than frontend inference.
-
-## Settings
-
-Host and yard `Settings` show typed, non-secret effective Subyard settings. Each row contains the
-setting name, effective value, provenance/scope, and an `Edit` action. Set and unset operations use
-typed validation and the server-side exact plan.
-
-Profiles, credentials, projects, and observed runtime facts are separate domain surfaces and are not
-placed in the generic settings table. Secret values never appear in this surface.
-
-## Host synchronization
-
-Synchronization belongs to the selected owner host. The host-level `Sync` tab contains two visibly
-separate cards:
-
-1. `Configuration repository` manages sanitized Git registration, status, pull, push, and import for
-   versioned non-secret configuration. Git credentials are managed by the owner account and are not
-   stored by Veranda.
-2. `Credentials` displays only redacted credential metadata, trusted peers, last success/failure,
-   conflicts, and a `Sync now` action. Secret payload never crosses the frontend IPC boundary.
-
-If no configuration repository is registered, the first card offers `Connect Git repository`.
-
-## Remote owner-host connection
-
-`Connect remote host` is a link in the fleet navigator. Selecting it temporarily replaces the right
-workspace with an inline flow:
-
-1. enter an SSH destination; authentication uses the system SSH agent;
-2. verify the host key before the first session;
-3. negotiate Yard RPC version and capabilities;
-4. discover the owner host's yards;
-5. save the connection and add the owner host with its yards to the fleet.
-
-The connection represents one owner host. Veranda does not register every remote yard as an
-independent connection.
-
-On Linux, Windows, and macOS, Veranda's native shell owns one app-local connection and trust store.
-Records contain the authoritative HostID, SSH destination, authentication references, and pinned
-public host keys. CLI controller registrations have their own authority. The desktop store uses
-private permissions or ACLs, atomic updates, and stale-baseline checks.
-
-Authentication currently uses the system SSH agent; additional key/keychain reference types require
-a separate native implementation. Private keys, passphrases, and
-tokens do not enter frontend state or the connection store. Native metadata changes expose a typed
-assessment and follow the shared confirmation policy before commit and verification. First-use host
-keys require explicit acceptance before a trusted RPC session; replacement requires a separate
-repair decision. Domain mutations continue to use the owner engine's exact plan.
-
-## Initial delivery order
-
-The first mutating GUI vertical slice is `Connect remote host`. It exercises transport, host-key
-verification, compatibility handling, discovery, reconnect behavior, and fleet state without adding
-a second domain model. The next mutating slices are yard creation and profile selection.
-
-Read-only host/yard navigation and the minimal project list should precede broad configuration
-coverage. Every new UI field requires a typed owner-side source or a separately designed RPC slice.
-
-GUI development and focused local/SSH verification can proceed using the implemented owner
-exact-plan contract. Outstanding application/provider acceptance and defects remain tracked by
-their owning tasks and must be resolved before releasing affected functionality. Required release,
-artifact, and profile checks still apply; focused GUI checks do not replace them.
-
-## Safety and accessibility
-
-- The frontend receives no arbitrary shell or filesystem capability.
-- Owner mutations display the authoritative server-side plan; native connection/trust changes display
-  their typed local assessment. Both follow the shared confirmation policy.
-- Shell, VS Code, and resource-terminal launches are navigation/session-entry actions rather than
-  implied domain mutations.
-- Host keys are verified before first remote use; secrets and private keys do not enter frontend
-  state or logs.
-- All status information has a text label and never relies on color alone.
-- Controls support keyboard navigation, visible focus, and reduced motion.
+A build that succeeds is no release: interactive starts, signed packages, updates and resource use need their
+own [platform checks](../development.md).

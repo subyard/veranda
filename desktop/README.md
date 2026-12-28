@@ -1,144 +1,116 @@
 # Veranda GTK desktop
 
-This Linux shell links gtk4-rs and the existing native Rust client in one
-GUI process. It displays the local owner and saved remote connections, host/yard
-navigation, separate Host/Yard pages and a names-only project list with Code and
-Shell actions. Selection preferences use the
-client's private app-local store. Missing or unavailable saved selections fall back
-to the local current yard. Saved remotes load on selection.
+This Linux application links gtk4-rs, libadwaita and the native Rust client in one process.
+A navigator lists this computer and the saved servers with their yards; the content shows the
+selected host or yard. [The design](../docs/tasks/design/window.md) and [how the window is
+built](../docs/tasks/design/window-architecture.md) describe it. Up to 900 pixels the sections
+move to the bottom, up to 640 pixels the window shows the navigator or the content.
 
-`Connect remote host` in the fleet navigator opens an inline workspace. Enter a
-host or `user@host`, optionally `:port` (brackets for IPv6), and review the public
-SSH fingerprint and native consequences. Explicit acceptance precedes SSH agent
-authentication, exact product/RPC/capability negotiation, owner discovery and
-registration. A changed key requires the separate selected-owner `Repair host
-key` action and another public-fingerprint review; when OpenSSH reports a changed key,
-the status names that action and the button is highlighted. Failed compatibility, changed
-owner identity or stale metadata cannot replace a registration. The desktop never
-reads or writes CLI registrations or handles private keys, passwords or tokens.
+The selection is kept in the client's private store. A saved selection that is gone falls back to
+the current yard of this computer. Saved servers load in the background, a few at a time, and each is tried
+once at the start. `Hosts and yards` shows all hosts on one page. Ctrl+K searches hosts, yards, sections and the
+settings of the open object, Alt+1 to Alt+5 open a section, and the main menu has the other shortcuts and the
+choice of colours.
 
-`Remove connection` deletes only the selected remote's saved connection, drafts and pinned
-host key, after a confirmation that says so. The remote host and its yards are
-unchanged. Unknown outcomes of that connection stay until dismissed.
+`Connect a server` opens a page in the window. Enter a host or `user@host`, optionally `:port`
+(brackets for IPv6), and review the public SSH fingerprint and the consequences. Accepting it
+precedes SSH agent authentication, product, RPC and capability negotiation, the discovery of the
+host and its registration. A changed key of a saved server hides its yards until the user reviews
+the new key with `Review server key…`. A failed check, a changed identity of the host or stale
+metadata cannot replace a registration. The desktop never reads or writes registrations of the
+CLI and never handles private keys, passwords or tokens.
 
-Cancel revokes an unconsumed review or the provisional SSH child and prevents
-registration when cancellation wins the native publication lock. If registration
-has already committed, its confirmed result is displayed. Public-key assessment
-uses the client's bounded SSH tools; cancellation waits for that assessment to
-finish. One trust flow is active at a time; reply IDs and selection generations
-fence late results. Native storage continues to enforce permissions/ACLs, atomic
-writes, single-use consent, pin binding and stale baselines.
+`Remove server…` deletes the selected server's saved connection, drafts and pinned position.
 
-Refresh and native event hints trigger authoritative inventory reads. Event
-payloads never replace inventory: a read invalidated while in flight is discarded
-and refreshed, and returning to an owner refreshes its cached view. A failed read
-remains explicit until Refresh or a native recovery hint. The status separates
-Connecting, Refreshing and Reconnecting. A failed connection names the next action:
-a changed host key, refused authentication, an unreachable host, no `yard` on the
-owner and no local `yard` or `ssh` have their own messages, read from exit statuses
-and fixed OpenSSH phrases; anything else stays generic, and the captured text is
-never shown or logged. Automatic reconnects wait longer after each failure, up to
-five minutes, and stop when only the user can fix the cause; Refresh starts afresh.
-Navigation stays disabled until initial selection restoration finishes. Reads and
-preference writes and trust operations run on a bounded worker outside the GTK thread. Closing the
-window calls native shutdown and waits off-thread for the worker and owned
-engine/SSH cleanup before allowing GTK to close. While an operation is submitted or
-an owner still runs one, closing asks first: keep the window open, or cancel the operation and close
-when its outcome is known. The transport sends the cancellation, ends the input and
-waits up to 210 seconds, longer than the clean yard stop that an engine shields from
-cancellation, before it terminates the engine. An outcome that stays unknown is
-recorded as Unknown. Idle engines close within half a second. No timer polls the
-owner while idle.
-
-Navigator, action, project and yard rows are updated in place by key. Selecting,
-refreshing and reconnecting keep their widgets, accessible objects, focus and scroll
-position.
-
-The navigator adds the owner's readiness facts to a yard name as text when there is
-something to report: a security failure, findings, unknown checks, or an outdated or stale
-check. Overview shows them with the time of the check, or that the yard is not checked yet.
+A row of the navigator tells its state in its tooltip and accessible description. Overview
+turns what the host reports into checks: a line for each fact, with its problems and the time of
+the check. It has no repair actions yet.
 
 ## Owner pages and operation review
 
-Host tabs are Overview, Yards, Sync, Diagnostics and Settings. Yard tabs are
-Overview, Projects, Profiles, Diagnostics and Settings. Shell, copied shell
-commands, project Code/Shell and host htop use native typed session descriptors.
-Missing htop returns an owner error; the ordinary host Shell remains available.
-Start, Stop, Reconcile and reported-preset named-yard creation prepare owner plans.
-Creation targets an existing owner session; selecting an unknown yard never creates it.
+The sections of a host are Overview, Settings, Repository, Keys and secrets, and Network; those of a yard
+are Overview, Settings and Environments. Network is there while the host has several yards or something
+to say about their network. Overview has the checks, the yards with Start and Stop, the projects
+with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
+settings, a terminal, its command and the monitor of the host. They use native typed session
+descriptors; a missing htop returns an error of the host, and its terminal remains available.
+Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
+Creation targets a connected host; selecting an unknown yard never creates it.
 
-Profiles show requested and effective `ENVIRONMENT_PROFILES`, selection presence,
-owner reasons, source groups and layer provenance separately
-from observed convergence: `current` is Applied, `changes-required` is Changes
-required, `unknown` is Unknown and `not-applicable` is N/A. Checkboxes edit a
-nonsecret draft; Review selection prepares one config plan for this yard, which takes
-effect after Reconcile. Provision is a separate reviewed operation.
-If `settings.list` offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan
-changes only the switched profiles in these two settings of the yard and saves no full list. The
-switches are disabled with the reason if one of the settings is missing or read-only, if the owner
-leaves out its value or the levels of the profiles, or if a profile list of the owner session
-overrides them. A draft ends when the owner lists the profile in the drafted state. The page names
-the choices for this host or all hosts that a saved full list hides. Without the two settings the
-plan saves the full list: ordered whole-list drafts preserve hidden names, duplicates and explicit
-empty selections across refresh and restart. After an update to an engine with the two settings
-such a draft becomes one draft per switched profile; newer drafts win, and if the drafts have no room
-for it, it is dropped with a message. The rules are in [`profiles.rs`](src/profiles.rs). Profile descriptions are not
-provided by the owner. Settings display typed
-availability, effective/default values, allowed scopes and provenance. Public
-editable scalar values have scoped Set/Unset review; protected path/file/executable
-values and credentials are excluded. A setting is read-only if its type, kind, application or
-the state of one of its levels is unknown. Profile selection has its own surface.
-Future enum values display as unknown in profiles, settings, yard kind/role, sync and
-plan targets; unknown object members are ignored. What a host does not offer because of its version
-says which side needs an update, as [Functions and versions](../docs/development.md#functions-and-versions)
-describes.
+Settings lists the changed values first and finds the others by name, description or value. A row opens a
+dialog with the levels that the value comes from, the winning one on top, and an editor that fits its type.
+`Review change` prepares one plan that saves the value for this yard or this host; Reset removes it there.
+What the host keeps to itself, paths and executables are read-only, and so is a setting whose type, kind,
+application or level Veranda does not know.
 
-Host Sync has separate cached configuration Git and REDACTED credential sections.
-Credential-free repository URLs prepare Connect Git plans; Pull, Push and Sync now
-use the owner's existing config/keys exact plans. Reads never fetch Git. Credential
-add/import/rotate and secret payloads are outside the desktop interface. Unknown automation policies
-disable Connect, Pull, Push and Sync now and show the reason.
+Environments turns the toolchains of a yard on and off together with one plan, which takes effect after
+Apply settings. The state is what the host found in the running yard; `Set up…` is a plan of its
+own. If the host offers `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, the plan changes only
+the switched environments and saves no full list. The page names the choices for this host or all hosts that a
+saved full list hides, and says why nothing can be switched where the host leaves out what is needed for it.
+The rules are in [`profiles.rs`](src/profiles.rs).
 
-An operation review displays the owner's summary, confirmation policy, expiry,
-consequences and exact steps including dependencies and verification. A plan with an unknown
-target can still be confirmed because the confirmation choice comes from the closed
-`confirmation` field. Execute consumes the native plan once; Discard releases it. Cancellation waits for an owner
-outcome. Connection loss or interrupted execution remains Unknown, never success.
-Definite pre-admission execution rejection is typed as Not submitted and releases
-its interrupted-intent record; admitted work with transport loss remains Unknown.
-The review text takes focus, so that it is read out, only if focus did not move since
-the plan was requested; Execute never takes focus by itself.
-The operation panel survives navigation. Review plans and trust capabilities are
-never persisted or reused after restart.
+What the user writes is kept as a draft for this yard or host until the host has it, across refreshes and
+restarts. Writing the value in force again ends it. Future enum values display as unknown; unknown object members are
+ignored. What a host does not offer because of its version says which side needs an update, as
+[Functions and versions](../docs/development.md#functions-and-versions) describes.
+
+Repository tells how the settings that the host keeps in Git stand to the shared ones, and lists the changes
+with their settings. `Connect…` takes an SSH or HTTPS address without a password; an address that could hold
+one is neither saved as a draft nor sent. `Receive` and `Save` are plans of the host. Nothing asks the Git
+server by itself: only `Refresh` on this page does, on a thread of its own, and the host keeps nothing of that
+look. Its answer counts until something changes on the host.
+
+Keys and secrets shows this connection, the servers that the host knows, the hosts that it exchanges secrets
+with, and how many secrets it has. `Sync now` is a plan. No value is shown, and secrets cannot be entered yet.
+An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
+the exceptions; it is changed with Subyard on the host.
+
+A plan opens in a dialog with its three facts (can be undone, what it changes or interrupts, administrator password),
+the consequences as the host reports them, and the exact steps under Details. The confirming button
+is named by the action, for example "Stop yard", and never takes focus by itself. A plan with an
+unknown target can still be confirmed because the confirmation choice comes from the closed
+`confirmation` field. The plan works once. Closing the dialog or Discard releases it, and after its
+time is over the same plan can be asked for again. The dialog opens only if focus did not move since
+the plan was requested; otherwise the bar at the bottom of the window offers Review.
+
+A plan can take most of a minute. The bar says so, and Cancel ends the wait at once.
+
+The bar stays while the user moves between objects. It shows one operation and, on a line of its own,
+the outcomes that are unknown. Cancellation waits for the outcome that the host reports. Connection
+loss or interrupted execution remains Unknown, never success. A rejection before admission is typed
+as Not submitted and releases its interrupted-intent record; admitted work with transport loss
+remains Unknown. Review plans and trust capabilities are never persisted or reused after restart.
 
 Scoped nonsecret drafts and interrupted operation identifiers use a separate
 bounded private `desktop.json`, keyed by connection, owner host ID and yard ID; a yard whose owner
 sends no ID is keyed by its name. State in an older format is discarded. Native permission/ACL checks, atomic replacement
 and a stale baseline prevent concurrent overwrite. Storage failure disables new
-mutations until reopen. Each unknown outcome stays in the operation panel
+mutations until reopen. Each unknown outcome stays in the bar
 until the user dismisses it; dismissing never retries, and a retry needs an
 authoritative refresh and a fresh plan. At 32 unknown outcomes one must be dismissed
 before another operation starts. Draft text uses GTK text widgets, including
-multiline and Unicode values, and survives tab/scope changes, Refresh and restart.
-Same-selection background reads retain editor widgets and buffers while updating
-authoritative labels and mutation gates in place. Deliberate navigation may rebuild
-forms. A removed focused setting stays visibly Unavailable until focus leaves.
+multiline and Unicode values, and survives other sections and objects, Refresh and restart.
+A read in the background keeps every row, editor and buffer, and updates texts and buttons in place.
 Reads, preparation, execution, cancellation, launch and draft writes run off GTK;
 pending read/detail/state requests coalesce and owner commands have bounded admission.
 
 ## Build and focused checks
 
 Use current stable Rust selected by [`rust-toolchain.toml`](../rust-toolchain.toml),
-`pkg-config`, and system GTK4 development files
-(`libgtk-4-dev` on Debian/Ubuntu). The desktop needs GTK 4.10 or newer;
-Ubuntu 24.04 has 4.14. Build output stays outside the source directory:
+`pkg-config`, and system GTK4 and libadwaita development files
+(`libgtk-4-dev` and `libadwaita-1-dev` on Debian/Ubuntu). Its icons need `librsvg2-common` and
+`adwaita-icon-theme`, also for the window checks below. The desktop needs GTK 4.10
+and libadwaita 1.5 or newer; Ubuntu 24.04 has 4.14 and 1.5. libadwaita asks the desktop portal for
+the colour scheme at the start; a portal that does not answer delays the window by up to 25 seconds.
+Build output stays outside the source directory:
 
 ```sh
 CARGO_TARGET_DIR=.build/veranda-desktop cargo test --manifest-path desktop/Cargo.toml --locked
 CARGO_TARGET_DIR=.build/veranda-desktop cargo build --manifest-path desktop/Cargo.toml --locked
 ```
 
-Default tests run without a display. The window, navigator, sync safety and
+Default tests run without a display. The window, navigator and
 latency measurement checks are explicitly ignored there and run separately on Linux with `xvfb`
 and `xauth` installed:
 
@@ -150,12 +122,12 @@ install -d -m 0700 "$fixture_root/runtime"
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-  navigation::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
+  window::navigator::tests::rebuilt_selection_is_visible_without_stealing_or_stale_callbacks \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
   cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda \
-  pages::tests::an_unknown_synchronization_state_disables_what_depends_on_it_and_explains_why \
+  window::popup::tests::a_dialog_closes_once_on_whatever_frame_and_by_whomever \
   -- --ignored --exact --test-threads=1
 GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
@@ -167,7 +139,41 @@ checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda -
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
-  a_plan_takes_focus_only_if_it_did_not_move_and_never_on_a_button \
+  a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
+  a_plan_ends_with_its_time_and_can_be_asked_for_again \
+  an_answer_counts_only_for_the_inventory_it_was_asked_with \
+  a_late_press_sends_nothing_from_a_page_that_was_replaced \
+  a_draft_outlives_its_dialog_refreshes_and_other_yards_and_ends_when_it_is_dropped \
+  settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
+  environments_are_turned_on_together_and_set_up_one_by_one \
+  every_page_and_dialog_fits_the_narrowest_window \
+  a_dialog_that_serves_every_host_never_mixes_what_was_written_for_them \
+  a_dialog_says_that_its_host_is_read_only_while_it_is \
+  a_cancelled_connection_leads_back_to_where_it_was_opened \
+  a_review_opens_its_object_from_the_page_of_all_hosts \
+  a_server_without_a_session_says_when_it_was_seen \
+  a_server_whose_session_made_room_for_another_is_not_called_connected \
+  a_plan_offers_to_try_again_only_when_an_answer_is_missing \
+  a_dialog_has_the_height_that_its_width_and_its_note_need \
+  a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
+  a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
+  a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \
+  saved_servers_are_read_in_the_background_and_what_is_open_stays \
+  keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
+  a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed \
+  a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays \
+  all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \
+  the_search_opens_places_and_starts_nothing \
+  chosen_colours_are_kept \
+  a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
+  storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
+  review_again_asks_for_the_same_yard_at_the_press_and_never_later \
+  a_plan_without_anything_to_weigh_shows_no_warning_and_keeps_the_focus \
+  a_confirmed_plan_that_was_not_started_stays_under_review_when_its_dialog_is_gone \
+  an_unknown_outcome_is_looked_up_where_it_belongs \
+  a_page_does_not_wait_for_its_slow_checks \
+  an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
+  every_icon_is_drawn_and_known_to_the_check_of_the_package \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
   an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
   a_finished_operation_is_read_without_live_updates_and_the_open_yard \
@@ -175,7 +181,9 @@ for check in \
   a_review_ends_with_its_renewed_or_lost_session \
   rows_and_plans_follow_the_yard_and_not_its_name \
   closing_during_an_operation_asks_and_records_the_real_outcome \
-  unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten; do
+  unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
+  a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
+  text_of_a_host_is_never_markup; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
     "$checks" "window_tests::$check" --ignored --exact --test-threads=1
@@ -255,12 +263,12 @@ same-build GUI lifetime. X11 is the primary operating scenario: add `--x11` for 
 private Xvfb display with Openbox and XTEST input through `xdotool`. The existing
 default runs Wayland on labwc headless/Pixman with `wtype`; both backends require
 their own native result. AT-SPI only reads accessibility. Physical Refresh,
-Projects selection and close are checked. A new inventory
+the sections and close are checked. A new inventory
 observation and ten visible project names are checked before natural GUI close,
 observed child death and fixture cleanup. Configured records do not establish
 container start/provision lifecycle. A captured screenshot is separate from any
 latency or resource measurement.
-The X11 driver verifies that its one visible window belongs to the exact owned
+The X11 driver verifies that the one visible window with the title of the application belongs to the exact owned
 GUI PID before activation and each key or text event, and verifies the active
 window again after activation. It does not use
 accessibility actions or synthetic window-directed key events. Both X11 and Wayland support `--remote` and `--remote --ui`;
@@ -270,17 +278,17 @@ Add `--latencies` for a GUI from the [measurement build](#measurement-build). Ea
 gets its own new output file; drivers, services and SSH fixtures do not see the variable. After
 the natural close the helper checks the file and reports count, p95 and maximum per kind. A
 missing, unsafe, malformed or empty file fails the run. These are functional runs, not latency
-acceptance. `--ime` and `--profile-diagnostic` have nothing to measure and refuse the option.
+acceptance. `--ime` and `--environments-diagnostic` have nothing to measure and refuse the option.
 
-Connect requires the actual owned panel title and unique focused editable destination
-before physical text and Return. Editor continuity compares the same visible typed
-editor's text, caret and selection while Refresh has focus, before any return-focus
-navigation: [GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
+Text is typed only while the one focused, editable entry has the expected name, such as `Server address`.
+Places are opened through the search. The refresh check keeps the focus in `Search settings` and compares the
+same entry's text, caret and selection before and after F5:
+[GTK keyboard refocus can select all entry text](https://github.com/GNOME/gtk/blob/4.18.6/gtk/gtktext.c#L3229-L3249).
 
 For a focused local diagnosis, use `wayland-short.py GUI ENGINE --x11
---profile-diagnostic` on a disposable machine.
+--environments-diagnostic` on a disposable machine.
 This diagnostic runs one configured-fleet GTK lifetime through the same physical
-Profiles → Review profile selection → Discard plan sequence as `--remote --ui`,
+Environments → Review change → Discard sequence as `--remote --ui`,
 then closes naturally. It excludes SSH onboarding and restoration and establishes
 no acceptance or timing result. Its local workload budget stays 90 seconds.
 The existing full remote UI workload and its 600-second per-lifetime budget are
@@ -311,14 +319,14 @@ and `wayland-ime` (`--ime`). `--remote` uses [`dev/e2e/loopback-sshd.sh`](../dev
 Add `--remote` to run three same-build lifetimes against an isolated real loopback
 SSH server and system SSH agent with synthetic keys on the disposable VM. This
 checks first-key decline/accept, compatible owner discovery, cancellation during
-an authenticated but blocked RPC negotiation, remote Refresh, saved owner/yard/tab
+an authenticated but blocked RPC negotiation, remote Refresh, saved host/yard/section
 restoration, local selection restoration and a separate replacement-key Repair.
 It checks private metadata and natural death of observed GUI/engine/SSH identities.
 The SSH fixture routes to a separate configured owner environment on the same VM;
 it establishes actual SSH/RPC use, not inter-host network recovery. Every dependent
 stage stops on its first failure. Trust and connected-fleet screenshots are UI
-evidence only. Add `--ui` for focused keyboard-driven typed Profiles plan/discard, Host Sync
-metadata, Unicode named-yard draft and draft restoration checks on the same
+evidence only. Add `--ui` for keyboard-driven checks of an Environments plan and its discard, Repository,
+Keys and secrets, a Unicode draft of a yard name and its restoration on the same
 remote candidate. These remain tests to run, not native proof from unit checks.
 The helper does not measure resource/latency budgets, create running
 yards or establish full UX/IME/platform/package behavior.
@@ -359,14 +367,13 @@ prerequisite succeeds. Over-limit complete measurements fail after retaining met
 Targets and hard limits follow the [resource budgets](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/reference/control-plane-architecture.md#veranda-resource-budgets).
 
 Current GTK readiness observes exact PID/UID/start/executable and a complete bounded
-owned AT-SPI tree: Connected, the actual default body heading and selected navigation
-row, 20 configured yard rows, the default 10-project Overview summary and enabled Refresh.
+owned AT-SPI tree: this computer connected, the page and the selected row of the default yard, 20
+configured yard rows, the check with its 10 projects and enabled Refresh.
 Incomplete trees are discarded and retried under one startup deadline; foreign nodes,
 ambiguous apps and tree limits fail. A healthy configured owner cannot pass with an error
 screen. The 200 loaded projects are bound to real `owner.inventory` preflight and the
 existing typed client conversion; this does **not** claim 200 simultaneously rendered
-project widgets, or the ten project-name widgets hidden behind Projects. The physical
-SHORT owns that separate names/navigation check.
+project widgets. The physical SHORT checks the ten project names and the sections.
 
 Startup means the first controllable accessibility fleet boundary, **not paint**.
 Read-only AT-SPI/proc observation and command latency add measured startup overhead and
@@ -396,16 +403,6 @@ baseline does not promote them to PASS.
 
 ## Local GTK IBus composition probe
 
-For a focused Wayland navigation diagnostic, the SHORT also accepts
-`--remote --owner-focus` with the normal GUI and engine inputs.
-It uses real SSH onboarding and product trust storage, saves Local/default/Projects,
-closes naturally, then restores that context and navigates to the saved remote owner.
-These two lifetimes are diagnostic only. After a strict focus rejection it records
-at most one fresh observation within the same remaining observation deadline,
-sends no further input, and retains the original failure even if focus converges.
-Focused role/PID and actual parent relations are recorded as bounded opaque scalars;
-missing relations remain unknown. The local `--owner-focus` mode is unchanged.
-
 The SHORT's optional `--ime` mode is separate from `--remote --ui`: it runs two
 local GUI lifetimes against the same genuine owner, without repeating SSH flows.
 It adds `libglib2.0-bin` (the `gsettings` provider), `ibus`, `ibus-hangul`,
@@ -417,7 +414,7 @@ selects the `hangul` engine and verifies the two-set, initial-Latin, syllable-pr
 settings by readback. `GTK_IM_MODULE=ibus` explicitly tests the GTK module, including
 on Wayland; it does not establish compositor-native input-method support.
 
-In the actual local owner's Yard name editor, physical Shift+Space, `r`, `k`,
+In the `Yard name` entry of the `Create yard…` dialog of this computer, physical Shift+Space, `r`, `k`,
 Shift+Space should compose ㄱ → 가 and commit U+AC00. No Hangul text injection,
 clipboard, accessibility action or owner operation supplies that syllable.
 Committed AT-SPI text must remain empty and the exact local-owner draft empty
@@ -458,7 +455,10 @@ The DEB contains only the GUI, `org.subyard.Veranda` desktop/icon/AppStream asse
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport
-and agent tools. GTK/GLib and their transitive OS packages are system dependencies,
+and agent tools. The icons of Veranda and most icons of libadwaita are SVG files, so the package
+also depends on their loader, librsvg2-common, which GTK only recommends, and on
+adwaita-icon-theme. `subyard-veranda --check-icons` says whether every icon can be drawn; the
+package lifecycle runs it where only the dependencies are installed. GTK/GLib and their transitive OS packages are system dependencies,
 excluded from the GUI payload. Yard/Incus/runtime are not bundled. Local owners need
 Yard installed separately; remote owners need a Subyard release in the
 [admitted release](../docs/development.md#engine-admission) and an existing system SSH agent. VS Code, supported external terminals and host htop are

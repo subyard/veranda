@@ -39,13 +39,11 @@ def input_progress(result, stage, phase, site, key, snapshot, tree, state):
     label = lambda value, size: value if isinstance(value, str) and re.fullmatch(r'[a-z0-9:-]{1,' + str(size) + '}', value) else 'other'
     number = lambda value: value if type(value) is int and 0 <= value <= 1_000_000_000 else None
     navigation = result.get('selection_trace', [{}])[-1] if result.get('selection_trace') else {}
-    focus = result.get('scope_focus_trace', [{}])[-1] if result.get('scope_focus_trace') else {}
     reads = result.get('navigation_read', {})
     data = {'stage': label(stage, 80), 'phase': phase if phase in ('read-start', 'read-end', 'key-start', 'key-end') else 'other',
             'site': label(site.split(':', 1)[0], 40), 'key': key if key in ('Tab', 'F6', 'other', 'none') else 'other',
             'key_commands': number(result.get('physical_key_commands')), 'cached_selected': number(navigation.get('selected')),
-            'cached_navigation_focus': number(navigation.get('focused')), 'cached_control_focus': number(focus.get('focused')),
-            'cached_heading': navigation.get('heading') is True, 'cached_control_matched': focus.get('matched') is True,
+            'cached_navigation_focus': number(navigation.get('focused')), 'cached_heading': navigation.get('heading') is True,
             'cached_tree_nodes': min(len(tree), 2048), 'cached_focused_roles': [number(node.get('role')) for node in tree
                 if 'FOCUSED' in node.get('states', ())][:4], 'snapshot_truncated': snapshot.get('truncated') is True,
             'incomplete_reads': number(reads.get('incomplete_tree_retries', 0)), 'read_errors': number(reads.get('read_error_count', 0))}
@@ -86,9 +84,9 @@ def read_input_checkpoint(path):
             value = json.loads(source.read(1025))
     finally:
         os.close(root)
-    integers = {'key_commands', 'cached_selected', 'cached_navigation_focus', 'cached_control_focus',
+    integers = {'key_commands', 'cached_selected', 'cached_navigation_focus',
                 'cached_tree_nodes', 'incomplete_reads', 'read_errors'}
-    booleans = {'cached_heading', 'cached_control_matched', 'snapshot_truncated', 'truncated'}
+    booleans = {'cached_heading', 'snapshot_truncated', 'truncated'}
     assert type(value) is dict and set(value) == integers | booleans | {
         'stage', 'phase', 'site', 'key', 'cached_focused_roles', 'sequence', 'elapsed_seconds'}
     for key in integers:
@@ -105,26 +103,29 @@ def read_input_checkpoint(path):
     return value
 
 
-# A shipped profile that every engine offers for the default yard.
-PROFILE_SWITCH = 'user-skills'
+# A shipped environment that every engine offers for the default yard.
+ENVIRONMENT_SWITCH = 'user-skills'
 
 
-def profile_plan_discard(tab, wait, names, focus, keys, activate, scope, result):
-    """The shared exact physical profile flow; diagnostic callers claim no acceptance."""
-    tab('Profiles', scope)
-    wait(lambda: any('Effective profile selection:' in name for name in names()))
-    # An unchanged selection has nothing to review; the switch only changes a local draft,
-    # which stays. The discarded plan's button takes the focus with it.
-    focus(PROFILE_SWITCH); keys('-k', 'space')
-    focus('Review profile selection'); keys('-k', 'space')
-    wait(lambda: any('Confirmation:' in name and 'Expires:' in name for name in names()))
-    activate('Discard plan')
-    wait(lambda: any('Plan discarded.' in name for name in names()))
-    result['typed_profile_exact_plan_discard'] = True
+def environments_plan_discard(section, wait, names, focus, press, scope, result):
+    """The shared exact physical flow; diagnostic callers claim no acceptance."""
+    section('Environments', scope)
+    wait(lambda: ENVIRONMENT_SWITCH in names())
+    # An unchanged choice has nothing to review; the switch only changes a local draft, which stays.
+    focus(ENVIRONMENT_SWITCH)
+    press('space')
+    focus('Review change')
+    press('space')
+    wait(lambda: 'Discard' in names())
+    focus('Discard')
+    press('space')
+    wait(lambda: 'Discard' not in names())
+    result['typed_environments_exact_plan_discard'] = True
 
 
 def owned_tree(app, pid, defunct, deadline):
-    queue, items = [(app, 0)], []
+    # A stack of sections lists its open page under two parents, which is still one object.
+    queue, items, seen = [(app, 0)], [], [app]
     while queue:
         if time.monotonic() >= deadline:
             raise TimeoutError('accessible_tree_unavailable')
@@ -147,7 +148,9 @@ def owned_tree(app, pid, defunct, deadline):
             child = node.get_child_at_index(index)
             if child is None:
                 raise IncompleteTree()
-            queue.append((child, depth + 1))
+            if child not in seen:
+                seen.append(child)
+                queue.append((child, depth + 1))
     return items
 
 
@@ -170,24 +173,18 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
             return observe(read(end))
         except api_error as error:
             point = {'function': 'coherent_observation', 'line': 0}
-            diagnostic = False
             traceback = error.__traceback__
             while traceback is not None:
                 if traceback.tb_frame.f_code.co_filename == __file__:
                     point = {'function': traceback.tb_frame.f_code.co_name, 'line': traceback.tb_lineno}
-                    diagnostic = diagnostic or point['function'] in ('owner_focus_observation', 'describe')
                 traceback = traceback.tb_next
             # Never retain error messages: libatspi can include private UI text.
             detail = dict(point, site=site, error_type=type(error).__name__,
                           domain='atspi_error' if error.domain == 'atspi_error' else 'other',
-                          code=error.code if isinstance(error.code, int) else None,
-                          category='diagnostic' if diagnostic else 'predicate')
+                          code=error.code if isinstance(error.code, int) else None)
             diagnostics['read_error_count'] = diagnostics.get('read_error_count', 0) + 1
             diagnostics.setdefault('first_read_error', detail)
             diagnostics['last_read_error'] = detail
-            if diagnostic:
-                diagnostics['diagnostic_read_error_count'] = diagnostics.get('diagnostic_read_error_count', 0) + 1
-                diagnostics['last_diagnostic_read_error'] = detail
             # Same narrow libatspi read policy as veranda-release-gui.py. Discard
             # the entire observation; this callback can never send physical input.
             if error.domain == 'atspi_error' and error.code in (0, 1):
@@ -215,11 +212,50 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
         raise
 
 
+LOCAL = 'This computer'
+LOCAL_YARD = LOCAL + ' / default'
+ALL = 'Hosts and yards'
+
+
+def row_state(items, atspi, name):
+    """The state that a row of the navigator tells a screen reader."""
+    for node in items:
+        if (node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == name
+                and node.get_state_set().contains(atspi.StateType.SHOWING)):
+            return node.get_description()
+
+
+def read_time(items, atspi):
+    """The time of the shown state, from the tooltip of "Refresh"."""
+    for node in items:
+        if node.get_role() == atspi.Role.PUSH_BUTTON and node.get_name() == 'Refresh':
+            match = re.search(r' · read (.+)', node.get_description() or '')
+            if match: return match[1]
+
+
+# The sections of a yard and of a host, by their tabs. Alt and the number of its place opens one.
+SECTIONS = ('Overview', 'Settings', 'Environments')
+HOST_SECTIONS = ('Overview', 'Settings', 'Repository', 'Keys and secrets')
+
+
+def page_roles(atspi):
+    """The role of the page: GTK 4.14 tells assistive tools that a group is a panel, later GTK a grouping."""
+    return atspi.Role.PANEL, atspi.Role.GROUPING
+
+
 def default_scope(items, atspi):
-    assert any(node.get_role() == atspi.Role.LABEL and node.get_name() == 'Local owner / default'
+    # The page has the name of its yard, in every section.
+    assert any(node.get_role() in page_roles(atspi) and node.get_name() == 'default'
                and node.get_state_set().contains(atspi.StateType.SHOWING) for node in items), 'local_scope_changed'
-    assert any(node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == 'Local owner / default'
+    assert any(node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == LOCAL_YARD
                and node.get_state_set().contains(atspi.StateType.SELECTED) for node in items), 'local_scope_changed'
+
+
+def selected_tab(items, atspi):
+    selected = {node.get_name() for node in items if node.get_role() == atspi.Role.PAGE_TAB
+                and node.get_state_set().contains(atspi.StateType.SHOWING)
+                and node.get_state_set().contains(atspi.StateType.SELECTED)}
+    return selected.pop() if len(selected) == 1 else None
 
 
 def focused_controls(items, atspi):
@@ -229,12 +265,6 @@ def focused_controls(items, atspi):
 
 def showing_names(items, atspi):
     return {node.get_name() for node in items if node.get_state_set().contains(atspi.StateType.SHOWING)}
-
-
-def observed_time(items):
-    for node in items:
-        match = re.search(r"Observed: ([^\n]+)", node.get_name())
-        if match: return match[1]
 
 
 def default_observation(items, atspi):
@@ -254,13 +284,15 @@ def default_input(read, expected_focus, deadline, send):
 
 
 def x11_key(pid, key):
-    if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left)', key):
+    if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z1-9]|F4|F5|F6|Tab|ISO_Left_Tab|space|Return|Escape|Down|Up|Home|Left|Right)', key):
         raise ValueError('unsupported X11 key')
     x11_input(pid, ['key', '--clearmodifiers', key])
 
 
 def x11_input(pid, arguments):
-    windows = subprocess.check_output(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], timeout=3).splitlines()
+    # An open menu is a window without a title.
+    windows = subprocess.check_output(['xdotool', 'search', '--all', '--onlyvisible', '--pid', str(pid),
+                                       '--name', '^Subyard Veranda$'], timeout=3).splitlines()
     assert len(windows) == 1 and windows[0].isdigit(), 'owned_x11_window_unavailable'
     window = windows[0].decode()
     assert int(subprocess.check_output(['xdotool', 'getwindowpid', window], timeout=3)) == pid, 'owned_x11_window_changed'
@@ -290,7 +322,7 @@ def x11_keys(pid, arguments, owned):
                 modifiers.remove(name)
             else:
                 key = '+'.join([*modifiers, name])
-                if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z]|F4|F6|Tab|ISO_Left_Tab|space|Return|Down|Up|Home|Left)', key):
+                if not re.fullmatch(r'(?:(?:alt|ctrl|shift)\+)*(?:[a-z1-9]|F4|F5|F6|Tab|ISO_Left_Tab|space|Return|Escape|Down|Up|Home|Left|Right)', key):
                     raise ValueError('unsupported X11 key')
                 events.append(('key', key))
         else:
@@ -360,132 +392,70 @@ def capture_view(backend, capture, env=None, deadline=None):
         raise
 
 
-def focus_matches(items, pid, name, atspi, owner_row=False):
-    def visible_owned(node):
-        states = node.get_state_set()
-        return (node.get_process_id() == pid and states.contains(atspi.StateType.SHOWING)
-                and not states.contains(atspi.StateType.DEFUNCT))
+def visible_owned(node, pid, atspi):
+    states = node.get_state_set()
+    return (node.get_process_id() == pid and states.contains(atspi.StateType.SHOWING)
+            and not states.contains(atspi.StateType.DEFUNCT))
+
+
+def focus_matches(items, pid, name, atspi):
     focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    if len(focused) != 1 or not visible_owned(focused[0]):
+    return len(focused) == 1 and visible_owned(focused[0], pid, atspi) and focused[0].get_name() == name
+
+
+def first_menu_item_focused(items, pid, atspi):
+    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
+    if len(focused) != 1 or focused[0].get_role() != atspi.Role.MENU_ITEM or not visible_owned(focused[0], pid, atspi):
         return False
-    if not owner_row:
-        return focused[0].get_name() == name
-    matches = []
-    for row in items:
-        if (not visible_owned(row) or row.get_role() != atspi.Role.LIST_ITEM
-                or row.get_name() or row.get_child_count() != 1):
-            continue
-        child = row.get_child_at_index(0)
-        # AT-SPI may return another GObject wrapper for the same accessible.
-        # Compare accessible equality, never Python wrapper identity or flat order.
-        if (child is not None and child in items and visible_owned(child)
-                and child.get_role() == atspi.Role.LABEL and child.get_name() == name
-                and child.get_parent() == row):
-            matches.append(row)
-    return len(matches) == 1 and focused[0] == matches[0]
+    group = focused[0].get_parent()
+    entries = [node for node in (group.get_child_at_index(index) for index in range(group.get_child_count()))
+               if node is not None and node.get_role() == atspi.Role.MENU_ITEM]
+    # `Review server key…` and `Remove server…` are one group, `Advanced` is another.
+    return len(entries) == 2 and entries[0] == focused[0]
 
 
-def navigation_snapshot(items, pid, atspi):
-    # GTK can replace the rows while AT-SPI is reading them. Discard the
-    # entire sample before testing focus or using it to send another key.
-    def validate(node, location, role=None):
-        if node is None:
-            raise InconsistentNavigation(f'Navigation {location} is missing')
-        if node.get_process_id() != pid:
-            raise InconsistentNavigation(f'Navigation {location} has a foreign PID')
-        if role is not None and node.get_role() != role:
-            raise InconsistentNavigation(f'Navigation {location} has the wrong role')
-        states = node.get_state_set()
-        if states.contains(atspi.StateType.DEFUNCT):
-            raise InconsistentNavigation(f'Navigation {location} is defunct')
-        if not states.contains(atspi.StateType.SHOWING):
-            raise InconsistentNavigation(f'Navigation {location} is not showing')
-        if node not in items:
-            raise InconsistentNavigation(f'Navigation {location} is outside the owned snapshot')
-        return states
-    lists = [node for node in items if node.get_role() == atspi.Role.LIST
-             and node.get_name() == 'Owner hosts and yards']
+def navigation_context(items, pid, atspi):
+    """The rows of the navigator, the selected and the focused one, and the page that belongs to them."""
+    # GTK can replace the rows while AT-SPI is reading them. Discard the entire sample then.
+    lists = [node for node in items if node.get_role() == atspi.Role.LIST and node.get_name() == 'Navigator'
+             and visible_owned(node, pid, atspi)]
     if len(lists) != 1:
         raise InconsistentNavigation(f'Navigation snapshot has {len(lists)} matching lists, expected 1')
-    navigation = lists[0]
-    validate(navigation, 'list', atspi.Role.LIST)
-    row_count = navigation.get_child_count()
-    if not 0 < row_count <= 64:
-        raise InconsistentNavigation(f'Navigation list has {row_count} rows, expected 1–64')
-    rows, order, owners, selected = [], [], [], []
-    for index in range(row_count):
-        row = navigation.get_child_at_index(index)
-        states = validate(row, f'row {index}', atspi.Role.LIST_ITEM)
-        if states.contains(atspi.StateType.SELECTED):
-            selected.append(index)
-        if row.get_parent() != navigation:
-            raise InconsistentNavigation(f'Navigation row {index} has the wrong list parent')
-        child_count = row.get_child_count()
-        if child_count != 1:
-            raise InconsistentNavigation(f'Navigation row {index} has {child_count} children, expected 1')
-        child = row.get_child_at_index(0)
-        validate(child, f'row {index} label', atspi.Role.LABEL)
-        if child.get_parent() != row:
-            raise InconsistentNavigation(f'Navigation row {index} label has the wrong row parent')
-        row_name = row.get_name()
-        name = row_name or child.get_name()
-        if not name:
-            raise InconsistentNavigation(f'Navigation row {index} has an empty name')
-        if name in order:
-            raise InconsistentNavigation(
-                f'Navigation row {index} has the same name as row {order.index(name)}')
-        rows.append(row)
-        owners.append(not row_name)
-        order.append(name)
-    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    # Closing the focused SSH panel can leave scope visible without a focus target.
-    if len(focused) > 1:
-        raise InconsistentNavigation(f'Navigation snapshot has {len(focused)} focused nodes, expected at most 1')
-    focused_index = None
-    if focused:
-        node = focused[0]
-        if node in rows:
-            focused_index = rows.index(node)
-        validate(node, 'focused node' if focused_index is None else f'focused row {focused_index}')
-    return {'order': order, 'owners': owners,
-            'selected_indices': selected,
-            'focused': focused_index}
+    # `items` has them in no useful order.
+    rows = [lists[0].get_child_at_index(index) for index in range(lists[0].get_child_count())]
+    if not all(row is not None and row in items and visible_owned(row, pid, atspi) for row in rows):
+        raise InconsistentNavigation('Navigation row is not a visible owned one')
+    order = [row.get_name() for row in rows]
+    if not order or order[0] != ALL or not all(order) or len(set(order)) != len(order):
+        raise InconsistentNavigation('Navigation rows have no unique names below "Hosts and yards"')
+    selected = [index for index, row in enumerate(rows) if row.get_state_set().contains(atspi.StateType.SELECTED)]
+    if len(selected) != 1:
+        raise InconsistentNavigation(f'Navigation snapshot has selected row indices {selected}, expected exactly one')
+    focused = [index for index, row in enumerate(rows) if row.get_state_set().contains(atspi.StateType.FOCUSED)]
+    scope = order[selected[0]]
+    # The page has the name of its object, in every section.
+    pages = [node for node in items if node.get_role() in page_roles(atspi)
+             and node.get_name() == scope.rsplit(' / ', 1)[-1] and visible_owned(node, pid, atspi)]
+    if not pages:
+        raise InconsistentNavigation(f'Navigation row {selected[0]} has no page of its name')
+    return {'order': order, 'selected': selected[0], 'focused': focused[0] if focused else None,
+            'scope': scope, 'state': rows[selected[0]].get_description()}
 
 
 def focused_button(items, pid, name, atspi):
     focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    return (focus_matches(items, pid, name, atspi) and len(focused) == 1
-            and focused[0].get_role() == atspi.Role.PUSH_BUTTON)
+    return focus_matches(items, pid, name, atspi) and focused[0].get_role() == atspi.Role.PUSH_BUTTON
 
 
 def focused_editable(items, pid, name, atspi):
-    matches = [node for node in items if node.get_process_id() == pid
-               and node.get_role() == atspi.Role.TEXT and node.get_name() == name
-               and node.get_state_set().contains(atspi.StateType.SHOWING)
-               and not node.get_state_set().contains(atspi.StateType.DEFUNCT)]
-    return (matches[0] if len(matches) == 1 and focus_matches(items, pid, name, atspi)
-            and matches[0].get_state_set().contains(atspi.StateType.FOCUSED)
-            and matches[0].get_state_set().contains(atspi.StateType.EDITABLE) else None)
-
-
-def remote_editor_ready(items, pid, atspi):
-    editor = focused_editable(items, pid, 'Remote SSH destination', atspi)
-    if editor is None: return False
-    parent = editor.get_parent()
-    if (parent not in items or parent.get_process_id() != pid or parent.get_role() != atspi.Role.PANEL
-            or not parent.get_state_set().contains(atspi.StateType.SHOWING)
-            or parent.get_state_set().contains(atspi.StateType.DEFUNCT)):
-        return False
-    titles = [node for node in items if node.get_process_id() == pid and node.get_role() == atspi.Role.LABEL
-              and node.get_name() == 'Connect remote host' and node.get_parent() == parent
-              and node.get_state_set().contains(atspi.StateType.SHOWING)
-              and not node.get_state_set().contains(atspi.StateType.DEFUNCT)]
-    return len(titles) == 1
+    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
+    return (focused[0] if focus_matches(items, pid, name, atspi) and focused[0].get_role() in (atspi.Role.TEXT, atspi.Role.ENTRY)
+            and focused[0].get_state_set().contains(atspi.StateType.EDITABLE) else None)
 
 
 def record_ime_read(observation, count, text, value, proof):
     """Bounded original read data for the fixture-owned empty Yard name field."""
-    assert set(proof) == {'scope', 'owned', 'unique_editor', 'focused', 'same_editor'} and all(value is True for value in proof.values())
+    assert set(proof) == {'owned', 'unique_editor', 'focused', 'same_editor'} and all(value is True for value in proof.values())
     raw_type = type(text).__name__ if type(text) in (str, type(None), bytes, int, bool, float, list, tuple, dict) else 'other'
     row = {'character_count': count, 'raw_type': raw_type,
            'raw_length': len(text) if isinstance(text, str) else None,
@@ -512,8 +482,7 @@ def interface_text(interface, text_api, observation=None, proof=None):
     return value
 
 
-def committed_host_editor(items, pid, scope, expected, atspi, observation):
-    assert selected_scope(navigation_context(items, pid, atspi), scope), 'local_scope_changed'
+def committed_editor(items, pid, expected, atspi, observation):
     node = focused_editable(items, pid, 'Yard name', atspi)
     assert node is not None, 'focus_target_unavailable'
     value = interface_text(node.get_text_iface(), atspi.Text)
@@ -543,25 +512,6 @@ def persisted_host_draft(root, record, expected, observation):
     return equal
 
 
-def overview_observed_label(items, pid, expected_scope, atspi):
-    assert selected_scope(navigation_context(items, pid, atspi), expected_scope), 'local_scope_changed'
-    matches = [node for node in items if node.get_process_id() == pid and node.get_role() == atspi.Role.LABEL
-               and node.get_state_set().contains(atspi.StateType.SHOWING)
-               and not node.get_state_set().contains(atspi.StateType.DEFUNCT)
-               and re.search(r'(?:^|\n)Observed: [^\n]+\Z', node.get_name())]
-    return matches[0] if len(matches) == 1 else None
-
-
-def retained_observed(node, pid, atspi, owned):
-    owned()
-    assert (node.get_process_id() == pid and node.get_role() == atspi.Role.LABEL
-            and not node.get_state_set().contains(atspi.StateType.DEFUNCT)), 'focus_target_unavailable'
-    # GTK hides a non-current page's Name; the retained selectable Label's Text stays current.
-    text = interface_text(node.get_text_iface(), atspi.Text)
-    match = re.search(r'(?:^|\n)Observed: ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z)\Z', text) if text is not None else None
-    return match[1] if match else None
-
-
 def selection_ranges(interface, text_api, length):
     count = text_api.get_n_selections(interface)
     assert type(count) is int and 0 <= count <= 1, 'refresh_reset_selection'
@@ -582,14 +532,12 @@ def selection_baseline(interface, text_api, length):
     return caret, ranges
 
 
+SETTINGS_SEARCH = 'Search settings'
+
+
 def editor_continuity(items, pid, atspi, original, text, caret, selections):
-    assert focused_button(items, pid, 'Refresh', atspi), 'focus_target_unavailable'
-    editors = [node for node in items if node.get_process_id() == pid and node.get_role() == atspi.Role.TEXT
-               and node.get_name() == 'Yard name' and node.get_state_set().contains(atspi.StateType.SHOWING)
-               and node.get_state_set().contains(atspi.StateType.EDITABLE)
-               and not node.get_state_set().contains(atspi.StateType.DEFUNCT)]
-    assert len(editors) == 1, 'focus_target_unavailable'
-    node = editors[0]
+    node = focused_editable(items, pid, SETTINGS_SEARCH, atspi)
+    assert node is not None, 'focus_target_unavailable'
     assert node == original, 'refresh_replaced_editor'
     assert interface_text(node.get_text_iface(), atspi.Text) == text, 'unicode_gtk_text_mismatch'
     assert node.get_text_iface().get_caret_offset() == caret, 'refresh_reset_caret'
@@ -597,279 +545,32 @@ def editor_continuity(items, pid, atspi, original, text, caret, selections):
     return True
 
 
-def focus_control(read, send, name, trace=None):
-    # F6 returns to the control last used in the workspace, which may lie past the
-    # target. Tab then wraps into the navigator once; from there, search backwards.
-    baseline, key, step, exits = None, None, 'Tab', 0
+def focus_control(read, send, step='Tab'):
+    """Moves the focus until `read` finds the target. One read answers for one key."""
     for count in range(65):
-        snapshot = read()
-        context = (tuple(snapshot['order']), tuple(snapshot['owners']), snapshot['scope'])
-        assert snapshot['heading'], 'local_scope_changed'
-        if baseline is None: baseline = context
-        assert context == baseline, 'local_scope_changed'
-        if trace is not None:
-            trace.append({**{key: snapshot[key] for key in ('focused', 'scope', 'heading', 'matched')},
-                          'target': name, 'step': count})
-        if snapshot['focused'] is not None:
-            assert key != 'F6' and exits < 2, 'focus_target_unavailable'
-        if snapshot['matched']: return
+        if read(): return
         assert count < 64, 'focus_target_unavailable'
-        if snapshot['focused'] is not None:
-            key, exits = 'F6', exits + 1
-            if exits == 2: step = 'shift+Tab'
-        else:
-            key = step
-        if trace is not None: trace[-1]['physical_key'] = key
-        send(key)
+        send(step)
 
 
-def focus_target(read_named, read_workspace, send, name, workspace=False, trace=None):
-    if workspace:
-        return focus_control(read_workspace, send, name, trace)
-    # Navigator/SSH-panel controls remain available while the workspace is hidden.
-    # These observations retain the original owned visible named-focus policy.
-    for count in range(65):
-        if read_named(): return
-        assert count < 64, 'focus_target_unavailable'
-        send('Tab')
-
-
-def navigation_context(items, pid, atspi):
-    snapshot = navigation_snapshot(items, pid, atspi)
-    selected = snapshot['selected_indices']
-    if len(selected) != 1:
-        raise InconsistentNavigation(f'Navigation snapshot has selected row indices {selected}, expected exactly one')
-    index = selected[0]
-    scope = snapshot['order'][index]
-    headings = 0
-    for node in items:
-        if node.get_process_id() != pid or node.get_role() != atspi.Role.LABEL or node.get_name() != scope:
-            continue
-        states = node.get_state_set()
-        if not states.contains(atspi.StateType.SHOWING) or states.contains(atspi.StateType.DEFUNCT):
-            continue
-        parent = node.get_parent()
-        if parent in items and parent.get_process_id() == pid and parent.get_role() != atspi.Role.LIST_ITEM:
-            headings += 1
-    if headings != 1:
-        raise InconsistentNavigation(f'Navigation row {index} has {headings} matching workspace headings, expected 1')
-    return dict(snapshot, selected=index, scope=scope, heading=True)
-
-
-def selected_scope(snapshot, expected):
-    return snapshot['scope'] == expected and snapshot['heading']
-
-
-def workspace_tab_ready(items, pid, name, expected_scope, atspi):
-    assert selected_scope(navigation_context(items, pid, atspi), expected_scope), 'local_scope_changed'
-    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    assert (focus_matches(items, pid, name, atspi) and len(focused) == 1
-            and focused[0].get_role() == atspi.Role.PAGE_TAB), 'focus_target_unavailable'
-    return True
-
-
-def open_review(acquire, read_entry, send):
-    acquire()
-    entry = read_entry()
-    assert entry['heading'] and entry['button_focused'], 'focus_target_unavailable'
-    send()
-    return entry
-
-
-def entry_scope_preserved(current, entry):
-    return selected_scope(current, entry['scope'])
-
-
-def navigate_owner(read, send, target, trace=None):
-    order, owners, expected = None, None, None
-    for count in range(65):
-        snapshot = read()
-        if trace is not None:
-            trace.append(dict(snapshot, target=target, expected=expected, step=count))
-        if order is None:
-            order, owners = snapshot['order'], snapshot['owners']
-            assert order.count(target) == 1 and owners[order.index(target)], 'focus_target_unavailable'
-        current = snapshot['focused']
-        assert expected is None or current == expected, 'focus_target_unavailable'
-        target_index = order.index(target)
-        if current == target_index:
-            assert (snapshot['order'].count(target) == 1
-                    and snapshot['order'][:target_index + 1] == order[:target_index + 1]
-                    and snapshot['owners'][:target_index + 1] == owners[:target_index + 1]), 'focus_target_unavailable'
-            return
-        assert snapshot['order'] == order and snapshot['owners'] == owners, 'focus_target_unavailable'
-        assert count < 64, 'focus_target_unavailable'
-        if current is None:
-            key = 'Tab'
-        elif expected is None:
-            key, expected = 'Home', 0
-        else:
-            key, expected = 'Down', current + 1
-        if trace is not None:
-            trace[-1]['physical_key'] = key
-        send(key)
-
-
-def diagnostic_navigate_owner(read, send, target, trace, evidence, next_deadline, now=time.monotonic, validate=None, capture=None):
-    """One post-rejection observation, never another key or a replacement verdict."""
-    deadline, current = None, None
-    def observe():
-        nonlocal deadline, current
-        deadline, current = next_deadline(), None
-        current = read(deadline)
-        return current
-    def scalars(view):
-        return None if view is None else {key: view.get(key) for key in ('focused', 'selected_indices', 'focus_probe')}
-    try:
-        navigate_owner(observe, send, target, trace)
-        if validate is not None:
-            deadline, current = next_deadline(), None
-            validate(deadline)
-    except AssertionError as error:
-        if str(error) == 'focus_target_unavailable':
-            evidence.update(original_failure='focus_target_unavailable', original=scalars(current),
-                            original_provenance='NOT_COLLECTED', observation_deadline=deadline, convergence_attempted=False)
-            if deadline is not None and now() < deadline:
-                evidence['convergence_attempted'] = True
-                evidence['fresh_provenance'] = 'fresh-post-rejection'
-                try:
-                    fresh = (capture or read)(deadline)
-                    evidence['fresh'] = scalars(fresh)
-                    evidence['fresh_within_original_deadline'] = now() < deadline
-                except Exception as secondary:
-                    evidence['fresh_failure_type'] = type(secondary).__name__
-        raise
-
-
-def opaque_focus_relations(items, pid, atspi, deadline):
-    """Fresh actual parent/child links only; no UI text or inferred ancestry."""
-    started = time.monotonic()
-    def valid(node):
-        assert time.monotonic() < deadline, 'focus_diagnostic_deadline'
-        matches = [index for index, item in enumerate(items) if node == item]
-        assert len(matches) == 1, 'focus_diagnostic_relationship'
-        states = node.get_state_set()
-        assert (node.get_process_id() == pid and states.contains(atspi.StateType.SHOWING)
-                and not states.contains(atspi.StateType.DEFUNCT)), 'focus_diagnostic_relationship'
-        return matches[0] + 1
-    navigation = [node for node in items if node.get_role() == atspi.Role.LIST
-                  and node.get_name() == 'Owner hosts and yards']
-    windows = [node for node in items if node.get_role() == atspi.Role.FRAME
-               and node.get_state_set().contains(atspi.StateType.SHOWING)]
-    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    assert len(navigation) == len(windows) == 1 and len(focused) <= 1, 'focus_diagnostic_relationship'
-    window, nav = windows[0], navigation[0]
-    window_id, nav_id = valid(window), valid(nav)
-    def chain(node):
-        links = []
-        for _ in range(16):
-            ordinal = valid(node)
-            assert ordinal not in links, 'focus_diagnostic_relationship'
-            links.append(ordinal)
-            if node == window: return links
-            parent = node.get_parent()
-            if parent is None: raise IncompleteTree()
-            valid(parent)
-            count = parent.get_child_count()
-            assert 0 < count <= 128, 'focus_diagnostic_relationship'
-            matches = 0
-            for index in range(count):
-                assert time.monotonic() < deadline, 'focus_diagnostic_deadline'
-                child = parent.get_child_at_index(index)
-                if child is None: raise IncompleteTree()
-                matches += child == node
-            assert matches == 1, 'focus_diagnostic_relationship'
-            node = parent
-        raise AssertionError('focus_diagnostic_relationship')
-    nav_chain = chain(nav)
-    focus_chain = chain(focused[0]) if focused else []
-    return {'status': 'OBSERVED', 'started_monotonic': started, 'ended_monotonic': time.monotonic(),
-            'pid': pid, 'navigation': nav_id, 'window': window_id, 'navigation_ancestors': nav_chain,
-            'focused': valid(focused[0]) if focused else None,
-            'focused_role': int(focused[0].get_role()) if focused else None,
-            'focused_ancestors': focus_chain, 'navigation_contains_focus': nav_id in focus_chain,
-            'focus_contains_navigation': bool(focus_chain and focus_chain[0] in nav_chain)}
-
-
-def owner_focus_observation(items, pid, name, atspi):
-    """Whitelist actual accessible relations; never derive ancestry from order."""
-    def describe(node):
-        if node is None:
-            return None
-        value = {'pid': node.get_process_id(), 'wrapper_id': id(node),
-                 'accessible_hash': hash(node), 'in_snapshot': node in items}
-        if value['pid'] == pid:
-            states = node.get_state_set()
-            value.update(role=int(node.get_role()), name=node.get_name(),
-                         states=[key for key in ('SHOWING', 'FOCUSED', 'DEFUNCT')
-                                 if states.contains(getattr(atspi.StateType, key))])
-        return value
-    focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    rows, matches = [], []
-    for row in items:
-        if row.get_process_id() != pid or row.get_role() != atspi.Role.LIST_ITEM or row.get_name():
-            continue
-        entry = {'row': describe(row), 'child_count': row.get_child_count()}
-        reason = 'row_not_visible_owned'
-        if 'SHOWING' in entry['row']['states'] and 'DEFUNCT' not in entry['row']['states']:
-            reason = 'child_count_not_one'
-            if entry['child_count'] == 1:
-                child = row.get_child_at_index(0)
-                entry['child'] = describe(child)
-                parent = child.get_parent() if child is not None and child.get_process_id() == pid else None
-                entry['parent'] = describe(parent)
-                entry['parent_equals_row'] = parent == row
-                reason = 'child_not_in_owned_snapshot'
-                if child is not None and child in items and child.get_process_id() == pid:
-                    states = child.get_state_set()
-                    reason = 'child_not_visible_label_target'
-                    if (states.contains(atspi.StateType.SHOWING) and not states.contains(atspi.StateType.DEFUNCT)
-                            and child.get_role() == atspi.Role.LABEL and child.get_name() == name):
-                        reason = 'parent_not_row'
-                        if parent == row:
-                            reason = 'candidate'
-                            matches.append(row)
-        entry['reason'] = reason
-        rows.append(entry)
-    if len(focused) != 1:
-        reason = 'focused_count_not_one'
-    elif (focused[0].get_process_id() != pid
-          or not focused[0].get_state_set().contains(atspi.StateType.SHOWING)
-          or focused[0].get_state_set().contains(atspi.StateType.DEFUNCT)):
-        reason = 'focused_not_visible_owned'
-    elif len(matches) != 1:
-        reason = 'candidate_count_not_one'
-    elif focused[0] != matches[0]:
-        reason = 'focused_not_owner_candidate'
-    else:
-        reason = 'matched'
-    return {'focused': [describe(node) for node in focused], 'owner_rows': rows,
-            'candidate_count': len(matches), 'reason': reason,
-            'predicate_result': focus_matches(items, pid, name, atspi, owner_row=True)}
+def saved_selection(selected, connection_id, scenario):
+    """What each lifetime leaves open, and the next one has to restore."""
+    connection, yard, section = {'connect': (connection_id, 'default', 'Settings'),
+                                 'remote-restore': (None, 'default', 'Settings'),
+                                 'local-restore': (connection_id, None, 'Overview')}[scenario]
+    return (selected['connectionId'], selected['yardName'], selected['tab']) == (connection, yard, section)
 
 
 def review_ready(names, destination, fingerprint, known_key=False):
-    button = 'Connect' if known_key else 'Accept and connect'
-    if button not in names:
-        return False
-    for name in names:
-        lines = name.splitlines()
-        if not lines or lines[0] != destination or 'Fingerprint: ' + fingerprint not in lines:
-            continue
-        if known_key:
-            if ('Previous fingerprint: ' + fingerprint in lines
-                    and 'Connect using the previously accepted SSH host key.' in lines):
-                return True
-        elif ('Verify the fingerprint independently before accepting.' in lines
-              and not any(line.startswith('Previous fingerprint:') for line in lines)):
-            return True
-    return False
+    """The page with the key: what is asked depends on whether this key was confirmed before."""
+    text = (f'The key of {destination} is the one you confirmed before.' if known_key else
+            f'This is the first connection to {destination}. Only its public key has been requested so far. '
+            'Compare its fingerprint before you accept it.')
+    return {text, fingerprint, 'Connect' if known_key else 'Accept and connect'} <= names
 
 
-def cancellation_flow_closed(items, atspi):
-    return not any(node.get_role() == atspi.Role.TEXT and node.get_name() == 'Remote SSH destination'
-                   and node.get_state_set().contains(atspi.StateType.SHOWING) for node in items)
-
+def repair_ready(names, previous, replacement):
+    return {'Key you confirmed', previous, 'Key shown now', replacement, 'Accept and connect'} <= names
 
 
 def local_ime_draft(root, committed='\uac00'):
@@ -928,6 +629,9 @@ def main():
         connection.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
             GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
             None, Gio.DBusCallFlags.NONE, 5000, None)
+        if backend == 'x11':
+            # A tooltip under the pointer would be a second window of the application.
+            subprocess.run(['xdotool', 'mousemove', '0', '0'], check=True, timeout=5)
         Atspi.set_timeout(500, 1000)
         Atspi.init()
         context = GLib.MainContext.default()
@@ -1030,9 +734,12 @@ def main():
                 x11_key(pid, key)
                 result['physical_key_commands'] += 1
             else:
-                keys(*{'alt+r': ('-M', 'alt', '-k', 'r', '-m', 'alt'),
-                       'Tab': ('-k', 'Tab'), 'space': ('-k', 'space'),
+                keys(*{'F5': ('-k', 'F5'), 'F6': ('-k', 'F6'), 'space': ('-k', 'space'),
                        'shift+Tab': ('-M', 'shift', '-k', 'ISO_Left_Tab', '-m', 'shift'),
+                       'Left': ('-k', 'Left'), 'Right': ('-k', 'Right'), 'Down': ('-k', 'Down'),
+                       'Tab': ('-k', 'Tab'), 'Escape': ('-k', 'Escape'),
+                       'ctrl+k': ('-M', 'ctrl', '-k', 'k', '-m', 'ctrl'),
+                       **{f'alt+{place}': ('-M', 'alt', '-k', str(place), '-m', 'alt') for place in range(1, 6)},
                        'alt+F4': ('-M', 'alt', '-k', 'F4', '-m', 'alt')}[key])
             result['physical_keys'].append(key)
 
@@ -1050,159 +757,130 @@ def main():
             return observe_nodes(lambda items: focused_controls(items, Atspi), 'default-focus')
 
         def default_key(key, deadline, expected_focus=None):
-            # Mnemonic/window shortcuts do not depend on the current control.
-            assert expected_focus is not None or key in ('alt+r', 'alt+F4')
+            # Window shortcuts do not depend on the current control.
+            assert expected_focus is not None or key in ('F5', 'alt+F4')
             default_input(default_view, expected_focus, deadline, lambda: local_key(key))
 
-        def observed():
-            return observe_nodes(observed_time, 'observed')
-
         scenario = os.environ.get('VERANDA_GTK_SCENARIO', 'local')
-        if scenario in ('owner-focus-connect', 'owner-focus-restore'):
-            result['diagnostic_only'] = True
         destination = os.environ.get('VERANDA_GTK_DESTINATION', '')
+        root = Path(os.environ.get('XDG_DATA_HOME', '')) / 'subyard/veranda'
+        projects = {f"project-00-{index:02}" for index in range(10)}
         def names():
             return observe_nodes(lambda items: showing_names(items, Atspi), 'names')
-        def connected_owner():
-            visible = names()
-            return destination in visible and 'Connected' in visible and any('20 yards' in name for name in visible)
-        def focus(name, owner_row=False, workspace=False, expected_scope=None):
-            if owner_row:
-                diagnostic = scenario in ('owner-focus-connect', 'owner-focus-restore',
-                                          'connect', 'remote-restore', 'local-restore')
-                observation = [0]
-                def read_navigation(deadline=None, auxiliary=False):
-                    def observe(items):
-                        snapshot = navigation_snapshot(items, pid, Atspi)
-                        detail = owner_focus_observation(items, pid, name, Atspi) if scenario == 'owner-focus' else None
-                        if auxiliary:
-                            observation[0] += 1
-                            try: snapshot['focus_probe'] = opaque_focus_relations(items, pid, Atspi, deadline)
-                            except Exception as error:
-                                snapshot['focus_probe'] = {'status': 'UNKNOWN', 'failure_type': type(error).__name__}
-                            snapshot['focus_probe']['observation'] = observation[0]
-                        return snapshot, detail
-                    snapshot, detail = nodes(observe, deadline=deadline)
-                    if detail is not None:
-                        result.setdefault('focus_trace', []).append(dict(detail, target=name, owner_row=True))
-                    return snapshot
-                def validate_navigation(deadline=None):
-                    snapshot = nodes(lambda items: navigation_snapshot(items, pid, Atspi),
-                                     'final-focus', deadline=deadline)
-                    index = snapshot['focused']
-                    assert (index is not None and snapshot['owners'][index]
-                            and snapshot['order'][index] == name), 'focus_target_unavailable'
-                if diagnostic:
-                    diagnostic_navigate_owner(read_navigation, lambda key: keys('-k', key), name,
-                        result.setdefault('owner_navigation', []), result.setdefault('focus_rejection', {}),
-                        lambda: read_deadline if read_deadline is not None else time.monotonic() + 20,
-                        validate=validate_navigation,
-                        capture=lambda end: read_navigation(end, auxiliary=True))
-                else:
-                    navigate_owner(read_navigation, lambda key: keys('-k', key), name,
-                                   result.setdefault('owner_navigation', []))
-                    validate_navigation()
-                return
-            def read_control():
-                def observe(items):
-                    snapshot = navigation_context(items, pid, Atspi)
-                    if expected_scope is not None:
-                        assert selected_scope(snapshot, expected_scope), 'local_scope_changed'
-                    snapshot['matched'] = focus_matches(items, pid, name, Atspi)
-                    return snapshot
-                return nodes(observe, 'named-focus:' + name)
-            focus_target(lambda: nodes(lambda items: focus_matches(items, pid, name, Atspi), 'named-focus:' + name),
-                         read_control, lambda key: keys(*(('-M', 'shift', '-k', 'ISO_Left_Tab', '-m', 'shift')
-                             if key == 'shift+Tab' else ('-k', key))), name, workspace,
-                         result.setdefault('scope_focus_trace', []))
-        def activate(name, workspace=False):
-            focus(name, workspace=workspace)
+        def shown_time():
+            return observe_nodes(lambda items: read_time(items, Atspi), 'observed')
+        def press(key):
+            local_key(key)
+        def focus(name, step='Tab'):
+            focus_control(lambda: nodes(lambda items: focus_matches(items, pid, name, Atspi), 'named-focus'), press, step)
+        def activate(name, step='Tab'):
+            focus(name, step)
             assert nodes(lambda items: focused_button(items, pid, name, Atspi), 'activate-focus'), 'focus_target_unavailable'
-            keys('-k', 'space')
-        def review(known_key=False):
-            def read_entry():
-                def observe(items):
-                    snapshot = navigation_context(items, pid, Atspi)
-                    snapshot['button_focused'] = focused_button(items, pid, 'Connect remote host', Atspi)
-                    return snapshot
-                return nodes(observe, 'review-entry-before-space')
-            entry = open_review(lambda: focus('Connect remote host'), read_entry, lambda: keys('-k', 'space'))
-            result.setdefault('review_entry_scopes', []).append({key: entry[key] for key in ('scope', 'selected', 'heading', 'button_focused')})
-            deadline = time.monotonic() + 20
-            wait(lambda: nodes(lambda items: remote_editor_ready(items, pid, Atspi), 'remote-editor-before-text'), deadline=deadline)
-            keys(destination)
-            wait(lambda: nodes(lambda items: remote_editor_ready(items, pid, Atspi), 'remote-editor-before-return'), deadline=deadline)
-            keys('-k', 'Return')
-            wait(lambda: review_ready(names(), destination, os.environ['VERANDA_GTK_FINGERPRINT'], known_key), deadline=deadline)
-            return entry
+            press('space')
         def scope_snapshot(site):
             snapshot = nodes(lambda items: navigation_context(items, pid, Atspi), site)
             trace = result.setdefault('selection_trace', [])
-            trace.append({**{key: snapshot[key] for key in ('focused', 'selected', 'scope', 'heading')}, 'site': site})
+            trace.append({**{key: snapshot[key] for key in ('focused', 'selected', 'scope')}, 'heading': True, 'site': site})
             del trace[:-128]
             return snapshot
-        def wait_scope(expected, site):
-            return wait(lambda: selected_scope(scope_snapshot(site), expected))
-        def select_default(owner, prefix):
-            nonlocal stage
-            stage = prefix + ':owner-focus'
-            focus(owner, owner_row=True)
-            stage = prefix + ':default-key'
-            snapshot = scope_snapshot(stage)
-            index = snapshot['order'].index(owner)
-            assert snapshot['focused'] == index, 'focus_target_unavailable'
-            assert snapshot['order'][index + 1] == owner + ' / default' and not snapshot['owners'][index + 1], 'local_scope_changed'
-            keys('-k', 'Down')
-            stage = prefix + ':default-selected'
-            wait_scope(owner + ' / default', stage)
-        def projects(expected_scope, prefix):
-            nonlocal stage
-            stage = prefix + ':projects-before-focus'
-            assert selected_scope(scope_snapshot(stage), expected_scope), 'local_scope_changed'
-            stage = prefix + ':projects-focus'
-            focus('Projects', workspace=True, expected_scope=expected_scope)
-            stage = prefix + ':projects-activate'
-            assert nodes(lambda items: workspace_tab_ready(items, pid, 'Projects', expected_scope, Atspi), stage)
-            keys('-k', 'space')
-            stage = prefix + ':projects-visible'
-            expected = {f"project-00-{index:02}" for index in range(10)}
-            def visible():
-                def observe(items):
-                    snapshot = navigation_context(items, pid, Atspi)
-                    assert selected_scope(snapshot, expected_scope), 'local_scope_changed'
-                    return expected <= {node.get_name() for node in items if node.get_state_set().contains(Atspi.StateType.SHOWING)}
-                return nodes(observe, stage)
-            wait(visible)
-        def authenticate_owner():
-            review()
-            activate('Accept and connect')
-            wait(connected_owner)
-            result['authenticated_owner_discovered_and_saved'] = True
-            root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-            saved = (root / 'connections.json').read_bytes()
-            result['saved_store_sha256'] = hashlib.sha256(saved).hexdigest()
-            return root, saved
+        def wait_scope(expected, state=None):
+            """The object is open: its row is selected and its page is shown."""
+            def ready():
+                snapshot = scope_snapshot('scope')
+                return snapshot['scope'] == expected and (state is None or (snapshot['state'] or '').startswith(state))
+            return wait(ready)
+        def search(text):
+            """Opens the first place that the search finds. It leaves no other way to the wrong one."""
+            press('ctrl+k')
+            field = 'Search hosts, yards, sections and settings'
+            wait(lambda: nodes(lambda items: focused_editable(items, pid, field, Atspi) is not None, 'search'))
+            keys(text)
+            wait(lambda: 'Results' in names())
+            keys('-k', 'Return')
+            wait(lambda: field not in names())
+        def open_host(name):
+            search(name)
+            wait_scope(name)
+        def to_navigator():
+            """The focus moves to the row of the open object."""
+            # F6 leads to what was last used on the other side, which can be the filter above the rows.
+            beside = {'Search', 'Main menu', 'Filter yards', 'Connect a server'}
+            focused = observe_nodes(lambda items: [node.get_name() for node in items
+                                                   if node.get_state_set().contains(Atspi.StateType.FOCUSED)], 'default-focus')
+            row = lambda: scope_snapshot('default-yard')['focused'] is not None
+            if not row() and not beside & set(focused): press('F6')
+            focus_control(row, press)
+        def select_default(owner):
+            """From the row of a host one step down to its first yard."""
+            assert scope_snapshot('default-yard')['scope'] == owner, 'local_scope_changed'
+            to_navigator()
+            snapshot = scope_snapshot('default-yard')
+            assert snapshot['focused'] == snapshot['selected'], 'focus_target_unavailable'
+            assert snapshot['order'][snapshot['selected'] + 1] == owner + ' / default', 'local_scope_changed'
+            press('Down')
+            wait_scope(owner + ' / default')
+        def section(name, scope):
+            assert scope_snapshot('section')['scope'] == scope, 'local_scope_changed'
+            sections = SECTIONS if ' / ' in scope else HOST_SECTIONS
+            press(f'alt+{sections.index(name) + 1}')
+            wait(lambda: observe_nodes(lambda items: selected_tab(items, Atspi), 'section') == name)
+        def refresh():
+            before = wait(shown_time)
+            time.sleep(1.1)
+            press('F5')
+            wait(lambda: (value := shown_time()) and value != before)
+        def connect_page(known_key=False):
+            """Enters the address and waits for the key of the server."""
+            search('Connect a server')
+            editor = lambda: nodes(lambda items: focused_editable(items, pid, 'Server address', Atspi) is not None, 'server-address')
+            wait(editor)
+            keys(destination)
+            assert editor(), 'focus_target_unavailable'
+            keys('-k', 'Return')
+            wait(lambda: review_ready(names(), destination, os.environ['VERANDA_GTK_FINGERPRINT'], known_key))
+        def connections():
+            return json.loads((root / 'connections.json').read_bytes())['connections']
+        def create_dialog():
+            # From the navigator it is nearer backwards: the yards are in front of it.
+            focus('Create yard\u2026', 'shift+Tab')
+            keys('-k', 'Return')
+            wait(lambda: nodes(lambda items: focused_editable(items, pid, 'Yard name', Atspi) is not None, 'yard-name'))
+        def read_editor(name='Yard name'):
+            def observe(items):
+                node = focused_editable(items, pid, name, Atspi)
+                assert node is not None, 'focus_target_unavailable'
+                return node, interface_text(node.get_text_iface(), Atspi.Text)
+            return nodes(observe, 'yard-name')
+        def close_dialog():
+            press('Escape')
+            wait(lambda: 'Yard name' not in names())
+        ui = os.environ.get('VERANDA_GTK_UI') == '1'
+        unicode_draft = '庭院 مرحبا α'
         if scenario == 'connect':
             stage = 'initial-local-fleet'
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner / default', stage)
+            wait_scope(LOCAL_YARD)
             stage = 'first-key-decline'
-            decline_entry = review()
+            connect_page()
             # Screenshot records the actual native public-fingerprint review.
             capture_view(backend, Path(os.environ['VERANDA_GTK_CAPTURE']).with_name('trust.png'))
             activate('Cancel')
-            wait(lambda: entry_scope_preserved(scope_snapshot(stage), decline_entry))
-            root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
+            wait_scope(LOCAL_YARD)
             assert not (root / 'connections.json').exists(), 'decline_registered_host'
             result['first_key_decline_preserved_empty_store'] = True
-            result['first_key_decline_preserved_entry_scope'] = True
+            result['first_key_decline_preserved_scope'] = True
             stage = 'first-key-accept'
-            root, saved = authenticate_owner()
+            connect_page()
+            activate('Accept and connect')
+            wait(lambda: 'Found 20 yards' in names())
+            activate('Open server')
+            wait_scope(destination, 'Connected')
+            result['authenticated_owner_discovered_and_saved'] = True
+            saved = (root / 'connections.json').read_bytes()
+            result['saved_store_sha256'] = hashlib.sha256(saved).hexdigest()
             stage = 'cancel-active-connect'
             block = Path(os.environ['VERANDA_GTK_BLOCK'])
-            cancel_entry = review(known_key=True)
+            connect_page(known_key=True)
             gui = {'pid': pid, 'start': original_identity[1]}
-            assert not cancellation_flow_closed(nodes(), Atspi), 'cancel_flow_not_visible'
             baseline = ssh_fixture.owned_ssh(gui)
             arm = {'nonce': os.urandom(16).hex(), 'gui': gui, 'port': int(destination.rsplit(':', 1)[1]),
                    'baseline': [[client['pid'], client['start']] for client in baseline]}
@@ -1220,125 +898,140 @@ def main():
             activate('Cancel')
             stage = 'cancel-connection-completion'
             def cancelled():
-                items = nodes()
-                flow_closed = cancellation_flow_closed(items, Atspi)
+                flow_closed = 'Signing in and looking for Subyard\u2026' not in names() and 'Cancelling\u2026' not in names()
                 current = ssh_fixture.identity(client['pid'])
                 alive = current is not None and current['start'] == client['start']
                 unchanged = (root / 'connections.json').read_bytes() == saved
                 assert unchanged, 'cancel_changed_store'
-                scope_preserved = (not flow_closed or entry_scope_preserved(
-                    scope_snapshot('cancel-entry-scope'), cancel_entry))
-                return ssh_fixture.cancel_complete(flow_closed, unchanged, alive) and scope_preserved
+                return ssh_fixture.cancel_complete(flow_closed, unchanged, alive)
             wait(cancelled)
             result['attributed_manual_ssh_dead_before_cleanup'] = True
             block.unlink()
+            wait_scope(destination)
             result['active_connect_cancel_preserved_store'] = True
-            result['active_connect_cancel_preserved_entry_scope'] = True
+            result['active_connect_cancel_preserved_scope'] = True
             stage = 'remote-refresh'
-            before = wait(observed)
-            time.sleep(1.1)
-            activate('Refresh', workspace=True)
-            wait(lambda: (value := observed()) and value != before)
+            refresh()
             result['remote_refresh_observation_changed'] = True
+            if ui:
+                stage = 'host-unicode-editor-visible'
+                section('Overview', destination)
+                create_dialog()
+                stage = 'host-unicode-physical-typing'
+                keys('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', unicode_draft)
+                deadline = time.monotonic() + 20
+                observation = result.setdefault('unicode_observation', {})
+                accepted = connections()[0]
+                stage = 'host-unicode-committed-entry'
+                wait(lambda: nodes(lambda items: committed_editor(items, pid, unicode_draft, Atspi, observation), 'yard-name'),
+                     deadline=deadline)
+                stage = 'host-unicode-persisted-draft'
+                wait(lambda: persisted_host_draft(root, accepted, unicode_draft, observation), deadline=deadline)
+                result['unicode_rtl_gtk_draft_saved'] = True
+                close_dialog()
+                # An open dialog keeps the shortcuts of the window to itself, so this needs an entry of a page.
+                stage = 'editor-refresh-continuity'
+                section('Settings', destination)
+                focus(SETTINGS_SEARCH)
+                keys(unicode_draft)
+                wait(lambda: read_editor(SETTINGS_SEARCH)[1] == unicode_draft)
+                keys('-k', 'Left', '-M', 'shift', '-k', 'Left', '-k', 'Left', '-m', 'shift')
+                editor, _ = read_editor(SETTINGS_SEARCH)
+                caret, selections = selection_baseline(editor.get_text_iface(), Atspi.Text, len(unicode_draft))
+                refresh()
+                assert nodes(lambda items: editor_continuity(items, pid, Atspi, editor, unicode_draft, caret, selections), 'yard-name')
+                result['refresh_retained_editor_caret_selection'] = True
+                stage = 'host-git-and-secrets'
+                section('Repository', destination)
+                section('Keys and secrets', destination)
+                wait(lambda: 'Sync now' in names())
+                result['git_and_secrets_sections_visible'] = True
             stage = 'remote-yard-navigation'
-            select_default(destination, 'remote-yard-navigation')
-            projects(destination + ' / default', 'remote-yard-navigation')
+            select_default(destination)
+            wait(lambda: projects <= names())
             result['visible_remote_project_names'] = 10
-        elif scenario == 'owner-focus-connect':
-            result['diagnostic_only'] = True
-            stage = 'diagnostic-authenticate-owner'
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner / default', stage)
-            authenticate_owner()
-            stage = 'diagnostic-save-local-selection'
-            select_default('Local owner', stage)
-            projects('Local owner / default', stage)
-            result['diagnostic_local_default_projects_saved'] = True
+            if ui:
+                stage = 'yard-environments-exact-plan-discard'
+                environments_plan_discard(section, wait, names, focus, press, destination + ' / default', result)
+            section('Settings', destination + ' / default')
         elif scenario == 'remote-restore':
             stage = 'restore-remote-selection'
-            wait(lambda: 'Connected' in names())
-            wait_scope(destination + ' / default', stage)
-            expected = {f"project-00-{index:02}" for index in range(10)}
-            wait(lambda: expected <= names())
-            result['remote_owner_yard_tab_restored'] = True
+            wait_scope(destination + ' / default')
+            wait(lambda: observe_nodes(lambda items: selected_tab(items, Atspi), 'section') == 'Settings')
+            result['remote_owner_yard_section_restored'] = True
+            section('Overview', destination + ' / default')
+            wait(lambda: projects <= names())
+            if ui:
+                stage = 'host-draft-restored-across-restart'
+                scope = host_scope(connections()[0])
+                drafts = json.loads((root / 'desktop.json').read_bytes())['drafts']
+                assert any(draft['scope'] == scope and draft['field'] == 'create:name'
+                           and draft['value'] == unicode_draft for draft in drafts), 'draft_restart_missing'
+                result['draft_restart_preserved'] = True
             stage = 'switch-local-owner'
-            select_default('Local owner', 'switch-local-owner')
-            projects('Local owner / default', 'switch-local-owner')
+            open_host(LOCAL)
+            select_default(LOCAL)
+            section('Settings', LOCAL_YARD)
             result['local_owner_selected_and_saved'] = True
-        elif scenario in ('local-restore', 'owner-focus-restore'):
+        elif scenario == 'local-restore':
             stage = 'restore-local-selection'
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner / default', stage)
-            expected = {f"project-00-{index:02}" for index in range(10)}
-            wait(lambda: expected <= names())
-            result['local_owner_yard_tab_restored'] = True
+            wait_scope(LOCAL_YARD)
+            wait(lambda: observe_nodes(lambda items: selected_tab(items, Atspi), 'section') == 'Settings')
+            result['local_owner_yard_section_restored'] = True
             stage = 'select-saved-remote-owner'
-            focus(destination, owner_row=True)
-            wait_scope(destination, stage)
-            wait(connected_owner)
+            open_host(destination)
+            wait_scope(destination, 'Connected')
             result['saved_remote_selected_with_fresh_inventory'] = True
-            if scenario == 'owner-focus-restore':
-                result['diagnostic_only'] = True
-                view = scope_snapshot(stage)
-                assert len(view['order']) == 42 and sum(view['owners']) == 2, 'local_scope_changed'
-                result['diagnostic_owner_rows'] = 42
-                result['diagnostic_remote_owner_focused'] = True
-            else:
-                stage = 'repair-host-key'
-                block = Path(os.environ['VERANDA_GTK_BLOCK'])
-                rotate = block.with_name('rotate')
-                rotate.write_text('rotate-v1\n'); rotate.chmod(0o600)
-                wait(lambda: block.with_name('rotated').exists())
-                activate('Repair host key', workspace=True)
-                wait(lambda: 'Repair host key' in names())
-                focus('Remote SSH destination')
-                keys('-k', 'Return')
-                wait(lambda: any(os.environ['VERANDA_GTK_REPLACEMENT'] in name and 'Previous fingerprint:' in name and os.environ['VERANDA_GTK_FINGERPRINT'] in name for name in names()))
-                root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-                previous = json.loads((root / 'connections.json').read_bytes())['connections'][0]
-                activate('Accept and connect')
-                wait(connected_owner)
-                current = json.loads((root / 'connections.json').read_bytes())['connections'][0]
-                assert current['id'] == previous['id'] and current['hostId'] == previous['hostId'], 'repair_changed_owner'
-                assert current['fingerprint'] == os.environ['VERANDA_GTK_REPLACEMENT'], 'repair_missing_replacement'
-                result['separate_replacement_repair_preserved_owner'] = True
+            stage = 'repair-host-key'
+            block = Path(os.environ['VERANDA_GTK_BLOCK'])
+            rotate = block.with_name('rotate')
+            rotate.write_text('rotate-v1\n'); rotate.chmod(0o600)
+            wait(lambda: block.with_name('rotated').exists())
+            previous = connections()[0]
+            to_navigator()
+            focus('More actions')
+            press('space')
+            # GTK 4.14 gives a menu item no name. The first one reviews the key; the page that opens proves it.
+            wait(lambda: nodes(lambda items: first_menu_item_focused(items, pid, Atspi), 'named-focus'))
+            keys('-k', 'Return')
+            wait(lambda: repair_ready(names(), os.environ['VERANDA_GTK_FINGERPRINT'], os.environ['VERANDA_GTK_REPLACEMENT']))
+            activate('Accept and connect')
+            wait_scope(destination, 'Connected')
+            current = connections()[0]
+            assert current['id'] == previous['id'] and current['hostId'] == previous['hostId'], 'repair_changed_owner'
+            assert current['fingerprint'] == os.environ['VERANDA_GTK_REPLACEMENT'], 'repair_missing_replacement'
+            result['separate_replacement_repair_preserved_owner'] = True
+            section('Overview', destination)
+            if ui:
+                stage = 'host-draft-rendered-after-owner-reselection'
+                create_dialog()
+                assert read_editor()[1] == unicode_draft, 'draft_restart_missing'
+                result['draft_restart_rendered'] = True
+                close_dialog()
         elif scenario in ('ime', 'ime-restore'):
             stage = 'ime-local-owner'
             if scenario == 'ime':
-                wait(lambda: 'Connected' in names())
-                wait_scope('Local owner / default', stage)
-                focus('Local owner', owner_row=True)
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner', stage)
+                wait_scope(LOCAL_YARD)
+                open_host(LOCAL)
+            wait_scope(LOCAL, 'Connected')
             stage = 'ime-yard-name-editor'
-            if scenario == 'ime':
-                focus('Yards', workspace=True, expected_scope='Local owner')
-                assert nodes(lambda items: workspace_tab_ready(items, pid, 'Yards', 'Local owner', Atspi), stage)
-                keys('-k', 'space')
-            wait(lambda: 'Yard name' in names())
-            focus('Yard name', workspace=True, expected_scope='Local owner')
+            create_dialog()
             original_editor = None
             def read_ime_editor():
                 def observe(items):
-                    assert selected_scope(navigation_context(items, pid, Atspi), 'Local owner'), 'local_scope_changed'
-                    focused = [node for node in items if node.get_state_set().contains(Atspi.StateType.FOCUSED)]
-                    editors = [node for node in items if node.get_process_id() == pid and node.get_role() == Atspi.Role.TEXT
-                        and node.get_name() == 'Yard name' and node.get_state_set().contains(Atspi.StateType.SHOWING)
-                        and node.get_state_set().contains(Atspi.StateType.EDITABLE)
-                        and not node.get_state_set().contains(Atspi.StateType.DEFUNCT)]
-                    assert len(editors) == 1 and focused == editors, 'focus_target_unavailable'
-                    assert original_editor is None or editors[0] == original_editor, 'ime_editor_replaced'
+                    node = focused_editable(items, pid, 'Yard name', Atspi)
+                    assert node is not None, 'focus_target_unavailable'
+                    assert original_editor is None or node == original_editor, 'ime_editor_replaced'
                     if ime_observation is None:
-                        return editors[0], interface_text(editors[0].get_text_iface(), Atspi.Text)
-                    proof = dict(scope=True, owned=True, unique_editor=True, focused=True, same_editor=True)
-                    return editors[0], interface_text(editors[0].get_text_iface(), Atspi.Text, ime_observation, proof)
-                return nodes(observe, stage)
+                        return node, interface_text(node.get_text_iface(), Atspi.Text)
+                    proof = dict(owned=True, unique_editor=True, focused=True, same_editor=True)
+                    return node, interface_text(node.get_text_iface(), Atspi.Text, ime_observation, proof)
+                return nodes(observe, 'yard-name')
             original_editor, initial = read_ime_editor()
-            store = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-            persisted = lambda: local_ime_draft(store)
+            persisted = lambda: local_ime_draft(root)
             if scenario == 'ime':
                 stage = 'ime-two-set-composition'
-                assert local_ime_draft(store, ''), 'ime_preedit_committed_early'
+                assert local_ime_draft(root, ''), 'ime_preedit_committed_early'
                 if os.environ.get('VERANDA_GTK_IME_OBSERVE') == '1':
                     ime_observation = {'reads': [], 'dropped': 0}
                 result['ime_captures'] = {}
@@ -1346,11 +1039,11 @@ def main():
                     # Settling delay is not a preedit/paint measurement or assertion.
                     time.sleep(.25)
                     assert read_ime_editor()[1] == committed, 'ime_committed_text_mismatch'
-                    assert local_ime_draft(store, committed), 'ime_preedit_committed_early'
+                    assert local_ime_draft(root, committed), 'ime_preedit_committed_early'
                     capture = Path(os.environ['VERANDA_GTK_CAPTURE']).with_name('ime-' + ('preedit-' if name != 'committed' else '') + name + '.png')
                     capture_view(backend, capture)
                     assert read_ime_editor()[1] == committed, 'ime_committed_text_mismatch'
-                    assert local_ime_draft(store, committed), 'ime_preedit_committed_early'
+                    assert local_ime_draft(root, committed), 'ime_preedit_committed_early'
                     result['ime_captures'][name] = {'sha256': hashlib.sha256(capture.read_bytes()).hexdigest(),
                         'expected_preedit': {'consonant': '\u3131', 'syllable': '\uac00', 'committed': ''}[name],
                         'observed_committed_text': committed, 'scoped_draft_matches_committed_baseline': True, 'visual_observation': 'pending native screenshot inspection'}
@@ -1365,175 +1058,88 @@ def main():
                 stage = 'ime-restarted-committed-draft'
                 assert initial == '\uac00' and persisted(), 'ime_draft_restart_missing'
                 result['ime_committed_draft_restart_equal'] = True
+            close_dialog()
             def saved_ime_context():
-                path = store / 'navigation.json'
+                path = root / 'navigation.json'
                 if not path.exists(): return False
                 selected = json.loads(path.read_bytes())
-                return selected['connectionId'] is None and selected['yardName'] is None and selected['tab'] == 'Yards'
+                return selected['connectionId'] is None and selected['yardName'] is None and selected['tab'] == 'Overview'
             wait(saved_ime_context)
-            result['ime_scope'] = {'connection': None, 'yard': None, 'tab': 'Yards'}
+            result['ime_scope'] = {'connection': None, 'yard': None, 'tab': 'Overview'}
             result['ime_visual_observation'] = 'pending native screenshot inspection'
-        elif scenario == 'profile-diagnostic':
-            stage = 'diagnostic-local-profile-ready'
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner / default', stage)
+        elif scenario == 'environments-diagnostic':
             result['diagnostic_only'] = True
-        elif scenario == 'owner-focus':
-            stage = 'diagnostic-local-default'
-            wait(lambda: 'Connected' in names())
-            wait_scope('Local owner / default', stage)
-            select_default('Local owner', 'diagnostic-local-default')
-            result['named_default_yard_focused'] = True
-            stage = 'diagnostic-local-refresh'
-            before = wait(observed)
-            time.sleep(1.1)
-            activate('Refresh', workspace=True)
-            wait(lambda: (value := observed()) and value != before)
-            result['refresh_observation_changed'] = True
-            stage = 'diagnostic-local-owner-focus'
-            focus('Local owner', owner_row=True)
-            result['local_owner_row_focused'] = True
+            stage = 'diagnostic-local-yard-ready'
+            wait_scope(LOCAL_YARD)
+            stage = 'yard-environments-exact-plan-discard'
+            environments_plan_discard(section, wait, names, focus, press, LOCAL_YARD, result)
         else:
             stage = "local-connected"
-            wait(lambda: "Connected" in names())
+            wait(lambda: observe_nodes(lambda items: row_state(items, Atspi, 'This computer'), 'local-state') == 'Connected')
             stage = "local-yard-summary"
-            wait(lambda: any("Yard state: NOT_CREATED" in name and "10 projects" in name for name in names()))
+            wait(lambda: observe_nodes(lambda items: row_state(items, Atspi, LOCAL_YARD), 'local-state') == 'Not created')
+            wait(lambda: 'Projects: 10 in this yard' in names())
             stage = "local-observed"
-            before = wait(observed)
+            before = wait(shown_time)
             result["local_default_selected"] = True
             stage = "physical-refresh"
             deadline = time.monotonic() + 20
             time.sleep(1.1)
-            default_key('alt+r', deadline)
-            # Shared mnemonics focus the button instead of activating it.
-            wait(lambda: any(name == 'Refresh' for _, name in current_focus()), deadline=deadline)
-            default_key('space', deadline, (Atspi.Role.PUSH_BUTTON, 'Refresh'))
-            after = wait(lambda: (value if (value := observed()) and value != before else None), deadline=deadline)
+            default_key('F5', deadline)
+            after = wait(lambda: (value if (value := shown_time()) and value != before else None), deadline=deadline)
             result["refresh_observation_changed"] = after != before
-            stage = "physical-projects-tab"
+            stage = "local-projects"
             deadline = time.monotonic() + 20
-            allowed = {(Atspi.Role.PUSH_BUTTON, name) for name in ('Refresh', 'Shell', 'Copy shell command',
-                       'Start', 'Stop', 'Reconcile', 'Connect remote host')}
-            allowed.update((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Projects', 'Profiles', 'Diagnostics', 'Settings'))
-            allowed.add((Atspi.Role.LABEL, 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after))
-            for count in range(65):
-                current = default_view(deadline)['focused']
-                assert len(current) == 1 and current <= allowed, 'focus_target_unavailable'
-                if current == {(Atspi.Role.PAGE_TAB, 'Projects')}: break
-                assert count < 64, 'focus_target_unavailable'
-                previous_focus = next(iter(current))
-                default_key('shift+Tab', deadline, previous_focus)
-                wait(lambda: current_focus() - {previous_focus}, deadline=deadline)
-            default_key('space', deadline, (Atspi.Role.PAGE_TAB, 'Projects'))
-            expected = {f"project-00-{index:02}" for index in range(10)}
-            wait(lambda: expected <= default_view(deadline)['names'], deadline=deadline)
-            default_view(deadline)
+            wait(lambda: projects <= default_view(deadline)['names'], deadline=deadline)
             result["visible_real_project_names"] = 10
-
-        if os.environ.get('VERANDA_GTK_UI') == '1' or scenario == 'profile-diagnostic':
-            unicode_draft = '庭院 مرحبا α'
-            def host():
-                focus(destination, owner_row=True)
-                def ready(items):
-                    if not selected_scope(navigation_context(items, pid, Atspi), destination): return False
-                    visible = {node.get_name() for node in items if node.get_state_set().contains(Atspi.StateType.SHOWING)}
-                    return destination in visible and 'Connected' in visible and any('20 yards' in name for name in visible)
-                wait(lambda: nodes(ready, 'ui-host-selected'))
-            def tab(name, expected_scope):
-                focus(name, workspace=True, expected_scope=expected_scope)
-                assert nodes(lambda items: workspace_tab_ready(items, pid, name, expected_scope, Atspi), 'ui-tab-activate')
-                keys('-k', 'space')
-            if scenario == 'profile-diagnostic':
-                stage = 'yard-profiles-exact-plan-discard'
-                profile_plan_discard(tab, wait, names, focus, keys, activate, 'Local owner / default', result)
-            elif scenario == 'connect':
-                stage = 'yard-profiles-exact-plan-discard'
-                profile_plan_discard(tab, wait, names, focus, keys, activate, destination + ' / default', result)
-                stage = 'host-refresh-overview-observation'
-                host(); tab('Overview', destination)
-                overview_detail = wait(lambda: nodes(lambda items: overview_observed_label(items, pid, destination, Atspi), stage))
-                stage = 'host-unicode-editor-visible'
-                tab('Yards', destination)
-                wait(lambda: 'Yard name' in names())
-                focus('Yard name')
-                accepted_connections = json.loads(saved)['connections']
-                assert len(accepted_connections) == 1
-                accepted = accepted_connections[0]
-                assert all(isinstance(accepted[key], str) and accepted[key] for key in ('id', 'hostId'))
-                stage = 'host-unicode-physical-typing'
-                keys('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', unicode_draft)
+            stage = "physical-section-tab"
+            deadline = time.monotonic() + 20
+            overview, settings = ((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Settings'))
+            row = (Atspi.Role.LIST_ITEM, LOCAL_YARD)
+            assert default_view(deadline)['focused'] == {row}, 'focus_target_unavailable'
+            default_key('F6', deadline, row)
+            # The first control of the page of a yard that is not created; it opens a plan and no more.
+            create = (Atspi.Role.PUSH_BUTTON, 'Create\u2026')
+            assert wait(lambda: current_focus() - {row}, deadline=deadline) == {create}, 'focus_target_unavailable'
+            # Back to the sections: GTK 4.14 enters them at the last one, later GTK at the selected one.
+            focused = create
+            for _ in range(len(SECTIONS)):
                 deadline = time.monotonic() + 20
-                root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-                observation = result.setdefault('unicode_observation', {})
-                stage = 'host-unicode-committed-entry'
-                wait(lambda: nodes(lambda items: committed_host_editor(items, pid, destination,
-                    unicode_draft, Atspi, observation), stage), deadline=deadline)
-                stage = 'host-unicode-persisted-draft'
-                wait(lambda: persisted_host_draft(root, accepted, unicode_draft, observation), deadline=deadline)
-                node = next(node for node in nodes() if node.get_name() == 'Yard name' and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-                assert interface_text(node.get_text_iface(), Atspi.Text) == unicode_draft, 'unicode_gtk_text_mismatch'
-                result['unicode_rtl_gtk_draft_saved'] = True
-                stage = 'editor-refresh-baseline'
-                original_editor = node
-                keys('-k', 'Left', '-M', 'shift', '-k', 'Left', '-k', 'Left', '-m', 'shift')
-                original_caret, original_selections = selection_baseline(node.get_text_iface(), Atspi.Text, len(unicode_draft))
-                before_refresh = wait(lambda: retained_observed(overview_detail, pid, Atspi, owned))
-                time.sleep(1.1)
-                stage = 'editor-refresh-action'
-                activate('Refresh', workspace=True)
-                stage = 'editor-refresh-completion'
-                wait(lambda: (value := retained_observed(overview_detail, pid, Atspi, owned)) and value != before_refresh)
-                # Compare before keyboard refocus, which may select all entry text.
-                stage = 'editor-refresh-continuity'
-                assert nodes(lambda items: editor_continuity(items, pid, Atspi, original_editor,
-                    unicode_draft, original_caret, original_selections), 'editor-refresh-continuity')
-                result['editor_continuity_focus'] = 'Refresh'
-                result['same_scope_refresh_retained_editor_caret_selection'] = True
-                stage = 'host-sync-separated-metadata'
-                tab('Sync', destination)
-                wait(lambda: (visible := names()) and any('Configuration Git' in name for name in visible) and any('Credentials · REDACTED' in name for name in visible))
-                result['typed_git_credentials_sections_visible'] = True
-                select_default(destination, 'ui-remote-yard')
-                projects(destination + ' / default', 'ui-remote-yard')
-            elif scenario == 'remote-restore':
-                stage = 'host-draft-restored-across-restart'
-                # This lifetime already switched to local/default above. Inspect
-                # the private saved draft without changing the selected local yard.
-                root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-                remote_scope = host_scope(json.loads((root / 'connections.json').read_bytes())['connections'][0])
-                assert any(draft['scope'] == remote_scope and draft['field'] == 'create:name' and draft['value'] == unicode_draft for draft in json.loads((root / 'desktop.json').read_bytes())['drafts']), 'draft_restart_missing'
-                result['draft_restart_preserved'] = True
-            elif scenario == 'local-restore':
-                stage = 'host-draft-rendered-after-owner-reselection'
-                tab('Yards', destination); wait(lambda: 'Yard name' in names()); focus('Yard name')
-                node = next(node for node in nodes() if node.get_name() == 'Yard name' and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-                assert interface_text(node.get_text_iface(), Atspi.Text) == unicode_draft, 'draft_restart_missing'
-                result['draft_restart_rendered'] = True
-                tab('Overview', destination)
-        if scenario in ('connect', 'remote-restore', 'local-restore', 'owner-focus-connect', 'owner-focus-restore'):
+                default_key('shift+Tab', deadline, focused)
+                before_key = focused
+                focused = next(iter(wait(lambda: current_focus() - {before_key}, deadline=deadline)))
+                assert focused[0] == Atspi.Role.PAGE_TAB, 'focus_target_unavailable'
+                if focused == overview: break
+            assert focused == overview, 'focus_target_unavailable'
+            def shown_section():
+                return observe_nodes(lambda items: selected_tab(items, Atspi), 'section')
+            for key, before_key, target in (('Right', overview, settings), ('Left', settings, overview)):
+                deadline = time.monotonic() + 20
+                default_key(key, deadline, before_key)
+                wait(lambda: current_focus() == {target}, deadline=deadline)
+                default_key('space', deadline, target)
+                wait(lambda: shown_section() == target[1], deadline=deadline)
+            default_view(deadline)
+            result["sections_switched_by_keyboard"] = True
+
+        if scenario in ('connect', 'remote-restore', 'local-restore'):
             stage = 'saved-navigation-context'
-            root = Path(os.environ['XDG_DATA_HOME']) / 'subyard/veranda'
-            restored_owner = scenario in ('local-restore', 'owner-focus-restore')
-            expected_yard = None if restored_owner else 'default'
-            expected_tab = 'Overview' if restored_owner else 'Projects'
+            record = connections()[0]
             def saved_context():
-                record = json.loads((root / 'connections.json').read_bytes())['connections'][0]
                 selected = json.loads((root / 'navigation.json').read_bytes())
-                expected_connection = None if scenario in ('remote-restore', 'owner-focus-connect') else record['id']
-                return (selected['connectionId'] == expected_connection
-                        and selected['yardName'] == expected_yard and selected['tab'] == expected_tab)
+                return saved_selection(selected, record['id'], scenario)
             wait(saved_context)
-            result['saved_owner_yard_tab_verified'] = True
+            result['saved_owner_yard_section_verified'] = True
         capture = Path(os.environ['VERANDA_GTK_CAPTURE'])
         capture_view(backend, capture)
         result['useful_view_capture_sha256'] = hashlib.sha256(capture.read_bytes()).hexdigest()
         stage = "physical-close"
-        if scenario == 'local' and os.environ.get('VERANDA_GTK_UI') != '1':
+        if scenario == 'local':
             default_key('alt+F4', time.monotonic() + 20)
         else:
             local_key('alt+F4')
         result["original_exit_code"] = 0
-        result["read_only_scope_verified"] = os.environ.get("VERANDA_GTK_UI") != "1" and scenario not in ('ime', 'ime-restore', 'profile-diagnostic')
+        result["read_only_scope_verified"] = os.environ.get("VERANDA_GTK_UI") != "1" and scenario not in ('ime', 'ime-restore', 'environments-diagnostic')
         result["owner_mutation_executed"] = False
     except BaseException as error:
         result.update(failure_stage=stage, failure_type=type(error).__name__)

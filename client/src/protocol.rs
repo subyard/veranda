@@ -53,6 +53,14 @@ macro_rules! open_enum {
 open_enum!(ReadinessFreshness {
     Absent => "absent", Outdated => "outdated", Stale => "stale", Current => "current"
 });
+open_enum!(RecordKind { Security => "security", Resource => "resource" });
+open_enum!(RecordState {
+    Ready => "ready", Drift => "drift", Undetermined => "unknown", Absent => "absent"
+});
+open_enum!(NetworkConvergence {
+    Converged => "converged", Drifted => "drifted", Undetermined => "unknown"
+});
+open_enum!(ProjectMode { Copied => "sync", Cloned => "clone", Bound => "bind" });
 open_enum!(SettingKind { Scalar => "scalar", File => "file" });
 open_enum!(SettingType {
     String => "string", Boolean => "boolean", Integer => "integer", Port => "port",
@@ -90,6 +98,12 @@ open_enum!(Automation { Manual => "manual" });
 open_enum!(SyncRegistration { Configured => "configured", NotConfigured => "not-configured", Broken => "broken" });
 open_enum!(CredentialState { Available => "available", Unavailable => "unavailable" });
 open_enum!(PlanTarget { LocalController => "local-controller", LocalOwner => "local-owner", RemoteOwner => "remote-owner" });
+open_enum!(RootUse { None => "none", Required => "required", Conditional => "conditional" });
+open_enum!(RootAuthorization { Ready => "ready", Prompt => "prompt", Unavailable => "unavailable" });
+open_enum!(PlanRecovery {
+    NotNeeded => "not-needed", Reversible => "reversible", Recreatable => "recreatable",
+    Irreversible => "irreversible"
+});
 open_enum!(RefusalSource { Config => "config", ReleaseGate => "release-gate", Host => "host" });
 open_enum!(SessionKind { Shell => "shell", Resources => "resources", Vscode => "vscode" });
 open_enum!(SessionScope { Yard => "yard", Host => "host" });

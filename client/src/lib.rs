@@ -5,12 +5,18 @@ pub mod compatibility;
 pub mod connections;
 pub mod diagnostics;
 pub mod functions;
+pub mod history;
+pub mod hosts;
 pub mod local_fleet;
+pub mod network;
+pub mod plan_facts;
 pub mod protocol;
+pub mod readiness;
 pub mod refusals;
 pub mod sessions;
 pub mod ssh;
 pub mod transport;
+pub mod validation;
 pub mod vocabulary;
 
 pub use transport::protected;

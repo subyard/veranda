@@ -41,10 +41,36 @@ pub struct OperationNote {
     pub outcome: String,
 }
 
+/// The colours that the user chose instead of those of the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Light,
+    Dark,
+}
+impl Appearance {
+    /// The name of a choice in the menu; none follows the system.
+    pub fn name(choice: Option<Self>) -> &'static str {
+        match choice {
+            None => "system",
+            Some(Self::Light) => "light",
+            Some(Self::Dark) => "dark",
+        }
+    }
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Light, Self::Dark]
+            .into_iter()
+            .find(|choice| Self::name(Some(*choice)) == name)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppState {
     schema: u32,
+    /// Left out at its default, so that an earlier Veranda still reads the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
     pub drafts: Vec<Draft>,
     pub operations: Vec<OperationNote>,
 }
@@ -53,6 +79,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
+            appearance: None,
             drafts: vec![],
             operations: vec![],
         }
@@ -96,6 +123,9 @@ fn nonsecret(value: &str) -> bool {
     .iter()
     .any(|marker| lower.contains(marker))
 }
+/// What a new yard is to be named and to start from.
+pub const CREATE_NAME: &str = "create:name";
+pub const CREATE_PRESET: &str = "create:preset";
 pub const PROFILE_SELECTION: &str = "profiles:selection";
 /// One profile switched on or off, followed by its name.
 pub const PROFILE_DRAFT: &str = "profile:";
@@ -257,6 +287,12 @@ impl AppState {
         *self = next;
         Ok(())
     }
+    /// Operations that nobody knows the outcome of.
+    pub fn unknown(&self) -> impl DoubleEndedIterator<Item = &OperationNote> {
+        self.operations
+            .iter()
+            .filter(|note| note.outcome == "unknown")
+    }
     pub fn intent(&mut self, note: OperationNote) -> Result<(), NativeError> {
         let mut next = self.clone();
         if next
@@ -322,6 +358,10 @@ impl AppState {
         self.drafts
             .retain(|draft| &draft.scope != scope || !done(&draft.field, &draft.value));
         self.drafts.len() != before
+    }
+    /// Drops the drafts of these fields. Returns whether there were any.
+    pub fn forget(&mut self, scope: &StateKey, fields: &[String]) -> bool {
+        self.settle(scope, |field, _| fields.iter().any(|gone| gone == field))
     }
     /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
     pub fn forget_drafts(&mut self, connection: &str) {

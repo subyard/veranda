@@ -517,6 +517,135 @@ fn choices_of_a_newer_owner_and_missing_settings_keep_the_draft_and_send_nothing
         false,
     );
     assert!(missing.change().is_none() && !missing.settle(&mut state.clone(), &key()));
-    assert!(missing.note().ends_with("This server does not offer this."));
+    assert!(missing
+        .blocked()
+        .unwrap()
+        .ends_with("This server does not offer this."));
     assert_eq!(state.value(&key(), &draft), Some("true"));
+}
+
+#[test]
+fn a_row_says_who_turned_it_on_what_the_host_found_and_what_a_draft_changes() {
+    let mut state = AppState::default();
+    let mut details = yard(
+        &[
+            ("own", &[SHARED_REMOVE, YARD_ADD]),
+            ("shared", &[SHARED_ADD]),
+            ("off", &[]),
+        ],
+        Some("own"),
+        Some(""),
+    );
+    let set = |details: &mut Yard, name: &str, change: Value| {
+        let list = details.profiles.iter_mut();
+        let old = list.into_iter().find(|old| old.name() == name).unwrap();
+        let mut raw = fixture("profile-list")["profiles"][0].clone();
+        raw["name"] = json!(name);
+        raw["provenance"] = old
+            .provenance()
+            .iter()
+            .map(|level| {
+                let action = match level.action() {
+                    SelectionAction::Add => "add",
+                    SelectionAction::Remove => "remove",
+                    _ => "default",
+                };
+                json!({"action": action, "scope": level.scope(), "role": level.role()})
+            })
+            .collect();
+        for (field, value) in change.as_object().unwrap() {
+            raw[field] = value.clone();
+        }
+        *old = serde_json::from_value(raw).unwrap();
+    };
+    set(
+        &mut details,
+        "off",
+        json!({"effective": false, "convergence": "changes-required"}),
+    );
+    set(
+        &mut details,
+        "shared",
+        json!({"convergence": "unknown", "diagnostic": "yard-not-running"}),
+    );
+    let shown = |details: &Yard, state: &AppState, current| -> Vec<_> {
+        let rows = rows(&details.profiles, &details.form(state), current).into_iter();
+        rows.map(|row| (row.name, row.detail, row.on, row.state.1, row.setup))
+            .collect()
+    };
+    let row = |name: &str, detail: &str, on, state, setup| {
+        (name.to_owned(), detail.to_owned(), on, state, setup)
+    };
+    let again = Some("Set up again…");
+    assert_eq!(
+        shown(&details, &state, true),
+        [
+            row(
+                "own",
+                "Turned on for this yard.",
+                true,
+                "In the yard",
+                again
+            ),
+            row(
+                "shared",
+                "Turned on for all hosts.",
+                true,
+                "Known when the yard runs",
+                None
+            ),
+            row("off", "Off.", false, "Not in the yard", None),
+            row(
+                "default-profile",
+                "Turned on by default.",
+                true,
+                "In the yard",
+                again
+            ),
+        ]
+    );
+    let earlier = shown(&details, &state, false);
+    assert_eq!(
+        (earlier[0].3, earlier[2].3),
+        ("being checked", "being checked")
+    );
+    assert_eq!(difference(&details.profiles, &details.form(&state)), None);
+
+    for (name, on) in [("off", "true"), ("shared", "false")] {
+        let field = format!("{PROFILE_DRAFT}{name}");
+        state.remember(key(), field, on.into()).unwrap();
+    }
+    state
+        .remember(key(), "setting:A".into(), "1".into())
+        .unwrap();
+    let drafted = shown(&details, &state, true);
+    assert_eq!(drafted[1].1, "Will be turned off.");
+    // Nothing is set up before the change is saved.
+    assert_eq!(
+        drafted[2],
+        row(
+            "off",
+            "Will be turned on.",
+            true,
+            "Not in the yard yet",
+            None
+        )
+    );
+    let form = details.form(&state);
+    let change = difference(&details.profiles, &form).unwrap();
+    assert_eq!(change, "−shared +off");
+    let fields = drafts(&state, &key());
+    assert_eq!(fields, ["profile:off", "profile:shared"]);
+    assert!(state.forget(&key(), &fields) && !state.forget(&key(), &fields));
+    assert_eq!(state.drafts.len(), 1);
+
+    set(
+        &mut details,
+        "own",
+        json!({"eligible": false, "eligibility": "exclusive-role"}),
+    );
+    let form = details.form(&state);
+    let own = &rows(&details.profiles, &form, true)[0];
+    assert!(!own.free && own.setup.is_none() && own.state.1 == "Not available");
+    assert_eq!(own.detail, "Only for a yard that was created with it.");
 }

@@ -817,17 +817,17 @@ def validate_summary(result, rc, growth=False, wayland=False, requested_cycles=N
         assert result['failedCase'] is not None or set(result['passed']) == expected
 
 
-def refusal_text(root, engine, revision=None):
+def refusal_text(root, engine, revision=None, place='This computer'):
     """What the page of a host below the minimum revision says, or None when it is admitted."""
     contract = json.loads((root / 'compatibility.json').read_text(encoding='utf8'))['contract']
     if revision is not None and revision >= contract['minimumRevision']: return None
-    return f"Needs Subyard {contract['minimumRelease']} or newer. This server has {engine}."
+    return f"Needs Subyard {contract['minimumRelease']} or newer. {place} has {engine}."
 
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
     for revision in [None, 3, 5]:
-        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This server has test.'
+        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This computer has test.'
     for revision in [6, 7]:
         assert refusal_text(root, 'test', revision) is None
 
@@ -1893,7 +1893,8 @@ def main():
             wait(lambda: reconcile_ready(lambda: find('Reconcile yard', buttons), Atspi.StateType.ENABLED, reconcile_checkpoint))
 
     def mismatch(version, engine):
-        expected = refusal_text(root, engine)
+        place = 'This server' if context == 'remote' else 'This computer'
+        expected = refusal_text(root, engine, place=place)
         assert expected is not None, engine
         boundary('mismatch.message')
         wait(lambda: expected in text())
@@ -2450,22 +2451,44 @@ def admission_session(argv):
                     observer = tree.gtk_observer
                     items = observer.read(time.monotonic() + 10)
                     labels = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LABEL]
-                    # Accessible names from desktop/src/pages.rs (mnemonic underscores removed).
-                    mutations = {node.get_name(): node.get_state_set().contains(observer.atspi.StateType.SENSITIVE)
-                                 for node in items if node.get_role() == observer.atspi.Role.PUSH_BUTTON
-                                 and (node.get_name() in {'Start', 'Stop', 'Reconcile', 'Execute reviewed plan'}
-                                      or (node.get_name() or '').startswith('Review '))}
+                    # Accessible names from desktop/src/wording.rs and desktop/src/window/overview.rs.
+                    roles = observer.atspi.Role
+                    def enabled(node):
+                        # GTK marks only the disabled widget itself and not what it contains.
+                        while node and node.get_role() not in (roles.FRAME, roles.WINDOW, roles.APPLICATION):
+                            if not node.get_state_set().contains(observer.atspi.StateType.SENSITIVE): return False
+                            node = node.get_parent()
+                        return True
+                    def named(role, usable=False):
+                        return [node.get_name() or '' for node in items if node.get_role() == role and (not usable
+                                or node.get_state_set().contains(observer.atspi.StateType.SHOWING) and enabled(node))]
+                    usable = named(roles.PUSH_BUTTON, usable=True)
+                    # The names of every action that can start an operation, enabled ones only.
+                    mutations = [name for name in usable if name.split(' ')[0] in
+                                 ('Start', 'Stop', 'Stop\u2026', 'Create', 'Create\u2026', 'Review', 'Apply')]
+                    menus = named(roles.TOGGLE_BUTTON, usable=True).count('More actions')
+                    # The rows of the navigator only: the page has rows as well.
+                    states = {node.get_name(): node.get_description() for node in items
+                              if node.get_role() == roles.LIST_ITEM and node.get_parent().get_name() == 'Navigator'}
+                    yards = [name for name in states if (name or '').startswith('This computer / ')]
                     if role == 'admitted':
-                        assert {'Start', 'Stop', 'Reconcile'} <= {name for name, enabled in mutations.items() if enabled}, mutations
                         assert tree.gtk_observation['kind'] == 'gtk-controllable-fleet'
-                        assert labels.count('Connected') == 1
-                        rows = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LIST_ITEM]
-                        assert len([name for name in rows if name.startswith('Local owner / ')]) == 20
+                        assert states['This computer'] == 'Connected', states
+                        assert len(yards) == 20
+                        assert {'Overview', 'Settings', 'Environments'} <= set(named(roles.PAGE_TAB))
+                        assert menus == 1
+                        # The positive control: this engine lets the client change something.
+                        # The yard is not created, or without Incus in an unknown state.
+                        assert sorted(mutations) in (['Create\u2026'], ['Start', 'Stop\u2026']), usable
                     else:
+                        assert states['This computer'] == 'Needs an update', states
                         assert labels.count(expected) == 1, labels
                         assert not any('incompatible_engine' in (name or '') for name in labels), labels
-                        assert 'Connected' not in labels
-                        assert not any(mutations.values()), mutations
+                        assert not yards and not named(roles.PAGE_TAB)
+                        # Nothing but these can be used, whatever a later action is called.
+                        assert set(usable) <= {'Refresh', 'Connect a server', 'Try again', 'Search', 'Main menu', 'Hide the yards', 'Minimize', 'Maximize', 'Close'}, usable
+                        assert usable.count('Try again') == usable.count('Connect a server') == 1, usable
+                        assert not menus and set(states) == {'Hosts and yards', 'This computer'}, states
                     results.append({'role': role, 'engineVersion': negotiated['engineVersion'],
                                     'contractRevision': revision, 'refusal': expected, 'mutationButtons': mutations})
                 finally:

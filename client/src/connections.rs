@@ -63,6 +63,10 @@ impl NavigationSelection {
                     | "Projects"
                     | "Profiles"
                     | "Settings"
+                    | "Environments"
+                    | "Repository"
+                    | "Keys and secrets"
+                    | "Network"
                     | "Diagnostics"
                     | "Sync"
                     | "About"
@@ -436,7 +440,7 @@ impl ConnectionStore {
         if existing.is_some_and(|record| record.public_host_key != key.key) && repair.is_none() {
             return Err(NativeError::new(
                 "host_key_changed",
-                "The registered SSH host key changed. Verify the replacement independently, then use Repair host key.",
+                "The registered SSH host key changed. Verify the replacement independently, then use Review server key.",
             ));
         }
         let previous_fingerprint = repair

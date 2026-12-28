@@ -31,6 +31,21 @@
       "operation-exact-plan-v1",
       "operation-steps-v1"
     ],
+    "yardChecks": [
+      "yard-readiness-detail-v1"
+    ],
+    "network": [
+      "network-status-v1"
+    ],
+    "settingsHistory": [
+      "host-sync-history-v1"
+    ],
+    "knownHosts": [
+      "host-list-v1"
+    ],
+    "settingsReview": [
+      "settings-review-v1"
+    ],
     "cancellation": [
       "cancellation"
     ],

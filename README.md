@@ -1,7 +1,7 @@
 # Veranda
 
 Veranda is the native desktop client for [Subyard](https://github.com/subyard/subyard), written in
-Rust with gtk4-rs. It manages hosts, yards and projects through the Subyard engine's Yard RPC
+Rust with gtk4-rs and libadwaita. It manages hosts, yards and projects through the Subyard engine's Yard RPC
 contract, locally or over SSH.
 
 ![Veranda showing the projects of a local yard](docs/images/veranda.png)

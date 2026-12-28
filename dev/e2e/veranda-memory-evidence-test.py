@@ -26,7 +26,43 @@ spec.loader.exec_module(memory)
 fixture = memory.fixture
 
 
+def accessible_driver():
+    """The input driver, names for its accessibility interface and a maker of synthetic nodes."""
+    spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+    driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+    roles = ('LIST', 'LIST_ITEM', 'LABEL', 'PANEL', 'GROUPING', 'TEXT', 'ENTRY', 'PUSH_BUTTON', 'MENU_ITEM')
+    states = ('SHOWING', 'SELECTED', 'FOCUSED', 'EDITABLE', 'DEFUNCT')
+    atspi = SimpleNamespace(Role=SimpleNamespace(**{name: name for name in roles}),
+                            StateType=SimpleNamespace(**{name: name.lower() for name in states}))
+    class Node:
+        def __init__(self, role, name, parent=None, states=('showing',)):
+            self.role, self.name, self.states, self.pid, self.children = role, name, set(states), 7, []
+            self.parent = parent
+            if parent is not None: parent.children.append(self)
+        def get_parent(self): return self.parent
+        def get_child_count(self): return len(self.children)
+        def get_child_at_index(self, index): return self.children[index]
+        def get_role(self): return self.role
+        def get_name(self): return self.name
+        def get_description(self): return 'Running'
+        def get_process_id(self): return self.pid
+        def get_text_iface(self): return self
+        def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
+    return driver, atspi, Node
+
+
 class EvidenceChecks(unittest.TestCase):
+    def test_menu_input_needs_the_focus_on_the_first_of_two_entries(self):
+        driver, atspi, Node = accessible_driver()
+        for focus, entries, expected in ((0, 2, True), (1, 2, False), (None, 2, False), (0, 1, False), (0, 3, False)):
+            with self.subTest(focus=focus, entries=entries):
+                group = Node('PANEL', '')
+                items = [Node('MENU_ITEM', '', group, ('showing', 'focused') if index == focus else ('showing',))
+                         for index in range(entries)]
+                self.assertEqual(driver.first_menu_item_focused([group, *items], 7, atspi), expected)
+        outside = Node('PUSH_BUTTON', 'More actions', None, ('showing', 'focused'))
+        self.assertFalse(driver.first_menu_item_focused([outside, group, *items], 7, atspi))
+
     def test_resource_environment_never_inherits_forced_renderer_or_trace(self):
         spec=importlib.util.spec_from_file_location('measure_default_renderer',ROOT/'dev/measure-veranda.py')
         measure=importlib.util.module_from_spec(spec);spec.loader.exec_module(measure)
@@ -181,35 +217,10 @@ class EvidenceChecks(unittest.TestCase):
             manifest = assets / 'prepared-assets.json'; manifest.write_text(json.dumps(data)); manifest.chmod(0o600)
             yield root, assets, engine, data
 
-    def test_destination_requires_actual_owned_panel_and_unique_focused_editable_text(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(PANEL=39, LABEL=29, TEXT=61, PUSH_BUTTON=43),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', EDITABLE='editable', DEFUNCT='defunct'))
-        def node(role, name, *states, parent=None, pid=77):
-            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_process_id=lambda: pid,
-                get_parent=lambda: parent, get_state_set=lambda: SimpleNamespace(contains=lambda value: value in states))
-        panel = node(39, '', 'showing'); other = node(39, '', 'showing')
-        button = node(43, 'Connect remote host', 'showing')
-        nav_label = node(29, 'Connect remote host', 'showing', parent=button)
-        title = node(29, 'Connect remote host', 'showing', parent=panel)
-        editor = node(61, 'Remote SSH destination', 'showing', 'focused', 'editable', parent=panel)
-        valid = [panel, button, nav_label, title, editor]
-        for allowed, items in ((True, valid), (False, [panel, button, nav_label, editor]),
-                (False, [panel, other, title, node(61, 'Remote SSH destination', 'showing', 'focused', 'editable', parent=other)]),
-                (False, [panel, title, node(29, 'Remote SSH destination', 'showing', 'focused', 'editable', parent=panel)]),
-                (False, [panel, title, node(61, 'Remote SSH destination', 'showing', 'focused', parent=panel)]),
-                (False, valid + [node(61, 'Remote SSH destination', 'showing', parent=panel)]),
-                (False, [panel, title, node(61, 'Remote SSH destination', 'showing', 'focused', 'editable', parent=panel, pid=88)])):
-            with self.subTest(allowed=allowed), patch.object(driver, 'x11_input') as physical:
-                if driver.remote_editor_ready(items, 77, atspi):
-                    physical(77, ['type', '--', '庭院 مرحبا α'])
-                self.assertEqual(physical.call_count, int(allowed))
-
     def test_ime_observation_keeps_original_read_order_result_and_bounded_values(self):
         spec = importlib.util.spec_from_file_location('ime_observed_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        proof = dict(scope=True, owned=True, unique_editor=True, focused=True, same_editor=True)
+        proof = dict(owned=True, unique_editor=True, focused=True, same_editor=True)
         for count, text, kind in [(0, '', 'empty'), (1, 'r', 'nonempty'), (0, 'r', 'none'),
                                   (1, None, 'none'), (20, 'x' * 20, 'nonempty')]:
             with self.subTest(count=count, kind=kind):
@@ -246,7 +257,7 @@ class EvidenceChecks(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, '^ime_preedit_committed_early$'):
                     driver.compose_ime(lambda *args: keys.append(args),
                         lambda: driver.interface_text(None, api, observation,
-                            dict(scope=True, owned=True, unique_editor=True, focused=True, same_editor=True)),
+                            dict(owned=True, unique_editor=True, focused=True, same_editor=True)),
                         lambda _: self.fail('wait must not run'), lambda *args: captures.append(args),
                         lambda: self.fail('persist must not run'))
                 self.assertEqual(keys, [('-M', 'shift', '-k', 'space', '-m', 'shift'), ('-k', 'r')])
@@ -352,200 +363,6 @@ class EvidenceChecks(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'accessible_text_limit_exceeded'):
                     driver.interface_text(interface, TextAPI)
                 content.assert_not_called()
-
-    def test_unicode_delivery_and_scoped_persistence_share_one_deadline_and_private_scalars(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
-        branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                      and any(isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant)
-                              and item.value.value == 'host-unicode-editor-visible' for item in node.body))
-        start = next(index for index, node in enumerate(branch.body) if isinstance(node, ast.Assign)
-                     and isinstance(node.value, ast.Constant) and node.value.value == 'host-unicode-editor-visible')
-        stop = next(index for index, node in enumerate(branch.body) if isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Constant) and node.value.value == 'editor-refresh-baseline')
-        actual = compile(ast.Module(body=branch.body[start:stop], type_ignores=[]), 'actual-unicode-boundary', 'exec')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29, PANEL=39, TEXT=61),
-            StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused', EDITABLE='editable', DEFUNCT='defunct'))
-        class Node:
-            def __init__(self, role, name='', states=('showing',)):
-                self.role, self.name, self.states, self.pid = role, name, set(states), 7
-                self.parent, self.children, self.text = None, [], ''
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return self.pid
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-            def get_text_iface(self): return self
-        expected, wrong = '庭院 مرحبا α', 'PRIVATE_UNKNOWN_TEXT'
-        accepted, foreign, destination = 'PRIVATE_ACCEPTED_ID', 'PRIVATE_FOREIGN_ID', 'PRIVATE_HOST'
-        faults = ('exact', 'file-pending', 'wrong-text', 'incomplete-text', 'foreign-scope', 'duplicate-draft',
-                  'malformed-tree', 'unowned-editor', 'wrong-focus', 'wrong-role', 'ambiguous-editor', 'late-text-change')
-        for fault in faults:
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='veranda-unicode-', dir='/tmp') as temporary:
-                root = Path(temporary) / 'subyard/veranda'; root.mkdir(parents=True, mode=0o700)
-                def document(connection=accepted, copies=1):
-                    path = root / 'desktop.json'
-                    path.write_text(json.dumps({'drafts': [{'scope': {'connection': connection, 'host': 'shared-host', 'yard': None},
-                        'field': 'create:name', 'value': expected}] * copies})); path.chmod(0o600)
-                if fault != 'file-pending':
-                    document(foreign if fault == 'foreign-scope' else accepted, 3 if fault == 'duplicate-draft' else 1)
-                nav = Node(31, 'Owner hosts and yards'); row = Node(32, states=('showing', 'selected'))
-                label = Node(29, destination); heading = Node(29, destination); panel = Node(39)
-                nav.children = [row]; row.parent = nav; row.children = [label]; label.parent = row; heading.parent = panel
-                editor = Node(61, 'Yard name', ('showing', 'focused', 'editable'))
-                editor.text = wrong if fault == 'wrong-text' else expected
-                items = [nav, row, label, heading, panel, editor]
-                if fault == 'malformed-tree': nav.children = []
-                if fault == 'unowned-editor': editor.pid = 8
-                if fault == 'wrong-focus': editor.states.remove('focused')
-                if fault == 'wrong-role': editor.role = 29
-                if fault == 'ambiguous-editor': items.append(Node(61, 'Yard name', ('showing', 'focused', 'editable')))
-                atspi.Text = SimpleNamespace(get_character_count=lambda value: len(value.text),
-                    get_text=lambda value, start, end: value.text[start:end - 1] if fault == 'incomplete-text' else value.text[start:end])
-                commands, deadlines, persisted, reads, clock_reads = [], [], [], [], []
-                clock, result = [100], {'original_exit_code': 1}
-                def monotonic(): clock_reads.append(True); return clock[0]
-                def keys(*arguments):
-                    self.assertEqual(arguments, ('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', expected))
-                    commands.append(arguments)
-                def nodes(observe=None, site=None): return observe(items) if observe is not None else items
-                def draft(*arguments):
-                    persisted.append(True)
-                    if fault == 'file-pending' and len(persisted) == 2: document()
-                    value = driver.persisted_host_draft(*arguments)
-                    if value and fault == 'late-text-change': editor.text = wrong
-                    return value
-                def wait(predicate, seconds=20, deadline=None):
-                    end = clock[0] + seconds if deadline is None else deadline
-                    if deadline is not None: deadlines.append(deadline)
-                    while clock[0] < end:
-                        value = predicate()
-                        if value: return value
-                        clock[0] += 1
-                    raise TimeoutError(namespace['stage'])
-                namespace = dict(vars(driver), pid=7, destination=destination, unicode_draft=expected, Atspi=atspi,
-                    saved=json.dumps({'connections': [{'id': accepted, 'hostId': 'shared-host'}]}), result=result, nodes=nodes, wait=wait,
-                    keys=keys, names=lambda: {'Yard name'}, focus=lambda name: None,
-                    tab=lambda name, scope: self.assertEqual((name, scope), ('Yards', destination)),
-                    time=SimpleNamespace(monotonic=monotonic), persisted_host_draft=draft)
-                read_bytes = Path.read_bytes
-                def read(path): reads.append(path); return read_bytes(path)
-                failure = None
-                with patch.dict(os.environ, XDG_DATA_HOME=temporary), patch.object(Path, 'read_bytes', read):
-                    try: exec(actual, namespace)
-                    except (TimeoutError, AssertionError, driver.InconsistentNavigation) as error: failure = error
-                self.assertEqual(len(commands), 1)  # No resend, including text/persistence timeouts.
-                self.assertEqual(clock_reads, [True])
-                self.assertTrue(deadlines and all(end == 120 for end in deadlines))
-                self.assertLessEqual(clock[0], 120)
-                self.assertEqual(result['original_exit_code'], 1)
-                if fault in ('exact', 'file-pending'):
-                    self.assertIsNone(failure); self.assertTrue(result['unicode_rtl_gtk_draft_saved'])
-                    self.assertEqual(deadlines, [120, 120])
-                    self.assertEqual(len(reads), 1)
-                else:
-                    self.assertIsNotNone(failure); self.assertNotIn('unicode_rtl_gtk_draft_saved', result)
-                    if fault in ('wrong-text', 'incomplete-text', 'foreign-scope', 'duplicate-draft'):
-                        self.assertIsInstance(failure, TimeoutError); self.assertEqual(clock[0], 120)
-                        self.assertEqual(namespace['stage'], 'host-unicode-committed-entry' if fault in ('wrong-text', 'incomplete-text') else 'host-unicode-persisted-draft')
-                    elif fault in ('malformed-tree', 'unowned-editor', 'ambiguous-editor'):
-                        self.assertIsInstance(failure, driver.InconsistentNavigation)
-                    else: self.assertIsInstance(failure, AssertionError)
-                if fault in ('wrong-text', 'incomplete-text'):
-                    self.assertEqual(persisted, []); self.assertEqual(reads, [])
-                if fault == 'duplicate-draft':
-                    self.assertEqual(result['unicode_observation']['matching_draft_count'], 2)
-                if fault == 'late-text-change':
-                    self.assertEqual(str(failure), 'unicode_gtk_text_mismatch')  # Existing final assert still owns this boundary.
-                observation = result.get('unicode_observation', {})
-                self.assertTrue(all(value is None or type(value) in (bool, int) for value in observation.values()))
-                self.assertTrue(all(value is None or type(value) is bool or 0 <= value <= 32768 for value in observation.values()))
-                for private in (expected, wrong, accepted, foreign, destination, temporary):
-                    self.assertNotIn(private, json.dumps(result))
-
-    def test_editor_continuity_is_compared_with_refresh_focus_before_refocus(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(PUSH_BUTTON=43, TEXT=61, LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', EDITABLE='editable', DEFUNCT='defunct'))
-        def node(role, name, states):
-            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_process_id=lambda: 77,
-                get_state_set=lambda: SimpleNamespace(contains=lambda value: value in states))
-        refresh = node(43, 'Refresh', ('showing','focused'))
-        editor = node(61, 'Yard name', ('showing','editable'))
-        iface = SimpleNamespace(contents='庭院 مرحبا α', get_caret_offset=lambda: 4, selections=[(2,4)])
-        atspi.Text = SimpleNamespace(get_character_count=lambda interface: len(interface.contents),
-            get_text=lambda interface, start, end: interface.contents[max(0, min(start, len(interface.contents))):max(0, min(end, len(interface.contents)))],
-            get_n_selections=lambda interface: len(interface.selections),
-            get_selection=lambda interface, index: SimpleNamespace(start_offset=interface.selections[index][0], end_offset=interface.selections[index][1]))
-        editor.get_text_iface = lambda: iface
-        self.assertEqual(driver.selection_baseline(iface,atspi.Text,len(iface.contents)),(4,[(2,4)]))
-        for caret, selections in ((4,[]),(4,[(4,4)]),(-1,[(2,4)]),(11,[(2,4)]),
-                                  (True,[(2,4)]),(3,[(2,4)])):
-            iface.selections = selections
-            with self.subTest(caret=caret,selections=selections), \
-                    patch.object(iface,'get_caret_offset',return_value=caret), \
-                    self.assertRaisesRegex(AssertionError,'refresh_reset_selection'):
-                driver.selection_baseline(iface,atspi.Text,len(iface.contents))
-        iface.selections = [(2,4)]
-        self.assertTrue(driver.editor_continuity([refresh,editor],77,atspi,editor,'庭院 مرحبا α',4,[(2,4)]))
-        with self.assertRaisesRegex(AssertionError,'refresh_reset_caret'):
-            driver.editor_continuity([refresh,editor],77,atspi,editor,'庭院 مرحبا α',3,[(2,4)])
-        for selections in ([], [(3,4)], [(-1,4)], [(2,11)], [(2,4),(5,6)]):
-            iface.selections = selections
-            if not selections:self.assertEqual(driver.selection_ranges(iface,atspi.Text,len(iface.contents)),[])
-            with self.subTest(selections=selections), self.assertRaisesRegex(AssertionError,'refresh_reset_selection'):
-                driver.editor_continuity([refresh,editor],77,atspi,editor,'庭院 مرحبا α',4,[(2,4)])
-        iface.selections = [(2,4)]
-        for items in ([node(43,'Copy shell command',('showing','focused')),editor],
-                      [refresh,node(29,'Yard name',('showing','editable'))], [refresh,editor,editor]):
-            with self.subTest(items=items), self.assertRaisesRegex(AssertionError,'focus_target_unavailable'):
-                driver.editor_continuity(items,77,atspi,editor,'庭院 مرحبا α',4,[(2,4)])
-
-    def test_retained_overview_text_observes_update_without_hidden_name_or_partial_timestamp(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        stamp = '2026-10-19T16:00:00.123456789Z'
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing', DEFUNCT='defunct'))
-        def node(pid=77, role=29, states=('showing',), contents='Owner: synthetic\nObserved: '+stamp):
-            value = SimpleNamespace(pid=pid, role=role, states=set(states), contents=contents, hidden=False)
-            value.get_process_id=lambda:value.pid; value.get_role=lambda:value.role
-            value.get_state_set=lambda:SimpleNamespace(contains=lambda state:state in value.states)
-            value.get_name=lambda:'' if value.hidden else value.contents
-            value.get_text_iface=lambda:value
-            return value
-        detail=node()
-        atspi.Text=SimpleNamespace(get_character_count=lambda interface:len(interface.contents),
-            get_text=lambda interface,start,end:interface.contents[start:end])
-        with patch.object(driver,'navigation_context',return_value={'scope':'owner','heading':True}):
-            self.assertIs(driver.overview_observed_label([detail],77,'owner',atspi),detail)
-            for items in ([],[node(pid=88)],[node(states=('showing','defunct'))],[node(contents='No observation')],
-                          [detail,node()],[node(role=61)]):
-                with self.subTest(items=items):self.assertIsNone(driver.overview_observed_label(items,77,'owner',atspi))
-        with patch.object(driver,'navigation_context',return_value={'scope':'other','heading':True}), \
-                self.assertRaisesRegex(AssertionError,'local_scope_changed'):
-            driver.overview_observed_label([detail],77,'owner',atspi)
-        detail.hidden=True;detail.states.clear()
-        with patch.object(detail,'get_name',side_effect=AssertionError('hidden Name must not be read')), \
-                patch.object(driver,'process_identity') as unused, patch('builtins.print') as output:
-            checks=[];owned=lambda:checks.append(True)
-            self.assertEqual(driver.retained_observed(detail,77,atspi,owned),stamp)
-            detail.contents='Owner: synthetic\nObserved: 2026-10-19T16:00:01Z'
-            self.assertEqual(driver.retained_observed(detail,77,atspi,owned),'2026-10-19T16:00:01Z')
-            with patch.object(atspi.Text,'get_text',return_value=detail.contents[:-1]):
-                self.assertIsNone(driver.retained_observed(detail,77,atspi,owned))
-            detail.contents='Owner: synthetic\nObserved: 2026-10-19T16:00:'
-            self.assertIsNone(driver.retained_observed(detail,77,atspi,owned))
-            self.assertEqual(len(checks),4);output.assert_not_called();unused.assert_not_called()
-        for invalid in (node(pid=88),node(role=61),node(states=('defunct',))):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(AssertionError,'focus_target_unavailable'):
-                driver.retained_observed(invalid,77,atspi,lambda:None)
-        with self.assertRaisesRegex(AssertionError,'GUI identity changed'):
-            driver.retained_observed(detail,77,atspi,lambda:(_ for _ in ()).throw(AssertionError('GUI identity changed')))
 
     def test_resource_prepared_assets_requires_gtk_before_native_work(self):
         for flags in ([], ['--configured-fleet'], ['--x11'], ['--short'], ['--diagnostic-gdk-gl']):
@@ -811,33 +628,6 @@ class EvidenceChecks(unittest.TestCase):
             get_process_id=lambda: 7, get_name=lambda: 'Connect', get_role=lambda: 29)
         self.assertFalse(driver.focused_button([wrong_role], 7, 'Connect', atspi))
 
-    def test_coherent_owner_read_recovers_replaced_getter_without_resending_home(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        class ApiError(Exception):
-            domain, code = 'atspi_error', 1
-        state = {'focused': 3, 'replacement': False, 'reads': 0}
-        commands, diagnostics = [], {}
-        def read(deadline):
-            state['reads'] += 1
-            def get_parent():
-                if state['replacement']:
-                    state['replacement'] = False
-                    raise ApiError('private payload must never be retained')
-                return {'order': ['Local owner', 'Local owner / default', 'Remote owner', 'Remote owner / default'],
-                        'owners': [True, False, True, False], 'focused': state['focused']}
-            return SimpleNamespace(get_parent=get_parent)
-        def send(key):
-            commands.append(key)
-            state.update(focused=0, replacement=True)
-        with patch.object(driver.time, 'sleep'):
-            driver.navigate_owner(lambda: driver.coherent_observation(read, lambda row: row.get_parent(),
-                driver.time.monotonic() + 20, diagnostics, ApiError, 'navigation'), send, 'Local owner')
-        self.assertEqual(commands, ['Home'])
-        self.assertEqual(state['reads'], 3)
-        self.assertEqual(diagnostics['read_error_count'], 1)
-        self.assertNotIn('private payload', json.dumps(diagnostics))
-
     def test_coherent_owner_read_deadline_and_fatal_boundaries(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
@@ -863,27 +653,9 @@ class EvidenceChecks(unittest.TestCase):
         error = ApiError()
         def failed_input(key): commands.append(key); raise error
         with self.assertRaises(ApiError) as caught:
-            driver.navigate_owner(lambda: {'order': ['owner', 'yard'], 'owners': [True, False], 'focused': 1}, failed_input, 'owner')
+            driver.focus_control(lambda: False, failed_input)
         self.assertIs(caught.exception, error)
-        self.assertEqual(commands, ['Home'])
-
-    def test_coherent_diagnostic_error_is_tagged_separately(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        class ApiError(Exception):
-            domain, code = 'atspi_error', 0
-        def stale_state(): raise ApiError('unsafe diagnostic payload')
-        reads = iter([[SimpleNamespace(get_state_set=stale_state)], []])
-        atspi = SimpleNamespace(StateType=SimpleNamespace(FOCUSED='focused'))
-        diagnostics = {}
-        with patch.object(driver.time, 'sleep'):
-            driver.coherent_observation(lambda end: next(reads),
-                lambda items: driver.owner_focus_observation(items, 7, 'owner', atspi),
-                driver.time.monotonic() + 20, diagnostics, ApiError, 'diagnostic-focus')
-        self.assertEqual(diagnostics['diagnostic_read_error_count'], 1)
-        self.assertEqual(diagnostics['last_diagnostic_read_error']['category'], 'diagnostic')
-        self.assertGreater(diagnostics['last_diagnostic_read_error']['line'], 0)
-        self.assertNotIn('unsafe diagnostic payload', json.dumps(diagnostics))
+        self.assertEqual(commands, ['Tab'])
 
     def test_coherent_read_reports_timeout_after_ambiguity_gives_way_to_incomplete_tree(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
@@ -971,939 +743,12 @@ class EvidenceChecks(unittest.TestCase):
                 self.assertEqual(diagnostics.get('read_error_count', 0), reads.count('API'))
                 self.assertEqual(clock[0] < deadline, verdict == 'fatal')
 
-    def test_local_restore_draft_inspection_returns_to_overview_before_saved_context(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
-        def boundary(stage):
-            return next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                        and any(isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant)
-                                and item.value.value == stage for item in node.body))
-        actual = compile(ast.Module(body=[*boundary('host-draft-rendered-after-owner-reselection').body,
-                                         boundary('saved-navigation-context')], type_ignores=[]),
-                         'actual-local-restore-sequence', 'exec')
-        for stale_persistence in (False, True):
-            with self.subTest(stale_persistence=stale_persistence), tempfile.TemporaryDirectory(prefix='veranda-local-tab-', dir='/tmp') as temporary:
-                root = Path(temporary) / 'subyard/veranda'; root.mkdir(parents=True, mode=0o700)
-                connection = 'synthetic-remote-owner'; destination = 'Synthetic remote'
-                (root / 'connections.json').write_text(json.dumps({'connections': [{'id': connection}]}))
-                selected = {'connectionId': connection, 'yardName': None, 'tab': 'Overview'}
-                def persist():
-                    (root / 'navigation.json').write_text(json.dumps(selected))
-                    (root / 'navigation.json').chmod(0o600)
-                persist(); physical_tabs = []; visible = {'tab': 'Overview'}
-                def tab(name, scope):
-                    self.assertEqual(scope, destination)
-                    physical_tabs.append(name); visible['tab'] = name
-                    if not stale_persistence or name != 'Overview':
-                        selected['tab'] = name; persist()
-                text = '庭院 مرحبا α'
-                editor = SimpleNamespace(get_name=lambda: 'Yard name',
-                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state == 'focused'),
-                    get_text_iface=lambda: SimpleNamespace(value=text))
-                def focus(name):
-                    self.assertEqual((name, visible['tab']), ('Yard name', 'Yards'))
-                def wait(predicate):
-                    if not predicate(): raise TimeoutError(namespace['stage'])
-                atspi = SimpleNamespace(StateType=SimpleNamespace(FOCUSED='focused'),
-                    Text=SimpleNamespace(get_character_count=lambda value: len(value.value),
-                                         get_text=lambda value, start, end: value.value[start:end]))
-                result = {}; namespace = dict(vars(driver), scenario='local-restore', destination=destination,
-                    unicode_draft=text, result=result, tab=tab, wait=wait, names=lambda: {'Yard name'},
-                    focus=focus, nodes=lambda: [editor], Atspi=atspi)
-                with patch.dict(os.environ, XDG_DATA_HOME=temporary):
-                    if stale_persistence:
-                        with self.assertRaisesRegex(TimeoutError, 'saved-navigation-context'):
-                            exec(actual, namespace)
-                    else:
-                        exec(actual, namespace)
-                        self.assertTrue(result['saved_owner_yard_tab_verified'])
-                self.assertTrue(result['draft_restart_rendered'])
-                self.assertEqual(physical_tabs, ['Yards', 'Overview'])
-                self.assertEqual(visible['tab'], 'Overview')
-
-    def test_postclose_persisted_selection_rejects_wrong_yard_in_every_lifetime(self):
-        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        with tempfile.TemporaryDirectory(prefix='veranda-postclose-', dir='/tmp') as temporary:
-            path=Path(temporary)/'navigation.json'
-            for scenario in ('connect','remote-restore','local-restore'):
-                selected={'connectionId':None if scenario=='remote-restore' else 'saved-owner',
-                          'yardName':None if scenario=='local-restore' else 'default',
-                          'tab':'Overview' if scenario=='local-restore' else 'Projects'}
-                path.write_text(json.dumps(selected));path.chmod(0o600)
-                short.verify_persisted_selection(json.loads(path.read_text()),'saved-owner',scenario)
-                for field,bad in (('yardName','fleet-19'),('connectionId','unrelated-owner'),('tab','Settings')):
-                    invalid=dict(selected);invalid[field]=bad;path.write_text(json.dumps(invalid))
-                    with self.subTest(scenario=scenario,field=field),self.assertRaises(AssertionError):
-                        short.verify_persisted_selection(json.loads(path.read_text()),'saved-owner',scenario)
-
-    def test_owner_navigation_reaches_predecessor_without_forward_tab_cycle(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        order = ['Local owner', 'Local owner / default', 'Remote owner', 'Remote owner / default']
-        for target in ('Local owner', 'Remote owner'):
-            state = {'order': order, 'owners': [True, False, True, False], 'focused': None}
-            commands = []
-            def send(key):
-                commands.append(key)
-                if key == 'Tab': state['focused'] = 3 if state['focused'] is None else None
-                elif key == 'Home': state['focused'] = 0
-                elif key == 'Down': state['focused'] += 1
-            driver.navigate_owner(lambda: dict(state), send, target)
-            self.assertIn('Home', commands)
-            self.assertEqual(state['focused'], order.index(target))
-            self.assertLessEqual(len(commands), 64)
-        for fault in ('reorder', 'stale-focus'):
-            state = {'order': order, 'owners': [True, False, True, False], 'focused': 3}
-            commands = []
-            def send(key):
-                commands.append(key)
-                if fault == 'reorder': state['order'] = list(reversed(order))
-                else: state['focused'] = 3
-            with self.subTest(fault=fault), self.assertRaises(AssertionError):
-                driver.navigate_owner(lambda: dict(state), send, 'Remote owner')
-            self.assertEqual(commands, ['Home'])
-        for fault in ('terminal-suffix-growth', 'nonterminal-suffix-growth', 'prefix-name', 'prefix-owner',
-                      'target-owner', 'duplicate-target', 'changed-target', 'lost-focus', 'unexpected-focus'):
-            owners = [True, False, True, False]
-            state = {'order': order, 'owners': owners, 'focused': 3}
-            commands, trace = [], []
-            def send(key):
-                commands.append(key)
-                state['focused'] = 0 if key == 'Home' else state['focused'] + 1
-                if fault == 'nonterminal-suffix-growth' and key == 'Home':
-                    state['order'] = order + ['Remote owner / fleet-01']
-                    state['owners'] = owners + [False]
-                elif state['focused'] == 2:
-                    if fault == 'terminal-suffix-growth':
-                        state['order'] = order + ['Remote owner / fleet-01']
-                        state['owners'] = owners + [False]
-                    elif fault == 'prefix-name': state['order'] = [order[0], 'Changed prefix', *order[2:]]
-                    elif fault == 'prefix-owner': state['owners'] = [False, *owners[1:]]
-                    elif fault == 'target-owner': state['owners'] = [*owners[:2], False, owners[3]]
-                    elif fault == 'duplicate-target':
-                        state['order'] = order + ['Remote owner']; state['owners'] = owners + [True]
-                    elif fault == 'changed-target': state['order'] = [*order[:2], 'Changed owner', order[3]]
-                    elif fault == 'lost-focus':
-                        state.update(focused=None, selected=2, heading=True)
-                    elif fault == 'unexpected-focus': state['focused'] = 1
-            with self.subTest(fault=fault):
-                if fault == 'terminal-suffix-growth':
-                    driver.navigate_owner(lambda: dict(state), send, 'Remote owner', trace)
-                else:
-                    with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
-                        driver.navigate_owner(lambda: dict(state), send, 'Remote owner', trace)
-                self.assertEqual(commands, ['Home'] if fault == 'nonterminal-suffix-growth' else ['Home', 'Down', 'Down'])
-                self.assertEqual(len(trace), len(commands) + 1)  # Retain the rejected normal snapshot, without another read.
-                self.assertNotIn('physical_key', trace[-1])
-
-    def test_named_control_exits_navigation_without_changing_selected_yard(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        for fault in ('none', 'f6-stays', 'f6-changes-selection', 'tab-enters-navigation'):
-            state = {'order': ['owner', 'owner / default', 'owner / fleet-19'],
-                     'owners': [True, False, False], 'focused': 1, 'scope': 'owner / default',
-                     'heading': True, 'matched': False}
-            commands = []
-            def send(key):
-                commands.append(key)
-                if key == 'F6':
-                    if fault != 'f6-stays': state['focused'] = None
-                    if fault == 'f6-changes-selection': state['scope'] = 'owner / fleet-19'
-                else:
-                    if state['focused'] is not None:
-                        state['scope'] = 'owner / fleet-19'  # Actual R22 forward-Tab hazard.
-                    if fault == 'tab-enters-navigation': state['focused'] = 2
-                    else: state['matched'] = True
-            if fault == 'none':
-                driver.focus_control(lambda: dict(state), send, 'Projects')
-                self.assertEqual(state['scope'], 'owner / default')
-                self.assertEqual(commands, ['F6', 'Tab'])
-            else:
-                with self.subTest(fault=fault), self.assertRaises(AssertionError):
-                    driver.focus_control(lambda: dict(state), send, 'Projects')
-                self.assertEqual(commands[0], 'F6')
-                self.assertEqual(commands, ['F6', 'Tab', 'F6', 'shift+Tab']
-                                 if fault == 'tab-enters-navigation' else commands[:2])
-
-    def test_control_focus_searches_backwards_when_f6_returns_past_the_target(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        # The recorded x11-remote-ui page: F6 returns to the retained action button.
-        page = ['Connected', 'Overview', 'Yards', 'Sync', 'Resources (htop)', 'Refresh']
-        for target, expected in (('Yards', ['F6', 'Tab', 'Tab', 'F6', 'shift+Tab', 'shift+Tab', 'shift+Tab']),
-                                 ('Refresh', ['F6', 'Tab']), ('Missing', None)):
-            state, commands = {'at': -1, 'last': 4}, []  # -1 is the navigator row.
-            def read():
-                return {'order': ['owner'], 'owners': [True], 'scope': 'owner', 'heading': True,
-                        'focused': 0 if state['at'] < 0 else None,
-                        'matched': state['at'] >= 0 and page[state['at']] == target}
-            def send(key):
-                commands.append(key)
-                if key == 'F6': state['at'] = state['last']; return
-                state['at'] += 1 if key == 'Tab' else -1
-                if state['at'] == len(page): state['at'] = -1
-                if state['at'] >= 0: state['last'] = state['at']
-            with self.subTest(target=target):
-                if expected is None:
-                    with self.assertRaises(AssertionError): driver.focus_control(read, send, target)
-                    self.assertEqual(commands.count('F6'), 2)
-                else:
-                    driver.focus_control(read, send, target)
-                    self.assertEqual(commands, expected)
-
-    def test_control_focus_retries_read_without_redispatching_f6(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        class ApiError(Exception): domain, code = 'atspi_error', 1
-        state = {'order': ['owner', 'owner / default'], 'owners': [True, False],
-                 'focused': 1, 'scope': 'owner / default', 'heading': True, 'matched': False}
-        calls, reads, diagnostics = [], [], {}
-        def observe(items):
-            reads.append(True)
-            if len(reads) == 2: raise ApiError()
-            return dict(state)
-        def send(key):
-            calls.append(key)
-            if key == 'F6': state['focused'] = None
-            else: state['matched'] = True
-        with patch.object(driver.time, 'sleep'):
-            driver.focus_control(lambda: driver.coherent_observation(lambda end: None, observe,
-                driver.time.monotonic()+20, diagnostics, ApiError, 'named-focus'), send, 'Projects')
-        self.assertEqual(calls, ['F6', 'Tab'])
-        self.assertEqual(diagnostics['read_error_count'], 1)
-
-    def test_remote_panel_controls_do_not_read_hidden_workspace_heading(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(PUSH_BUTTON=43),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct'))
-        activate = next(node for node in ast.walk(ast.parse((ROOT / 'desktop/wayland-input.py').read_text()))
-                        if isinstance(node, ast.FunctionDef) and node.name == 'activate')
-        def button(name, pid=7, role=43, showing=True, focused=True):
-            return SimpleNamespace(get_process_id=lambda: pid, get_role=lambda: role, get_name=lambda: name,
-                get_state_set=lambda: SimpleNamespace(contains=lambda state: (state=='focused' and focused) or (state=='showing' and showing)))
-        for name in ('Connect remote host', 'Connect', 'Cancel', 'Accept and connect'):
-            commands=[];workspace_reads=[];node=button(name)
-            def hidden_workspace():
-                workspace_reads.append(True)
-                return {'order':['Local owner'], 'owners':[True], 'focused':None,
-                        'scope':'Local owner', 'heading':False, 'matched':True}
-            driver.focus_target(lambda:driver.focused_button([node],7,name,atspi),
-                hidden_workspace,commands.append,name)
-            self.assertEqual(commands, [])  # No F6, no workspace heading requirement.
-            self.assertEqual(workspace_reads, [])
-            for nodes in ([button(name,pid=8)], [button(name,role=29)], [button(name,showing=False)],
-                          [button(name,focused=False)], [node,button(name)]):
-                namespace={'focus':lambda *args,**kwargs:None, 'nodes':lambda observe,site:observe(nodes),
-                           'pid':7, 'Atspi':atspi, 'focused_button':driver.focused_button,
-                           'keys':lambda *args:commands.append(args)}
-                exec(compile(ast.Module(body=[activate],type_ignores=[]),'actual-activate','exec'),namespace)
-                with self.assertRaises(AssertionError): namespace['activate'](name)
-                self.assertEqual(commands, [])
-            namespace['nodes']=lambda observe,site:observe([node])
-            namespace['activate'](name)
-            self.assertEqual(commands,[('-k','space')])
-            commands.clear()
-            with self.assertRaises(AssertionError):
-                driver.focus_target(lambda:True,hidden_workspace,commands.append,name,workspace=True)
-
-    def test_review_decline_preserves_scope_after_navigator_button_acquisition(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        state={'scope':'Local owner / default','heading':True,'button_focused':False}
-        calls=[]
-        def acquire():
-            calls.append('acquire')
-            state.update(scope='Local owner / fleet-19',button_focused=True)
-        def read_entry():calls.append('observe');return dict(state)
-        entry=driver.open_review(acquire,read_entry,lambda:calls.append('space'))
-        self.assertEqual(calls,['acquire','observe','space'])
-        self.assertEqual(entry['scope'],'Local owner / fleet-19')
-        self.assertTrue(driver.entry_scope_preserved(dict(state),entry))
-        # All sidebar labels can still exist after an unintended selection change.
-        state['sidebar']=['Local owner / default','Local owner / fleet-19']
-        state['scope']='Local owner / default'
-        self.assertFalse(driver.entry_scope_preserved(state,entry))
-        for fault in ('heading','button_focused'):
-            invalid=dict(entry);invalid[fault]=False;sent=[]
-            with self.assertRaises(AssertionError):driver.open_review(lambda:None,lambda:invalid,lambda:sent.append('space'))
-            self.assertEqual(sent,[])
-
-    def test_selected_scope_requires_navigation_selection_and_workspace_heading(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29, PAGE_TAB=37),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct', SELECTED='selected'))
-        class Node:
-            def __init__(self, role, name='', states=('showing',)):
-                self.role,self.name,self.states,self.children,self.parent=role,name,set(states),[],None
-                self.child_reads=0
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return 7
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self,index):
-                self.child_reads+=1
-                return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state:state in self.states)
-        nav=Node(31,'Owner hosts and yards');workspace=Node(39)
-        rows=[Node(32,'owner / default'),Node(32,'owner / fleet-19')]
-        labels=[Node(29,'default'),Node(29,'fleet-19')]
-        for row,label in zip(rows,labels):row.parent=nav;row.children=[label];label.parent=row
-        nav.children=rows;rows[1].states.add('selected')
-        heading=Node(29,'owner / fleet-19');heading.parent=workspace
-        button=Node(37,'Projects',('showing','focused'));button.parent=workspace
-        items=[nav,workspace,heading,button,*rows,*labels]
-        self.assertIn('owner / default', {node.get_name() for node in items})
-        self.assertFalse(driver.selected_scope(driver.navigation_context(items,7,atspi),'owner / default'))
-        self.assertEqual(nav.child_reads,2)  # Selection reuses the validated rows, not a second fetch.
-        rows[1].states.remove('selected')
-        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
-        rows[1].states.add('selected')
-        rows[1].states.remove('selected');rows[0].states.add('selected');heading.name='owner / default'
-        self.assertTrue(driver.selected_scope(driver.navigation_context(items,7,atspi),'owner / default'))
-        button.states.remove('focused')  # Cancel can hide the previously focused panel.
-        snapshot=driver.navigation_context(items,7,atspi)
-        self.assertIsNone(snapshot['focused'])
-        self.assertTrue(driver.selected_scope(snapshot,'owner / default'))
-        button.states.add('focused')
-        projects = next(node for node in ast.walk(ast.parse((ROOT / 'desktop/wayland-input.py').read_text()))
-                        if isinstance(node, ast.FunctionDef) and node.name == 'projects')
-        harness=ast.parse("def harness():\n stage=''\n return projects\n")
-        harness.body[0].body.insert(1,projects)
-        baseline=driver.navigation_context(items,7,atspi)
-        for fault in ('valid','lost-focus','multiple-focus','foreign','hidden','wrong-role','stale-scope'):
-            tab=Node(37,'Projects',('showing','focused'));tab.parent=workspace
-            actual=[node for node in items if node is not button]+[tab]
-            if fault=='lost-focus':tab.states.remove('focused')
-            elif fault=='multiple-focus':actual.append(Node(37,'Projects',('showing','focused')))
-            elif fault=='foreign':tab.get_process_id=lambda:8
-            elif fault=='hidden':tab.states.remove('showing')
-            elif fault=='wrong-role':tab.role=29
-            elif fault=='stale-scope':actual.remove(heading)
-            actual.extend(Node(29,f'project-00-{index:02}') for index in range(10))
-            commands=[]
-            namespace={'scope_snapshot':lambda site:dict(baseline),'selected_scope':driver.selected_scope,
-                       'navigation_context':driver.navigation_context,'focus_matches':driver.focus_matches,
-                       'workspace_tab_ready':driver.workspace_tab_ready,
-                       'focus':lambda *args,**kwargs:None,'nodes':lambda observe,site:observe(actual),
-                       'pid':7,'Atspi':atspi,'keys':lambda *args:commands.append(args),
-                       'wait':lambda predicate:self.assertTrue(predicate())}
-            exec(compile(harness,'actual-projects','exec'),namespace)
-            with self.subTest(project_activation=fault):
-                if fault=='valid':namespace['harness']()('owner / default','test')
-                else:
-                    error = driver.InconsistentNavigation if fault in ('multiple-focus', 'foreign', 'hidden', 'stale-scope') else AssertionError
-                    with self.assertRaises(error):namespace['harness']()('owner / default','test')
-                self.assertEqual(commands,[('-k','space')] if fault=='valid' else [])
-        heading.name='wrong context'
-        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
-        rows[1].states.add('selected')
-        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
-
-        ui_tab=next(node for node in ast.walk(ast.parse((ROOT/'desktop/wayland-input.py').read_text()))
-                    if isinstance(node,ast.FunctionDef) and node.name=='tab')
-        owner=Node(32,states=('showing','selected','focused'));owner_label=Node(29,'owner')
-        owner.parent=nav;owner.children=[owner_label];owner_label.parent=owner
-        nav.children=[owner,*rows]
-        for fault in ('valid','lost-focus','multiple-focus','foreign','hidden','wrong-role','stale-scope'):
-            for row in rows:row.states={'showing'}
-            owner.states={'showing','selected','focused'};heading.name='owner'
-            tab=Node(37,'Yards');tab.parent=workspace
-            refresh=Node(43,'Refresh');refresh.parent=workspace
-            actual=[nav,workspace,heading,owner,owner_label,*rows,*labels,tab,refresh];commands=[]
-            def focus(name,workspace=False,expected_scope=None):
-                self.assertTrue(workspace);self.assertEqual(expected_scope,'owner')
-                def read():
-                    context=driver.navigation_context(actual,7,atspi)
-                    self.assertTrue(driver.selected_scope(context,expected_scope))
-                    return dict(context,matched=driver.focus_matches(actual,7,name,atspi))
-                def send(key):
-                    commands.append(key)
-                    if key=='F6':owner.states.remove('focused');refresh.states.add('focused')
-                    else:refresh.states.remove('focused');tab.states.add('focused')
-                driver.focus_control(read,send,name)
-                if fault=='lost-focus':tab.states.remove('focused')
-                elif fault=='multiple-focus':refresh.states.add('focused')
-                elif fault=='foreign':tab.get_process_id=lambda:8
-                elif fault=='hidden':tab.states.remove('showing')
-                elif fault=='wrong-role':tab.role=29
-                elif fault=='stale-scope':owner.states.remove('selected');rows[0].states.add('selected');heading.name='owner / default'
-            namespace={'focus':focus,'nodes':lambda observe,site:observe(actual),'pid':7,'Atspi':atspi,
-                       'workspace_tab_ready':driver.workspace_tab_ready,'keys':lambda *args:commands.append(args)}
-            exec(compile(ast.Module(body=[ui_tab],type_ignores=[]),'actual-ui-tab','exec'),namespace)
-            with self.subTest(ui_tab=fault):
-                if fault=='valid':namespace['tab']('Yards','owner')
-                else:
-                    error = driver.InconsistentNavigation if fault in ('multiple-focus', 'foreign', 'hidden') else AssertionError
-                    with self.assertRaises(error):namespace['tab']('Yards','owner')
-                self.assertEqual(commands,['F6','Tab',('-k','space')] if fault=='valid' else ['F6','Tab'])
-
-        for fault in ('valid','changed-selection','f6-stays','post-f6-reentry'):
-            for row in rows:row.states={'showing'}
-            owner.states={'showing','selected'};heading.name='owner'
-            tab=Node(37,'Sync');tab.parent=workspace
-            overview=Node(37,'Overview');overview.parent=workspace
-            refresh=Node(43,'Refresh',('showing','focused'));refresh.parent=workspace
-            actual=[nav,workspace,heading,owner,owner_label,*rows,*labels,tab,overview,refresh];commands=[]
-            def focus(name,workspace=False,expected_scope=None):
-                self.assertTrue(workspace);self.assertEqual(expected_scope,'owner')
-                def read():
-                    context=driver.navigation_context(actual,7,atspi)
-                    self.assertTrue(driver.selected_scope(context,expected_scope))
-                    return dict(context,matched=driver.focus_matches(actual,7,name,atspi))
-                def send(key):
-                    commands.append(key)
-                    if key=='F6':
-                        if fault!='f6-stays':owner.states.remove('focused');overview.states.add('focused')
-                    elif 'focused' in refresh.states:
-                        refresh.states.remove('focused');owner.states.add('focused')
-                        if fault=='changed-selection':
-                            owner.states.remove('selected');rows[0].states.add('selected');heading.name='owner / default'
-                    else:
-                        overview.states.remove('focused')
-                        (owner if fault=='post-f6-reentry' else tab).states.add('focused')
-                driver.focus_control(read,send,name)
-            namespace={'focus':focus,'nodes':lambda observe,site:observe(actual),'pid':7,'Atspi':atspi,
-                       'workspace_tab_ready':driver.workspace_tab_ready,'keys':lambda *args:commands.append(args)}
-            exec(compile(ast.Module(body=[ui_tab],type_ignores=[]),'actual-header-to-ui-tab','exec'),namespace)
-            with self.subTest(header_ui_tab=fault):
-                if fault=='valid':namespace['tab']('Sync','owner')
-                else:
-                    with self.assertRaises(AssertionError):namespace['tab']('Sync','owner')
-                self.assertEqual(commands,['Tab','F6','Tab',('-k','space')] if fault=='valid'
-                                 else ['Tab'] if fault=='changed-selection' else ['Tab','F6']
-                                 if fault=='f6-stays' else ['Tab','F6','Tab','F6','shift+Tab'])
-
-        host=next(node for node in ast.walk(ast.parse((ROOT/'desktop/wayland-input.py').read_text()))
-                  if isinstance(node,ast.FunctionDef) and node.name=='host')
-        for selected_host in (False,True):
-            owner.states={'showing'};rows[0].states={'showing'};rows[1].states={'showing'}
-            (owner if selected_host else rows[0]).states.add('selected')
-            heading.name='owner' if selected_host else 'owner / default'
-            actual=[nav,workspace,heading,owner,owner_label,*rows,*labels,Node(29,'Connected'),Node(29,'20 yards')]
-            observed=[];namespace={'focus':lambda *args,**kwargs:None,'destination':'owner','pid':7,'Atspi':atspi,
-                'navigation_context':driver.navigation_context,'selected_scope':driver.selected_scope,
-                'nodes':lambda observe,site:observe(actual),'wait':lambda predicate:observed.append(predicate())}
-            exec(compile(ast.Module(body=[host],type_ignores=[]),'actual-ui-host','exec'),namespace)
-            namespace['host']();self.assertEqual(observed,[selected_host])
-
-    def test_navigation_recollects_each_inconsistency_without_an_extra_key(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct', SELECTED='selected'))
-
-        class Node:
-            def __init__(self, role, name='', parent=None):
-                self.role, self.name, self.parent = role, name, parent
-                self.pid, self.states, self.children = 7, {'showing'}, []
-
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return self.pid
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=self.states.__contains__)
-
-        def snapshot(focused):
-            nav = Node(31, 'Owner hosts and yards')
-            row, remote = Node(32, parent=nav), Node(32, parent=nav)
-            label = Node(29, 'Local', row)
-            remote_label = Node(29, 'Remote', remote)
-            nav.children = [row, remote]
-            row.children, remote.children = [label], [remote_label]
-            nav.children[focused].states.update(('focused', 'selected'))
-            panel = Node(39)
-            heading = Node(29, nav.children[focused].children[0].name, panel)
-            control = Node(43, parent=panel)
-            items = [nav, row, remote, label, remote_label, panel, heading, control]
-            problems = {
-                'list missing': (lambda: items.remove(nav), 'snapshot has 0 matching lists, expected 1'),
-                'list name': (lambda: setattr(nav, 'name', ''), 'snapshot has 0 matching lists, expected 1'),
-                'list role': (lambda: setattr(nav, 'role', 39), 'snapshot has 0 matching lists, expected 1'),
-                'list duplicate': (lambda: items.append(Node(31, nav.name)), 'snapshot has 2 matching lists, expected 1'),
-                'list PID': (lambda: setattr(nav, 'pid', 8), 'list has a foreign PID'),
-                'list hidden': (lambda: nav.states.clear(), 'list is not showing'),
-                'list defunct': (lambda: nav.states.add('defunct'), 'list is defunct'),
-                'list empty': (nav.children.clear, 'list has 0 rows, expected 1–64'),
-                'list oversized': (lambda: nav.children.extend([row] * 63), 'list has 65 rows, expected 1–64'),
-                'row missing': (lambda: nav.children.__setitem__(0, None), 'row 0 is missing'),
-                'row outside': (lambda: items.remove(row), 'row 0 is outside the owned snapshot'),
-                'row PID': (lambda: setattr(row, 'pid', 8), 'row 0 has a foreign PID'),
-                'row role': (lambda: setattr(row, 'role', 39), 'row 0 has the wrong role'),
-                'row hidden': (lambda: row.states.discard('showing'), 'row 0 is not showing'),
-                'row defunct': (lambda: row.states.add('defunct'), 'row 0 is defunct'),
-                'row parent': (lambda: setattr(row, 'parent', panel), 'row 0 has the wrong list parent'),
-                'row childless': (row.children.clear, 'row 0 has 0 children, expected 1'),
-                'row too many children': (lambda: row.children.append(label), 'row 0 has 2 children, expected 1'),
-                'label missing': (lambda: row.children.__setitem__(0, None), 'row 0 label is missing'),
-                'label outside': (lambda: items.remove(label), 'row 0 label is outside the owned snapshot'),
-                'label PID': (lambda: setattr(label, 'pid', 8), 'row 0 label has a foreign PID'),
-                'label role': (lambda: setattr(label, 'role', 39), 'row 0 label has the wrong role'),
-                'label hidden': (lambda: label.states.clear(), 'row 0 label is not showing'),
-                'label defunct': (lambda: label.states.add('defunct'), 'row 0 label is defunct'),
-                'label parent': (lambda: setattr(label, 'parent', panel), 'row 0 label has the wrong row parent'),
-                'name empty': (lambda: setattr(label, 'name', ''), 'row 0 has an empty name'),
-                'name duplicate': (lambda: setattr(remote_label, 'name', 'Local'), 'row 1 has the same name as row 0'),
-                'multiple focused': (lambda: control.states.add('focused'), 'snapshot has 2 focused nodes, expected at most 1'),
-                'no selection': (lambda: row.states.discard('selected'), 'snapshot has selected row indices [], expected exactly one'),
-                'multiple selected': (lambda: remote.states.add('selected'), 'snapshot has selected row indices [0, 1], expected exactly one'),
-                'heading missing': (lambda: items.remove(heading), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading empty': (lambda: setattr(heading, 'name', ''), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading role': (lambda: setattr(heading, 'role', 39), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading PID': (lambda: setattr(heading, 'pid', 8), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading hidden': (lambda: heading.states.clear(), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading defunct': (lambda: heading.states.add('defunct'), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading parent missing': (lambda: items.remove(panel), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading parent PID': (lambda: setattr(panel, 'pid', 8), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading in navigation': (lambda: setattr(heading, 'parent', row), 'row 0 has 0 matching workspace headings, expected 1'),
-                'heading duplicate': (lambda: items.append(Node(29, heading.name, panel)),
-                                      'row 0 has 2 matching workspace headings, expected 1'),
-            }
-
-            def focus_control(pid, states):
-                row.states.discard('focused')
-                control.pid, control.states = pid, states | {'focused'}
-
-            for kind, pid, states, detail in (
-                ('PID', 8, {'showing'}, 'has a foreign PID'),
-                ('hidden', 7, set(), 'is not showing'),
-                ('defunct', 7, {'showing', 'defunct'}, 'is defunct'),
-            ):
-                problems[f'focused node {kind}'] = (
-                    lambda pid=pid, states=states: focus_control(pid, states), f'focused node {detail}')
-            return items, problems
-
-        deadline = .12
-        for fault, (_, expected_detail) in snapshot(0)[1].items():
-            for persistent in (False, True):
-                clock, reads, keys, diagnostics = [0.0], [], [], {}
-
-                def read(end):
-                    self.assertEqual(end, deadline)
-                    self.assertEqual(keys, ['Home'] if reads else [])
-                    items, problems = snapshot(0 if reads else 1)
-                    if reads and (persistent or len(reads) < 3):
-                        problems[fault][0]()
-                    reads.append(end)
-                    return items
-
-                def navigate():
-                    driver.navigate_owner(lambda: driver.coherent_observation(
-                        read, lambda items: driver.navigation_context(items, 7, atspi),
-                        deadline, diagnostics, RuntimeError, 'navigation'), keys.append, 'Local')
-
-                with self.subTest(fault=fault, persistent=persistent), \
-                        patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
-                        patch.object(driver.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
-                    if persistent:
-                        with self.assertRaises(driver.InconsistentNavigation) as caught:
-                            navigate()
-                        self.assertEqual(str(caught.exception), 'Navigation ' + expected_detail)
-                        self.assertEqual(clock[0], deadline)
-                    else:
-                        navigate()
-                        self.assertLess(clock[0], deadline)
-                    self.assertEqual(reads, [deadline] * 4)
-                    self.assertEqual(keys, ['Home'])
-                    self.assertEqual(diagnostics, {'incomplete_tree_retries': 3 if persistent else 2})
-
-    def test_owner_focus_mode_is_one_local_lifetime(self):
-        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        self.assertEqual(short.short_scenarios(False, True), ['owner-focus'])
-        self.assertEqual(short.short_scenarios(False, False), ['local'])
-        self.assertEqual(short.short_scenarios(True, False), ['connect', 'remote-restore', 'local-restore'])
-        self.assertEqual(short.short_scenarios(True, True), ['owner-focus-connect', 'owner-focus-restore'])
-        self.assertEqual(short.workload_budget(True, False), 360)
-
-    def test_remote_focus_rejection_keeps_original_verdict_deadline_and_input_count(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        for case in ('stable', 'converged', 'expired', 'incomplete'):
-            with self.subTest(case=case):
-                calls, commands, trace, evidence = [], [], [], {}; clock = [0.0]
-                views = [0, 0, None, 1 if case == 'converged' else None]
-                def read(deadline):
-                    calls.append(deadline)
-                    if len(calls) == 4 and case == 'incomplete':
-                        def missing(end): clock[0] += .04; raise driver.IncompleteTree()
-                        return driver.coherent_observation(missing, lambda items: items, deadline, {}, RuntimeError, 'navigation')
-                    if len(calls) == 3 and case == 'expired': clock[0] = deadline
-                    return {'order': ['Local', 'Remote'], 'owners': [True, True], 'selected_indices': [1],
-                            'focused': views[len(calls) - 1], 'focus_probe': {'observation': len(calls)}}
-                with patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(driver.time, 'sleep'):
-                    with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
-                        driver.diagnostic_navigate_owner(read, commands.append, 'Remote', trace, evidence,
-                            lambda: .12, now=lambda: clock[0])
-                self.assertEqual(commands, ['Home', 'Down'])
-                self.assertEqual([row.get('physical_key') for row in trace], ['Home', 'Down', None])
-                self.assertEqual(calls, [.12] * (3 if case == 'expired' else 4))
-                self.assertEqual(evidence['original']['focused'], None)
-                if case == 'converged': self.assertEqual(evidence['fresh']['focused'], 1)
-                if case == 'incomplete': self.assertEqual(evidence['fresh_failure_type'], 'TimeoutError')
-                if case == 'expired': self.assertFalse(evidence['convergence_attempted'])
-        # The ordinary Interface still fails at its original third read, with no diagnostic read.
-        readings = iter((0, 0, None)); commands = []; calls = []
-        def ordinary():
-            calls.append(True); return {'order': ['Local', 'Remote'], 'owners': [True, True], 'focused': next(readings)}
-        with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
-            driver.navigate_owner(ordinary, commands.append, 'Remote')
-        self.assertEqual((len(calls), commands), (3, ['Home', 'Down']))
-
-    def test_remote_focus_relations_use_only_actual_owned_parent_links(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, FRAME=23),
-            StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct'))
-        class Node:
-            def __init__(self, role, name='', focused=False):
-                self.role,self.name,self.pid,self.states=role,name,7,{'showing'} | ({'focused'} if focused else set())
-                self.parent,self.children=None,[]
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return self.pid
-            def get_state_set(self): return SimpleNamespace(contains=lambda value: value in self.states)
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self,index): return self.children[index]
-        for fault in ('none','foreign','hidden','defunct','duplicate','disjoint','broken-parent'):
-            with self.subTest(fault=fault):
-                frame=Node(23); scroll=Node(49, 'PRIVATE_TEXT', True); nav=Node(31,'Owner hosts and yards')
-                frame.children=[scroll];scroll.parent=frame;scroll.children=[nav];nav.parent=scroll
-                items=[nav,frame,scroll]  # Deliberately unrelated flat order.
-                if fault=='foreign':scroll.pid=8
-                if fault=='hidden':scroll.states.clear()
-                if fault=='defunct':scroll.states.add('defunct')
-                if fault=='duplicate':items.append(scroll)
-                if fault=='disjoint':scroll.parent=Node(23)
-                if fault=='broken-parent':frame.children=[nav]
-                if fault=='none':
-                    result=driver.opaque_focus_relations(items,7,atspi,driver.time.monotonic()+20)
-                    self.assertEqual(result['focused_role'],49)
-                    self.assertTrue(result['focus_contains_navigation'])
-                    self.assertFalse(result['navigation_contains_focus'])
-                    self.assertEqual(result['focused_ancestors'],[3,2])
-                    self.assertNotIn('PRIVATE_TEXT',json.dumps(result))
-                else:
-                    with self.assertRaises(AssertionError):driver.opaque_focus_relations(items,7,atspi,driver.time.monotonic()+20)
-
-    def test_remote_focus_uses_actual_shared_accept_and_scoped_saved_context(self):
-        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        for scenario,connection,yard,tab in [('owner-focus-connect',None,'default','Projects'),
-                                            ('owner-focus-restore','peer',None,'Overview')]:
-            selected={'connectionId':connection,'yardName':yard,'tab':tab}
-            short.verify_persisted_selection(selected,'peer',scenario)
-            for field,value in [('connectionId','wrong'),('yardName','wrong'),('tab','wrong')]:
-                with self.assertRaises(AssertionError):short.verify_persisted_selection(dict(selected,**{field:value}),'peer',scenario)
-        source=ast.parse((ROOT/'desktop/wayland-input.py').read_text())
-        accept=next(node for node in ast.walk(source) if isinstance(node,ast.FunctionDef) and node.name=='authenticate_owner')
-        with tempfile.TemporaryDirectory(prefix='veranda-focus-connect-',dir='/tmp') as temporary:
-            root=Path(temporary);root.chmod(0o700);store=root/'subyard/veranda';store.mkdir(parents=True,mode=0o700)
-            events=[];result={}
-            def activate(name):
-                self.assertEqual(name,'Accept and connect');events.append('accept')
-                p=store/'connections.json';p.write_text('{"connections":[{"id":"peer"}]}');p.chmod(0o600)
-            def connected():events.append('authenticated-discovery');return True
-            namespace={'review':lambda:events.append('review'),'activate':activate,'wait':lambda predicate:self.assertTrue(predicate()),
-                       'connected_owner':connected,'result':result,'Path':Path,'hashlib':hashlib,'os':SimpleNamespace(environ={'XDG_DATA_HOME':str(root)})}
-            exec(compile(ast.Module(body=[accept],type_ignores=[]),'actual shared product accept path','exec'),namespace)
-            actual,saved=namespace['authenticate_owner']()
-            self.assertEqual(events,['review','accept','authenticated-discovery'])
-            self.assertEqual(actual,store);self.assertEqual(saved,(store/'connections.json').read_bytes())
-            self.assertEqual(result['saved_store_sha256'],hashlib.sha256(saved).hexdigest())
-            setup=next(node for node in ast.walk(source) if isinstance(node,ast.If)
-                       and isinstance(node.test,ast.Compare) and isinstance(node.test.left,ast.Name)
-                       and node.test.left.id=='scenario' and isinstance(node.test.comparators[0],ast.Constant)
-                       and node.test.comparators[0].value=='owner-focus-connect')
-            events.clear()
-            namespace.update(scenario='owner-focus-connect',names=lambda:{'Connected'},
-                wait_scope=lambda expected,site:self.assertEqual(expected,'Local owner / default'),
-                select_default=lambda owner,site:events.append(('select-default',owner)),
-                projects=lambda scope,site:events.append(('projects',scope)))
-            exec(compile(ast.Module(body=setup.body,type_ignores=[]),'actual two-lifetime setup branch','exec'),namespace)
-            self.assertEqual(events,['review','accept','authenticated-discovery',('select-default','Local owner'),('projects','Local owner / default')])
-            restore=next(node for node in ast.walk(source) if isinstance(node,ast.If)
-                         and isinstance(node.test,ast.Compare) and isinstance(node.test.left,ast.Name)
-                         and node.test.left.id=='scenario' and isinstance(node.test.comparators[0],ast.Tuple)
-                         and [item.value for item in node.test.comparators[0].elts]==['local-restore','owner-focus-restore'])
-            for rows in (42,41):
-                current_scope=['Local owner / default']
-                def select_owner(name,owner_row=False):
-                    events.append(('focus',name,owner_row));current_scope[0]=name
-                events.clear();namespace.update(scenario='owner-focus-restore',destination='Remote',
-                    names=lambda:{'Connected',*(f'project-00-{index:02}' for index in range(10))},
-                    focus=select_owner,wait_scope=lambda expected,site:self.assertEqual(expected,current_scope[0]),
-                    scope_snapshot=lambda site:{'order':list(range(rows)),'owners':[True,True]+[False]*(rows-2)})
-                code=compile(ast.Module(body=restore.body,type_ignores=[]),'actual restored remote-owner branch','exec')
-                if rows==42:exec(code,namespace)
-                else:
-                    with self.assertRaisesRegex(AssertionError,'local_scope_changed'):exec(code,namespace)
-                self.assertIn(('focus','Remote',True),events)
-            short_tree=ast.parse((ROOT/'desktop/wayland-short.py').read_text())
-            pins=next(node for node in ast.walk(short_tree) if isinstance(node,ast.If)
-                      and isinstance(node.test,ast.Attribute) and node.test.attr=='owner_focus'
-                      and any(isinstance(item,ast.Assign) and isinstance(item.value,ast.Call)
-                              and isinstance(item.value.func,ast.Attribute) and item.value.func.attr=='hexdigest' for item in node.body))
-            context={'scenario':'owner-focus-connect','result':{},'store':store,'hashlib':hashlib,'lifetime':{}}
-            code=compile(ast.Module(body=pins.body,type_ignores=[]),'actual saved product pins guard','exec')
-            exec(code,context);context['scenario']='owner-focus-restore';exec(code,context)
-            self.assertTrue(context['lifetime']['diagnostic_saved_pins_unchanged'])
-            (store/'connections.json').write_text('{"connections":[{"id":"changed"}]}')
-            with self.assertRaisesRegex(AssertionError,'diagnostic_changed_saved_pins'):exec(code,context)
-
-    def test_remote_focus_auxiliary_refusal_preserves_actual_original_assertion(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi=SimpleNamespace(Role=SimpleNamespace(LIST=31,FRAME=23,LIST_ITEM=32,LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing',FOCUSED='focused',SELECTED='selected',DEFUNCT='defunct'))
-        class Node:
-            def __init__(self,role,name=''):
-                self.role,self.name,self.states,self.parent,self.children=role,name,{'showing'},None,[]
-            def get_role(self):return self.role
-            def get_name(self):return self.name
-            def get_process_id(self):return 7
-            def get_state_set(self):return SimpleNamespace(contains=lambda value:value in self.states)
-            def get_parent(self):return self.parent
-            def get_child_count(self):return len(self.children)
-            def get_child_at_index(self,index):return self.children[index]
-        frame=Node(23);nav=Node(31,'Owner hosts and yards');nav.parent=frame
-        rows=[Node(32),Node(32)];button=Node(61,'PRIVATE_OUTSIDE_CONTROL');button.parent=Node(23)
-        frame.children=[nav,button];nav.children=rows
-        for row,name in zip(rows,['Local','Remote']):
-            row.parent=nav;label=Node(29,name);label.parent=row;row.children=[label]
-        items=[frame,nav,*rows,*(row.children[0] for row in rows),button]
-        result={};reads=[];commands=[];trace=[];evidence={};original=[]
-        def nodes(observe,site='navigation',deadline=None):
-            reads.append(deadline)
-            for node in [*rows,button]:node.states.discard('focused');node.states.discard('selected')
-            (rows[0] if len(reads)<3 else button).states.add('focused')
-            (rows[0] if len(reads)<3 else rows[1]).states.add('selected')
-            return driver.coherent_observation(lambda end:items,observe,deadline,{},RuntimeError,site)
-        tree=ast.parse((ROOT/'desktop/wayland-input.py').read_text())
-        actual=next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='read_navigation')
-        namespace=dict(driver.__dict__,nodes=nodes,pid=7,Atspi=atspi,name='Remote',scenario='owner-focus-restore',
-                       diagnostic=True,observation=[0],result=result)
-        exec(compile(ast.Module(body=[actual],type_ignores=[]),'actual diagnostic owner read','exec'),namespace)
-        strict=driver.navigate_owner
-        def retain(*args):
-            try:return strict(*args)
-            except AssertionError as error:original.append(error);raise
-        with patch.object(driver,'navigate_owner',side_effect=retain):
-            with self.assertRaisesRegex(AssertionError,'focus_target_unavailable') as caught:
-                driver.diagnostic_navigate_owner(namespace['read_navigation'],commands.append,'Remote',trace,evidence,
-                    lambda:driver.time.monotonic()+20,
-                    capture=lambda end:namespace['read_navigation'](end,auxiliary=True))
-        self.assertIs(caught.exception,original[0])
-        self.assertEqual(commands,['Home','Down']);self.assertEqual(len(reads),4)
-        self.assertEqual(reads[-1],reads[-2])
-        self.assertIsNone(evidence['original']['focus_probe'])
-        self.assertEqual(evidence['original_provenance'],'NOT_COLLECTED')
-        self.assertEqual(evidence['fresh_provenance'],'fresh-post-rejection')
-        self.assertEqual(evidence['fresh']['focus_probe']['status'],'UNKNOWN')
-        self.assertNotIn('PRIVATE_OUTSIDE_CONTROL',json.dumps(evidence))
-
-    def test_remote_focus_slow_auxiliary_cannot_preempt_actual_coherent_navigation_verdict(self):
-        spec=importlib.util.spec_from_file_location('gtk_input',ROOT/'desktop/wayland-input.py')
-        driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
-        atspi=SimpleNamespace(Role=SimpleNamespace(LIST=31,FRAME=23,LIST_ITEM=32,LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing',FOCUSED='focused',SELECTED='selected',DEFUNCT='defunct'))
-        class Node:
-            def __init__(self,role,name=''):
-                self.role,self.name,self.states,self.parent,self.children=role,name,{'showing'},None,[]
-            def get_role(self):return self.role
-            def get_name(self):return self.name
-            def get_process_id(self):return 7
-            def get_state_set(self):return SimpleNamespace(contains=lambda value:value in self.states)
-            def get_parent(self):return self.parent
-            def get_child_count(self):return len(self.children)
-            def get_child_at_index(self,index):return self.children[index]
-        frame=Node(23);nav=Node(31,'Owner hosts and yards');nav.parent=frame
-        rows=[Node(32),Node(32)];control=Node(61,'PRIVATE_OUTSIDE_CONTROL');control.parent=frame
-        frame.children=[nav,control];nav.children=rows
-        for row,name in zip(rows,['Local','Remote']):
-            row.parent=nav;label=Node(29,name);label.parent=row;row.children=[label]
-        items=[frame,nav,*rows,*(row.children[0] for row in rows),control]
-        final_rejections = ('other-owner', 'non-owner', 'no-focus')
-        modes = ('slow', 'stable', 'converged', 'incomplete-original', 'expired-original', 'success', 'ambiguous-final',
-                 *final_rejections)
-        for scenario,mode in ((scenario,mode) for scenario in ('owner-focus-restore','connect','remote-restore','local-restore')
-                              for mode in modes):
-            clock=[0.0];reads=[];keys=[];result={};original=[];auxiliary=[];final_getters=[];timeouts=[]
-            success = mode in ('success', 'ambiguous-final')
-            reaches_final = success or mode in final_rejections
-            def nodes(observe,site='navigation',deadline=None):
-                deadline=deadline if deadline is not None else driver.time.monotonic()+20
-                reads.append(deadline)
-                for node in [*rows,control]:node.states.discard('focused');node.states.discard('selected')
-                (rows[1] if reaches_final or mode=='converged' and len(reads)==4 else rows[0] if len(reads)<3 else control).states.add('focused')
-                (rows[1] if reaches_final or len(reads)>=3 else rows[0]).states.add('selected')
-                rows[1].name = ''
-                if site == 'final-focus' and mode in final_rejections:
-                    if mode == 'non-owner':
-                        rows[1].name = 'Remote'  # The same name must not qualify a non-owner row.
-                    else:
-                        rows[1].states.discard('focused')
-                        if mode == 'other-owner':
-                            rows[0].states.add('focused')
-                def original_read(end):
-                    if mode=='incomplete-original' and len(reads)==3:
-                        clock[0]+=.04;raise driver.IncompleteTree()
-                    if mode=='expired-original' and len(reads)==3:clock[0]=deadline
-                    if site == 'final-focus':
-                        final_getters.append(end)
-                    rows[1].children[0].name = 'Local' if mode == 'ambiguous-final' and len(final_getters) == 1 else 'Remote'
-                    return items
-                try:return driver.coherent_observation(original_read,observe,deadline,{},RuntimeError,site)
-                except TimeoutError as error:timeouts.append(error);raise
-            collector=driver.opaque_focus_relations
-            def slow(*args):
-                auxiliary.append(len(reads))
-                if mode=='slow' and len(reads)>=3:clock[0]=args[-1]
-                return collector(*args)
-            strict=driver.navigate_owner
-            def retain(*args):
-                try:return strict(*args)
-                except AssertionError as error:original.append(error);raise
-            diagnostic=driver.diagnostic_navigate_owner
-            def timed(*args,**kwargs):return diagnostic(*args,**kwargs,now=lambda:clock[0])
-            source=ast.parse((ROOT/'desktop/wayland-input.py').read_text())
-            actual=next(node for node in ast.walk(source) if isinstance(node,ast.FunctionDef) and node.name=='focus')
-            namespace=dict(driver.__dict__,nodes=nodes,pid=7,Atspi=atspi,scenario=scenario,result=result,
-                           read_deadline=None,keys=lambda *args:keys.append(args),diagnostic_navigate_owner=timed,navigate_owner=retain)
-            exec(compile(ast.Module(body=[actual],type_ignores=[]),'actual owner-focus callsite','exec'),namespace)
-            with self.subTest(scenario=scenario,mode=mode),patch.object(driver.time,'monotonic',side_effect=lambda:clock[0]), \
-                 patch.object(driver.time,'sleep'),patch.object(driver,'opaque_focus_relations',side_effect=slow), \
-                 patch.dict(namespace,{'opaque_focus_relations':slow}),patch.object(driver,'navigate_owner',side_effect=retain):
-                if success:namespace['focus']('Remote',owner_row=True)
-                elif mode in final_rejections:
-                    with self.assertRaisesRegex(AssertionError, '^focus_target_unavailable$'):
-                        namespace['focus']('Remote', owner_row=True)
-                    self.assertEqual(keys, [])
-                    self.assertEqual(final_getters, [reads[1]])
-                    self.assertEqual(auxiliary, [3])  # Post-rejection diagnostics are a separate read.
-                elif mode in ('incomplete-original','expired-original'):
-                    with self.assertRaises(TimeoutError) as caught:namespace['focus']('Remote',owner_row=True)
-                    self.assertIs(caught.exception,timeouts[0])
-                else:
-                    with self.assertRaisesRegex(AssertionError,'focus_target_unavailable') as caught:
-                        namespace['focus']('Remote',owner_row=True)
-                    self.assertIs(caught.exception,original[0])
-            if mode in final_rejections:
-                continue
-            if success:
-                self.assertEqual(keys,[]);self.assertEqual(len(reads),2)
-                self.assertEqual(final_getters, [reads[-1]] * (2 if mode == 'ambiguous-final' else 1))
-                self.assertEqual(auxiliary,[])
-            else:
-                self.assertEqual(keys,[('-k','Home'),('-k','Down')]);self.assertEqual(final_getters,[])
-                if mode in ('incomplete-original','expired-original'):
-                    self.assertEqual(len(reads),3);self.assertEqual(auxiliary,[])
-                    self.assertEqual(result['focus_rejection'],{})
-                else:
-                    self.assertEqual(len(reads),4);self.assertEqual(reads[-1],reads[-2]);self.assertEqual(auxiliary,[4])
-                    if mode=='slow':self.assertEqual(result['focus_rejection']['fresh_failure_type'],'TimeoutError')
-                    else:
-                        self.assertEqual(result['focus_rejection']['fresh']['focused'],1 if mode=='converged' else None)
-                        self.assertEqual(result['focus_rejection']['fresh_provenance'],'fresh-post-rejection')
-
-    def test_owner_focus_uses_unique_visible_owned_row_child_relation(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST_ITEM=32, LABEL=29, PUSH_BUTTON=43),
-                                StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct'))
-        class Node:
-            def __init__(self, role, name='', states=('showing',), pid=7):
-                self.role, self.name, self.states, self.pid = role, name, set(states), pid
-                self.parent, self.children = None, []
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return self.pid
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-        def pair():
-            row = Node(32, states=('showing', 'focused')); label = Node(29, 'remote')
-            row.children = [label]; label.parent = row
-            return row, label
-        row, label = pair()
-        self.assertTrue(driver.focus_matches([row, label], 7, 'remote', atspi, owner_row=True))
-        observation = driver.owner_focus_observation([row, label], 7, 'remote', atspi)
-        self.assertEqual(observation['reason'], 'matched')
-        relation = observation['owner_rows'][0]
-        self.assertTrue(relation['parent_equals_row'])
-        self.assertTrue(relation['parent']['in_snapshot'])
-        self.assertEqual(relation['parent']['wrapper_id'], relation['row']['wrapper_id'])
-        row.states.discard('focused')
-        button = Node(43, 'Refresh', ('showing', 'focused'))
-        observation = driver.owner_focus_observation([row, label, button], 7, 'remote', atspi)
-        self.assertEqual(observation['reason'], 'focused_not_owner_candidate')
-        self.assertEqual(observation['focused'][0]['name'], 'Refresh')
-        row.states.add('focused')
-        self.assertFalse(driver.focus_matches([row, label], 7, 'remote', atspi))
-        class Proxy:
-            def __init__(self, node): self.node = node
-            def __getattr__(self, name): return getattr(self.node, name)
-            def __eq__(self, other): return self.node == getattr(other, 'node', other)
-            def __hash__(self): return hash(self.node)
-        # Separate equal proxy wrappers must preserve the actual parent/child link.
-        label.parent = Proxy(row); row.children = [Proxy(label)]
-        self.assertTrue(driver.focus_matches([row, label], 7, 'remote', atspi, owner_row=True))
-        observation = driver.owner_focus_observation([row, label], 7, 'remote', atspi)
-        self.assertEqual(observation['reason'], 'matched')
-        relation = observation['owner_rows'][0]
-        self.assertNotEqual(relation['parent']['wrapper_id'], relation['row']['wrapper_id'])
-        self.assertEqual(relation['parent']['accessible_hash'], relation['row']['accessible_hash'])
-        for case in ('container', 'child-role', 'row-pid', 'child-pid', 'parent', 'hidden-child',
-                     'hidden-row', 'stale-child', 'stale-row', 'missing-child', 'missing-row', 'duplicate-child', 'duplicate-row'):
-            row, label = pair(); items = [row, label]
-            if case == 'container': row.role = 39
-            elif case == 'child-role': label.role = 43
-            elif case == 'row-pid': row.pid = 8
-            elif case == 'child-pid': label.pid = 8
-            elif case == 'parent': label.parent = Node(32)
-            elif case == 'hidden-child': label.states.clear()
-            elif case == 'hidden-row': row.states.discard('showing')
-            elif case == 'stale-child': label.states.add('defunct')
-            elif case == 'stale-row': row.states.add('defunct')
-            elif case == 'missing-child': items.remove(label)
-            elif case == 'missing-row': items.remove(row)
-            elif case == 'duplicate-child':
-                other = Node(29, 'remote'); other.parent = row; row.children.append(other); items.append(other)
-            elif case == 'duplicate-row': items.extend(pair())
-            with self.subTest(case=case):
-                self.assertFalse(driver.focus_matches(items, 7, 'remote', atspi, owner_row=True))
-                observation = driver.owner_focus_observation(items, 7, 'remote', atspi)
-                self.assertNotEqual(observation['reason'], 'matched')
-                self.assertFalse(observation['predicate_result'])
-        button = Node(43, 'Connect', ('showing', 'focused'))
-        self.assertTrue(driver.focus_matches([button], 7, 'Connect', atspi))
-        self.assertFalse(driver.focus_matches([button], 7, 'Connect', atspi, owner_row=True))
-        self.assertFalse(driver.focus_matches([button], 7, 'Cancel', atspi))
-        button.pid = 8
-        self.assertFalse(driver.focus_matches([button], 7, 'Connect', atspi))
-
-    def test_cancel_flow_uses_visible_text_control_and_failed_lifetime_retains_history(self):
+    def test_failed_lifetime_retains_history(self):
         def load(name, path):
             spec = importlib.util.spec_from_file_location(name, ROOT / path)
             value = importlib.util.module_from_spec(spec); spec.loader.exec_module(value)
             return value
-        driver = load('gtk_input', 'desktop/wayland-input.py')
         short = load('gtk_short', 'desktop/wayland-short.py')
-        atspi = SimpleNamespace(Role=SimpleNamespace(TEXT=61), StateType=SimpleNamespace(SHOWING='showing'))
-        def node(showing):
-            return SimpleNamespace(get_role=lambda: 61, get_name=lambda: 'Remote SSH destination',
-                                   get_state_set=lambda: SimpleNamespace(contains=lambda state: showing))
-        self.assertFalse(driver.cancellation_flow_closed([node(True)], atspi))
-        self.assertTrue(driver.cancellation_flow_closed([node(False)], atspi))
         history = [{'pid': 12, 'start_ticks': 34, 'alive_at_end': True}]
         tree = SimpleNamespace(sample=lambda: {'processes': history}, process_history=lambda: history)
         lifetime = {'input_exit_code': 1}
@@ -1915,6 +760,159 @@ class EvidenceChecks(unittest.TestCase):
         short.retain_lifetime_snapshot(lifetime, SimpleNamespace(sample=failed), SimpleNamespace(poll=lambda: None))
         self.assertEqual(lifetime['process_snapshot_failure_type'], 'OSError')
         self.assertEqual(lifetime['input_exit_code'], 1)
+
+    def test_navigation_context_needs_one_selected_row_and_the_page_of_its_name(self):
+        driver, atspi, node = accessible_driver()
+        def tree(change=lambda nodes: None):
+            nodes = {'list': node(atspi.Role.LIST, 'Navigator')}
+            for name in ('Hosts and yards', 'This computer', 'This computer / default', 'server / default'):
+                nodes[name] = node(atspi.Role.LIST_ITEM, name, parent=nodes['list'])
+            nodes['This computer / default'].states.add('selected')
+            nodes['page'] = node(atspi.Role.GROUPING, 'default')
+            # A list elsewhere has rows as well.
+            nodes['other'] = node(atspi.Role.LIST_ITEM, 'project', parent=nodes['page'])
+            change(nodes)
+            return list(reversed(nodes.values()))
+        self.assertEqual(driver.navigation_context(tree(), 7, atspi), {
+            'order': ['Hosts and yards', 'This computer', 'This computer / default', 'server / default'],
+            'selected': 2, 'focused': None, 'scope': 'This computer / default', 'state': 'Running'})
+        focused = driver.navigation_context(tree(lambda nodes: nodes['This computer'].states.add('focused')), 7, atspi)
+        self.assertEqual(focused['focused'], 1)
+        def rename(name, new): return lambda nodes: setattr(nodes[name], 'name', new)
+        for change in (lambda nodes: nodes['This computer / default'].states.remove('selected'),
+                       lambda nodes: nodes['This computer'].states.add('selected'),
+                       lambda nodes: nodes['server / default'].states.add('defunct'),
+                       lambda nodes: nodes['server / default'].states.remove('showing'),
+                       lambda nodes: setattr(nodes['server / default'], 'pid', 8),
+                       rename('server / default', 'This computer / default'), rename('server / default', ''),
+                       rename('Hosts and yards', 'Something else'), rename('list', 'Another list'),
+                       rename('page', 'server'), lambda nodes: nodes['page'].states.remove('showing')):
+            with self.assertRaises(driver.InconsistentNavigation):
+                driver.navigation_context(tree(change), 7, atspi)
+
+    def test_an_inconsistent_tree_is_read_again_and_never_repeats_a_key(self):
+        driver, atspi, node = accessible_driver()
+        class ApiError(Exception): domain, code = 'atspi_error', 1
+        reads, sent, diagnostics = [], [], {}
+        def observe(items):
+            reads.append(True)
+            if len(reads) == 2: raise ApiError()
+            if len(reads) == 3: raise driver.InconsistentNavigation('two rows are selected')
+            return bool(sent)
+        with patch.object(driver.time, 'sleep'):
+            driver.focus_control(lambda: driver.coherent_observation(lambda end: None, observe,
+                driver.time.monotonic() + 20, diagnostics, ApiError, 'named-focus'), sent.append)
+        self.assertEqual((sent, len(reads)), (['Tab'], 4))
+        self.assertEqual(diagnostics['read_error_count'], 1)
+        sent.clear()
+        with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
+            driver.focus_control(lambda: False, sent.append, 'Down')
+        self.assertEqual(sent, ['Down'] * 64)
+
+    def test_text_goes_only_to_the_one_focused_owned_editable_entry(self):
+        driver, atspi, node = accessible_driver()
+        def entry(role=atspi.Role.TEXT, name='Server address', states=('focused', 'editable')):
+            return node(role, name, states=('showing', *states))
+        valid = entry()
+        self.assertIs(driver.focused_editable([valid, node(atspi.Role.LABEL, 'Server address')], 7, 'Server address', atspi), valid)
+        foreign, hidden = entry(), entry()
+        foreign.pid = 8; hidden.states.remove('showing')
+        for items in ([], [foreign], [hidden], [entry(role=atspi.Role.LABEL)], [entry(name='Yard name')],
+                      [entry(states=('editable',))], [entry(states=('focused',))], [valid, entry()]):
+            self.assertIsNone(driver.focused_editable(items, 7, 'Server address', atspi))
+
+    def test_the_key_page_tells_a_first_key_from_a_known_and_a_changed_one(self):
+        driver, _, _ = accessible_driver()
+        server, print_, other = 'fixture@127.0.0.1:43771', 'SHA256:fixture', 'SHA256:other'
+        first = {f'This is the first connection to {server}. Only its public key has been requested so far. '
+                 'Compare its fingerprint before you accept it.', print_, 'Accept and connect'}
+        known = {f'The key of {server} is the one you confirmed before.', print_, 'Connect'}
+        changed = {'Key you confirmed', print_, 'Key shown now', other, 'Accept and connect'}
+        self.assertTrue(driver.review_ready(first, server, print_))
+        self.assertTrue(driver.review_ready(known, server, print_, known_key=True))
+        self.assertTrue(driver.repair_ready(changed, print_, other))
+        for names, known_key in ((known, False), (first, True), (changed, False), (changed, True)):
+            self.assertFalse(driver.review_ready(names, server, print_, known_key))
+        for page, known_key in ((first, False), (known, True)):
+            self.assertFalse(driver.review_ready(page, 'other@127.0.0.1:43771', print_, known_key))
+            self.assertFalse(driver.review_ready(page, server, other, known_key))
+            for line in page:
+                self.assertFalse(driver.review_ready(page - {line}, server, print_, known_key))
+        for line in changed: self.assertFalse(driver.repair_ready(changed - {line}, print_, other))
+
+    def test_a_draft_counts_only_when_the_entry_and_the_exact_scope_have_it(self):
+        driver, atspi, node = accessible_driver()
+        text, observation = '庭院 مرحبا α', {}
+        entry = node(atspi.Role.TEXT, 'Yard name', states=('showing', 'focused', 'editable'))
+        for shown, reported, same in ((text, len(text), True), ('PRIVATE', 7, False), (text[:-1], len(text), False)):
+            atspi.Text = SimpleNamespace(get_character_count=lambda _: reported, get_text=lambda *_: shown)
+            self.assertEqual(driver.committed_editor([entry], 7, text, atspi, observation), same)
+        record = {'id': 'PRIVATE_ID', 'hostId': 'PRIVATE_HOST'}
+        exact = {'scope': driver.host_scope(record), 'field': 'create:name', 'value': text}
+        with tempfile.TemporaryDirectory(prefix='veranda-draft-', dir='/tmp') as temporary:
+            root = Path(temporary)
+            self.assertFalse(driver.persisted_host_draft(root, record, text, observation))
+            for drafts, saved in (([exact], True), ([], False), ([exact, exact], False), ([dict(exact, value='x')], False),
+                                  ([dict(exact, scope=dict(exact['scope'], connection='other'))], False),
+                                  ([dict(exact, field='create:preset')], False)):
+                (root / 'desktop.json').write_text(json.dumps({'drafts': drafts}))
+                self.assertEqual(driver.persisted_host_draft(root, record, text, observation), saved)
+        self.assertTrue(all(value is None or type(value) in (bool, int) for value in observation.values()))
+
+    def test_a_refresh_must_leave_the_entry_its_text_caret_and_selection(self):
+        driver, atspi, node = accessible_driver()
+        text = '庭院 مرحبا α'
+        entry = node(atspi.Role.ENTRY, 'Search settings', states=('showing', 'focused', 'editable'))
+        state = SimpleNamespace(text=text, caret=4, selections=[(2, 4)])
+        entry.get_text_iface = lambda: SimpleNamespace(get_caret_offset=lambda: state.caret)
+        atspi.Text = SimpleNamespace(get_character_count=lambda _: len(state.text), get_text=lambda *_: state.text,
+            get_n_selections=lambda _: len(state.selections),
+            get_selection=lambda _, index: SimpleNamespace(start_offset=state.selections[index][0], end_offset=state.selections[index][1]))
+        self.assertEqual(driver.selection_baseline(entry.get_text_iface(), atspi.Text, len(text)), (4, [(2, 4)]))
+        def same(original=entry): return driver.editor_continuity([entry], 7, atspi, original, text, 4, [(2, 4)])
+        self.assertTrue(same())
+        with self.assertRaisesRegex(AssertionError, 'refresh_replaced_editor'):
+            same(node(atspi.Role.ENTRY, 'Search settings'))
+        for field, value, reason in (('text', 'other text', 'unicode_gtk_text_mismatch'), ('caret', 3, 'refresh_reset_caret'),
+                                     ('selections', [], 'refresh_reset_selection'), ('selections', [(3, 4)], 'refresh_reset_selection')):
+            before = getattr(state, field); setattr(state, field, value)
+            with self.assertRaisesRegex(AssertionError, reason): same()
+            setattr(state, field, before)
+        entry.states.remove('focused')
+        with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'): same()
+
+    def test_each_lifetime_leaves_the_place_that_the_next_one_restores(self):
+        driver, _, _ = accessible_driver()
+        for scenario, connection, yard, section in (('connect', 'saved', 'default', 'Settings'),
+                ('remote-restore', None, 'default', 'Settings'), ('local-restore', 'saved', None, 'Overview')):
+            selected = {'connectionId': connection, 'yardName': yard, 'tab': section}
+            self.assertTrue(driver.saved_selection(selected, 'saved', scenario))
+            for field, wrong in (('connectionId', 'other'), ('yardName', 'fleet-19'), ('tab', 'Environments')):
+                self.assertFalse(driver.saved_selection(dict(selected, **{field: wrong}), 'saved', scenario))
+
+    def test_the_environments_flow_discards_its_plan_and_its_diagnostic_is_one_lifetime(self):
+        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
+        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
+        self.assertEqual(short.short_scenarios(False), ['local'])
+        self.assertEqual(short.short_scenarios(True), ['connect', 'remote-restore', 'local-restore'])
+        self.assertEqual(short.short_scenarios(False, False, True), ['environments-diagnostic'])
+        for modes in ((True, True, False), (True, False, True), (False, True, True)):
+            with self.assertRaises(ValueError): short.short_scenarios(*modes)
+        events, visible, result = [], {'user-skills'}, {}
+        def press(key):
+            focused = events[-1]
+            events.append(key)
+            if focused == 'Review change': visible.add('Discard')
+            if focused == 'Discard': visible.remove('Discard')
+        short.input_driver.environments_plan_discard(lambda name, scope: events.append((name, scope)),
+            lambda done: self.assertTrue(done()), lambda: visible, events.append, press, 'This computer / default', result)
+        self.assertEqual(events, [('Environments', 'This computer / default'), 'user-skills', 'space',
+                                  'Review change', 'space', 'Discard', 'space'])
+        self.assertTrue(result['typed_environments_exact_plan_discard'])
+        for flag in ('--remote', '--ui', '--ime'):
+            run = subprocess.run([sys.executable, str(ROOT / 'desktop/wayland-short.py'),
+                '/not-executed-gui', '/not-executed-engine', '--environments-diagnostic', flag], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2); self.assertIn('standalone local lifetime', run.stderr)
 
     def test_manual_block_uses_owned_proc_socket_and_private_nonce_receipt(self):
         spec = importlib.util.spec_from_file_location('ssh_fixture', ROOT / 'desktop/ssh-fixture.py')
@@ -1985,28 +983,6 @@ class EvidenceChecks(unittest.TestCase):
         for invalid in ('10.0.0.1 44000 127.0.0.1 43771', '127.0.0.1 0 127.0.0.1 43771'):
             with self.subTest(peer=invalid), self.assertRaises(AssertionError): helper.peer_tuple(invalid)
 
-    def test_connection_review_distinguishes_explicit_first_key_consent_from_known_key(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(driver)
-        destination, fingerprint = 'fixture@127.0.0.1:43771', 'SHA256:fixture'
-        first = destination + '\nFingerprint: ' + fingerprint + '\nVerify the fingerprint independently before accepting.'
-        known = destination + '\nPrevious fingerprint: ' + fingerprint + '\nFingerprint: ' + fingerprint + '\nConnect using the previously accepted SSH host key.'
-        self.assertTrue(driver.review_ready({first, 'Accept and connect'}, destination, fingerprint))
-        self.assertTrue(driver.review_ready({known, 'Connect'}, destination, fingerprint, known_key=True))
-        for names, trusted in (({known, 'Connect'}, False), ({first, 'Accept and connect'}, True),
-                               ({first.replace('Verify', 'Ignore'), 'Accept and connect'}, False),
-                               ({first, 'Connect'}, False), ({known, 'Accept and connect'}, True),
-                               ({known.replace('Previous fingerprint: ' + fingerprint, 'Previous fingerprint: SHA256:other'), 'Connect'}, True)):
-            with self.subTest(names=names, trusted=trusted):
-                self.assertFalse(driver.review_ready(names, destination, fingerprint, known_key=trusted))
-        for detail, button, trusted in ((first, 'Accept and connect', False), (known, 'Connect', True)):
-            for wrong in (detail.replace(destination, 'other@127.0.0.1:43771'),
-                          detail.replace('Fingerprint: ' + fingerprint, 'Fingerprint: SHA256:other'),
-                          'prefix' + detail):
-                with self.subTest(detail=wrong, trusted=trusted):
-                    self.assertFalse(driver.review_ready({wrong, button}, destination, fingerprint, known_key=trusted))
-
     def test_ssh_preflight_uses_the_owner_rpc_suffix_exactly_once(self):
         def load(name, path):
             spec = importlib.util.spec_from_file_location(name, ROOT / path)
@@ -2057,78 +1033,101 @@ class EvidenceChecks(unittest.TestCase):
                     if scenario == 'manager-dead': self.assertEqual(query.call_count, 1)
                     if scenario in ('timeout', 'ewmh-unready'): self.assertEqual(now[0], .1)
 
-    def test_local_projects_tab_accepts_current_summary_and_rejects_other_focus(self):
+    def test_local_sections_are_reached_by_keyboard_and_other_focus_is_rejected(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
         tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
         # Execute the actual local navigation stage, including its focus allowlist.
+        def stage_of(value):
+            return lambda statement: (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                                      and statement.value.value == value)
         for parent in ast.walk(tree):
             for _, block in ast.iter_fields(parent):
-                if not isinstance(block, list): continue
-                for index, statement in enumerate(block):
-                    if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
-                            and statement.value.value == 'physical-projects-tab'):
-                        start, statements = index, block
-        end = next(index for index in range(start, len(statements))
-                   if isinstance(statements[index], ast.Expr) and isinstance(statements[index].value, ast.Call)
-                   and isinstance(statements[index].value.func, ast.Name)
-                   and statements[index].value.func.id == 'default_key')
-        stage = compile(ast.fix_missing_locations(ast.Module(body=statements[start:end + 1], type_ignores=[])),
-                        'actual-local-projects-stage', 'exec')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37),
+                if isinstance(block, list) and any(map(stage_of('physical-section-tab'), block)):
+                    statements = block[next(index for index, item in enumerate(block)
+                                            if stage_of('physical-section-tab')(item)):]
+        stage = compile(ast.fix_missing_locations(ast.Module(body=statements, type_ignores=[])),
+                        'actual-local-section-stage', 'exec')
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
-        after = '2026-11-30T23:54:07.555961976Z'
-        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: ' + after
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
-        for focus in [summary, summary.replace('Kind: container', 'Kind: vm'),
-                      summary.replace(after, 'stale-observation'), 'unrelated selectable label']:
-            with self.subTest(focus=focus):
-                position, keys = [0], []
-                path = [(43, 'Refresh'), (29, focus), (37, 'Projects')]
-                def items(deadline=None):
-                    return [node(32, 'Local owner / default', 'showing', 'selected'),
-                            node(29, 'Local owner / default', 'showing'),
-                            node(*path[position[0]], 'showing', 'focused')]
+        row, create, overview = (32, driver.LOCAL_YARD), (43, 'Create\u2026'), (37, 'Overview')
+        switched = ['Right', 'space', 'Left', 'space']
+        # Later GTK goes back to the selected section, GTK 4.14 through all of them.
+        near, far = [overview], [(37, 'Environments'), (37, 'Settings'), overview]
+        for start, after_f6, back, keys_sent in (
+                (row, create, near, ['F6', 'shift+Tab', *switched]), (row, create, far, ['F6', *['shift+Tab'] * 3, *switched]),
+                (row, create, [(43, 'Refresh')], ['F6', 'shift+Tab']), (row, create, far[:2] * 2, ['F6', *['shift+Tab'] * 3]),
+                ((43, 'Stop\u2026'), create, near, []), (row, (43, 'Stop\u2026'), near, ['F6'])):
+            with self.subTest(start=start, after_f6=after_f6, back=back):
+                back = iter(back)
+                at, section, keys, result = [start], ['Overview'], [], {}
+                def items():
+                    tabs = [node(37, name, 'showing', *(['selected'] if section[0] == name else []))
+                            for name in ('Overview', 'Settings')]
+                    return [node(32, driver.LOCAL_YARD, 'showing', 'selected'), node(98, 'default', 'showing'),
+                            *tabs, node(*at[0], 'showing', 'focused')]
                 def key(value):
                     keys.append(value)
-                    if value == 'shift+Tab': position[0] += 1
+                    if value == 'F6': at[0] = after_f6
+                    elif value == 'shift+Tab': at[0] = next(back)
+                    elif value == 'Right': at[0] = (37, 'Settings')
+                    elif value == 'Left': at[0] = overview
+                    else: section[0] = at[0][1]
                 def view(deadline):
                     return driver.default_observation(items(), atspi)
-                def default_key(value, deadline, expected_focus):
-                    driver.default_input(view, expected_focus, deadline, lambda: key(value))
                 def wait(predicate, **kwargs):
-                    result = predicate(); self.assertTrue(result); return result
-                namespace = dict(vars(driver), Atspi=atspi, after=after, default_view=view,
+                    value = predicate(); self.assertTrue(value); return value
+                namespace = dict(vars(driver), Atspi=atspi, default_view=view, wait=wait, result=result,
                                  current_focus=lambda: view(None)['focused'],
-                                 local_key=key, default_key=default_key, wait=wait)
+                                 observe_nodes=lambda observe, site: observe(items()),
+                                 default_key=lambda value, deadline, focus: driver.default_input(
+                                     view, focus, deadline, lambda: key(value)))
                 with patch.object(driver.time, 'monotonic', return_value=0):
-                    if focus == summary:
+                    if keys_sent[-1:] == ['space']:
                         exec(stage, namespace)
-                        self.assertEqual(keys, ['shift+Tab', 'shift+Tab', 'space'])
+                        self.assertTrue(result['sections_switched_by_keyboard'])
                     else:
                         with self.assertRaisesRegex(AssertionError, 'focus_target_unavailable'):
                             exec(stage, namespace)
-                        self.assertEqual(keys, ['shift+Tab'])
+                    self.assertEqual(keys, keys_sent)
+
+    def test_state_and_time_come_from_the_descriptions_of_the_row_and_of_refresh(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        atspi = SimpleNamespace(Role=SimpleNamespace(LIST_ITEM=32, PUSH_BUTTON=43),
+                                StateType=SimpleNamespace(SHOWING='showing'))
+        def node(role, name, description, showing=True):
+            return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_description=lambda: description,
+                                   get_state_set=lambda: SimpleNamespace(contains=lambda state: showing))
+        self.assertEqual(driver.row_state([node(32, 'This computer', 'Old', False),
+                                           node(32, 'This computer', 'Connected')], atspi, 'This computer'), 'Connected')
+        self.assertIsNone(driver.row_state([node(43, 'This computer', 'Connected')], atspi, 'This computer'))
+        self.assertEqual(driver.read_time([node(43, 'Refresh', 'Refresh (F5) \u00b7 read today 09:54:42')], atspi),
+                         'today 09:54:42')
+        self.assertIsNone(driver.read_time([node(43, 'Refresh', 'Refresh (F5)')], atspi))
 
     def test_default_input_requires_the_actual_body_and_expected_typed_focus(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
-        selected = node(32, 'Local owner / default', 'showing', 'selected')
-        body = node(29, 'Local owner / default', 'showing')
-        summary = 'Yard state: NOT_CREATED\nKind: container\n10 projects\nObserved: 2026-10-18T08:47:03Z'
-        for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Projects', 'space'),
-                                         (29, summary, 'shift+Tab')):
+        selected = node(32, 'This computer / default', 'showing', 'selected')
+        # GTK 4.14 has a panel where later GTK has a grouping.
+        for page in (39, 98):
+            driver.default_scope([selected, node(page, 'default', 'showing')], atspi)
+        body = node(98, 'default', 'showing')
+        for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Overview', 'Right'),
+                                         (32, 'This computer / default', 'Tab')):
             correct = node(role, name, 'showing', 'focused')
-            for items in ([selected, node(29, 'Local owner / fleet-01', 'showing'), correct],
-                          [selected, body, node(43, 'Reconcile', 'showing', 'focused')],
+            for items in ([selected, node(98, 'fleet-01', 'showing'), correct],
+                          [selected, body, node(43, 'More actions', 'showing', 'focused')],
                           [selected, body, node(43 if role == 29 else 29, name, 'showing', 'focused')],
                           [selected, body, node(role, name + ' wrong', 'showing', 'focused')]):
                 with self.subTest(role=role, name=name, items=items), \
@@ -2147,7 +1146,7 @@ class EvidenceChecks(unittest.TestCase):
     def test_a_node_vanishing_in_the_default_scope_discards_the_observation_but_never_repeats_a_key(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         class ApiError(Exception):
             def __init__(self, code, domain='atspi_error'): self.code, self.domain = code, domain
@@ -2158,9 +1157,9 @@ class EvidenceChecks(unittest.TestCase):
             def fail(): raise ApiError(*error)
             return SimpleNamespace(get_role=fail, get_name=fail, get_state_set=fail)
         focus = (43, 'Refresh')
-        body = [node(32, 'Local owner / default', 'showing', 'selected'), node(29, 'Local owner / default', 'showing')]
+        body = [node(32, 'This computer / default', 'showing', 'selected'), node(98, 'default', 'showing')]
         ready = body + [node(*focus, 'showing', 'focused')]
-        other_scope = [body[0], node(29, 'Local owner / fleet-01', 'showing'), ready[2]]
+        other_scope = [body[0], node(98, 'fleet-01', 'showing'), ready[2]]
         other_focus = body + [node(43, 'Stop', 'showing', 'focused')]
         for name, trees, expected, reads in (
                 ('vanished', [[vanished(1)] + ready, [vanished(0)] + ready, ready], None, 3),
@@ -2221,6 +1220,10 @@ class EvidenceChecks(unittest.TestCase):
             key.assert_not_called()
             self.assertEqual(now[0], .1)
             self.assertEqual(diagnostics['incomplete_tree_retries'], 2)
+        shared = Node([Node()])
+        with patch.object(driver.time, 'monotonic', return_value=0):
+            items = driver.owned_tree(Node([Node([shared]), Node([shared])]), 77, 'defunct', 1)
+        self.assertEqual((len(items), items.count(shared)), (5, 1))
         deep = Node()
         for _ in range(33): deep = Node([deep])
         large = Node([Node([Node() for _ in range(512)]) for _ in range(4)])
@@ -2235,48 +1238,6 @@ class EvidenceChecks(unittest.TestCase):
                     key(77, 'space')
                 retry.assert_not_called()
                 key.assert_not_called()
-
-    def test_connected_owner_requires_all_labels_in_one_observation(self):
-        ready=next(node for node in ast.walk(ast.parse((ROOT/'desktop/wayland-input.py').read_text()))
-                   if isinstance(node,ast.FunctionDef) and node.name=='connected_owner')
-        with patch('builtins.print'):
-            observations=iter([{'remote'}, {'Connected','20 yards'}, {'remote','Connected','20 yards'}])
-            reads=[]
-            def names():
-                reads.append(True)
-                return next(observations)
-            namespace={'names':names,'destination':'remote'}
-            exec(compile(ast.Module(body=[ready],type_ignores=[]),'actual-connected-owner','exec'),namespace)
-            self.assertFalse(namespace['connected_owner']())
-            self.assertEqual(len(reads),1)
-            self.assertFalse(namespace['connected_owner']())
-            self.assertEqual(len(reads),2)
-            self.assertTrue(namespace['connected_owner']())
-            self.assertEqual(len(reads),3)
-
-    def test_profile_diagnostic_reuses_exact_plan_discard_and_one_local_lifetime(self):
-        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
-        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        self.assertEqual(short.short_scenarios(False, False, False, True), ['profile-diagnostic'])
-        for remote, owner, ime in ((True, False, False), (False, True, False), (False, False, True)):
-            with self.assertRaises(ValueError): short.short_scenarios(remote, owner, ime, True)
-        events = []; visible = {'Effective profile selection:'}
-        def keys(*args):
-            events.append(('keys', args)); visible.clear(); visible.add('Confirmation: exact Expires: finite')
-        def activate(name):
-            events.append(('activate', name)); visible.clear(); visible.add('Plan discarded.')
-        result = {}
-        short.input_driver.profile_plan_discard(lambda name, scope: events.append(('tab', name, scope)),
-            lambda predicate: self.assertTrue(predicate()), lambda: visible,
-            lambda name: events.append(('focus', name)), keys, activate, 'Local owner / default', result)
-        self.assertEqual(events, [('tab', 'Profiles', 'Local owner / default'),
-            ('focus', 'user-skills'), ('keys', ('-k', 'space')),
-            ('focus', 'Review profile selection'), ('keys', ('-k', 'space')), ('activate', 'Discard plan')])
-        self.assertTrue(result['typed_profile_exact_plan_discard'])
-        for flag in ('--remote', '--ui', '--owner-focus', '--ime'):
-            run = subprocess.run([sys.executable, str(ROOT / 'desktop/wayland-short.py'),
-                '/not-executed-gui', '/not-executed-engine', '--profile-diagnostic', flag], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 2); self.assertIn('standalone local lifetime', run.stderr)
 
     def test_capped_progress_keeps_safe_private_last_checkpoint(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
@@ -2380,10 +1341,10 @@ class EvidenceChecks(unittest.TestCase):
     def test_ime_is_two_local_lifetimes_and_conflicting_flags_fail_before_native_work(self):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
-        self.assertEqual(short.short_scenarios(False, False, True), ['ime', 'ime-restore'])
+        self.assertEqual(short.short_scenarios(False, True), ['ime', 'ime-restore'])
         self.assertEqual(short.keyboard_lifetime_ms(['ime', 'ime-restore'], short.workload_budget(False, False)), 240000)
-        for flags in (('--ime', '--remote'), ('--ime', '--ui'), ('--ime', '--owner-focus'),
-                      ('--latencies', '--ime'), ('--latencies', '--profile-diagnostic')):
+        for flags in (('--ime', '--remote'), ('--ime', '--ui'),
+                      ('--latencies', '--ime'), ('--latencies', '--environments-diagnostic')):
             with self.subTest(flags=flags), patch.object(sys, 'argv', ['short', '/unused/gui', '/unused/engine', *flags]), \
                  patch.object(short.subprocess, 'run') as native, patch.object(short.subprocess, 'check_output') as query, \
                  contextlib.redirect_stderr(io.StringIO()) as message:
@@ -2417,119 +1378,6 @@ class EvidenceChecks(unittest.TestCase):
         self.assertEqual(namespace['x11_deadline'] - now[0], 10)
         self.assertEqual(query.call_args.args[0], ['xdotool', 'get_num_desktops'])
         self.assertEqual(query.call_args.kwargs['timeout'], 1)
-
-    def test_owner_startup_waits_for_connected_before_strict_scope_and_projects(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
-        scope_wait = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'wait_scope')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29, PANEL=39),
-                                StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused', DEFUNCT='defunct'))
-        class Node:
-            def __init__(self, role, name='', states=('showing',)):
-                self.role, self.name, self.states, self.pid = role, name, set(states), 7
-                self.parent, self.children = None, []
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return self.pid
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-        for scenario in ('connect', 'owner-focus', 'remote-restore', 'local-restore'):
-            branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                          and isinstance(node.test, ast.Compare) and isinstance(node.test.left, ast.Name)
-                          and node.test.left.id == 'scenario'
-                          and scenario in (ast.literal_eval(node.test.comparators[0])
-                              if isinstance(node.test.ops[0], ast.In) else (ast.literal_eval(node.test.comparators[0]),))
-                          and any(isinstance(item, ast.Expr) and isinstance(item.value, ast.Call)
-                                  and isinstance(item.value.func, ast.Name) and item.value.func.id == 'wait_scope'
-                                  for item in node.body))
-            restoring = scenario in ('remote-restore', 'local-restore')
-            stop = (next(index for index, node in enumerate(branch.body) if isinstance(node, ast.Assign)
-                         and any(isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
-                                 and target.slice.value in ('remote_owner_yard_tab_restored', 'local_owner_yard_tab_restored')
-                                 for target in node.targets)) + 1) if restoring else 3
-            for fault in ('valid', 'wrong-scope', 'malformed', 'unowned'):
-                with self.subTest(scenario=scenario, fault=fault):
-                    expected_scope = ('remote' if scenario == 'remote-restore' else 'Local owner') + ' / default'
-                    nav = Node(31, 'Owner hosts and yards')
-                    row = Node(32, expected_scope if fault != 'wrong-scope' else 'Other owner / default', ('showing', 'selected'))
-                    label = Node(29, 'default'); heading = Node(29, row.name); panel = Node(39)
-                    nav.children = [row]; row.parent = nav; row.children = [label]; label.parent = row; heading.parent = panel
-                    items = [nav, row, label, heading, panel]
-                    if fault == 'malformed': nav.children = []
-                    if fault == 'unowned': row.pid = 8
-                    calls, commands, result = [], [], {}
-                    ready = [False]
-                    projects = {f'project-00-{index:02}' for index in range(10)}
-                    def names():
-                        calls.append('names'); ready[0] = calls.count('names') >= 3
-                        return ({'Connected', *projects} if ready[0] else
-                                {'Connecting…' if calls.count('names') == 1 else 'Inventory changed; refreshing…'})
-                    def snapshot(site):
-                        calls.append('scope')
-                        return driver.navigation_context(items if ready[0] else [], 7, atspi)
-                    def wait(predicate):
-                        for attempt in range(5):
-                            value = predicate()
-                            if value: return value
-                        raise TimeoutError('startup')
-                    namespace = dict(vars(driver), scenario=scenario, destination='remote', names=names,
-                                     scope_snapshot=snapshot, wait=wait, result=result, keys=commands.append)
-                    actual = compile(ast.Module(body=[scope_wait, *branch.body[:stop]], type_ignores=[]), 'actual-restore-startup', 'exec')
-                    if fault == 'valid':
-                        exec(actual, namespace)
-                        self.assertEqual(calls[:4], ['names', 'names', 'names', 'scope'])
-                        if restoring:
-                            self.assertTrue(result['remote_owner_yard_tab_restored' if scenario == 'remote-restore' else 'local_owner_yard_tab_restored'])
-                            self.assertGreater(calls.count('names'), 3)  # Actual project-name predicate ran.
-                        else:
-                            self.assertEqual(calls, ['names', 'names', 'names', 'scope'])
-                    else:
-                        with self.assertRaises(TimeoutError if fault == 'wrong-scope' else driver.InconsistentNavigation):
-                            exec(actual, namespace)
-                        self.assertFalse(result)
-                    self.assertEqual(commands, [])
-
-    def test_ime_startup_waits_through_empty_tree_before_strict_scope_in_both_lifetimes(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        tree = ast.parse((ROOT / 'desktop/wayland-input.py').read_text())
-        branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                      and isinstance(node.test, ast.Compare) and isinstance(node.test.comparators[0], ast.Tuple)
-                      and ast.literal_eval(node.test.comparators[0]) == ('ime', 'ime-restore'))
-        stop = next(index for index, node in enumerate(branch.body) if isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Constant) and node.value.value == 'ime-yard-name-editor')
-        scope_wait = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'wait_scope')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31))
-        for scenario in ('ime', 'ime-restore'):
-            with self.subTest(scenario=scenario):
-                startup_reads = []; scopes = []; ready = [False]
-                scope = ['Local owner / default' if scenario == 'ime' else 'Local owner']
-                def names():
-                    startup_reads.append(True)
-                    ready[0] = len(startup_reads) >= 3
-                    return {'Connected'} if ready[0] else set()
-                def snapshot(site):
-                    if not ready[0]:
-                        return driver.navigation_context([], 7, atspi)
-                    scopes.append(scope[0])
-                    return {'scope': scope[0], 'heading': True}
-                def wait(predicate):
-                    for attempt in range(5):
-                        value = predicate()
-                        if value: return value
-                    raise TimeoutError('startup')
-                def focus(name, owner_row=False):
-                    self.assertEqual((name, owner_row), ('Local owner', True))
-                    scope[0] = name
-                namespace = dict(vars(driver), scenario=scenario, names=names, scope_snapshot=snapshot,
-                                 wait=wait, focus=focus)
-                exec(compile(ast.Module(body=[scope_wait, *branch.body[:stop]], type_ignores=[]),
-                             'actual-ime-startup', 'exec'), namespace)
-                self.assertGreaterEqual(len(startup_reads), 3)
-                self.assertEqual(scopes, ['Local owner / default', 'Local owner'] if scenario == 'ime' else ['Local owner'])
 
     def test_ime_uses_physical_two_set_keys_and_rejects_early_or_wrong_commits(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
@@ -2600,7 +1448,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual(commands[0], ['sudo', '-n', 'apt-get', 'update', '-qq'])
                     display = ['xvfb', 'openbox', 'xdotool', 'libx11-6'] if x11 else ['labwc', 'wlrctl', 'wlr-randr', 'wayland-utils', 'wtype', 'grim']
                     base = ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends', *display,
-                            'libgtk-4-1', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
+                            'libgtk-4-1', 'libadwaita-1-0', 'librsvg2-common', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
                     observed[ime] = commands[1]
                     if not ime: self.assertEqual(commands[1], base)
                     else:
@@ -2733,15 +1581,14 @@ class EvidenceChecks(unittest.TestCase):
         self.assertEqual([short.workload_budget(remote, ui) for remote, ui in
             ((False, False), (False, True), (True, False), (True, True))], [90, 90, 360, 600])
         lifetimes = []
-        for remote, ui, owner_focus in ((False, False, False), (False, True, False),
-                (False, False, True), (True, False, False), (True, True, False)):
-            scenarios = short.short_scenarios(remote, owner_focus)
+        for remote, ui in ((False, False), (False, True), (True, False), (True, True)):
+            scenarios = short.short_scenarios(remote)
             workload = short.workload_budget(remote, ui)
             lifetime = short.keyboard_lifetime_ms(scenarios, workload)
             self.assertGreaterEqual(lifetime, len(scenarios) * (workload + 15) * 1000)
             self.assertLessEqual(lifetime * 1000, 2**31 - 1)  # wtype converts milliseconds to microseconds.
             lifetimes.append(lifetime)
-        self.assertEqual(lifetimes, [120000, 120000, 120000, 1170000, 1890000])
+        self.assertEqual(lifetimes, [120000, 120000, 1170000, 1890000])
 
     def test_package_wayland_close_rejects_foreign_ambiguous_inactive_or_changed_owner(self):
         spec = importlib.util.spec_from_file_location('gtk_package', ROOT / 'dev/e2e/veranda-package-ui.py')
@@ -2872,20 +1719,33 @@ class EvidenceChecks(unittest.TestCase):
     def test_package_diagnostic_uses_cached_readiness_without_extra_getters_or_text(self):
         spec=importlib.util.spec_from_file_location('gtk_package',ROOT/'dev/e2e/veranda-package-ui.py')
         package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
-        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43),
+        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43,LIST_ITEM=32,PANEL=39,GROUPING=98),
             StateType=SimpleNamespace(SHOWING='showing',ENABLED='enabled',SENSITIVE='sensitive',SELECTED='selected'))
         calls=[]
-        def node(role,name):
+        def node(role,name,state=None):
             return SimpleNamespace(get_state_set=lambda:SimpleNamespace(contains=lambda state:state in ('showing','sensitive')),
-                get_role=lambda:role,get_name=lambda:calls.append(True) or name)
+                get_role=lambda:role,get_name=lambda:calls.append(True) or name,get_description=lambda:state)
+        def host(state,*said,connects=1,again=1):return [node(43,'Refresh'),node(32,'This computer',state),
+            *[node(43,'Connect a server')]*connects,*[node(43,'Try again')]*again,*(node(29,text) for text in said)]
         diagnostics={}
-        self.assertEqual(package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),
+        self.assertEqual(package.gtk_ready([*host('Can\u2019t be reached','Subyard is not on this computer',connects=2),
             node(29,'private_error: private detail')],atspi,diagnostics=diagnostics)['kind'],
             'gtk-controllable-actionable-owner-error')
-        for text,ready in (('Needs Subyard 0.42.1 or newer. This server has 0.38.0.',True),
-                ('This server has a newer Subyard that works differently. Update Veranda.',True),('Connecting…',False)):
-            found=package.gtk_ready([node(43,'Refresh'),node(43,'Connect remote host'),node(29,text)],atspi)
-            self.assertEqual(found is not None,ready,text)
+        needs='Veranda and the Subyard on this computer do not fit together'
+        absent,silent='Subyard is not on this computer','Subyard on this computer does not answer'
+        error='gtk-controllable-actionable-owner-error'
+        for state,said,kind in (('Needs an update',[needs],error),('Needs an update',[],None),
+                ('Needs an update',['Another text'],None),('Can\u2019t be reached',[needs],None),
+                ('Can\u2019t be reached',[silent],error),('Can\u2019t be reached',[absent],None),
+                ('Can\u2019t be reached',[silent,absent],None),('Can\u2019t be reached',[],None),
+                ('Sign-in refused',[silent],None),
+                ('Connected',[],'gtk-controllable-fleet'),('Connecting\u2026',[],None),('Not connected',[],None)):
+            found=package.gtk_ready(host(state,*said),atspi)
+            self.assertEqual(found and found['kind'],kind,(state,said))
+        for state,said,connects,again in (('Connected',[],2,0),('Can\u2019t be reached',[silent],2,1),
+                ('Can\u2019t be reached',[silent],1,0),('Can\u2019t be reached',[absent],2,2),
+                ('Needs an update',[needs],2,1),('Needs an update',[needs],0,1)):
+            self.assertIsNone(package.gtk_ready(host(state,*said,connects=connects,again=again),atspi),(state,said))
         diagnostics['last_readiness']['private_text']='private detail'
         before=len(calls);observer=SimpleNamespace(diagnostics=diagnostics)
         with contextlib.redirect_stderr(io.StringIO()) as output:
@@ -3080,7 +1940,7 @@ class EvidenceChecks(unittest.TestCase):
             self.assertEqual(owned.call_count, 14)
             key.reset_mock(); text.reset_mock(); owned.reset_mock()
             for arguments in (('-k', 'Tab', '-k'), ('-M', 'alt', '-k', 'r'), ('-k', 'Delete'),
-                              ('-k', 'F5'), ('-M', 'alt', '-k', 'F6'),
+                              ('-k', 'F7'), ('-M', 'alt', '-k', 'F6'),
                               ('-M', 'ctrl', 'text', '-m', 'ctrl'), ('--window', '12')):
                 with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                     driver.x11_keys(77, arguments, owned)

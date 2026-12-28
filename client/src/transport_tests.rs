@@ -1,6 +1,8 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::functions::Reason;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -65,6 +67,8 @@ if mode == 'negotiation-blocked':
 result = fixture('negotiate')['result']
 # The published golden is illustrative and keeps an older revision.
 result['contractRevision'] = CONTRACT_REVISION
+result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1',
+                           'settings-review-v1']
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
@@ -86,6 +90,10 @@ elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'capability-missing':
+    result['capabilities'].remove('owner-inventory-v1')
+    result['capabilities'].remove('settings-review-v1')
+elif mode == 'settings-unloaded':
+    # The settings of the host itself: it offers no inventory and tells why.
     result['capabilities'].remove('owner-inventory-v1')
 elif mode.startswith('manager-revision-'):
     # manager-revision-REVISION-CAPABILITY: an owner of that revision without the capability.
@@ -212,6 +220,12 @@ while True:
         held_requests[operation] = request
         event(1, 'operation.started', operation)
         continue
+    if mode.startswith('manager-unloaded') and method == 'owner.inventory':
+        reply(request, error='owner_inventory_failed')
+        continue
+    if mode == 'manager-unloaded-silent' and method == 'settings.validate':
+        reply(request, error='internal')
+        continue
     if mode == 'manager-fails-' + method:
         reply(request, error='internal')
         continue
@@ -221,6 +235,13 @@ while True:
         reply(request, error='owner_context_changed')
         continue
     if mode.startswith('manager'):
+        if method == 'operation.plan' and mode == 'manager-holds-plan':
+            held_requests[operation] = request
+            continue
+        if method == 'operation.plan' and mode == 'manager-deaf-plan':
+            # Reads nothing until it is released, then answers late.
+            while not os.path.exists(os.path.join(os.path.dirname(pid_file), 'release')):
+                time.sleep(0.01)
         if method == 'operation.plan':
             exact = fixture('operation-exact')['result']
             exact['plan']['operationId'] = operation
@@ -336,16 +357,25 @@ while True:
     names = {'owner.inventory':'owner-inventory', 'context.get':'context',
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact',
-             'yard.status':'yard-status'}
+             'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
+             'host.list':'host-list', 'host.sync.history':'host-sync-history',
+             'settings.validate':'settings-validate'}
     if mode.startswith('manager-answers-') and method == answer_method:
         result = fixture(names[method])['result']
         if answer_fault == 'schema': result['schemaVersion'] = 2
         elif answer_fault == 'shape':
             result.pop({'profile.list':'selection', 'settings.list':'settings',
-                        'host.sync.status':'credentials', 'yard.status':'facts'}[method])
+                        'host.sync.status':'credentials', 'yard.status':'facts',
+                        'yard.readiness':'records',
+                        'network.status':'links', 'host.list':'hosts',
+                        'host.sync.history':'commits'}[method])
         elif method == 'profile.list': result['profiles'][0]['name'] = '../escape'
         elif method == 'settings.list': result['settings'][0]['valueAvailable'] = False
         elif method == 'host.sync.status': result['offline'] = False
+        elif method == 'yard.readiness': result['records'][1]['findings'][0]['id'] = ''
+        elif method == 'network.status': result['ports'][0]['port'] = 0
+        elif method == 'host.list': result['hosts'][0]['endpoint'] = ''
+        elif method == 'host.sync.history': result['commits'][0]['id'] = ''
         else: result['state'] = ''
         reply(request, result)
         continue
@@ -355,7 +385,17 @@ while True:
         else: result.update(yardName='another', hostId='another')
         if 'unreadable' in mode:
             result.pop({'profile.list':'selection', 'settings.list':'settings',
-                        'host.sync.status':'credentials', 'yard.status':'facts'}[method])
+                        'host.sync.status':'credentials', 'yard.status':'facts', 'host.list':'hosts'}[method])
+        reply(request, result)
+        continue
+    if method == 'host.sync.history':
+        # Each list says how it was asked for.
+        result = fixture(names[method])['result']
+        asked = request['params']
+        result['commits'][0]['subject'] = '%s %s' % (asked['range'], asked.get('refresh', False))
+        if asked.get('refresh'):
+            result.pop('fetchFailure')
+            result['fetch'] = 'fresh'
         reply(request, result)
         continue
     if method == 'profile.list' and mode.startswith('manager-profile-'):
@@ -563,26 +603,35 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
-        // The previous release lacks exactly the functions of the last contract revision.
+        // Subyard 0.43.0 added these functions; a page that needs one says so on an older host.
         let missing: Vec<_> = Function::ALL
             .iter()
             .copied()
-            .filter_map(|function| Some((function, client.subyard.offers(function).err()?.text)))
+            .filter_map(|function| {
+                let answer = client.subyard.offers(function).err()?;
+                Some((function, answer.reason, answer.text))
+            })
             .collect();
-        let expected: &[Function] = if version == crate::compatibility::MINIMUM_RELEASE {
-            &[
-                Function::Credentials,
-                Function::ProfileConnection,
-                Function::PairingLinks,
-                Function::RootPassword,
-            ]
-        } else {
-            &[]
+        let added = |function: &Function| {
+            matches!(
+                function,
+                Function::YardChecks
+                    | Function::Network
+                    | Function::SettingsHistory
+                    | Function::KnownHosts
+                    | Function::SettingsReview
+                    | Function::Credentials
+                    | Function::ProfileConnection
+                    | Function::PairingLinks
+                    | Function::RootPassword
+            )
         };
         let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");
-        let expected: Vec<_> = expected
+        let expected: Vec<_> = Function::ALL
             .iter()
-            .map(|function| (*function, text.clone()))
+            .copied()
+            .filter(|function| version.starts_with("0.42.") && added(function))
+            .map(|function| (function, Reason::UpdateSubyard, text.clone()))
             .collect();
         assert_eq!(missing, expected, "{version}");
         let context = client
@@ -664,6 +713,7 @@ fn incompatible_negotiation_fails_closed_and_reaps_its_subprocess() {
         ("wire-outside-range", "invalid_response"),
         ("wire-inverted-range", "invalid_response"),
         ("capability-missing", "capability_missing"),
+        ("settings-unloaded", "owner_inventory_failed"),
     ] {
         let fixture = OwnerFixture::new();
         let error = RpcClient::open(fixture.command(mode), PRODUCT_VERSION, Arc::new(|_| {}))
@@ -1377,13 +1427,13 @@ fn failures_to_open_a_session_name_their_cause_without_captured_text() {
             "@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nThe fingerprint is SHA256:private-marker.\nHost key verification failed.\r",
             255,
             "ssh_host_key_changed",
-            "Repair host key",
+            "Review server key",
         ),
         (
             "Unable to negotiate with 192.0.2.1 port 22: no matching host key type found. Their offer: private-marker",
             255,
             "ssh_host_key_changed",
-            "Repair host key",
+            "Review server key",
         ),
         (
             "private-marker@example.test: Permission denied (publickey).",

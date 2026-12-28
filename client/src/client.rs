@@ -5,14 +5,20 @@ use crate::connections::{
 };
 use crate::diagnostics::DiagnosticLog;
 use crate::functions::{Function, Subyard, Unavailable};
+use crate::history::{self, History};
+use crate::hosts::KnownHosts;
 use crate::local_fleet::{
     safe_id, safe_name, LocalFleetSnapshot, LocalYard, NativeError, OwnerInventory, YardKey,
 };
+use crate::network::Network;
+use crate::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
 use crate::protected;
 use crate::protocol::*;
+use crate::readiness::Readiness;
 use crate::sessions::{self, Descriptor, Launch};
 use crate::ssh::RpcMode;
 use crate::transport::{self, Processes, RpcClient};
+use crate::validation::name_yards;
 use crate::vocabulary::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,7 +33,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The host compares many files for the history of its settings.
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
+/// It asks another server first and waits for that one.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SESSIONS: usize = 8;
+/// The state of the event about a session that made room for another one.
+pub const EVICTED: &str = "evicted";
 const MAX_PLANS: usize = 16;
 /// The first wait after a failed reconnect. It doubles up to the maximum.
 const RECONNECT_BASE: Duration = Duration::from_secs(2);
@@ -67,7 +79,7 @@ pub struct VerandaEvent {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Why an automatic reconnect failed.
+    /// Why an automatic reconnect or an operation failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +133,75 @@ struct HeldPlan {
 }
 struct Running {
     session: Arc<Session>,
+}
+
+/// Ends one planning from another thread. Each plan needs a new one.
+#[derive(Default)]
+pub struct PlanCancel(Mutex<Planning>);
+/// Whichever comes first decides under the lock: a cancellation or the end of the planning.
+enum Planning {
+    /// With the request that the owner has not answered, once it was sent.
+    Waiting(Option<(Weak<Session>, String)>),
+    Cancelled,
+    Ended,
+}
+impl Default for Planning {
+    fn default() -> Self {
+        Self::Waiting(None)
+    }
+}
+impl PlanCancel {
+    /// Whether the planning is cancelled. After its end this does nothing and returns `false`: the
+    /// execution of the plan has the same operation. Never waits for the owner; the planning stops
+    /// waiting for its answer at once, also if the owner cannot be told.
+    pub fn cancel(&self) -> bool {
+        let mut state = self.state();
+        if matches!(*state, Planning::Ended) {
+            return false;
+        }
+        let before = std::mem::replace(&mut *state, Planning::Cancelled);
+        drop(state);
+        if let Planning::Waiting(Some((session, operation))) = before {
+            if let Some(session) = session.upgrade() {
+                session.rpc.abandon(&operation);
+                let _ = session.rpc.cancel(&operation);
+            }
+        }
+        true
+    }
+    /// Ends the planning, unless it was cancelled before.
+    fn end(&self) -> Result<(), NativeError> {
+        let mut state = self.state();
+        if matches!(*state, Planning::Cancelled) {
+            return Err(transport::cancelled());
+        }
+        *state = Planning::Ended;
+        Ok(())
+    }
+    /// What a planning that failed reports.
+    fn failed(&self, error: NativeError) -> NativeError {
+        self.end().err().unwrap_or(error)
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, Planning> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Queues the request under the lock, so that a cancellation cannot overtake it.
+    fn begin(
+        &self,
+        session: &Arc<Session>,
+        operation: &str,
+        parameters: Value,
+    ) -> Result<transport::Call, NativeError> {
+        let mut state = self.state();
+        if !matches!(*state, Planning::Waiting(None)) {
+            return Err(transport::cancelled());
+        }
+        let call = session.rpc.begin("operation.plan", operation, parameters)?;
+        *state = Planning::Waiting(Some((Arc::downgrade(session), operation.into())));
+        Ok(call)
+    }
 }
 
 /// Automatic reconnects of one connection after consecutive failures.
@@ -359,7 +440,8 @@ impl Client {
         )?;
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)?,
+            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
+                .map_err(|error| name_yards(&rpc, error))?,
         )?;
         let context: CurrentContext = rpc.decode(
             "context.get",
@@ -497,7 +579,7 @@ impl Client {
         let event_key = key.clone();
         let wake = self.wake.clone();
         let last = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
-        let rpc = RpcClient::open_tracked_attempt(
+        let mut rpc = RpcClient::open_tracked_attempt(
             command,
             product_version(),
             Arc::new(move |event| {
@@ -551,7 +633,16 @@ impl Client {
             Some(&self.processes),
             None,
             Some(self.diagnostics.clone()),
-        )?;
+        )
+        .map_err(|mut error| {
+            if key.connection.is_none() {
+                error.unavailable = error.unavailable.map(Unavailable::here);
+            }
+            error
+        })?;
+        if key.connection.is_none() {
+            rpc.subyard.set_local();
+        }
         let context: CurrentContext = rpc.decode(
             "context.get",
             rpc.call("context.get", "", json!({}), QUERY_TIMEOUT)?,
@@ -561,7 +652,8 @@ impl Client {
         let outcomes = self.outcomes.load(Ordering::Acquire);
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)?,
+            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
+                .map_err(|error| name_yards(&rpc, error))?,
         )?;
         let snapshot =
             inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name.clone())?;
@@ -893,8 +985,9 @@ impl Client {
         if let Some(session) = self.cached_session(key)? {
             return Ok(session);
         }
-        let trust_epoch = {
+        let (evicted, trust_epoch) = {
             let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
+            let mut evicted = None;
             if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
                 let oldest = sessions
                     .iter()
@@ -908,10 +1001,13 @@ impl Client {
                     })
                     .map(|(key, _)| key.clone())
                     .ok_or_else(capacity)?;
-                sessions.remove(&oldest);
+                evicted = sessions.remove(&oldest);
             }
-            self.trust_epoch.load(Ordering::Acquire)
+            (evicted, self.trust_epoch.load(Ordering::Acquire))
         };
+        if let Some(evicted) = evicted {
+            (self.emit)(state_event(&evicted, EVICTED, None));
+        }
         let session = open(key)?;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         if self.stopped.load(Ordering::Acquire)
@@ -1020,6 +1116,61 @@ impl Client {
         drop(retired);
         Ok(())
     }
+    /// Whether a session with the owner of this connection is open.
+    pub fn has_session(&self, connection: &Option<String>) -> bool {
+        let key = SessionKey {
+            connection: connection.clone(),
+            yard: None,
+        };
+        let sessions = self.sessions.lock();
+        sessions.is_ok_and(|open| open.get(&key).is_some_and(|open| !open.rpc.is_closed()))
+    }
+    /// Reads the inventory of a host that nobody has open. An open session is used if there is
+    /// one; otherwise, with `open`, a session is opened for this one read and closed. It never
+    /// enters the cache, so it takes no place from the sessions that the user needs. None if there
+    /// is no session and none may be opened.
+    pub fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        self.peek_with(connection, open, |key| self.open_session(key))
+    }
+    fn peek_with(
+        &self,
+        connection: Option<String>,
+        open: bool,
+        opens: impl FnOnce(&SessionKey) -> Result<Arc<Session>, NativeError>,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        let running = || match self.stopped.load(Ordering::Acquire) {
+            true => Err(unavailable()),
+            false => Ok(()),
+        };
+        running()?;
+        let key = SessionKey {
+            connection,
+            yard: None,
+        };
+        validate_key(&key)?;
+        if let Some(session) = self.cached_session(&key)? {
+            return self.owner_read(&session).map(Some);
+        }
+        if !open {
+            return Ok(None);
+        }
+        let session = opens(&key)?;
+        // Both ways ask the store whether this connection is still trusted with this key, so a
+        // removal or a new key during the read discards it.
+        let read = match self.initial_snapshot(&session) {
+            Some(read) => Ok(read),
+            None => self.snapshot(&session),
+        };
+        // Its end is not a lost connection.
+        session.retired.store(true, Ordering::Release);
+        close_session(session);
+        running()?;
+        read.map(Some)
+    }
     /// A read the user asked for: it starts the automatic reconnects afresh and does
     /// not settle for the failure of an attempt that was already under way.
     pub fn refresh(&self, connection: Option<String>) -> Result<LocalFleetSnapshot, NativeError> {
@@ -1043,10 +1194,22 @@ impl Client {
         identity: (&str, &str),
         accept: impl FnOnce(T) -> Result<V, NativeError>,
     ) -> Result<Part<V>, NativeError> {
+        let question = (method, json!({}), QUERY_TIMEOUT);
+        self.part_of(session, function, question, identity, accept)
+    }
+    /// The same with parameters, and with a time to wait for the answer.
+    fn part_of<T: for<'de> Deserialize<'de>, V>(
+        &self,
+        session: &Session,
+        function: Function,
+        (method, params, limit): (&str, Value, Duration),
+        identity: (&str, &str),
+        accept: impl FnOnce(T) -> Result<V, NativeError>,
+    ) -> Result<Part<V>, NativeError> {
         if let Err(unavailable) = session.rpc.subyard.offers(function) {
             return Ok(Part::Unavailable(unavailable));
         }
-        let answer = match session.rpc.call(method, "", json!({}), QUERY_TIMEOUT) {
+        let answer = match session.rpc.call(method, "", params, limit) {
             Ok(answer) => answer,
             Err(error) => {
                 self.read_refused(session, &error);
@@ -1069,7 +1232,8 @@ impl Client {
         let decoded = session.rpc.decode::<T>(method, answer);
         // Another form is what a newer Subyard may send. A known form with a wrong value is not.
         if session.rpc.subyard.newer() && (!known || decoded.is_err()) {
-            return Ok(Part::Unavailable(Unavailable::update_veranda()));
+            let answer = Unavailable::update_veranda();
+            return Ok(Part::Unavailable(session.rpc.subyard.say(answer)));
         }
         Ok(decoded
             .and_then(accept)
@@ -1126,6 +1290,94 @@ impl Client {
             subyard: session.rpc.subyard.clone(),
         })
     }
+    /// The parts of a page that the owner has to look up first, so they can take seconds.
+    pub fn slow_parts(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+    ) -> Result<SlowParts, NativeError> {
+        let of_yard = yard.is_some();
+        let session = self.session(SessionKey { connection, yard })?;
+        let readiness = match of_yard {
+            false => None,
+            true => Some(self.part(
+                &session,
+                Function::YardChecks,
+                "yard.readiness",
+                ("", ""),
+                Readiness::accept,
+            )?),
+        };
+        let known_hosts = match of_yard {
+            true => None,
+            false => Some(self.part(
+                &session,
+                Function::KnownHosts,
+                "host.list",
+                ("/hostId", &session.host_id),
+                KnownHosts::accept,
+            )?),
+        };
+        let history = match of_yard {
+            true => None,
+            false => Some(self.history_part(&session, false)?),
+        };
+        Ok(SlowParts {
+            readiness,
+            known_hosts,
+            history,
+            network: self.part(
+                &session,
+                Function::Network,
+                "network.status",
+                ("", ""),
+                Network::accept,
+            )?,
+        })
+    }
+    /// The history of the shared settings after a look at the Git server. The host keeps nothing
+    /// of that look.
+    pub fn look_at_repository(
+        &self,
+        connection: Option<String>,
+    ) -> Result<Part<History>, NativeError> {
+        let session = self.session(SessionKey {
+            connection,
+            yard: None,
+        })?;
+        self.history_part(&session, true)
+    }
+    fn history_part(&self, session: &Session, ask: bool) -> Result<Part<History>, NativeError> {
+        let page = |range: &str, ask: bool| {
+            let params = json!({"range": range, "limit": history::LISTED, "refresh": ask});
+            let limit = if ask { FETCH_TIMEOUT } else { HISTORY_TIMEOUT };
+            self.part_of(
+                session,
+                Function::SettingsHistory,
+                ("host.sync.history", params, limit),
+                ("", ""),
+                history::Page::accept,
+            )
+        };
+        macro_rules! read {
+            ($page:expr) => {
+                match $page? {
+                    Part::Read(page) => page,
+                    Part::Unavailable(answer) => return Ok(Part::Unavailable(answer)),
+                    Part::Failed(error) => return Ok(Part::Failed(error)),
+                }
+            };
+        }
+        let incoming = read!(page("incoming", ask));
+        // Another look is of use only if the first one succeeded.
+        let outgoing = match incoming.ahead {
+            0 => None,
+            _ => Some(read!(page("outgoing", ask && incoming.fetch == "fresh"))),
+        };
+        // The copy of the host is not on the Git server.
+        let saved = read!(page("history", false));
+        Ok(Part::Read(History::new(incoming, outgoing, saved)))
+    }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
         let session = self.session(SessionKey {
             connection,
@@ -1181,6 +1433,28 @@ impl Client {
         command: String,
         arguments: Vec<String>,
     ) -> Result<OperationPlan, NativeError> {
+        self.plan_until(connection, yard, command, arguments, &PlanCancel::default())
+    }
+    /// Plans and waits for at most `PLAN_LIMIT`. Another thread can end it with `cancel`.
+    pub fn plan_until(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        cancel: &PlanCancel,
+    ) -> Result<OperationPlan, NativeError> {
+        self.plan_unless(connection, yard, command, arguments, cancel)
+            .map_err(|error| cancel.failed(error))
+    }
+    fn plan_unless(
+        &self,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        cancel: &PlanCancel,
+    ) -> Result<OperationPlan, NativeError> {
         let target_yard = plan_target(&command, &arguments, yard.as_deref())?;
         let bootstrap = target_yard.is_some();
         let session = self.session(SessionKey {
@@ -1192,21 +1466,16 @@ impl Client {
             let _ = self.snapshot(&session)?;
         }
         self.expire_plans();
-        let mut plans = self.plans.lock().map_err(|_| unavailable())?;
-        if plans.len() >= MAX_PLANS {
+        // Not held while the owner plans: that takes long, and other operations go on.
+        if self.plans.lock().map_err(|_| unavailable())?.len() >= MAX_PLANS {
             return Err(capacity());
         }
         let operation_id = format!("operation-{}", random_id()?);
         let epoch = session.epoch.load(Ordering::Acquire);
         let parameters = plan_parameters(&command, &arguments, target_yard.as_deref());
-        let raw = session
-            .rpc
-            .call(
-                "operation.plan",
-                &operation_id,
-                parameters,
-                Duration::from_secs(30),
-            )
+        let raw = cancel
+            .begin(&session, &operation_id, parameters)
+            .and_then(|call| session.rpc.wait(call, transport::PLAN_LIMIT))
             .inspect_err(|error| {
                 if context_changed(error) {
                     self.renew(&session, Instant::now(), Duration::ZERO);
@@ -1226,9 +1495,19 @@ impl Client {
                     return Err(error);
                 }
             };
-        if epoch != session.epoch.load(Ordering::Acquire) {
+        // Whatever ends the session or its trust takes this lock or closes the session first.
+        let mut plans = self.plans.lock().map_err(|_| unavailable())?;
+        let admitted = if epoch != session.epoch.load(Ordering::Acquire) || session.rpc.is_closed()
+        {
+            Err(expired())
+        } else if plans.len() >= MAX_PLANS {
+            Err(capacity())
+        } else {
+            cancel.end()
+        };
+        if let Err(error) = admitted {
             let _ = session.rpc.discard(&operation_id);
-            return Err(expired());
+            return Err(error);
         }
         plans.insert(
             plan.plan_id.clone(),
@@ -1460,6 +1739,7 @@ impl Client {
                 Ok(value) => reconnect_required(value),
                 Err(error) => context_changed(error),
             };
+            let failure = result.as_ref().err().cloned();
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
                     Ok(()) => ("completed", "The owner verified the operation.".to_string()),
@@ -1486,7 +1766,7 @@ impl Client {
                 operation_id: Some(held.plan.operation_id),
                 state: state.into(),
                 message: Some(message),
-                error: None,
+                error: failure.filter(|_| state == "failed"),
                 snapshot: None,
             });
             // It may have changed anything of its owner, and this session can be out of the
@@ -1788,7 +2068,8 @@ fn snapshot(session: &Session, outcomes: u64) -> Result<LocalFleetSnapshot, Nati
     let snapshot = match initial.filter(current) {
         Some(initial) => initial.fleet,
         None => {
-            let inventory: OwnerInventory = query(session, "owner.inventory")?;
+            let inventory: OwnerInventory = query(session, "owner.inventory")
+                .map_err(|error| name_yards(&session.rpc, error))?;
             inventory.into_snapshot(
                 session.rpc.subyard.version().to_owned(),
                 session.current_yard.clone(),
@@ -1928,7 +2209,7 @@ fn random_id() -> Result<String, NativeError> {
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
-fn text(value: &str, limit: usize) -> bool {
+pub(crate) fn text(value: &str, limit: usize) -> bool {
     value.len() <= limit && !value.chars().any(|character| character.is_control())
 }
 fn value_text(value: &str, limit: usize, multiline: bool) -> bool {
@@ -1943,7 +2224,7 @@ fn list_text(value: &str) -> bool {
             .chars()
             .any(|character| character.is_control() && !character.is_whitespace())
 }
-fn required(value: &str, limit: usize) -> bool {
+pub(crate) fn required(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && text(value, limit)
 }
 /// Only a changed registration invalidates a session's bound trust. Other
@@ -2217,6 +2498,7 @@ pub struct Setting {
     merge: String,
     application: SettingApplication,
     owner: String,
+    summary: Option<String>,
     #[serde(rename = "enum")]
     choices: Vec<String>,
     minimum: i64,
@@ -2239,6 +2521,10 @@ impl SettingsList {
             || self.settings.len() > MAX_ARRAY_ITEMS
             || self.settings.iter().any(|setting| {
                 !transport::identity(&setting.name)
+                    || setting
+                        .summary
+                        .as_ref()
+                        .is_some_and(|line| !text(line, 8192))
                     || !required(setting.kind.as_str(), 64)
                     || !required(setting.value_type.as_str(), 64)
                     || setting
@@ -2477,6 +2763,26 @@ pub struct YardDetails {
     diagnostics: Part<Vec<Fact>>,
     subyard: Subyard,
 }
+/// What [`Client::slow_parts`] read.
+pub struct SlowParts {
+    /// Only for a yard.
+    pub readiness: Option<Part<Readiness>>,
+    pub network: Part<Network>,
+    /// Only for a host.
+    pub known_hosts: Option<Part<KnownHosts>>,
+    pub history: Option<Part<History>>,
+}
+impl SlowParts {
+    /// Both parts could not be read for the same reason.
+    pub fn failed(yard: bool, error: &NativeError) -> Self {
+        Self {
+            readiness: yard.then(|| Part::Failed(error.clone())),
+            network: Part::Failed(error.clone()),
+            known_hosts: (!yard).then(|| Part::Failed(error.clone())),
+            history: (!yard).then(|| Part::Failed(error.clone())),
+        }
+    }
+}
 pub struct HostDetails {
     profiles: Part<Vec<Profile>>,
     settings: Part<Vec<Setting>>,
@@ -2602,6 +2908,12 @@ struct OwnerPlan {
     consequences: Vec<String>,
     steps: Vec<Step>,
     confirmed: bool,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    privilege: Option<Privilege>,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    assessment: Option<PlanAssessment>,
+    #[serde(default, deserialize_with = "crate::plan_facts::if_understood")]
+    confirmation_request: Option<ConfirmationRequest>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2643,8 +2955,12 @@ impl ExactPlan {
             confirmation: self.plan.confirmation,
             consequences: self.plan.consequences,
             expires_at: self.expires_at,
+            deadline: expires,
             steps: self.plan.steps,
             target: self.plan.target,
+            privilege: self.plan.privilege,
+            assessment: self.plan.assessment,
+            confirmation_request: self.plan.confirmation_request,
             session,
             cancellation,
         };
@@ -2680,6 +2996,16 @@ impl ExactPlan {
                 .consequences
                 .iter()
                 .any(|value| !required(value, 8192))
+            || self
+                .plan
+                .assessment
+                .as_ref()
+                .is_some_and(|assessment| !assessment.valid())
+            || self
+                .plan
+                .confirmation_request
+                .as_ref()
+                .is_some_and(|request| !request.valid())
         {
             return Err(transport::invalid());
         }
@@ -2721,8 +3047,13 @@ pub struct OperationPlan {
     confirmation: String,
     consequences: Vec<String>,
     expires_at: String,
+    #[serde(skip)]
+    deadline: Instant,
     steps: Vec<Step>,
     target: PlanTarget,
+    privilege: Option<Privilege>,
+    assessment: Option<PlanAssessment>,
+    confirmation_request: Option<ConfirmationRequest>,
     #[serde(skip)]
     session: transport::Ended,
     /// Why the operation cannot be cancelled: another session of the owner can differ.
@@ -3007,6 +3338,10 @@ impl Setting {
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// What it does, in the words of the owner.
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
     pub fn kind(&self) -> &str {
         self.kind.label()
     }
@@ -3261,6 +3596,22 @@ impl OperationPlan {
     }
     pub fn expires_at(&self) -> &str {
         &self.expires_at
+    }
+    /// Until when the plan can be executed, taken when it arrived. A longer time of the owner is
+    /// cut.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+    /// Whether it uses root on the host; `None` if the plan does not say.
+    pub fn privilege(&self) -> Option<&Privilege> {
+        self.privilege.as_ref()
+    }
+    pub fn assessment(&self) -> Option<&PlanAssessment> {
+        self.assessment.as_ref()
+    }
+    /// What the owner asks before the plan runs.
+    pub fn confirmation_request(&self) -> Option<&ConfirmationRequest> {
+        self.confirmation_request.as_ref()
     }
     pub fn steps(&self) -> &[Step] {
         &self.steps

@@ -97,8 +97,8 @@ The `release-gui` lane shares the GTK build and runner preparation, then runs
 `/usr/bin/python3 dev/e2e/veranda-release-gui.py --admission GUI ENGINE_VERSION`. It stages
 verified release archives and uses an isolated Xvfb display and session bus, with a configured
 fleet that needs no running containers. The current engine must connect; `refusedEngine` in
-`dev/engines.json` must show the exact text that names the needed release and no enabled mutation buttons.
-The same button check must find enabled Start, Stop and Reconcile controls for the admitted engine.
+`dev/engines.json` must show the exact text that names the needed release and no buttons that change something.
+The admitted engine must show its 20 yards, the sections and `More actions`.
 The separate refused lock does not participate in current/previous selection. On failure it
 uploads private logs, negotiation records and screenshots as `e2e-release-gui-VERSION`.
 The `--growth` and `--wayland-growth` measurement modes need a prepared disposable Debian 13 VM
@@ -206,6 +206,8 @@ contract revision with the table. If a capability is missing, the answer is:
 | higher | "This server has a newer Subyard that works differently. Update Veranda." |
 | the same | "This server does not offer this." |
 
+The Subyard on this computer is told of as "This computer".
+
 X is the first release with the missing capability, found by its `since` in the contract. An
 engine whose revision should already have the capability is not helped by that release; X is then the
 first release of Veranda's own contract revision. The same release is named for an engine with an older
@@ -221,10 +223,10 @@ Yard RPC version. Only for a host below the minimum contract revision X is the o
   owner is read again.
 - A section or block that is not offered shows the text in place of its controls
   ([`desktop/src/placeholder.rs`](../desktop/src/placeholder.rs)); a single button is disabled with the
-  text as its tooltip and accessible description. No tab or button is hidden because of a version.
+  text as its tooltip and accessible description. No section or button is hidden because of a version.
 - What Veranda does not understand is read-only, and what does not depend on it stays usable: a setting
-  whose type, kind, application or provenance state is unknown (also the settings behind the profiles), a
-  profile that an unknown level decides about, the Git actions with an unknown registration, Sync now
+  whose type, kind, application or provenance state is unknown (also the settings behind the environments), an
+  environment that an unknown level decides about, the actions of Repository with an unknown registration, `Sync now`
   with an unknown credential state, and both with an unknown automation policy. If the engine is newer,
   the page adds "Update Veranda to change this." Drafts are kept; an editor without one shows the
   engine's value.

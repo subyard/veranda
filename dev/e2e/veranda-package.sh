@@ -362,6 +362,22 @@ phase() {
   [ "$(cat "$STATE/data/subyard/veranda/package-preserved.txt")" = "$MARKER" ] || die 'GUI launch lost app data marker'
   printf 'PASS\t%s\t%s\t%s\t%s seconds\n' "$label" "$mode" "$version" "$((SECONDS - start))"
 }
+# The icons need a loader and a theme. Everything that may have brought them besides this package
+# goes first, and apt adds no recommended package.
+icons_with_dependencies_only() {
+  apt_logged icons-remove.log purge -y subyard-veranda librsvg2-common adwaita-icon-theme
+  installed=0
+  if dpkg-query -W -f='${Status}' librsvg2-common 2>/dev/null | grep -q '^install ok'; then die 'the SVG loader is still installed'; fi
+  apt_logged icons-tools.log install -y --no-install-recommends xvfb xauth
+  installed=1
+  apt_logged icons-package.log install -y --no-install-recommends "$NEXT"
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$STATE/home" XDG_RUNTIME_DIR="$STATE/runtime" \
+    XDG_DATA_HOME="$STATE/data" GDK_BACKEND=x11 GSK_RENDERER=cairo \
+    timeout 60 xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' /usr/bin/subyard-veranda --check-icons \
+    > "$STATE/icons.log" 2>&1 || { cat "$STATE/icons.log" >&2; die 'icons of the installed package cannot be drawn'; }
+  printf 'PASS\ticons\t%s\n' "$(tail -n 1 "$STATE/icons.log")"
+}
+
 phase install "$BASE" "$BASE_VERSION" package
 phase upgrade "$NEXT" "$NEXT_VERSION" package
 phase rollback "$BASE" "$BASE_VERSION" package
@@ -374,4 +390,5 @@ apt_logged fixture-tools.log install -y "${display_tools[@]}" dbus-x11 at-spi2-c
 phase install "$BASE" "$BASE_VERSION" gtk
 phase upgrade "$NEXT" "$NEXT_VERSION" gtk
 phase rollback "$BASE" "$BASE_VERSION" gtk
+icons_with_dependencies_only
 printf 'PASS\tVeranda Debian install, upgrade, rollback and isolated %s GUI launch\n' "$BACKEND"

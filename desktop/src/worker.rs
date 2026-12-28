@@ -1,17 +1,18 @@
-use crate::model::Link;
+use crate::model::{Basis, Link};
 use crate::probe::{Probe, Request};
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Removal, VerandaEvent, YardDetails,
+    Part, PlanCancel, Removal, Setting, SlowParts, VerandaEvent, YardDetails, EVICTED,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Subyard;
+use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 
 /// The connection of an owner and its first read.
@@ -32,6 +33,15 @@ pub enum Update {
         /// The explicit request that this read answers.
         request: Option<Request>,
         invalidation: u64,
+        result: Result<LocalFleetSnapshot, NativeError>,
+    },
+    /// The inventory of a host that was not open when it was asked for.
+    Loaded {
+        /// The session that answered stays open, so that a change is heard of.
+        session: bool,
+        load: Load,
+        /// Nothing was reported from there since the read began.
+        current: bool,
         result: Result<LocalFleetSnapshot, NativeError>,
     },
     Saved {
@@ -59,10 +69,18 @@ pub enum Update {
         result: Result<(), NativeError>,
     },
     Details {
-        generation: u64,
-        scope: Scope,
-        invalidation: u64,
+        basis: Basis,
         result: Result<Details, NativeError>,
+    },
+    /// The parts that take longer, some time after the details that they belong to.
+    Slow {
+        basis: Basis,
+        parts: Box<SlowParts>,
+    },
+    /// The history of the settings after a look at the Git server.
+    Looked {
+        basis: Basis,
+        history: Part<History>,
     },
     StateSaved {
         revision: u64,
@@ -70,7 +88,7 @@ pub enum Update {
     },
     Planned {
         request: u64,
-        result: Result<OperationPlan, NativeError>,
+        result: Result<Box<OperationPlan>, NativeError>,
     },
     Executed {
         request: u64,
@@ -108,6 +126,12 @@ impl Details {
             Self::Yard(details) => details.subyard(),
         }
     }
+    pub fn settings(&self) -> &Part<Vec<Setting>> {
+        match self {
+            Self::Host(details) => details.settings(),
+            Self::Yard(details) => details.settings(),
+        }
+    }
 }
 
 pub enum OwnerCommand {
@@ -116,6 +140,7 @@ pub enum OwnerCommand {
         scope: Scope,
         command: String,
         arguments: Vec<String>,
+        cancel: Arc<PlanCancel>,
     },
     Execute {
         request: u64,
@@ -241,6 +266,15 @@ impl Invalidations {
         self.hints.get(connection).map_or(0, |entry| entry.version)
     }
 
+    /// A read begins. It says itself whether it left a session, so only one that is dropped from
+    /// now on counts.
+    fn started(&mut self, connection: &Option<String>) -> u64 {
+        if self.links.get(connection) == Some(&Link::Dropped) {
+            self.links.remove(connection);
+        }
+        self.version(connection)
+    }
+
     pub(crate) fn finished(&mut self, connection: &Option<String>, failed: bool) {
         let entry = self.hints.entry(connection.clone()).or_default();
         entry.failed_at = failed.then_some(entry.version);
@@ -274,13 +308,277 @@ struct Pending {
     read: Option<(u64, Option<String>, Option<String>, bool)>,
     /// Belongs to `read` if that is explicit.
     request: Request,
-    details: Option<(u64, Scope)>,
+    details: Option<Basis>,
     state: Option<(u64, AppState)>,
     owner: Option<OwnerCommand>,
     save: Option<NavigationSelection>,
     trust: Option<TrustCommand>,
     cancellation: Option<u64>,
     stopped: bool,
+}
+
+/// Reads the slow parts on a thread of its own, so that they hold up neither the page nor what
+/// the user does next. Only the last page that was asked for counts.
+#[derive(Default)]
+struct SlowQueue(Mutex<Wanted>);
+#[derive(Default)]
+struct Wanted {
+    page: Option<Basis>,
+    /// The objects that are being read. A slow answer of one that was left holds up no other.
+    reading: Vec<Scope>,
+    stopped: bool,
+}
+/// How many objects are read at once by one queue. Each read ends after its time limit.
+const SLOW_LIMIT: usize = 4;
+impl Wanted {
+    /// The page that can be read now; an object is never read twice at a time.
+    fn next(&mut self) -> Option<Basis> {
+        let page = self.page.as_ref().filter(|_| !self.stopped)?;
+        if self.reading.len() >= SLOW_LIMIT || self.reading.contains(page.scope()) {
+            return None;
+        }
+        self.reading.push(page.scope().clone());
+        self.page.take()
+    }
+}
+impl SlowQueue {
+    fn ask(
+        self: &Arc<Self>,
+        basis: Basis,
+        read: impl Fn(Basis) -> Update + Send + 'static,
+        replies: &Sender<Update>,
+    ) {
+        let next = {
+            let mut wanted = self.0.lock().unwrap();
+            wanted.page = Some(basis);
+            wanted.next()
+        };
+        if let Some(basis) = next {
+            let (queue, replies) = (self.clone(), replies.clone());
+            thread::spawn(move || queue.run(basis, read, &replies));
+        }
+    }
+    fn stop(&self) {
+        self.0.lock().unwrap().stopped = true;
+    }
+    /// Reads until nothing is wanted that could be read here.
+    fn run(&self, first: Basis, read: impl Fn(Basis) -> Update, replies: &Sender<Update>) {
+        let mut next = Some(first);
+        while let Some(basis) = next {
+            let scope = basis.scope().clone();
+            // Nobody listens any more once the window is closed; the queue is stopped then.
+            let _ = replies.send_blocking(read(basis));
+            let mut wanted = self.0.lock().unwrap();
+            wanted.reading.retain(|other| *other != scope);
+            next = wanted.next();
+        }
+    }
+}
+fn read_slowly(
+    queue: &Arc<SlowQueue>,
+    native: &Arc<Client>,
+    basis: Basis,
+    replies: &Sender<Update>,
+) {
+    let native = native.clone();
+    queue.ask(basis, move |basis| slow_parts(&native, basis), replies);
+}
+fn slow_parts(native: &Client, basis: Basis) -> Update {
+    let Scope { connection, yard } = basis.scope().clone();
+    let of_yard = yard.is_some();
+    let parts = native
+        .slow_parts(connection, yard)
+        .unwrap_or_else(|error| SlowParts::failed(of_yard, &error));
+    Update::Slow {
+        basis,
+        parts: Box::new(parts),
+    }
+}
+fn look(native: &Client, basis: Basis) -> Update {
+    let history = native
+        .look_at_repository(basis.scope().connection.clone())
+        .unwrap_or_else(Part::Failed);
+    Update::Looked { basis, history }
+}
+
+/// One host to read in the background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Load {
+    pub connection: Option<String>,
+    /// `Host::visits` when it was asked for. The host was open since then if it differs.
+    pub visit: u64,
+    /// Whether a connection may be opened for it. Otherwise only an open one is used.
+    pub open: bool,
+}
+
+/// How many hosts are read at once, apart from the one that is open.
+const LOAD_LIMIT: usize = 4;
+
+/// Reads hosts in the background on threads that exist only while there is something to read. A
+/// host that fails is not tried again by itself.
+#[derive(Default)]
+struct Loader(Mutex<Loads>);
+#[derive(Default)]
+struct Loads {
+    /// Each host at most once.
+    queue: VecDeque<Load>,
+    reading: HashSet<Option<String>>,
+    threads: usize,
+    stopped: bool,
+}
+impl Loads {
+    fn ask(&mut self, load: Load) {
+        let mut queue = self.queue.iter_mut();
+        match queue.find(|queued| queued.connection == load.connection) {
+            Some(queued) => {
+                queued.visit = load.visit;
+                queued.open |= load.open;
+            }
+            None => self.queue.push_back(load),
+        }
+    }
+    /// The next host that is not being read now.
+    fn next(&mut self) -> Option<Load> {
+        if self.stopped {
+            return None;
+        }
+        let free = |load: &Load| !self.reading.contains(&load.connection);
+        let place = self.queue.iter().position(free)?;
+        let load = self.queue.remove(place)?;
+        self.reading.insert(load.connection.clone());
+        Some(load)
+    }
+    /// Takes out what cannot be read without the keys of this computer.
+    fn without_agent(&mut self, needs: impl Fn(&Load) -> bool) -> Vec<Load> {
+        let (refused, rest) = self.queue.drain(..).partition(needs);
+        self.queue = rest;
+        refused.into()
+    }
+}
+impl Loader {
+    fn ask(
+        self: &Arc<Self>,
+        loads: Vec<Load>,
+        read: impl Fn(&Load) -> Option<Update> + Clone + Send + 'static,
+        needs_agent: impl Fn(&Load) -> bool + Clone + Send + 'static,
+        replies: &Sender<Update>,
+    ) {
+        let mut state = self.0.lock().unwrap();
+        if state.stopped {
+            return;
+        }
+        loads.into_iter().for_each(|load| state.ask(load));
+        while state.threads < LOAD_LIMIT && state.threads < state.queue.len() + state.reading.len()
+        {
+            state.threads += 1;
+            let (loader, read, replies) = (self.clone(), read.clone(), replies.clone());
+            let needs_agent = needs_agent.clone();
+            thread::spawn(move || loader.run(read, needs_agent, &replies));
+        }
+    }
+    fn run(
+        &self,
+        read: impl Fn(&Load) -> Option<Update>,
+        needs_agent: impl Fn(&Load) -> bool,
+        replies: &Sender<Update>,
+    ) {
+        loop {
+            let load = {
+                let mut state = self.0.lock().unwrap();
+                let Some(load) = state.next() else {
+                    state.threads -= 1;
+                    return;
+                };
+                load
+            };
+            let update = read(&load);
+            let mut refused = vec![];
+            {
+                let mut state = self.0.lock().unwrap();
+                state.reading.remove(&load.connection);
+                if let Some(error) = update.as_ref().and_then(no_agent) {
+                    let loads = state.without_agent(&needs_agent).into_iter();
+                    refused.extend(loads.map(|load| Update::Loaded {
+                        load,
+                        session: false,
+                        current: true,
+                        result: Err(error.clone()),
+                    }));
+                }
+            }
+            for update in update.into_iter().chain(refused) {
+                // Nobody listens any more once the window is closed; the queue is stopped then.
+                let _ = replies.send_blocking(update);
+            }
+        }
+    }
+    fn stop(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.stopped = true;
+        state.queue.clear();
+    }
+}
+/// Whether a session has to be opened for this read, which takes a key from the agent.
+fn needs_agent(native: &Client, load: &Load) -> bool {
+    load.open && load.connection.is_some() && !native.has_session(&load.connection)
+}
+/// Every other server without a session fails for the same reason, and each attempt could ask the
+/// user something.
+fn no_agent(update: &Update) -> Option<NativeError> {
+    match update {
+        Update::Loaded {
+            result: Err(error), ..
+        } => (error.code == "ssh_agent_unavailable").then(|| error.clone()),
+        _ => None,
+    }
+}
+/// The part of the client that reads a host in the background.
+trait Peek {
+    fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError>;
+    fn has_session(&self, connection: &Option<String>) -> bool;
+}
+impl Peek for Client {
+    fn peek(
+        &self,
+        connection: Option<String>,
+        open: bool,
+    ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+        Client::peek(self, connection, open)
+    }
+    fn has_session(&self, connection: &Option<String>) -> bool {
+        Client::has_session(self, connection)
+    }
+}
+/// The client is never asked under the lock of `events`: it closes sessions under its own lock and
+/// waits there until their last event was received.
+fn load(native: &impl Peek, events: &Mutex<Invalidations>, load: &Load) -> Option<Update> {
+    let connection = &load.connection;
+    let (version, permitted) = {
+        let events = events.lock().unwrap();
+        // The gate of a read that an event asks for: a host that keeps failing makes no loop.
+        let permitted = events.permits_read(connection, load.open);
+        (events.version(connection), permitted)
+    };
+    if !permitted {
+        return None;
+    }
+    let result = native
+        .peek(connection.clone(), load.open)
+        // Without an open connection what was read last stays, marked as it is.
+        .transpose()?;
+    let session = native.has_session(connection);
+    let mut events = events.lock().unwrap();
+    events.finished(connection, result.is_err());
+    Some(Update::Loaded {
+        load: load.clone(),
+        session,
+        current: events.version(connection) == version,
+        result,
+    })
 }
 
 enum TrustCommand {
@@ -377,6 +675,13 @@ fn receive_event(
             record_operation(&mut operations, id.clone(), event);
         }
     } else if let Ok(mut pending) = events.lock() {
+        if event.state == EVICTED {
+            // What was read last is as old as before, so nothing is read again.
+            if event.yard.is_none() {
+                pending.links.insert(event.connection_id, Link::Dropped);
+            }
+            return;
+        }
         probe.event_received(&event);
         // Snapshot values are never authoritative Worker results.
         if event.yard.is_none() {
@@ -402,6 +707,11 @@ pub struct Worker {
     updates: Sender<Update>,
     /// Ends with the last saved desktop document.
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
+    /// For the slow parts of a page, and for a look at the Git server.
+    slow: Arc<SlowQueue>,
+    /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
+    looks: Arc<SlowQueue>,
+    loader: Arc<Loader>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
     probe: Probe,
@@ -426,6 +736,8 @@ impl Worker {
         let native = client.clone();
         let replies = updates.clone();
         let invalidations = events.clone();
+        let slow = Arc::new(SlowQueue::default());
+        let later = slow.clone();
         let thread = thread::spawn(move || {
             let mut document = native.desktop_document();
             let state = document
@@ -529,9 +841,18 @@ impl Worker {
                             scope,
                             command,
                             arguments,
+                            cancel,
                         } => Update::Planned {
                             request,
-                            result: native.plan(scope.connection, scope.yard, command, arguments),
+                            result: native
+                                .plan_until(
+                                    scope.connection,
+                                    scope.yard,
+                                    command,
+                                    arguments,
+                                    &cancel,
+                                )
+                                .map(Box::new),
                         },
                         OwnerCommand::Execute {
                             request,
@@ -701,7 +1022,7 @@ impl Worker {
                         .permits_read(connection, *explicit)
                 });
                 if let Some(((generation, connection, yard, explicit), request)) = read {
-                    let invalidation = invalidations.lock().unwrap().version(&connection);
+                    let invalidation = invalidations.lock().unwrap().started(&connection);
                     let result =
                         native
                             .retain_read_scope(connection.clone(), yard)
@@ -729,32 +1050,31 @@ impl Worker {
                         break;
                     }
                 }
-                if let Some((generation, scope)) = details {
-                    let invalidation = invalidations.lock().unwrap().version(&scope.connection);
+                if let Some(basis) = details {
+                    let Scope { connection, yard } = basis.scope();
                     let result = native
-                        .retain_read_scope(scope.connection.clone(), scope.yard.clone())
-                        .and_then(|()| match &scope.yard {
+                        .retain_read_scope(connection.clone(), yard.clone())
+                        .and_then(|()| match yard {
                             Some(yard) => native
-                                .yard(scope.connection.clone(), yard.clone())
+                                .yard(connection.clone(), yard.clone())
                                 .map(|details| Details::Yard(Box::new(details))),
                             None => native
-                                .host(scope.connection.clone())
+                                .host(connection.clone())
                                 .map(|details| Details::Host(Box::new(details))),
                         });
                     invalidations
                         .lock()
                         .unwrap()
-                        .finished(&scope.connection, result.is_err());
+                        .finished(connection, result.is_err());
+                    let slow = result.is_ok().then(|| basis.clone());
                     if replies
-                        .send_blocking(Update::Details {
-                            generation,
-                            scope,
-                            invalidation,
-                            result,
-                        })
+                        .send_blocking(Update::Details { basis, result })
                         .is_err()
                     {
                         break;
+                    }
+                    if let Some(basis) = slow {
+                        read_slowly(&later, &native, basis, &replies);
                     }
                 }
                 if let Some(selection) = save {
@@ -779,6 +1099,9 @@ impl Worker {
                 client,
                 updates,
                 thread: Some(thread),
+                slow,
+                looks: Arc::default(),
+                loader: Arc::default(),
                 cancellation: None,
                 operation_events,
                 probe,
@@ -878,11 +1201,31 @@ impl Worker {
         false
     }
 
-    pub fn details(&self, generation: u64, scope: Scope) {
+    /// Reads hosts that are not open. Each one is answered by `Update::Loaded`, except where only
+    /// an open connection may be used and there is none.
+    pub fn load(&self, loads: Vec<Load>) {
+        let (native, events) = (self.client.clone(), self.events.clone());
+        let read = move |wanted: &Load| load(&*native, &events, wanted);
+        let native = self.client.clone();
+        let needs = move |wanted: &Load| needs_agent(&native, wanted);
+        self.loader.ask(loads, read, needs, &self.updates);
+    }
+
+    /// Asks only for the slow parts of a page again.
+    pub fn slow_parts(&self, basis: Basis) {
+        read_slowly(&self.slow, &self.client, basis, &self.updates);
+    }
+    /// Asks the Git server for the history of the settings of a host.
+    pub fn look_at_repository(&self, basis: Basis) {
+        let native = self.client.clone();
+        let read = move |basis| look(&native, basis);
+        self.looks.ask(basis, read, &self.updates);
+    }
+    pub fn details(&self, basis: Basis) {
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if !pending.stopped {
-            pending.details = Some((generation, scope));
+            pending.details = Some(basis);
             wake.notify_one();
         }
     }
@@ -963,6 +1306,10 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
+        // Their threads end with the shutdown of the client, and nobody has to wait for them.
+        self.loader.stop();
+        self.slow.stop();
+        self.looks.stop();
         thread::spawn(move || {
             native.shutdown();
             if let Some(cancellation) = cancellation {
@@ -1002,6 +1349,255 @@ impl Drop for Worker {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn wanted(id: &str, open: bool) -> Load {
+        Load {
+            connection: Some(id.into()),
+            visit: 0,
+            open,
+        }
+    }
+    fn answer(load: &Load, code: &str) -> Option<Update> {
+        Some(Update::Loaded {
+            load: load.clone(),
+            session: false,
+            current: true,
+            result: Err(NativeError::new(code, "")),
+        })
+    }
+    fn next(updates: &Receiver<Update>) -> (String, String) {
+        match updates.recv_blocking().unwrap() {
+            Update::Loaded {
+                load,
+                result: Err(error),
+                ..
+            } => (load.connection.unwrap(), error.code),
+            _ => panic!("another update"),
+        }
+    }
+    /// Every thread of the loader has ended.
+    fn idle(loader: &Loader) {
+        while loader.0.lock().unwrap().threads > 0 {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn hosts_are_read_a_few_at_a_time_and_the_threads_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (replies, updates) = async_channel::unbounded();
+        let loader = Arc::new(Loader::default());
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counted, highest) = (now.clone(), most.clone());
+        let read = move |load: &Load| {
+            highest.fetch_max(counted.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            thread::sleep(std::time::Duration::from_millis(10));
+            counted.fetch_sub(1, Ordering::SeqCst);
+            answer(load, "ssh_timeout")
+        };
+        let hosts = (0..12).map(|id| wanted(&id.to_string(), true)).collect();
+        loader.ask(hosts, read, |_| true, &replies);
+        let read: HashSet<_> = (0..12).map(|_| next(&updates).0).collect();
+        assert_eq!(read.len(), 12);
+        assert_eq!(most.load(Ordering::SeqCst), LOAD_LIMIT);
+        idle(&loader);
+        assert!(updates.is_empty(), "a failed host is not tried again");
+    }
+
+    #[test]
+    fn without_an_agent_the_rest_is_answered_without_an_attempt() {
+        let (replies, updates) = async_channel::unbounded();
+        let loader = Arc::new(Loader::default());
+        let tried = Arc::new(Mutex::new(vec![]));
+        let tries = tried.clone();
+        let read = move |load: &Load| {
+            tries.lock().unwrap().push(load.connection.clone());
+            thread::sleep(std::time::Duration::from_millis(20));
+            let open = load.connection.as_deref() == Some("open");
+            answer(
+                load,
+                if open {
+                    "read"
+                } else {
+                    "ssh_agent_unavailable"
+                },
+            )
+        };
+        // The last one has a session already.
+        let hosts = (0..12).map(|id| wanted(&id.to_string(), true));
+        let hosts = hosts.chain([wanted("open", true)]).collect();
+        let needs = |load: &Load| load.connection.as_deref() != Some("open");
+        loader.ask(hosts, read, needs, &replies);
+        for _ in 0..13 {
+            let (host, code) = next(&updates);
+            let read = host == "open";
+            assert_eq!(code == "read", read, "{host}: {code}");
+        }
+        idle(&loader);
+        assert!(updates.is_empty());
+        assert_eq!(tried.lock().unwrap().len(), LOAD_LIMIT + 1);
+    }
+
+    #[test]
+    fn a_slow_answer_of_an_object_that_was_left_holds_up_no_other() {
+        use crate::model::{tests::fleet, Model};
+        let mut read = fleet(None);
+        for index in 0..6 {
+            let mut yard = read.owner.yards[0].clone();
+            (yard.name, yard.id) = (format!("yard-{index}"), None);
+            read.owner.yards.push(yard);
+        }
+        let mut model = Model::new(vec![]);
+        model.update(&None, Ok(read));
+        model.initialize(None);
+        let mut open = |yard: &str| {
+            model.select(None, Some(yard.into()));
+            model.basis().unwrap()
+        };
+        let queue = Arc::new(SlowQueue::default());
+        let (replies, updates) = async_channel::unbounded();
+        let (free, held) = async_channel::unbounded::<()>();
+        let slow = move |basis: Basis| {
+            held.recv_blocking().unwrap();
+            Update::Looked {
+                basis,
+                history: Part::Failed(cancelled()),
+            }
+        };
+        let quick = |basis| Update::Looked {
+            basis,
+            history: Part::Failed(cancelled()),
+        };
+        let answered = || match updates.recv_blocking().unwrap() {
+            Update::Looked { basis, .. } => basis.scope().yard.clone().unwrap(),
+            _ => panic!("another update"),
+        };
+        queue.ask(open("yard-0"), slow.clone(), &replies);
+        queue.ask(open("yard-1"), quick, &replies);
+        assert_eq!(answered(), "yard-1");
+        // The same object is asked again only after its answer.
+        queue.ask(open("yard-0"), quick, &replies);
+        // An answer comes just before its place is free again.
+        while queue.0.lock().unwrap().reading.len() > 1 {
+            thread::yield_now();
+        }
+        // Not more than a few wait at a time, and of what is wanted then only the last counts.
+        for yard in ["yard-2", "yard-3", "yard-4"] {
+            queue.ask(open(yard), slow.clone(), &replies);
+        }
+        queue.ask(open("yard-1"), quick, &replies);
+        queue.ask(open("yard-5"), quick, &replies);
+        assert_eq!(queue.0.lock().unwrap().reading.len(), SLOW_LIMIT);
+        assert!(updates.is_empty());
+        for _ in 0..5 {
+            free.send_blocking(()).unwrap();
+        }
+        let mut read: Vec<_> = (0..5).map(|_| answered()).collect();
+        read.sort_unstable();
+        assert_eq!(read, ["yard-0", "yard-2", "yard-3", "yard-4", "yard-5"]);
+        while !queue.0.lock().unwrap().reading.is_empty() {
+            thread::yield_now();
+        }
+        assert!(updates.is_empty());
+        queue.stop();
+        queue.ask(open("yard-1"), quick, &replies);
+        assert!(queue.0.lock().unwrap().reading.is_empty());
+    }
+
+    /// A client that closes a session, under its own lock, exactly while it is asked for one.
+    struct Closing {
+        sessions: Arc<Mutex<()>>,
+        asked: Sender<()>,
+    }
+    impl Peek for Closing {
+        fn peek(
+            &self,
+            _: Option<String>,
+            _: bool,
+        ) -> Result<Option<LocalFleetSnapshot>, NativeError> {
+            Err(NativeError::new("disconnected", ""))
+        }
+        fn has_session(&self, _: &Option<String>) -> bool {
+            self.asked.send_blocking(()).unwrap();
+            drop(self.sessions.lock().unwrap());
+            false
+        }
+    }
+    #[test]
+    fn a_read_never_waits_for_a_client_that_waits_for_its_events() {
+        let sessions = Arc::new(Mutex::new(()));
+        let events = Arc::new(Mutex::new(Invalidations::default()));
+        let (asked, asks) = async_channel::unbounded();
+        let (closing, closes) = async_channel::bounded(1);
+        let (cache, received) = (sessions.clone(), events.clone());
+        thread::spawn(move || {
+            let _cache = cache.lock().unwrap();
+            closing.send_blocking(()).unwrap();
+            asks.recv_blocking().unwrap();
+            // The reader of the closed session tells its end, and the client waits for that.
+            received.lock().unwrap().hint(Some("a".into()), false);
+        });
+        closes.recv_blocking().unwrap();
+        let (done, end) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let native = Closing { sessions, asked };
+            let read = load(&native, &events, &wanted("a", true));
+            let _ = done.send(read.is_some());
+        });
+        let update = end.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(update.expect("both wait for each other"));
+    }
+
+    #[test]
+    fn a_dropped_session_is_told_without_a_new_read() {
+        let hints = Mutex::new(Invalidations::default());
+        let operations = Mutex::new(HashMap::new());
+        let event = |yard: Option<&str>| VerandaEvent {
+            connection_id: Some("a".into()),
+            yard: yard.map(str::to_owned),
+            operation_id: None,
+            state: EVICTED.into(),
+            message: None,
+            error: None,
+            snapshot: None,
+        };
+        let connection = Some("a".into());
+        let told = |event| {
+            receive_event(&hints, &operations, &Probe::default(), event);
+            let mut hints = hints.lock().unwrap();
+            assert!(hints.take().is_empty() && hints.version(&connection) == 0);
+            hints.links.get(&connection).cloned()
+        };
+        assert_eq!(told(event(Some("work"))), None);
+        assert_eq!(told(event(None)), Some(Link::Dropped));
+        // What was dropped during a read counts, and what was dropped before it does not.
+        let mut hints = hints.lock().unwrap();
+        hints.finished(&connection, false);
+        assert!(!hints.links.is_empty());
+        hints.started(&connection);
+        assert!(hints.links.is_empty());
+    }
+
+    #[test]
+    fn a_host_waits_once_and_is_never_read_twice_at_a_time() {
+        let mut loads = Loads::default();
+        loads.ask(wanted("a", false));
+        loads.ask(wanted("a", true));
+        loads.ask(wanted("a", false));
+        assert_eq!(loads.next(), Some(wanted("a", true)));
+        // Something happens there during the read: once more, but afterwards.
+        loads.ask(wanted("a", false));
+        loads.ask(wanted("b", false));
+        assert_eq!(loads.next(), Some(wanted("b", false)));
+        assert_eq!(loads.next(), None);
+        loads.reading.clear();
+        assert_eq!(loads.next(), Some(wanted("a", false)));
+        loads.ask(wanted("c", false));
+        loads.stopped = true;
+        assert_eq!(loads.next(), None);
+    }
+
     #[test]
     fn authoritative_terminal_survives_progress_storm_and_late_hint() {
         let mut events = std::collections::HashMap::new();
@@ -1023,8 +1619,6 @@ mod tests {
         super::record_operation(&mut events, "active".into(), event("active", "running"));
         assert_eq!(events["active"].state, "unknown");
     }
-
-    use super::*;
 
     #[test]
     fn old_cancel_preserves_new_assessment_and_its_review() {

@@ -35,6 +35,8 @@ struct Grace {
     operation: Duration,
     terminate: Duration,
 }
+/// How long an owner may plan. A real yard took up to 39 seconds.
+pub(crate) const PLAN_LIMIT: Duration = Duration::from_secs(90);
 const GRACE: Grace = Grace {
     idle: Duration::from_millis(500),
     operation: Duration::from_secs(210),
@@ -680,7 +682,7 @@ impl RpcClient {
             );
             return Err(invalid());
         }
-        client.subyard = crate::compatibility::admit(
+        let admitted = crate::compatibility::admit(
             own_version,
             &negotiation.engine_version,
             protocol,
@@ -694,7 +696,16 @@ impl RpcClient {
                 &error.code,
                 &request,
             );
-        })?;
+        });
+        client.subyard = match admitted {
+            Ok(subyard) => subyard,
+            Err(error) => {
+                let revision = negotiation.contract_revision.unwrap_or(0);
+                let engine = &negotiation.engine_version;
+                client.subyard = Subyard::new(engine, revision, negotiation.capabilities);
+                return Err(crate::validation::name_yards(&client, error));
+            }
+        };
         let cancels = client.subyard.offers(Function::Cancellation).is_ok();
         let shared = &client.engine.shared;
         shared.cancels.store(cancels, Ordering::Release);
@@ -788,6 +799,20 @@ impl RpcClient {
     pub fn discard(&self, operation_id: &str) -> Result<(), NativeError> {
         let _ = self.send("request", "operation.discard", operation_id, json!({}))?;
         Ok(())
+    }
+
+    /// Ends the local wait for an operation with `cancelled`. A later answer is dropped.
+    pub(crate) fn abandon(&self, operation_id: &str) {
+        let pending = self.engine.shared.pending.lock();
+        pending
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, request| {
+                let ends = request.operation_id == operation_id;
+                if ends {
+                    let _ = request.sender.try_send(Err(cancelled()));
+                }
+                !ends
+            });
     }
 
     pub fn cancel(&self, operation_id: &str) -> Result<(), NativeError> {
@@ -1111,7 +1136,7 @@ fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {
     if host_key {
         Some((
             "ssh_host_key_changed",
-            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Repair host key.",
+            "The SSH host key does not match the key saved for this owner. Check the new key with the owner's administrator, then choose Review server key.",
         ))
     } else if refused {
         Some((
@@ -1145,6 +1170,9 @@ fn owner_fault(error: &Fault, shared: &Shared, method: &str, request: &str) -> N
     fault
 }
 
+pub(crate) fn cancelled() -> NativeError {
+    public_fault(ErrorCode::Cancelled.as_str())
+}
 fn public_fault(code: &str) -> NativeError {
     let (code, message) = match ErrorCode::parse(code) {
         Some(ErrorCode::PlanStale) | Some(ErrorCode::PlanBindingInvalid) => (
@@ -1181,7 +1209,7 @@ fn public_fault(code: &str) -> NativeError {
         ),
         Some(ErrorCode::SessionSshUnavailable) | Some(ErrorCode::SessionHostKeyUnavailable) => (
             "session_ssh_unavailable",
-            "Reconcile the selected yard explicitly to prepare its verified VS Code SSH access.",
+            "VS Code cannot reach this yard yet. Choose “Apply settings…” in its menu, then try again.",
         ),
         Some(ErrorCode::SessionProjectUnavailable) => (
             "session_project_unavailable",
@@ -1194,6 +1222,10 @@ fn public_fault(code: &str) -> NativeError {
         Some(ErrorCode::ProfileCatalogInvalid) => (
             "incompatible_engine",
             "The owner profile catalog is incompatible or invalid. Install a supported Subyard release on the owner.",
+        ),
+        Some(ErrorCode::OwnerInventoryFailed) => (
+            "owner_inventory_failed",
+            "Subyard could not list the yards of this host.",
         ),
         Some(ErrorCode::OwnerConfigurationInvalid) => (
             "owner_configuration_invalid",

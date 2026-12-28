@@ -22,4 +22,4 @@ instead of engine developers.
 ## Acceptance
 - Works on a host where `yard` is only in `~/.local/bin`, locally and over SSH.
 - No screen shows a command unless advanced details are on; a test checks the interface texts.
-- Needs no new Subyard release. Best done after [p2-window-layout.md](p2-window-layout.md).
+- Needs no new Subyard release.

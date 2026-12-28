@@ -1,11 +1,23 @@
-use crate::state::StateKey;
+use crate::checks::count_problems;
+use crate::sections::Section;
+use crate::state::{Scope, StateKey};
+use crate::worker::Load;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
+use veranda_lib::readiness::Readiness;
 
 /// Stable owner identity for native session preparation; names are display text.
 pub fn session_project(project: &veranda_lib::local_fleet::LocalProject) -> String {
     project.id.clone()
+}
+
+/// What happens to the connection of a host now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Reading,
+    Reconnecting,
 }
 
 pub struct Host {
@@ -14,10 +26,43 @@ pub struct Host {
     host_id: Option<String>,
     pub label: String,
     pub snapshot: Option<LocalFleetSnapshot>,
-    pub status: String,
-    pub fresh: bool,
+    pub phase: Phase,
+    /// Nothing changed since the inventory that is shown. The window asks for a `Basis` instead.
+    pub(crate) fresh: bool,
+    /// The session of the last read is open, so a change is heard of. Otherwise the inventory is
+    /// only what was seen then.
+    pub(crate) session: bool,
+    /// The number of inventories that were applied to this host.
+    inventory: u64,
     /// The last failure, kept until a read succeeds.
     error: Option<NativeError>,
+    /// How often it was opened. An answer from before the last time is older than what is shown.
+    visits: u64,
+}
+
+/// What an answer stands on: the open object, and the inventory of its host that was shown when it
+/// was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basis {
+    generation: u64,
+    scope: Scope,
+    inventory: u64,
+}
+impl Basis {
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+}
+
+/// How an answer stands to what is open now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// It is about now: it can conclude something, and a change can be made with it.
+    Current,
+    /// About this object, but something may have changed since.
+    Earlier,
+    /// About something else.
+    Other,
 }
 
 /// What the native monitor does with a lost connection.
@@ -25,32 +70,26 @@ pub struct Host {
 pub enum Link {
     Reconnecting,
     Failed(NativeError),
+    /// Its session made room for another one. What was read stays, but no change is heard of.
+    Dropped,
 }
 
 impl Host {
-    pub fn host_key_changed(&self) -> bool {
-        self.error
-            .as_ref()
-            .is_some_and(|error| error.code == "ssh_host_key_changed")
+    /// When it was read, if its state can have changed since without a word.
+    pub fn seen(&self) -> Option<&str> {
+        let read = self.snapshot.as_ref().filter(|_| !self.session)?;
+        Some(&read.observed_at)
+    }
+    pub fn error(&self) -> Option<&NativeError> {
+        self.error.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_error(&mut self, error: NativeError) {
+        self.error = Some(error);
     }
     /// Set while Veranda does not admit the Subyard of this host: what its page says instead.
     pub fn refused(&self) -> Option<&Unavailable> {
         self.error.as_ref()?.unavailable.as_ref()
-    }
-    fn failure(error: &NativeError) -> String {
-        if error.unavailable.is_some() {
-            // The page of the host says it.
-            String::new()
-        } else {
-            error.summary()
-        }
-    }
-    fn reading(&self) -> &'static str {
-        if self.error.is_none() && self.snapshot.is_some() {
-            "Refreshing…"
-        } else {
-            "Connecting…"
-        }
     }
     fn yard_named(&self, name: &str) -> Option<&LocalYard> {
         self.snapshot.as_ref()?.owner.yard(name)
@@ -69,7 +108,12 @@ pub struct Model {
     pub selection: NavigationSelection,
     /// A reply for an older user selection must never replace the workspace.
     pub generation: u64,
+    /// The same for what is read of a whole host: another yard of it leaves such a reply valid.
+    pub epoch: u64,
     pub initialized: bool,
+    /// The name of a yard that was open and is gone. It is said until the user opens something;
+    /// meanwhile its host is open, and nothing takes the place of the yard.
+    pub gone: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -84,26 +128,34 @@ impl Model {
         let mut hosts = vec![Host {
             connection: None,
             host_id: None,
-            label: "Local owner".into(),
+            label: crate::wording::names::LOCAL.into(),
             snapshot: None,
-            status: "Connecting…".into(),
+            phase: Phase::Reading,
             fresh: false,
+            session: false,
+            inventory: 0,
             error: None,
+            visits: 0,
         }];
         hosts.extend(connections.into_iter().map(|connection| Host {
             connection: Some(connection.id),
             host_id: Some(connection.host_id),
             label: connection.destination,
             snapshot: None,
-            status: "Not connected".into(),
+            phase: Phase::Idle,
             fresh: false,
+            session: false,
+            inventory: 0,
             error: None,
+            visits: 0,
         }));
         Self {
             hosts,
             selection: NavigationSelection::new(None, "Overview"),
             generation: 0,
+            epoch: 0,
             initialized: false,
+            gone: None,
         }
     }
 
@@ -112,6 +164,40 @@ impl Model {
             .iter()
             .find(|host| host.connection == self.selection.connection_id)
             .unwrap_or(&self.hosts[0])
+    }
+
+    /// How the open object is addressed.
+    pub fn scope(&self) -> Scope {
+        Scope {
+            connection: self.selection.connection_id.clone(),
+            yard: self.selection.yard_name.clone(),
+        }
+    }
+
+    fn shown(&self) -> Basis {
+        Basis {
+            generation: self.generation,
+            scope: self.scope(),
+            inventory: self.host().inventory,
+        }
+    }
+
+    /// What a question about the open object stands on now. None until its host was read, and
+    /// after something changed there.
+    pub fn basis(&self) -> Option<Basis> {
+        (self.initialized && self.host().fresh).then(|| self.shown())
+    }
+
+    /// The one question about every stored and every arriving answer.
+    pub fn standing(&self, basis: &Basis) -> Standing {
+        let shown = self.shown();
+        if self.basis().as_ref() == Some(basis) {
+            Standing::Current
+        } else if (basis.generation, &basis.scope) == (shown.generation, &shown.scope) {
+            Standing::Earlier
+        } else {
+            Standing::Other
+        }
     }
 
     pub fn yard(&self) -> Option<&LocalYard> {
@@ -150,14 +236,53 @@ impl Model {
         })
     }
 
-    /// The host ID alone may be shared by two owners.
-    pub fn owner_name(&self, key: &StateKey) -> String {
-        let label = self
-            .hosts
-            .iter()
-            .find(|host| host.connection == key.connection)
-            .map_or("connection removed", |host| &host.label);
-        format!("{} ({label})", key.host)
+    /// What is open now, for a reply that is only welcome there.
+    pub fn opened(&self) -> crate::operation::Opened {
+        (self.generation, self.state_key())
+    }
+
+    pub fn knows(&self, connection: &Option<String>) -> bool {
+        self.hosts.iter().any(|host| host.connection == *connection)
+    }
+
+    /// How the object of this key is addressed now. A yard keeps its ID when it is renamed; a yard
+    /// that took over a name is another object.
+    pub fn find(&self, key: &StateKey) -> Option<Scope> {
+        let yard = match &key.yard {
+            None => None,
+            Some(YardKey::Name(name)) => Some(name.clone()),
+            Some(id) => Some(self.yard_name(&key.connection, id)?),
+        };
+        let found = self.state_key_for(&key.connection, yard.as_deref());
+        (found.as_ref() == Some(key)).then(|| Scope {
+            connection: key.connection.clone(),
+            yard,
+        })
+    }
+
+    pub fn yard_of(&self, connection: &Option<String>, name: &str) -> Option<&LocalYard> {
+        let host = self.hosts.iter().find(|h| h.connection == *connection)?;
+        host.yard_named(name)
+    }
+
+    /// The name of a host for the user.
+    pub fn label(&self, connection: &Option<String>) -> &str {
+        let mut hosts = self.hosts.iter();
+        hosts
+            .find(|host| host.connection == *connection)
+            .map_or("a removed server", |host| &host.label)
+    }
+
+    /// The host and yard that a saved note is about, by the names that they have now. A yard that
+    /// is gone and was known by its ID has none.
+    pub fn note_place(&self, key: &StateKey) -> (String, Option<String>) {
+        let yard = key.yard.as_ref().map(|yard| match yard {
+            YardKey::Name(name) => name.clone(),
+            YardKey::Id(_) => self
+                .yard_name(&key.connection, yard)
+                .unwrap_or_else(|| "that is gone".into()),
+        });
+        (self.label(&key.connection).to_owned(), yard)
     }
 
     fn select_yard(&mut self, yard: Option<(String, Option<String>)>) {
@@ -179,17 +304,18 @@ impl Model {
         else {
             return;
         };
+        host.phase = Phase::Idle;
+        host.session = result.is_ok();
         match result {
             Ok(snapshot) => {
-                host.status = "Connected".into();
                 host.host_id = Some(snapshot.owner.id.clone());
                 host.snapshot = Some(snapshot);
                 host.fresh = true;
+                host.inventory += 1;
                 host.error = None;
             }
             Err(error) => {
                 // Retain the last authoritative view, visibly marked unavailable.
-                host.status = Host::failure(&error);
                 host.fresh = false;
                 host.error = Some(error);
             }
@@ -227,58 +353,135 @@ impl Model {
             return false;
         };
         host.fresh = false;
-        if host.error.is_none() {
-            host.status = "Inventory changed; refreshing…".into();
-        }
         self.initialized
             && self.selection.connection_id == *connection
             && (host.error.is_none() || available)
     }
 
-    /// Shows a read of the selected owner that has started.
-    pub fn reading(&mut self) -> &'static str {
-        let selected = self.selection.connection_id.clone();
-        let Some(host) = self
-            .hosts
-            .iter_mut()
-            .find(|host| host.connection == selected)
-        else {
-            return "Connecting…";
+    /// The problems of a yard one by one, which its numbers in the lists must not contradict.
+    pub fn readiness(&mut self, connection: &Option<String>, yard: &str, answer: &Readiness) {
+        let mut hosts = self.hosts.iter_mut();
+        let host = hosts.find(|host| host.connection == *connection);
+        let snapshot = host.and_then(|host| host.snapshot.as_mut());
+        let yard = snapshot.and_then(|read| read.owner.yards.iter_mut().find(|y| y.name == yard));
+        if let Some(yard) = yard {
+            count_problems(yard, answer);
+        }
+    }
+
+    /// Asks for the hosts that were never read, one attempt for each start.
+    pub fn load_missing(&mut self) -> Vec<Load> {
+        self.load_others(|host| host.snapshot.is_none() && host.error.is_none())
+    }
+
+    /// Asks for these hosts in the background. The open one is read by itself.
+    pub fn load_others(&mut self, wanted: impl Fn(&Host) -> bool) -> Vec<Load> {
+        let open = self.selection.connection_id.clone();
+        let hosts = self.hosts.iter_mut();
+        hosts
+            .filter(|host| host.connection != open && wanted(host))
+            .map(|host| {
+                host.phase = Phase::Reading;
+                Load {
+                    connection: host.connection.clone(),
+                    visit: host.visits,
+                    open: true,
+                }
+            })
+            .collect()
+    }
+
+    /// Nothing is open on the screen any more. The last object stays selected and its host is
+    /// still read, but no answer is welcome there until it is opened again.
+    pub fn leave(&mut self) {
+        self.gone = None;
+        self.generation += 1;
+    }
+
+    /// Asks again for a host that is not open and where something happened. No connection is
+    /// opened for that.
+    pub fn load_changed(&self, connection: &Option<String>) -> Option<Load> {
+        if !self.initialized || self.selection.connection_id == *connection {
+            return None;
+        }
+        let mut hosts = self.hosts.iter();
+        let host = hosts.find(|host| host.connection == *connection)?;
+        Some(Load {
+            connection: connection.clone(),
+            visit: host.visits,
+            open: false,
+        })
+    }
+
+    /// Applies what was read in the background. False if the host is open, was open meanwhile or
+    /// is gone: its own read is newer.
+    pub fn loaded(
+        &mut self,
+        load: &Load,
+        (session, current): (bool, bool),
+        result: Result<LocalFleetSnapshot, NativeError>,
+    ) -> bool {
+        let open = self.selection.connection_id == load.connection;
+        let find = |host: &&mut Host| host.connection == load.connection;
+        let answers = |host: &mut Host| {
+            let unread = host.snapshot.is_none() && host.error.is_none();
+            unread || host.visits == load.visit
         };
-        let status = host.reading();
-        host.status = status.into();
-        status
+        if open || !self.hosts.iter_mut().find(find).is_some_and(answers) {
+            return false;
+        }
+        self.update(&load.connection, result);
+        if let Some(host) = self.hosts.iter_mut().find(find) {
+            host.session = session;
+        }
+        if !current {
+            self.invalidate(&load.connection, false);
+        }
+        true
+    }
+
+    /// Shows a read of the selected owner that has started.
+    pub fn reading(&mut self) {
+        let selected = self.selection.connection_id.clone();
+        let mut hosts = self.hosts.iter_mut();
+        if let Some(host) = hosts.find(|host| host.connection == selected) {
+            host.phase = Phase::Reading;
+        }
     }
 
     /// Shows an automatic reconnect. The cause of the last failure stays visible.
     pub fn link(&mut self, connection: &Option<String>, link: Link) {
-        let Some(host) = self
-            .hosts
-            .iter_mut()
-            .find(|host| &host.connection == connection && !host.fresh)
-        else {
+        let mut hosts = self.hosts.iter_mut();
+        let Some(host) = hosts.find(|host| &host.connection == connection) else {
             return;
         };
-        host.status = match link {
-            Link::Reconnecting => host.error.as_ref().map_or_else(
-                || "Reconnecting…".into(),
-                |error| {
-                    let text = format!("Reconnecting…\n{}", Host::failure(error));
-                    text.trim_end().into()
-                },
-            ),
-            Link::Failed(error) => Host::failure(host.error.insert(error)),
+        if link == Link::Dropped {
+            host.session = false;
+            if host.phase == Phase::Reconnecting {
+                host.phase = Phase::Idle;
+            }
+            return;
+        }
+        if host.fresh {
+            return;
+        }
+        host.phase = match link {
+            Link::Reconnecting => Phase::Reconnecting,
+            Link::Failed(_) | Link::Dropped => Phase::Idle,
         };
+        if let Link::Failed(error) = link {
+            host.error = Some(error);
+        }
     }
 
     pub fn read_complete(
         &mut self,
-        generation: u64,
+        epoch: u64,
         connection: &Option<String>,
         current: bool,
         result: Result<LocalFleetSnapshot, NativeError>,
     ) -> ReadAction {
-        if !self.accepts_reply(generation, connection) {
+        if !self.accepts_reply(epoch, connection) {
             return ReadAction::Ignored;
         }
         // Errors are retained instead of endlessly retrying an opening failure
@@ -294,13 +497,9 @@ impl Model {
 
     pub fn restore(&mut self, saved: Option<NavigationSelection>) {
         if let Some(saved) = saved.filter(|saved| {
-            self.hosts.iter().any(|host| {
-                host.connection == saved.connection_id
-                    && host.snapshot.is_some()
-                    && saved
-                        .yard_key()
-                        .is_none_or(|key| host.yard_keyed(&key).is_some())
-            })
+            self.hosts
+                .iter()
+                .any(|host| host.connection == saved.connection_id && host.snapshot.is_some())
         }) {
             self.selection = saved;
         } else {
@@ -328,6 +527,15 @@ impl Model {
             return false;
         }
         let changed_owner = self.selection.connection_id != connection;
+        if changed_owner {
+            self.epoch += 1;
+            // The reply to its read is not applied any more.
+            let left = self.selection.connection_id.clone();
+            if let Some(host) = self.hosts.iter_mut().find(|host| host.connection == left) {
+                host.phase = Phase::Idle;
+            }
+        }
+        self.gone = None;
         self.selection.connection_id = connection;
         let yard = yard.map(|name| {
             let id = self
@@ -347,7 +555,8 @@ impl Model {
                 .find(|host| host.connection == self.selection.connection_id)
                 .unwrap();
             host.fresh = false;
-            host.status = host.reading().into();
+            host.phase = Phase::Reading;
+            host.visits += 1;
         }
         changed_owner || !self.host().fresh
     }
@@ -363,8 +572,10 @@ impl Model {
                     host.yard_named(&name)
                         .filter(|yard| yard.id.is_none() || id.is_none())
                 })
-                .or_else(|| host.current_yard())
                 .map(name_and_id);
+            if yard.is_none() && host.snapshot.is_some() {
+                self.gone = Some(name.clone());
+            }
             // The scope alone cannot tell a yard from its namesake, so details
             // and forms of the previous yard are retired by generation.
             if yard
@@ -375,28 +586,16 @@ impl Model {
             }
             self.select_yard(yard);
         }
-        let list_tab = if self.selection.yard_name.is_some() {
-            "Projects"
-        } else {
-            "Yards"
-        };
-        if self.selection.tab != "Overview"
-            && self.selection.tab != list_tab
-            && self.selection.tab != "Settings"
-            && self.selection.tab != "Diagnostics"
-            && self.selection.tab
-                != if self.selection.yard_name.is_some() {
-                    "Profiles"
-                } else {
-                    "Sync"
-                }
-        {
-            self.selection.tab = "Overview".into();
+        // Whether there is a network page is known later, and then the saved choice counts.
+        let sections = Section::of(self.selection.yard_name.is_some(), true);
+        let tab = Section::named(&self.selection.tab, sections);
+        if self.selection.tab != tab.title() {
+            self.selection.tab = tab.title().into();
         }
     }
 
-    pub fn accepts_reply(&self, generation: u64, connection: &Option<String>) -> bool {
-        self.generation == generation && self.selection.connection_id == *connection
+    pub fn accepts_reply(&self, epoch: u64, connection: &Option<String>) -> bool {
+        self.epoch == epoch && self.selection.connection_id == *connection
     }
 
     pub fn connected(&mut self, connection: ConnectionSummary) {
@@ -407,6 +606,7 @@ impl Model {
         {
             host.host_id = Some(connection.host_id);
             host.label = connection.destination;
+            self.epoch += 1;
             host.snapshot = None;
             host.fresh = false;
             host.error = None;
@@ -416,9 +616,12 @@ impl Model {
                 host_id: Some(connection.host_id),
                 label: connection.destination,
                 snapshot: None,
-                status: "Connecting…".into(),
+                phase: Phase::Reading,
                 fresh: false,
+                session: false,
+                inventory: 0,
                 error: None,
+                visits: 0,
             });
         }
         self.select(Some(connection.id), None);
@@ -430,11 +633,19 @@ fn name_and_id(yard: &LocalYard) -> (String, Option<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::status::{host_state, HostState};
+
+    fn state(model: &Model) -> HostState {
+        host_state(model.host())
+    }
+    fn cause(model: &Model) -> String {
+        model.host().error().unwrap().summary()
+    }
     use veranda_lib::compatibility::{admit, Protocol};
     use veranda_lib::local_fleet::{LocalOwnerHost, LocalProject};
-    fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
+    pub(crate) fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
         LocalFleetSnapshot {
             engine_version: "test".into(),
             observed_at: "now".into(),
@@ -447,9 +658,12 @@ mod tests {
                     kind: "local".into(),
                     role: None,
                     state: "RUNNING".into(),
+                    start_state: None,
+                    waiting_for_addresses: vec![],
                     projects: vec![LocalProject {
                         id: "p".into(),
                         name: "Project α".into(),
+                        mode: None,
                     }],
                     readiness: None,
                 }],
@@ -465,6 +679,107 @@ mod tests {
             host_id: "host".into(),
             destination: "dev@example".into(),
             auth_label: "SSH agent".into(),
+        }
+    }
+    #[test]
+    fn a_key_finds_its_yard_under_another_name_and_never_its_namesake() {
+        let read = |yards: &[(&str, Option<&str>)]| {
+            let mut read = fleet(None);
+            let first = read.owner.yards.remove(0);
+            read.owner.yards = yards
+                .iter()
+                .map(|(name, id)| LocalYard {
+                    name: (*name).into(),
+                    id: id.map(Into::into),
+                    ..first.clone()
+                })
+                .collect();
+            read
+        };
+        let mut model = Model::new(vec![remote()]);
+        model.update(&None, Ok(read(&[("web", Some("a"))])));
+        model.initialize(None);
+        let key = model.state_key_for(&None, Some("web")).unwrap();
+        let new = model.state_key_for(&None, Some("new")).unwrap();
+        let host = model.state_key_for(&None, None).unwrap();
+        let name = |model: &Model, key| model.find(key).map(|scope| scope.yard);
+        assert_eq!(name(&model, &key), Some(Some("web".into())));
+        assert_eq!(name(&model, &new), Some(Some("new".into())));
+        assert_eq!(name(&model, &host), Some(None));
+        model.update(&None, Ok(read(&[("lab", Some("a")), ("web", Some("b"))])));
+        assert_eq!(name(&model, &key), Some(Some("lab".into())));
+        model.update(&None, Ok(read(&[("web", Some("b")), ("new", Some("c"))])));
+        assert_eq!(name(&model, &key), None, "another yard has the name");
+        assert_eq!(name(&model, &new), None, "somebody created it meanwhile");
+        let elsewhere = StateKey {
+            connection: Some("removed".into()),
+            ..host
+        };
+        assert!(!model.knows(&elsewhere.connection) && model.find(&elsewhere).is_none());
+    }
+    #[test]
+    fn an_answer_counts_only_for_the_object_and_the_inventory_it_was_asked_with() {
+        use Standing::{Current, Earlier, Other};
+        let yards = |work: &str| {
+            let mut read = fleet_with(&[("work", Some(work)), ("lab", Some("c"))]);
+            read.owner.yards[0].id = Some("d".into());
+            read
+        };
+        let far = Some("remote".to_owned());
+        type Change = fn(&mut Model, &dyn Fn(&str) -> LocalFleetSnapshot, &Option<String>);
+        let table: [(&str, Standing, Change); 12] = [
+            ("nothing", Current, |_, _, _| {}),
+            ("an inventory without a hint", Earlier, |model, read, _| {
+                model.update(&None, Ok(read("a")));
+            }),
+            ("a hint", Earlier, |model, _, _| {
+                model.invalidate(&None, true);
+            }),
+            ("a hint and its read", Earlier, |model, read, _| {
+                model.invalidate(&None, true);
+                model.update(&None, Ok(read("a")));
+            }),
+            ("a failed read", Earlier, |model, _, _| {
+                let error = NativeError::new("disconnected", "Lost.");
+                model.update(&None, Err(error));
+            }),
+            ("another yard", Other, |model, _, _| {
+                model.select(None, Some("lab".into()));
+            }),
+            ("another yard and back", Other, |model, _, _| {
+                model.select(None, Some("lab".into()));
+                model.select(None, Some("work".into()));
+            }),
+            ("another host", Other, |model, _, far| {
+                model.select(far.clone(), None);
+            }),
+            ("a namesake", Other, |model, read, _| {
+                model.update(&None, Ok(read("b")));
+            }),
+            ("an inventory of another host", Current, |model, _, far| {
+                model.update(far, Ok(fleet(far.clone())));
+            }),
+            ("a hint of another host", Current, |model, _, far| {
+                model.invalidate(far, true);
+            }),
+            ("the problems of the yard", Current, |model, _, _| {
+                let answer = serde_json::from_value(serde_json::json!({
+                    "schemaVersion": 1, "running": true, "freshness": "current", "records": []
+                }));
+                model.readiness(&None, "work", &answer.unwrap());
+            }),
+        ];
+        for (what, standing, change) in table {
+            let mut model = Model::new(vec![remote()]);
+            model.update(&None, Ok(yards("a")));
+            assert_eq!(model.basis(), None, "nothing is open yet");
+            model.initialize(None);
+            model.select(None, Some("work".into()));
+            let basis = model.basis().unwrap();
+            change(&mut model, &yards, &far);
+            assert_eq!(model.standing(&basis), standing, "{what}");
+            // Only a host that was read, and did not change since, can be asked.
+            assert_eq!(model.basis().is_some(), model.host().fresh, "{what}");
         }
     }
     #[test]
@@ -490,20 +805,21 @@ mod tests {
         let text = |model: &Model| model.host().refused().map(|answer| answer.text.clone());
         let old = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
         assert_eq!(text(&model).as_deref(), Some(old));
-        assert_eq!(model.host().status, "");
+        assert_eq!(state(&model), HostState::Incompatible);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Reconnecting…");
+        assert_eq!(state(&model), HostState::Reconnecting);
         model.link(&connection, Link::Failed(refusal(8)));
         assert!(text(&model).unwrap().ends_with("Update Veranda."));
         // Any other failure is a connection error.
         let lost = NativeError::new("disconnected", "Lost.");
         model.link(&connection, Link::Failed(lost));
         assert_eq!(text(&model), None);
-        assert_eq!(model.host().status, "disconnected: Lost.");
+        assert_eq!(state(&model), HostState::Unreachable);
+        assert_eq!(cause(&model), "disconnected: Lost.");
         model.update(&connection, Err(refusal(5)));
         model.update(&connection, Ok(fleet(connection.clone())));
         assert_eq!(text(&model), None);
-        assert_eq!(model.host().status, "Connected");
+        assert_eq!(state(&model), HostState::Connected);
     }
     #[test]
     fn project_sessions_use_ids_even_when_labels_are_other_ids_or_unicode() {
@@ -511,10 +827,12 @@ mod tests {
             LocalProject {
                 id: "project-a".into(),
                 name: "project-b".into(),
+                mode: None,
             },
             LocalProject {
                 id: "project-b".into(),
                 name: "庭院 Project α with spaces".into(),
+                mode: None,
             },
         ];
         assert_eq!(super::session_project(&projects[0]), "project-a");
@@ -567,12 +885,21 @@ mod tests {
         let saved = model.selection.clone();
         let reused = fleet_with(&[("work", Some("id-b"))]);
         model.update(&None, Ok(reused.clone()));
-        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+        let gone = |model: &Model| {
+            assert_eq!(model.selection.yard_name, None);
+            assert_eq!(model.gone.as_deref(), Some("work"));
+        };
+        gone(&model);
         assert_ne!(model.state_key_for(&None, Some("work")), key);
+        // It is said until the user opens something, and reading again changes nothing.
+        model.update(&None, Ok(reused.clone()));
+        gone(&model);
+        model.select(None, Some("work".into()));
+        assert_eq!(model.gone, None);
         let mut restarted = Model::new(vec![]);
         restarted.update(&None, Ok(reused));
         restarted.initialize(Some(saved));
-        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+        gone(&restarted);
 
         // The selected current yard is replaced under its own name.
         let current = |id: &str| {
@@ -583,13 +910,12 @@ mod tests {
         let mut model = Model::new(vec![]);
         model.update(&None, Ok(current("id-a")));
         model.initialize(None);
-        let (key, generation) = (model.state_key(), model.generation);
+        let generation = model.generation;
         model.update(&None, Ok(current("id-a")));
-        assert_eq!(model.generation, generation);
+        assert_eq!((model.generation, &model.gone), (generation, &None));
         model.update(&None, Ok(current("id-b")));
-        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
-        assert_ne!(model.state_key(), key);
-        assert!(!model.accepts_reply(generation, &None));
+        assert_eq!(model.selection.yard_name, None);
+        assert_eq!(model.gone.as_deref(), Some("default"));
     }
     #[test]
     fn a_yard_without_an_id_is_keyed_by_a_name_that_no_id_matches() {
@@ -612,7 +938,7 @@ mod tests {
         let mut restarted = Model::new(vec![]);
         restarted.update(&None, Ok(identified));
         restarted.initialize(Some(saved));
-        assert_eq!(restarted.selection.yard_name.as_deref(), Some("default"));
+        assert_eq!(restarted.selection.yard_name.as_deref(), Some("work"));
     }
     #[test]
     fn owners_that_report_the_same_host_id_keep_separate_saved_state() {
@@ -632,23 +958,19 @@ mod tests {
                 .unwrap();
             assert_eq!(state.value(&other, "setting:LABEL"), None);
         }
-        assert_eq!(
-            model.owner_name(&model.state_key_for(&None, None).unwrap()),
-            "host (Local owner)"
-        );
-        assert_eq!(
-            model.owner_name(&model.state_key_for(&remote, None).unwrap()),
-            "host (dev@example)"
-        );
+        for (connection, label) in [(None, "This computer"), (remote, "dev@example")] {
+            let key = model.state_key_for(&connection, None).unwrap();
+            assert_eq!(model.note_place(&key), (label.into(), None));
+        }
     }
     #[test]
-    fn restores_available_remote_and_projects_tab() {
+    fn restores_an_available_remote_and_its_section() {
         let mut model = Model::new(vec![remote()]);
         model.update(&None, Ok(fleet(None)));
         model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
         let saved = NavigationSelection {
             yard_name: Some("default".into()),
-            ..NavigationSelection::new(Some("remote".into()), "Projects")
+            ..NavigationSelection::new(Some("remote".into()), "Environments")
         };
         model.restore(Some(saved.clone()));
         assert_eq!(model.selection, saved);
@@ -659,18 +981,9 @@ mod tests {
         for (yard, tabs) in [
             (
                 Some("default"),
-                vec![
-                    "Overview",
-                    "Projects",
-                    "Profiles",
-                    "Diagnostics",
-                    "Settings",
-                ],
+                vec!["Overview", "Settings", "Environments"],
             ),
-            (
-                None,
-                vec!["Overview", "Yards", "Sync", "Diagnostics", "Settings"],
-            ),
+            (None, vec!["Overview", "Settings", "Repository"]),
         ] {
             for tab in tabs {
                 let mut model = Model::new(vec![]);
@@ -680,24 +993,35 @@ mod tests {
                     ..NavigationSelection::new(None, tab)
                 }));
                 assert_eq!(model.selection.tab, tab);
-                model.select_tab(if yard.is_some() { "Sync" } else { "Profiles" }.into());
+                model.select_tab(
+                    if yard.is_some() {
+                        "Repository"
+                    } else {
+                        "Environments"
+                    }
+                    .into(),
+                );
                 assert_eq!(model.selection.tab, "Overview");
             }
         }
     }
     #[test]
-    fn missing_remote_or_yard_falls_back_to_local_current_yard() {
-        for (connection, name) in [("missing", None), ("remote", Some("missing".into()))] {
+    fn a_saved_choice_that_is_gone_opens_nothing_else_in_its_place() {
+        for (connection, name) in [("missing", None), ("remote", Some("missing".to_owned()))] {
             let mut model = Model::new(vec![remote()]);
             model.update(&None, Ok(fleet(None)));
             model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
             let saved = NavigationSelection {
-                yard_name: name,
-                ..NavigationSelection::new(Some(connection.into()), "Projects")
+                yard_name: name.clone(),
+                ..NavigationSelection::new(Some(connection.into()), "Environments")
             };
             model.restore(Some(saved));
-            assert_eq!(model.selection.connection_id, None);
-            assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
+            // A server that was removed is not missed: the local host opens as on the first start.
+            let removed = name.is_none();
+            let opened = &model.selection;
+            assert_eq!(opened.connection_id.is_none(), removed);
+            assert_eq!(opened.yard_name.as_deref(), removed.then_some("default"));
+            assert_eq!(model.gone, name);
         }
     }
     #[test]
@@ -710,13 +1034,13 @@ mod tests {
         );
         model.initialize(Some(NavigationSelection {
             yard_name: Some("default".into()),
-            ..NavigationSelection::new(Some("remote".into()), "Projects")
+            ..NavigationSelection::new(Some("remote".into()), "Environments")
         }));
         assert_eq!(model.selection.connection_id, None);
         assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
         assert_eq!(model.hosts.len(), 2);
         assert!(model.select(Some("remote".into()), None));
-        assert_eq!(model.host().status, "Connecting…");
+        assert_eq!(state(&model), HostState::Connecting);
     }
 
     #[test]
@@ -725,27 +1049,25 @@ mod tests {
         let connection = Some("remote".to_string());
         model.initialize(None);
         assert!(model.select(connection.clone(), None));
-        assert_eq!(model.reading(), "Connecting…");
+        model.reading();
+        assert_eq!(state(&model), HostState::Connecting);
         model.update(&connection, Ok(fleet(connection.clone())));
-        assert_eq!(model.reading(), "Refreshing…");
+        model.reading();
+        assert_eq!(state(&model), HostState::Refreshing);
         // A late monitor event cannot replace the state of a live connection.
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Refreshing…");
+        assert_eq!(state(&model), HostState::Refreshing);
         model.invalidate(&connection, false);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(model.host().status, "Reconnecting…");
+        assert_eq!(state(&model), HostState::Reconnecting);
         let failure = NativeError::new("ssh_host_key_changed", "Repair the key.");
         model.link(&connection, Link::Failed(failure));
-        assert_eq!(model.host().status, "ssh_host_key_changed: Repair the key.");
-        assert!(model.host().host_key_changed());
+        assert_eq!(state(&model), HostState::KeyChanged);
         model.link(&connection, Link::Reconnecting);
-        assert_eq!(
-            model.host().status,
-            "Reconnecting…\nssh_host_key_changed: Repair the key."
-        );
+        assert_eq!(state(&model), HostState::Reconnecting);
+        assert_eq!(cause(&model), "ssh_host_key_changed: Repair the key.");
         model.update(&connection, Ok(fleet(connection.clone())));
-        assert_eq!(model.host().status, "Connected");
-        assert!(!model.host().host_key_changed());
+        assert_eq!(state(&model), HostState::Connected);
     }
 
     #[test]
@@ -780,7 +1102,7 @@ mod tests {
             incomplete: false,
         });
         model.update(&Some("remote".into()), Err(error));
-        let status = &model.hosts[1].status;
+        let status = model.hosts[1].error().unwrap().summary();
         assert_eq!(
             status,
             "owner_repair_required: Repair the owner.\n• yard default has a pending configuration change\n  Next: run yard migrate"
@@ -794,7 +1116,7 @@ mod tests {
         model.connected(remote());
         assert_eq!(model.hosts.len(), 2);
         assert_eq!(model.selection.connection_id.as_deref(), Some("remote"));
-        let old = model.generation;
+        let old = model.epoch;
         model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
         model.connected(remote());
         assert_eq!(model.hosts.len(), 2);
@@ -808,10 +1130,29 @@ mod tests {
         let mut model = Model::new(vec![remote()]);
         model.initialize(None);
         model.select(None, None);
-        let old = model.generation;
+        let old = model.epoch;
         model.select(Some("remote".into()), None);
         assert!(!model.accepts_reply(old, &None));
-        assert!(model.accepts_reply(model.generation, &Some("remote".into())));
+        assert!(model.accepts_reply(model.epoch, &Some("remote".into())));
+    }
+    #[test]
+    fn another_yard_during_a_read_of_its_host_leaves_the_reply_valid() {
+        let mut model = on_work(Some("id-a"));
+        model.reading();
+        let asked = model.epoch;
+        let generation = model.generation;
+        assert!(
+            !model.select(None, Some("default".into())),
+            "no second read"
+        );
+        assert!(model.generation > generation, "the page is another one");
+        assert_eq!(model.host().phase, Phase::Reading);
+        let reply = fleet_with(&[("work", Some("id-a"))]);
+        let action = model.read_complete(asked, &None, true, Ok(reply));
+        assert_eq!(action, ReadAction::Applied);
+        assert_eq!(model.host().phase, Phase::Idle);
+        assert_eq!(state(&model), HostState::Connected);
+        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
     }
     #[test]
     fn failure_keeps_names_and_explicit_error() {
@@ -825,7 +1166,7 @@ mod tests {
             )),
         );
         assert_eq!(model.host().snapshot.as_ref().unwrap().owner.yards.len(), 1);
-        assert!(model.host().status.contains("incompatible_engine"));
+        assert_eq!(state(&model), HostState::Incompatible);
     }
 
     #[test]
@@ -900,7 +1241,7 @@ mod tests {
         let mut newer = fleet(None);
         newer.owner.yards[0].projects[0].name = "newer".into();
         assert_eq!(
-            model.read_complete(model.generation, &None, true, Ok(newer)),
+            model.read_complete(model.epoch, &None, true, Ok(newer)),
             ReadAction::Applied
         );
         assert_eq!(
@@ -917,7 +1258,7 @@ mod tests {
         assert!(model.selection.yard_name.is_none()); // Navigation is gated.
         model.initialize(None);
         model.select(None, Some("default".into()));
-        model.selection.tab = "Projects".into();
+        model.selection.tab = "Environments".into();
         let user = model.selection.clone();
         let generation = model.generation;
         model.initialize(None); // Even a duplicate initialization is harmless.
@@ -929,12 +1270,12 @@ mod tests {
     fn startup_tab_choice_cannot_save_before_selection_restoration() {
         let mut model = Model::new(vec![]);
         let initial = model.selection.clone();
-        assert!(!model.select_tab("Yards".into()));
+        assert!(!model.select_tab("Repository".into()));
         assert_eq!(model.selection, initial);
         model.update(&None, Ok(fleet(None)));
         model.initialize(None);
-        assert!(model.select_tab("Projects".into()));
-        assert_eq!(model.selection.tab, "Projects");
+        assert!(model.select_tab("Environments".into()));
+        assert_eq!(model.selection.tab, "Environments");
     }
 
     #[test]
@@ -953,7 +1294,7 @@ mod tests {
             ),
             ReadAction::Applied
         );
-        assert!(model.host().status.contains("disconnected"));
+        assert_eq!(state(&model), HostState::Unreachable);
         for _ in 0..3 {
             hints.hint(None, false);
             assert!(!model.invalidate(&None, false));
@@ -965,5 +1306,59 @@ mod tests {
             ReadAction::Applied
         );
         assert!(model.host().fresh);
+    }
+
+    #[test]
+    fn hosts_are_loaded_once_in_the_background_and_never_over_a_newer_read() {
+        let server = |id: &str| ConnectionSummary {
+            id: id.into(),
+            host_id: "host".into(),
+            destination: id.into(),
+            auth_label: String::new(),
+        };
+        let mut model = Model::new(vec![server("a"), server("b")]);
+        model.update(&None, Ok(fleet(None)));
+        model.initialize(None);
+        let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
+        let loads = model.load_missing();
+        assert_eq!(loads.len(), 2, "the open host is read by itself");
+        assert_eq!(host_state(&model.hosts[1]), HostState::Connecting);
+
+        let read = || Ok(fleet(Some("a".into())));
+        assert!(model.loaded(&loads[0], (false, true), read()));
+        assert_eq!(host_state(&model.hosts[1]), HostState::Seen);
+        let said =
+            |model: &Model| crate::status::said(&model.hosts[1], &|time| format!("at {time}"));
+        assert_eq!(said(&model), "Seen at now");
+        assert!(model.scope().connection.is_none(), "nothing was opened");
+        let failure = || Err(NativeError::new("ssh_timeout", ""));
+        assert!(model.loaded(&loads[1], (false, true), failure()));
+        assert_eq!(host_state(&model.hosts[2]), HostState::Unreachable);
+        assert!(
+            model.load_missing().is_empty(),
+            "one attempt for each start"
+        );
+
+        // Something happens there: it is read again, and once more if that repeats meanwhile.
+        model.invalidate(&a, true);
+        let load = model.load_changed(&a).unwrap();
+        assert!(!load.open, "an event opens no connection");
+        assert!(model.loaded(&load, (true, true), read()));
+        assert_eq!(said(&model), "Connected");
+        assert!(model.loaded(&load, (true, false), read()));
+        assert_eq!(host_state(&model.hosts[1]), HostState::Changed);
+
+        // The user opens it, and its own read is newer than the one on its way.
+        let load = model.load_changed(&a).unwrap();
+        model.select(a.clone(), None);
+        assert!(model.load_changed(&a).is_none());
+        assert!(!model.loaded(&load, (true, true), failure()));
+        model.update(&a, read());
+        model.select(b, None);
+        assert_eq!(said(&model), "Connected", "its session stays open");
+        assert!(!model.loaded(&load, (true, true), failure()));
+        assert!(model.hosts[1].error().is_none());
+        model.removed("a");
+        assert!(!model.loaded(&load, (true, true), read()));
     }
 }

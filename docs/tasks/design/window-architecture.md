@@ -38,6 +38,7 @@ GTK-free library, tested without a display:
 | `network.rs` | what Network says, and whether there is anything to say |
 | `profiles.rs` | rows of Environments; the rule for them: draft, selection, plan |
 | `navigator.rs` | rows, filter and folding of the navigator |
+| `fleet.rs` | "Hosts and yards": groups, counts, filters |
 | `search.rs` | results of the search |
 | `operation.rs` | phases of an operation; `Bar` and `Review` |
 | `wording.rs` | sentences and names |
@@ -54,12 +55,14 @@ GTK binary:
 | `window/operation_bar.rs` | bar, plan dialog, list of unknown outcomes |
 | `window/connect.rs` | connect page, key review, removal |
 | `window/navigator.rs` | list, filter entry, scroll position |
-| `window/overview.rs` | header, checks, yards, projects, details, "Hosts and yards" |
+| `window/overview.rs` | header, checks, yards, projects, details |
 | `window/failure_page.rs`, `connect.rs` | the failure page; the steps that connect a server or review its key |
 | `window/settings.rs`, `environments.rs` | the two sections and the setting dialog |
 | `window/repository.rs`, `keys.rs`, `network.rs` | the three sections that only a host has; the dialog to connect a repository |
 | `window/create.rs` | the dialog for a new yard |
-| `window/search.rs` | search dialog |
+| `window/fleet_page.rs` | "Hosts and yards" |
+| `window/search.rs` | search dialog; settings are found only for the open object, whose details are known |
+| `window/menu.rs` | main menu, appearance, About, shortcuts |
 | `window/rows.rs` | `Rows`, `set_text`, constructors of rows, toasts and banners |
 
 `Window` is one struct; the files add `impl` blocks, so its rules have one owner.
@@ -232,9 +235,12 @@ at the end.
 
 - Values, errors and fingerprints stay selectable.
 - "Hosts and yards" is a page, not a selection: the last object stays the read scope and is restored.
+  Its rows lead to an object and have no Start or Stop: a plan needs a host that was just read, and only the open
+  one is. For the same reason they carry no marks for shared settings and secrets.
 - A selected yard that is gone is said once; nothing is created in its place.
 - During the trust flow the navigator, Refresh and actions are disabled.
 - An `AdwDialog` keeps the page behind it in the accessibility tree: tests search inside the dialog.
-- The appearance is saved as an optional field, so the state format stays.
+- The appearance is saved as an optional field, so the state format stays. An older Veranda
+  rejects a document with it; it is left out for "Follow the system".
 - The icons are compiled in; the notices of the package include `glib-build-tools`.
 - The "Hosts and yards" page, the connect page and a failure page end the measurement of the view they replace.

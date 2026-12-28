@@ -95,7 +95,7 @@ libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.m
 | First run | `AdwNavigationView` over the whole window, `AdwStatusPage` |
 | Failure, state of an object | `AdwStatusPage` when it blocks, `AdwBanner` otherwise |
 | Short confirmation | `AdwToast`; outcomes stay in the operation bar |
-| Search | `AdwDialog`, `GtkSearchEntry`, `GtkListView`, `GtkCustomFilter` |
+| Search | `AdwDialog`, `GtkSearchEntry`, `GtkListBox` |
 
 - Missing in 1.5: `AdwSpinner`, `AdwButtonRow`, `AdwBottomSheet`, `AdwToggleGroup`, `AdwWrapBox`. Use
   `GtkSpinner`, an activatable `AdwActionRow` and linked `GtkToggleButton`.

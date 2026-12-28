@@ -273,10 +273,13 @@ impl Fixture {
             .iter()
             .map(|(name, facts)| format!("[{name:?}, [\"{name}-one\", \"{name}-two\"], {facts}]"))
             .collect();
-        fs::write(self.root.join(file), format!("[{}]", yards.join(","))).unwrap();
+        self.set(file, &format!("[{}]", yards.join(",")));
     }
+    /// An owner that reads the file meanwhile gets all of it, or what was there before.
     fn set(&self, file: &str, text: &str) {
-        fs::write(self.root.join(file), text).unwrap();
+        let new = self.root.join("being-written");
+        fs::write(&new, text).unwrap();
+        fs::rename(new, self.root.join(file)).unwrap();
     }
     fn unset(&self, file: &str) {
         fs::remove_file(self.root.join(file)).unwrap();
@@ -1959,10 +1962,13 @@ fn review_again_asks_for_the_same_yard_at_the_press_and_never_later() {
             && !fixture.connected()
     });
     fixture.set("requests", "");
-    fixture.click("Review again");
-    fixture.wait("the reason", || {
-        fixture.shows("does not answer now, so nothing was asked")
-    });
+    // During an attempt to reconnect it says that the server is being read.
+    let end = Instant::now() + Duration::from_secs(8);
+    while !fixture.shows("does not answer now, so nothing was asked") {
+        assert!(Instant::now() < end, "{}", fixture.text());
+        fixture.click("Review again");
+        fixture.pump(Duration::from_millis(100));
+    }
     unasked();
 }
 

@@ -120,6 +120,9 @@ jobs:
             keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
             a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed \
             a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays \
+            all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \
+            the_search_opens_places_and_starts_nothing \
+            chosen_colours_are_kept \
             a_planning_can_be_cancelled_and_the_next_one_follows_at_once \
             storage_that_fails_closes_the_editors_and_gives_every_refused_press_its_reason \
             review_again_asks_for_the_same_yard_at_the_press_and_never_later \

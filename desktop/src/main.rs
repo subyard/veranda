@@ -1,3 +1,4 @@
+mod icons;
 mod pages;
 mod placeholder;
 mod window;
@@ -29,15 +30,19 @@ fn store_root() -> Result<PathBuf, &'static str> {
 }
 
 /// With any other argument the application starts as usual.
-fn asks_for_version(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> bool {
-    arguments.next().is_some_and(|first| first == "--version") && arguments.next().is_none()
+fn asks_for(what: &str, mut arguments: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    arguments.next().is_some_and(|first| first == what) && arguments.next().is_none()
 }
 
 fn main() -> glib::ExitCode {
     // Package verification must not initialize GTK, owner I/O or app-local state.
-    if asks_for_version(std::env::args_os().skip(1)) {
+    if asks_for("--version", std::env::args_os().skip(1)) {
         println!("Subyard Veranda {}", product_version());
         return glib::ExitCode::SUCCESS;
+    }
+    if asks_for("--check-icons", std::env::args_os().skip(1)) {
+        register_resources();
+        return icons::check();
     }
     let probe = Probe::from_environment();
     let root = match store_root() {
@@ -67,7 +72,7 @@ mod tests {
     #[test]
     fn only_version_alone_replaces_the_normal_start() {
         let version = |arguments: &[&str]| {
-            super::asks_for_version(arguments.iter().map(std::ffi::OsString::from))
+            super::asks_for("--version", arguments.iter().map(std::ffi::OsString::from))
         };
         assert!(version(&["--version"]));
         for arguments in [&[][..], &["--version", "other"], &["other", "--version"]] {

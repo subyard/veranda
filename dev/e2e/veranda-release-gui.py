@@ -2452,10 +2452,20 @@ def admission_session(argv):
                     labels = [node.get_name() for node in items if node.get_role() == observer.atspi.Role.LABEL]
                     # Accessible names from desktop/src/wording.rs and desktop/src/window/overview.rs.
                     roles = observer.atspi.Role
-                    def named(role):
-                        return [node.get_name() or '' for node in items if node.get_role() == role]
-                    mutations = [name for name in named(roles.PUSH_BUTTON)
-                                 if name.split(' ')[0] in ('Start', 'Stop', 'Stop\u2026', 'Review', 'Create')]
+                    def enabled(node):
+                        # GTK marks only the disabled widget itself and not what it contains.
+                        while node and node.get_role() not in (roles.FRAME, roles.WINDOW, roles.APPLICATION):
+                            if not node.get_state_set().contains(observer.atspi.StateType.SENSITIVE): return False
+                            node = node.get_parent()
+                        return True
+                    def named(role, usable=False):
+                        return [node.get_name() or '' for node in items if node.get_role() == role and (not usable
+                                or node.get_state_set().contains(observer.atspi.StateType.SHOWING) and enabled(node))]
+                    usable = named(roles.PUSH_BUTTON, usable=True)
+                    # The names of every action that can start an operation, enabled ones only.
+                    mutations = [name for name in usable if name.split(' ')[0] in
+                                 ('Start', 'Stop', 'Stop\u2026', 'Create', 'Create\u2026', 'Review', 'Apply')]
+                    menus = named(roles.TOGGLE_BUTTON, usable=True).count('More actions')
                     states = {node.get_name(): node.get_description() for node in items
                               if node.get_role() == roles.LIST_ITEM}
                     yards = [name for name in states if (name or '').startswith('This computer / ')]
@@ -2464,13 +2474,18 @@ def admission_session(argv):
                         assert states['This computer'] == 'Connected', states
                         assert len(yards) == 20
                         assert {'Overview', 'Settings', 'Environments'} <= set(named(roles.PAGE_TAB))
-                        assert named(roles.TOGGLE_BUTTON).count('More actions') == 1
+                        assert menus == 1
+                        # The positive control: this engine lets the client change something.
+                        # The yard is not created, or without Incus in an unknown state.
+                        assert sorted(mutations) in (['Create\u2026'], ['Start', 'Stop\u2026']), usable
                     else:
                         assert states['This computer'] == 'Needs an update', states
                         assert labels.count(expected) == 1, labels
                         assert not any('incompatible_engine' in (name or '') for name in labels), labels
                         assert not yards and not named(roles.PAGE_TAB)
-                        assert not mutations, mutations
+                        # Nothing but these can be used, whatever a later action is called.
+                        assert set(usable) <= {'Refresh', 'Connect a server', 'Main menu', 'Hide the yards', 'Minimize', 'Maximize', 'Close'}, usable
+                        assert not menus and list(states) == ['This computer'], states
                     results.append({'role': role, 'engineVersion': negotiated['engineVersion'],
                                     'contractRevision': revision, 'refusal': expected, 'mutationButtons': mutations})
                 finally:

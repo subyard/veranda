@@ -3,12 +3,13 @@ use super::rows::*;
 use super::*;
 use crate::pages::{Action, Callback};
 use subyard_veranda::checks::{
-    host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, YardFacts,
+    host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, Known, When, YardFacts,
 };
 use subyard_veranda::status::{
     failure, hides_yards, host_state, shown, yard_state, Icon, Power as Can,
 };
 use subyard_veranda::wording::{self, plural};
+use veranda_lib::client::Part;
 use veranda_lib::local_fleet::YardKey;
 
 /// Opens the plan that creates a yard which Subyard only knows by its settings.
@@ -62,8 +63,13 @@ impl CheckRow {
         }
     }
     fn set(&self, check: &Check) {
-        let checked = check.checked.as_deref().map(moment);
-        let checked = checked.map(|time| format!("Checked {time}"));
+        let checked = check.time.as_ref().map(|(said, time)| {
+            let time = match time {
+                When::Text(time) => moment(time),
+                When::Unix(time) => unix_moment(*time),
+            };
+            format!("{said} {time}")
+        });
         let parts: Vec<_> = check.detail.iter().chain(&checked).cloned().collect();
         set_row(&self.row, &check.sentence, &parts.join(" · "));
         set_icon(&self.icon, check.state.icon());
@@ -414,13 +420,30 @@ impl Window {
         let known = details
             .as_ref()
             .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
-            .map(|(.., details)| details);
+            .map(|(generation, asked, invalidation, details)| {
+                let current = self.details_are_current(*generation, asked, *invalidation);
+                (current, details)
+            });
+        let (current, known) = known.unzip();
+        let current = current.unwrap_or(false);
         let slow = self.slow.borrow();
         let slow = slow
             .as_ref()
             .filter(|(generation, asked, ..)| *generation == model.generation && *asked == scope)
-            .map(|(.., parts)| parts);
+            .map(|(generation, asked, invalidation, parts)| {
+                let current = self.details_are_current(*generation, asked, *invalidation);
+                (current && !self.slow_old.get(), parts)
+            });
+        let (slow_current, slow) = slow.unzip();
+        let slow_current = slow_current.unwrap_or(false);
         let asked = !failed && self.details_error.borrow().is_none();
+        fn part<T>(part: Option<&Part<T>>, current: bool, asked: bool) -> Known<'_, T> {
+            Known {
+                part,
+                current,
+                asked,
+            }
+        }
         let free = host.fresh && self.flow.borrow().is_none();
         let gate = |function, ready| {
             host.snapshot.as_ref().map_or(
@@ -482,14 +505,18 @@ impl Window {
             page.set_details(facts);
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
             checks = yard_checks(&YardFacts {
-                asked,
+                fresh: host.fresh,
                 host: &host.label,
                 yard,
                 yards: snapshot.owner.yards.len(),
-                readiness: slow.and_then(|parts| parts.readiness.as_ref()),
-                settings: known.map(|details| details.settings()),
-                profiles: known.map(|details| details.profiles()),
-                network: slow.map(|parts| &parts.network),
+                readiness: part(
+                    slow.and_then(|parts| parts.readiness.as_ref()),
+                    slow_current,
+                    asked,
+                ),
+                settings: part(known.map(|details| details.settings()), current, asked),
+                profiles: part(known.map(|details| details.profiles()), current, asked),
+                network: part(slow.map(|parts| &parts.network), slow_current, asked),
             });
         } else {
             set_text(&page.title, &host.label);
@@ -522,7 +549,12 @@ impl Window {
                 set_row(&line.row, &yard.name, &facts);
                 let problems = problem_count(yard);
                 line.problems.set_visible(problems > 0);
-                set_text(&line.problems, &plural(problems, "problem"));
+                // The number keeps its place while the host is read again.
+                let mut said = plural(problems, "problem");
+                if !host.fresh && !failed {
+                    said = "being checked".into();
+                }
+                set_text(&line.problems, &said);
                 set_name(&line.power.start, &format!("Start {}", yard.name));
                 set_name(&line.power.stop, &format!("Stop {}", yard.name));
                 set_name(&line.power.create, &format!("Create {}", yard.name));
@@ -554,12 +586,12 @@ impl Window {
                     facts.push(("Live updates".into(), answer.text));
                 }
                 checks = host_checks(&HostFacts {
-                    asked,
+                    fresh: host.fresh,
                     local,
                     subyard: &snapshot.subyard,
                     yards,
-                    sync: known.map(|details| details.sync()),
-                    network: slow.map(|parts| &parts.network),
+                    sync: part(known.map(|details| details.sync()), current, asked),
+                    network: part(slow.map(|parts| &parts.network), slow_current, asked),
                 });
             }
             page.set_details(facts);
@@ -575,10 +607,21 @@ impl Window {
         page.projects.root.set_visible(yard);
         page.set_checks(&checks);
         for section in Section::ALL {
-            let needs = checks.iter().any(|check| {
-                check.target.unwrap_or(Section::Overview) == section
-                    && matches!(check.state, CheckState::Attention | CheckState::Problem)
-            });
+            let of = |check: &&Check| check.target.unwrap_or(Section::Overview) == section;
+            // The dot of this page stays as it is until the new answer is there.
+            let shown = known.is_some() || slow.is_some();
+            if shown
+                && checks
+                    .iter()
+                    .filter(of)
+                    .any(|check| check.state == CheckState::Checking)
+            {
+                continue;
+            }
+            let needs = checks
+                .iter()
+                .filter(of)
+                .any(|check| matches!(check.state, CheckState::Attention | CheckState::Problem));
             self.section(section).set_needs_attention(needs);
         }
     }

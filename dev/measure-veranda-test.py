@@ -131,7 +131,7 @@ class WaylandProbeTest(unittest.TestCase):
     def test_current_gtk_requires_complete_healthy_default_body_not_navigation_or_error(self):
         spec = importlib.util.spec_from_file_location('gtk_observer', Path(__file__).parent / 'e2e/veranda-package-ui.py')
         gtk = importlib.util.module_from_spec(spec); spec.loader.exec_module(gtk)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, PUSH_BUTTON=43, LIST_ITEM=32, GROUPING=98),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, PUSH_BUTTON=43, LIST_ITEM=32, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', ENABLED='enabled', SENSITIVE='sensitive'))
         def node(role, name, *states, state=''):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name, get_description=lambda: state,

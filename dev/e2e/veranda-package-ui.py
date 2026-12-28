@@ -12,8 +12,12 @@ import time
 
 
 HOST = 'This computer'
-# The states of a host that need the user, from desktop/src/status.rs.
-FINAL = {'Can\u2019t be reached', 'Server key changed', 'Sign-in refused', 'Needs an update'}
+# The states of a host that need the user, from desktop/src/status.rs, and what the page must then
+# explain, from failure() in desktop/src/wording.rs and compatibility.rs in client/src.
+FINAL = {'Can\u2019t be reached': 'This computer can\u2019t be reached.',
+         'Server key changed': 'This computer answers with another key',
+         'Sign-in refused': 'This computer did not accept the sign-in.',
+         'Needs an update': 'Needs Subyard '}
 
 
 def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None):
@@ -37,7 +41,9 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
     rows = [(name, state, selected) for role, name, _, selected, _, state in visible
             if role == atspi.Role.LIST_ITEM and (name == HOST or (name or '').startswith(HOST + ' / '))]
     hosts = [state for name, state, _ in rows if name == HOST]
-    pages = [name for role, name, *_ in visible if role == atspi.Role.GROUPING]
+    # GTK 4.14 tells assistive tools that a group is a panel, later GTK that it is a grouping.
+    pages = [name for role, name, *_ in visible if role in (atspi.Role.PANEL, atspi.Role.GROUPING)]
+    said = [name or '' for role, name, *_ in visible if role == atspi.Role.LABEL]
     projects = [name for role, name, *_ in visible
                 if role == atspi.Role.LIST_ITEM and name == 'Projects: 10 in this yard']
     if diagnostics is not None:
@@ -61,7 +67,8 @@ def gtk_ready(items, atspi, *, configured=False, deadline=None, diagnostics=None
         return None
     if hosts == ['Connected']:
         return {'kind': 'gtk-controllable-fleet'}
-    if hosts[0] in FINAL:
+    # The state in the navigator is not enough: the page says what happened.
+    if hosts[0] in FINAL and any(text.startswith(FINAL[hosts[0]]) for text in said):
         return {'kind': 'gtk-controllable-actionable-owner-error'}
     return None
 
@@ -268,7 +275,11 @@ class GtkObserver:
         self.identity = self.current_identity()
         assert self.identity[0] == os.getuid(), 'foreign_gui_uid'
         if executable is not None:
-            assert self.process.joinpath('exe').resolve() == Path(executable).resolve(), 'unexpected_gui_executable'
+            # Popen can return a moment before /proc names the started program.
+            deadline = time.monotonic() + 2
+            while self.process.joinpath('exe').resolve() != Path(executable).resolve():
+                assert time.monotonic() < deadline, 'unexpected_gui_executable'
+                time.sleep(.01)
         import gi
         gi.require_version('Atspi', '2.0')
         from gi.repository import Atspi, Gio, GLib

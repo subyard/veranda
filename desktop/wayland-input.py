@@ -234,9 +234,18 @@ def read_time(items, atspi):
             if match: return match[1]
 
 
+# The sections of a yard, by their tabs.
+SECTIONS = ('Overview', 'Settings', 'Environments')
+
+
+def page_roles(atspi):
+    """The role of the page: GTK 4.14 tells assistive tools that a group is a panel, later GTK a grouping."""
+    return atspi.Role.PANEL, atspi.Role.GROUPING
+
+
 def default_scope(items, atspi):
     # The page has the name of its yard, in every section.
-    assert any(node.get_role() == atspi.Role.GROUPING and node.get_name() == 'default'
+    assert any(node.get_role() in page_roles(atspi) and node.get_name() == 'default'
                and node.get_state_set().contains(atspi.StateType.SHOWING) for node in items), 'local_scope_changed'
     assert any(node.get_role() == atspi.Role.LIST_ITEM and node.get_name() == LOCAL_YARD
                and node.get_state_set().contains(atspi.StateType.SELECTED) for node in items), 'local_scope_changed'
@@ -1441,6 +1450,7 @@ def main():
             after = wait(lambda: (value if (value := shown_time()) and value != before else None), deadline=deadline)
             result["refresh_observation_changed"] = after != before
             stage = "local-projects"
+            deadline = time.monotonic() + 20
             expected = {f"project-00-{index:02}" for index in range(10)}
             wait(lambda: expected <= default_view(deadline)['names'], deadline=deadline)
             result["visible_real_project_names"] = 10
@@ -1450,11 +1460,19 @@ def main():
             row = (Atspi.Role.LIST_ITEM, LOCAL_YARD)
             assert default_view(deadline)['focused'] == {row}, 'focus_target_unavailable'
             default_key('F6', deadline, row)
-            # The first check of the page; what it says depends on the engine.
-            check = next(iter(wait(lambda: current_focus() - {row}, deadline=deadline)))
-            assert check[0] == Atspi.Role.LIST_ITEM, 'focus_target_unavailable'
-            default_key('shift+Tab', deadline, check)
-            wait(lambda: current_focus() == {overview}, deadline=deadline)
+            # The first control of the page of a yard that is not created; it opens a plan and no more.
+            create = (Atspi.Role.PUSH_BUTTON, 'Create\u2026')
+            assert wait(lambda: current_focus() - {row}, deadline=deadline) == {create}, 'focus_target_unavailable'
+            # Back to the sections: GTK 4.14 enters them at the last one, later GTK at the selected one.
+            focused = create
+            for _ in range(len(SECTIONS)):
+                deadline = time.monotonic() + 20
+                default_key('shift+Tab', deadline, focused)
+                before_key = focused
+                focused = next(iter(wait(lambda: current_focus() - {before_key}, deadline=deadline)))
+                assert focused[0] == Atspi.Role.PAGE_TAB, 'focus_target_unavailable'
+                if focused == overview: break
+            assert focused == overview, 'focus_target_unavailable'
             def shown_section():
                 return observe_nodes(lambda items: selected_tab(items, Atspi), 'section')
             for key, before_key, target in (('Right', overview, settings), ('Left', settings, overview)):

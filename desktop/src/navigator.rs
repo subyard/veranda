@@ -1,7 +1,7 @@
 //! The rows of the navigator: each host, then its yards.
 use crate::checks::problem_count;
 use crate::model::Model;
-use crate::status::{hides_yards, host_state, shown, yard_state, Icon};
+use crate::status::{failure, hides_yards, host_state, shown, yard_state, Icon};
 use crate::wording::{plural, yard_name};
 use std::collections::HashSet;
 use veranda_lib::local_fleet::YardKey;
@@ -21,7 +21,8 @@ pub struct NavRow {
     /// The accessible description and the tooltip: what the icons say.
     pub state: String,
     pub icon: Icon,
-    pub problems: bool,
+    /// For a yard with problems. While the host is read again, they are being checked.
+    pub problems: Option<Icon>,
     /// For a host with yards: whether they are shown.
     pub open: Option<bool>,
 }
@@ -59,7 +60,7 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
             name: host.label.clone(),
             state: state.label().into(),
             icon: state.icon(),
-            problems: false,
+            problems: None,
             open: (!yards.is_empty()).then_some(open || !filter.is_empty()),
         });
         for yard in yards {
@@ -77,13 +78,24 @@ pub fn rows(model: &Model, folded: &Folded, filter: &str, working: Working) -> V
             if problems > 0 {
                 text = format!("{text}, {}", plural(problems, "problem"));
             }
+            // Only a page that is read again concludes nothing; a host that does not answer has
+            // what was last seen.
+            let checking = problems > 0 && !host.fresh && failure(host).is_none();
+            if checking {
+                text += ", being checked";
+            }
+            let mark = if checking {
+                Icon::Busy
+            } else {
+                Icon::Attention
+            };
             rows.push(NavRow {
                 name: yard_name(&host.label, &yard.name),
                 label: yard.name.clone(),
                 key,
                 state: text,
                 icon,
-                problems: problems > 0,
+                problems: (problems > 0).then_some(mark),
                 open: None,
             });
         }
@@ -135,6 +147,11 @@ mod tests {
         let stopping = |key: &NavKey| key.1.is_some().then_some("Stopping…");
         let shown = rows(&model, &Folded::new(), "", &stopping);
         assert_eq!(shown[1].state, "Stopping…, 2 problems");
+        assert_eq!(shown[1].problems, Some(Icon::Attention));
+        model.invalidate(&None, true);
+        let shown = rows(&model, &Folded::new(), "", &working);
+        assert_eq!(shown[1].state, "Running, 2 problems, being checked");
+        assert_eq!(shown[1].problems, Some(Icon::Busy));
 
         model.update(&None, Err(NativeError::new("disconnected", "x")));
         let shown = rows(&model, &Folded::new(), "", &working);

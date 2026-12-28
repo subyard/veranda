@@ -586,7 +586,8 @@ fn rows_and_plans_follow_the_yard_and_not_its_name() {
     show(&[("default", yard_id('d')), ("lab", checked)]);
     assert!(fixture.rows() == before, "a rename replaced rows");
     assert!(fixture.page() == "This computer / lab" && !fixture.shows("work-"));
-    assert_eq!(fixture.state(2), "Running, 2 problems");
+    // The page read one of them, and the row says the same.
+    fixture.wait("the problems", || fixture.state(2) == "Running, 1 problem");
     let row = &before[2];
     let described = || gtk::test_accessible_has_property(row, gtk::AccessibleProperty::Description);
     assert!(described());
@@ -1033,6 +1034,65 @@ fn a_page_does_not_wait_for_its_slow_checks() {
     fixture.select(0);
     fixture.wait("the host", || fixture.page() == "This computer");
     plan("Create work");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn every_icon_is_drawn_and_known_to_the_check_of_the_package() {
+    let fixture = Fixture::open(&["default", "work"]);
+    let known = crate::icons::all();
+    assert_eq!(crate::icons::missing(known.clone()), [""; 0]);
+    // The check itself notices what is not there.
+    let wrong = ["no-such-symbolic".to_owned()];
+    assert_eq!(crate::icons::missing(wrong.clone()), wrong);
+    fixture.plan("Stop…");
+    let widgets = fixture.widgets().into_iter();
+    let images = widgets.filter_map(|widget| widget.downcast::<gtk::Image>().ok());
+    let shown: Vec<_> = images.filter_map(|image| image.icon_name()).collect();
+    assert!(shown.len() > 20, "{shown:?}");
+    for icon in shown {
+        assert!(known.iter().any(|name| *name == icon), "{icon}");
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard() {
+    let fixture = Fixture::open(&["default", "work"]);
+    let problems = r#"{"readiness": {"freshness": "current", "findings": 2, "unknown": 0}}"#;
+    fixture.yards_with(
+        "yards",
+        &[("default", problems.into()), ("work", problems.into())],
+    );
+    fixture.refresh();
+    // The page has read one problem, so the lists do not say two.
+    fixture.wait("the same number everywhere", || {
+        fixture.shows("Problems: 1 found") && fixture.state(1) == "Running, 1 problem"
+    });
+    let height = fixture.row("Problems: 1 found").height();
+
+    // The host reports a change and answers late: nothing old looks like a result.
+    fixture.set("hold-reads", "");
+    fixture.set("change", "");
+    fixture.wait("no conclusion", || {
+        fixture.shows("Problems: being checked")
+            && fixture.state(1) == "Running, 1 problem, being checked"
+    });
+    for said in ["Problems: 1 found", "Settings: all", "Environments: 1"] {
+        assert!(!fixture.shows(said), "{said}");
+    }
+    assert_eq!(fixture.row("Problems: being checked").height(), height);
+
+    // The user asks as well, and goes on to another yard before the answer.
+    fixture.click("Refresh");
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / work"
+    });
+    fixture.unset("hold-reads");
+    fixture.wait("the end of the read", || {
+        fixture.connected() && !fixture.shows("being checked")
+    });
 }
 
 #[test]

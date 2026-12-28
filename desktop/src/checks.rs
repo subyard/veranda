@@ -1,11 +1,12 @@
 //! The checks of an Overview: one row per question, answered from what the host reported. An
-//! unknown value is never shown as a good one, and a check without data is not made up.
+//! unknown value is never shown as a good one, and a check without data is not made up: "in order"
+//! needs a word that is known to be good, and everything else that comes stays unknown.
 use crate::sections::Section;
 use crate::status::Icon;
 use crate::wording::{list, plural, problem};
 use veranda_lib::client::{HostSyncStatus, Part, Profiles, Setting, SyncPeer};
 use veranda_lib::functions::Subyard;
-use veranda_lib::local_fleet::LocalYard;
+use veranda_lib::local_fleet::{LocalYard, YardReadiness};
 use veranda_lib::network::Network;
 use veranda_lib::protocol::{NetworkConvergence, ReadinessFreshness, RecordKind, RecordState};
 use veranda_lib::readiness::Readiness;
@@ -45,6 +46,14 @@ impl CheckState {
     }
 }
 
+/// A time as the host sent it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum When {
+    Text(String),
+    /// Seconds since 1970.
+    Unix(i64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     /// Stable, so that its row survives a refresh.
@@ -52,8 +61,8 @@ pub struct Check {
     pub state: CheckState,
     pub sentence: String,
     pub detail: Option<String>,
-    /// When the host looked, as it sent the time.
-    pub checked: Option<String>,
+    /// What the row says about a time, and the time.
+    pub time: Option<(&'static str, When)>,
     /// The section that the row opens.
     pub target: Option<Section>,
     /// It belongs to the check above it.
@@ -66,7 +75,7 @@ impl Check {
             state,
             sentence: sentence.into(),
             detail: None,
-            checked: None,
+            time: None,
             target: None,
             nested: false,
         }
@@ -80,7 +89,17 @@ impl Check {
         self
     }
     fn checked(mut self, time: Option<&String>) -> Self {
-        self.checked = time.cloned();
+        self.time = time.map(|time| ("Checked", When::Text(time.clone())));
+        self
+    }
+    /// What the check knows is old, or changed since. Its row stays, and so does its text below,
+    /// but it concludes nothing until the new answer is there.
+    fn pending(mut self) -> Self {
+        self.state = CheckState::Checking;
+        if !self.nested {
+            let title = self.sentence.split(": ").next().unwrap_or_default();
+            self.sentence = format!("{title}: being checked");
+        }
         self
     }
     fn nested(mut self) -> Self {
@@ -114,28 +133,40 @@ fn checking(id: &str, title: &str) -> Check {
     Check::new(id, CheckState::Checking, format!("{title}: being checked"))
 }
 
-/// The answer to a part, or its place while the answer is on its way.
-fn part<'a, T>(
-    part: Option<&'a Part<T>>,
-    asked: bool,
-    (id, title): (&str, &str),
-    say: impl FnOnce(&'a T) -> Check,
-) -> Option<Check> {
-    match part {
-        Some(part) => Some(answer(part, id, title).map_or_else(|missing| missing, say)),
-        None => asked.then(|| checking(id, title)),
+/// One part of a page.
+pub struct Known<'a, T> {
+    /// The last answer, if there is one.
+    pub part: Option<&'a Part<T>>,
+    /// Nothing changed since that answer.
+    pub current: bool,
+    /// A new answer is on its way.
+    pub asked: bool,
+}
+impl<T> Clone for Known<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Known<'_, T> {}
+impl<'a, T> Known<'a, T> {
+    fn check(self, (id, title): (&str, &str), say: impl FnOnce(&'a T) -> Check) -> Option<Check> {
+        let Some(part) = self.part else {
+            return self.asked.then(|| checking(id, title));
+        };
+        let check = answer(part, id, title).map_or_else(|missing| missing, say);
+        Some(if self.current { check } else { check.pending() })
     }
 }
 
-/// What the Overview of a host knows. The parts are missing until they were read once.
+/// What the Overview of a host knows.
 pub struct HostFacts<'a> {
-    /// Missing parts were asked for and are on their way.
-    pub asked: bool,
+    /// The inventory of the host is the one of now.
+    pub fresh: bool,
     pub local: bool,
     pub subyard: &'a Subyard,
     pub yards: &'a [LocalYard],
-    pub sync: Option<&'a Part<HostSyncStatus>>,
-    pub network: Option<&'a Part<Network>>,
+    pub sync: Known<'a, HostSyncStatus>,
+    pub network: Known<'a, Network>,
 }
 
 pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
@@ -166,21 +197,19 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
         )
     };
     let mut checks = vec![connection, subyard];
-    if let Some(sync) = facts.sync {
-        match answer(sync, "shared-settings", "Shared settings") {
-            Ok(sync) => {
-                checks.push(shared_settings(sync).opens(Section::Repository));
-                checks.push(secrets(sync).opens(Section::Repository));
-            }
-            Err(missing) => checks.push(missing.opens(Section::Repository)),
-        }
-    } else if facts.asked {
-        checks.push(checking("shared-settings", "Shared settings").opens(Section::Repository));
-        checks.push(checking("secrets", "Secrets").opens(Section::Repository));
-    }
+    let settings = ("shared-settings", "Shared settings");
+    let settings = facts.sync.check(settings, shared_settings);
+    // One answer has both. If it is missing, one row says so.
+    let read = facts.sync.part.is_none_or(|part| part.value().is_ok());
+    let secrets = read.then(|| facts.sync.check(("secrets", "Secrets"), secrets));
+    let shared = settings.into_iter().chain(secrets.flatten());
+    checks.extend(shared.map(|check| check.opens(Section::Repository)));
     if facts.yards.len() > 1 {
-        let name = ("network", "Network");
-        checks.extend(part(facts.network, facts.asked, name, host_network));
+        let named = ("network", "Network");
+        checks.extend(facts.network.check(named, host_network));
+    }
+    if !facts.fresh {
+        checks = checks.into_iter().map(Check::pending).collect();
     }
     checks
 }
@@ -200,33 +229,44 @@ fn shared_settings(sync: &HostSyncStatus) -> Check {
         }
         _ => return check(CheckState::Unknown, "their state is unknown"),
     };
-    let fetched = Some(git.last_fetch().to_owned()).filter(|time| !time.is_empty());
+    let fetched = Some(git.last_fetch()).filter(|time| !time.is_empty());
     let (ahead, behind) = (git.ahead() as usize, git.behind() as usize);
-    let changed = git.staged() + git.unstaged() + git.untracked();
-    if sync.recovery_required() || git.conflicts() > 0 {
-        check(CheckState::Problem, "a change is not finished")
-            .detail("Files in their copy on this host contradict each other")
-    } else if ahead > 0 && behind > 0 {
-        check(
-            CheckState::Problem,
-            "this host differs from the shared copy",
-        )
-        .detail(format!(
-            "{} made here, {behind} made elsewhere",
-            plural(ahead, "change")
-        ))
-    } else if behind > 0 {
-        let verb = if behind == 1 { "is" } else { "are" };
-        let waiting = format!("{} {verb} waiting", plural(behind, "newer change"));
-        check(CheckState::Attention, &waiting).checked(fetched.as_ref())
-    } else if ahead > 0 || changed > 0 {
-        check(CheckState::Attention, "changes of this host are not shared")
-            .checked(fetched.as_ref())
-    } else if git.upstream().is_empty() {
-        check(CheckState::Unknown, "not compared with the shared copy")
-    } else {
-        check(CheckState::Ok, "up to date").checked(fetched.as_ref())
-    }
+    let changed = git.staged() + git.unstaged() + git.untracked() > 0 || git.worktree() == "dirty";
+    let (ahead_only, behind_only) = (git.relation() == "ahead", git.relation() == "behind");
+    let mut check =
+        if sync.recovery_required() || git.conflicts() > 0 || git.worktree() == "conflicted" {
+            check(CheckState::Problem, "a change is not finished")
+                .detail("Files in their copy on this host contradict each other")
+        } else if git.relation() == "diverged" || (ahead > 0 && behind > 0) {
+            check(
+                CheckState::Problem,
+                "this host differs from the shared copy",
+            )
+            .detail(format!(
+                "{} made here, {behind} made elsewhere",
+                plural(ahead, "change")
+            ))
+        } else if behind > 0 || behind_only {
+            let text = match behind {
+                0 => "newer changes are waiting".into(),
+                1 => "1 newer change is waiting".into(),
+                _ => format!("{behind} newer changes are waiting"),
+            };
+            check(CheckState::Attention, &text)
+        } else if ahead > 0 || ahead_only || changed {
+            check(CheckState::Attention, "changes of this host are not shared")
+        } else if git.relation() == "up-to-date"
+            && git.worktree() == "clean"
+            && !git.upstream().is_empty()
+            && fetched.is_some()
+        {
+            check(CheckState::Ok, "up to date")
+        } else {
+            return check(CheckState::Unknown, "not compared with the shared copy");
+        };
+    // The host answers from its last look at the Git server.
+    check.time = fetched.map(|time| ("As of", When::Text(time.into())));
+    check
 }
 
 fn secrets(sync: &HostSyncStatus) -> Check {
@@ -255,6 +295,16 @@ fn secrets(sync: &HostSyncStatus) -> Check {
         .filter(|peer| peer.failed())
         .map(|peer| peer.name())
         .collect();
+    let never: Vec<_> = peers
+        .iter()
+        .filter(|peer| peer.last_success() <= 0)
+        .map(|peer| peer.name())
+        .collect();
+    let open: Vec<_> = peers
+        .iter()
+        .filter(|peer| peer.last_attempt() > peer.last_success() || peer.consecutive_failures() > 0)
+        .map(|peer| peer.name())
+        .collect();
     if conflicts > 0 {
         let text = format!("{} to resolve", plural(conflicts as usize, "conflict"));
         check(CheckState::Attention, &text).detail(shared)
@@ -263,8 +313,17 @@ fn secrets(sync: &HostSyncStatus) -> Check {
         check(CheckState::Attention, &text).detail(shared)
     } else if peers.is_empty() {
         check(CheckState::Info, "kept on this host only").detail(plural(records as usize, "secret"))
+    } else if !never.is_empty() {
+        let text = format!("no exchange with {} yet", list(&never));
+        check(CheckState::Unknown, &text).detail(shared)
+    } else if !open.is_empty() {
+        let text = format!("no result of the last exchange with {}", list(&open));
+        check(CheckState::Unknown, &text).detail(shared)
     } else {
-        check(CheckState::Ok, "in sync").detail(shared)
+        let mut check = check(CheckState::Ok, "the last exchange succeeded").detail(shared);
+        let oldest = peers.iter().map(|peer| peer.last_success()).min();
+        check.time = oldest.map(|time| ("Exchanged", When::Unix(time)));
+        check
     }
 }
 
@@ -312,19 +371,19 @@ fn host_network(network: &Network) -> Check {
     })
 }
 
-/// What the Overview of a yard knows. The parts are missing until they were read once.
+/// What the Overview of a yard knows.
 pub struct YardFacts<'a> {
-    /// Missing parts were asked for and are on their way.
-    pub asked: bool,
+    /// The inventory of the host is the one of now.
+    pub fresh: bool,
     /// The label of its host.
     pub host: &'a str,
     pub yard: &'a LocalYard,
     /// All yards of the host.
     pub yards: usize,
-    pub readiness: Option<&'a Part<Readiness>>,
-    pub settings: Option<&'a Part<Vec<Setting>>>,
-    pub profiles: Option<&'a Part<Profiles>>,
-    pub network: Option<&'a Part<Network>>,
+    pub readiness: Known<'a, Readiness>,
+    pub settings: Known<'a, Vec<Setting>>,
+    pub profiles: Known<'a, Profiles>,
+    pub network: Known<'a, Network>,
 }
 
 pub fn yard_checks(facts: &YardFacts) -> Vec<Check> {
@@ -337,18 +396,19 @@ pub fn yard_checks(facts: &YardFacts) -> Vec<Check> {
     }];
     checks.extend(problems(facts));
     let named = ("settings", "Settings");
-    let settings = part(facts.settings, facts.asked, named, |settings| {
-        changed_settings(settings)
-    });
+    let settings = facts.settings.check(named, |all| changed_settings(all));
     checks.extend(settings.map(|check| check.opens(Section::Settings)));
     let named = ("environments", "Environments");
-    let profiles = part(facts.profiles, facts.asked, named, environments);
+    let profiles = facts.profiles.check(named, environments);
     checks.extend(profiles.map(|check| check.opens(Section::Environments)));
     if facts.yards > 1 {
-        let named = ("network", "Network");
-        checks.extend(part(facts.network, facts.asked, named, |network| {
-            yard_network(network, &facts.yard.name)
-        }));
+        let network = |network| yard_network(network, &facts.yard.name);
+        checks.extend(facts.network.check(("network", "Network"), network));
+    }
+    if !facts.fresh {
+        // The projects are listed as they were, so their number stays as well.
+        let rest = checks.split_off(1);
+        checks.extend(rest.into_iter().map(Check::pending));
     }
     checks
 }
@@ -364,79 +424,123 @@ pub fn problem_count(yard: &LocalYard) -> usize {
     })
 }
 
+/// What a check of a yard found.
+#[derive(Default)]
+struct Found {
+    problems: Vec<Check>,
+    count: usize,
+    unknown: usize,
+    security: bool,
+}
+impl Found {
+    fn in_records(readiness: &Readiness) -> Self {
+        let mut found = Self::default();
+        for record in &readiness.records {
+            let profile = record.profile.as_deref();
+            let place = format!(
+                "{}/{}",
+                profile.unwrap_or_default(),
+                record.name.as_deref().unwrap_or_default()
+            );
+            let mut add = |id: &str, sentence: String, meaning: &str| {
+                let check = Check::new(
+                    &format!("problem:{place}/{id}"),
+                    CheckState::Attention,
+                    sentence,
+                );
+                found.problems.push(check.detail(meaning).nested());
+            };
+            match (&record.kind, &record.state) {
+                // What is not installed has nothing to check.
+                (_, RecordState::Ready | RecordState::Absent) => {}
+                (RecordKind::Security, RecordState::Drift) => found.security = true,
+                (_, RecordState::Drift) if record.findings.is_empty() => {
+                    let name = record.name.as_deref().or(profile).unwrap_or("A part");
+                    let sentence = format!("{name} is not as it should be");
+                    add("", sentence, "The host sent no details");
+                }
+                (_, RecordState::Drift) => {
+                    for finding in &record.findings {
+                        let (sentence, meaning) = problem(finding, profile);
+                        add(&finding.id, sentence, meaning);
+                    }
+                }
+                _ => found.unknown += 1,
+            }
+        }
+        found.count = found.problems.len();
+        found
+    }
+}
+
+/// Brings the numbers of a yard in line with the answer that has each problem, so that a list
+/// never contradicts the page. A host that sends no numbers leaves the lists without.
+pub fn count_problems(yard: &mut LocalYard, readiness: &Readiness) {
+    if yard.readiness.is_none() {
+        return;
+    }
+    let found = Found::in_records(readiness);
+    let count = |count| u32::try_from(count).unwrap_or(u32::MAX);
+    yard.readiness = Some(YardReadiness {
+        freshness: readiness.freshness.clone(),
+        observed_at: readiness.observed_at.clone(),
+        findings: count(found.count),
+        unknown: count(found.unknown),
+        security_fail: found.security,
+    });
+}
+
 /// The inventory has the numbers of the last check, and `yard.readiness` the problems one by one.
 fn problems(facts: &YardFacts) -> Vec<Check> {
     let check = |state, text: &str| Check::new("problems", state, format!("Problems: {text}"));
-    let part = match facts.readiness.map(|part| (part, part.value().ok())) {
-        Some((_, Some(readiness))) => Some(readiness),
-        Some((part, None)) if facts.yard.readiness.is_none() => {
-            return answer(part, "problems", "Problems")
-                .err()
-                .into_iter()
-                .collect();
+    let known = facts.readiness;
+    let read = known.part.and_then(|part| part.value().ok());
+    let counted = facts.yard.readiness.as_ref();
+    let (freshness, observed, found) = match (read, counted) {
+        (Some(readiness), _) => (
+            &readiness.freshness,
+            readiness.observed_at.as_ref(),
+            Found::in_records(readiness),
+        ),
+        // The numbers alone, until the problems arrive or if they do not.
+        (None, Some(counted))
+            if known.part.is_some()
+                || !known.asked
+                || counted.freshness == ReadinessFreshness::Current =>
+        {
+            let found = Found {
+                count: counted.findings as usize,
+                unknown: counted.unknown as usize,
+                security: counted.security_fail,
+                ..Found::default()
+            };
+            (&counted.freshness, counted.observed_at.as_ref(), found)
         }
-        _ => None,
-    };
-    let (freshness, observed) = match (part, &facts.yard.readiness) {
-        (Some(readiness), _) => (&readiness.freshness, readiness.observed_at.as_ref()),
-        (None, Some(readiness)) => (&readiness.freshness, readiness.observed_at.as_ref()),
-        (None, None) if facts.asked => return vec![checking("problems", "Problems")],
-        (None, None) => return vec![],
-    };
-    let waits = facts.asked && facts.readiness.is_none();
-    if waits && *freshness != ReadinessFreshness::Current {
-        return vec![checking("problems", "Problems")];
-    }
-    if *freshness == ReadinessFreshness::Absent {
-        return vec![check(CheckState::Unknown, "not checked yet")];
-    }
-    if *freshness != ReadinessFreshness::Current {
-        return vec![check(CheckState::Unknown, "checked earlier")
-            .detail("The yard may have changed since then. Refresh asks again")
-            .checked(observed)];
-    }
-    let mut rows = vec![];
-    let (count, unknown, security) = match part {
-        Some(readiness) => {
-            let mut unknown = 0;
-            let mut security = false;
-            for record in &readiness.records {
-                match (&record.kind, &record.state) {
-                    (_, RecordState::Ready | RecordState::Absent) => {}
-                    (RecordKind::Security, RecordState::Drift) => security = true,
-                    (_, RecordState::Drift) => {
-                        let profile = record.profile.as_deref();
-                        for finding in &record.findings {
-                            let (sentence, meaning) = problem(finding, profile);
-                            let id = format!(
-                                "problem:{}/{}/{}",
-                                profile.unwrap_or_default(),
-                                record.name.as_deref().unwrap_or_default(),
-                                finding.id
-                            );
-                            rows.push(
-                                Check::new(&id, CheckState::Attention, sentence)
-                                    .detail(meaning)
-                                    .nested(),
-                            );
-                        }
-                    }
-                    _ => unknown += 1,
-                }
-            }
-            (rows.len(), unknown, security)
-        }
-        None => {
-            let known = facts.yard.readiness.as_ref();
-            known.map_or((0, 0, false), |known| {
-                (
-                    known.findings as usize,
-                    known.unknown as usize,
-                    known.security_fail,
-                )
-            })
+        _ => {
+            let missing = known.check(("problems", "Problems"), |_| unreachable!("it is missing"));
+            return missing.into_iter().collect();
         }
     };
+    let mut rows = match freshness {
+        ReadinessFreshness::Current => found_rows(facts, found),
+        ReadinessFreshness::Absent => vec![check(CheckState::Unknown, "not checked yet")],
+        _ => vec![check(CheckState::Unknown, "checked earlier")
+            .detail("The yard may have changed since then. Refresh asks again")],
+    };
+    if *freshness != ReadinessFreshness::Absent {
+        rows[0] = rows[0].clone().checked(observed);
+    }
+    if read.is_some() && !known.current {
+        rows = rows.into_iter().map(Check::pending).collect();
+    }
+    rows
+}
+
+fn found_rows(facts: &YardFacts, found: Found) -> Vec<Check> {
+    let check = |state, text: &str| Check::new("problems", state, format!("Problems: {text}"));
+    let mut rows = found.problems;
+    let listed = !rows.is_empty();
+    let (count, unknown, security) = (found.count, found.unknown, found.security);
     if security {
         rows.insert(
             0,
@@ -467,40 +571,48 @@ fn problems(facts: &YardFacts) -> Vec<Check> {
             };
             check(CheckState::Attention, &format!("{total} found{about}"))
         }
-    }
-    .checked(observed);
+    };
     if total > 0 && unknown > 0 {
         first = first.detail(format!("{} gave no answer", plural(unknown, "check")));
     }
-    if let (None, Some(Part::Unavailable(answer)), true) = (part, facts.readiness, count > 0) {
+    if let (false, Some(Part::Unavailable(answer)), true) =
+        (listed, facts.readiness.part, count > 0)
+    {
         first = first.detail(format!("To see them: {}", answer.text));
     }
     rows.insert(0, first);
     rows
 }
 
-/// Whether the value comes from anywhere but Subyard itself.
-fn changed(setting: &Setting) -> bool {
-    setting
+/// Whether the value comes from anywhere but Subyard itself; `None` if the host does not say it.
+fn changed(setting: &Setting) -> Option<bool> {
+    let mut effective = setting
         .provenance()
         .iter()
-        .any(|level| level.status() == "effective" && level.scope() != "shipped")
+        .filter(|level| level.status() == "effective")
+        .peekable();
+    effective.peek()?;
+    Some(effective.any(|level| level.role() != "shipped"))
 }
 
 fn changed_settings(settings: &[Setting]) -> Check {
-    match settings.iter().filter(|setting| changed(setting)).count() {
-        0 => Check::new(
-            "settings",
-            CheckState::Info,
-            "Settings: all at their defaults",
+    let check = |state, text: &str| {
+        Check::new("settings", state, format!("Settings: {text}"))
+            .detail("Ports, limits and tools of this yard")
+    };
+    let changed: Vec<_> = settings.iter().map(changed).collect();
+    let count = |wanted| changed.iter().filter(|changed| **changed == wanted).count();
+    match (count(Some(true)), count(None)) {
+        (0, 0) => check(CheckState::Info, "all at their defaults"),
+        (0, unknown) => check(
+            CheckState::Unknown,
+            &format!("the source of {} is unknown", plural(unknown, "value")),
         ),
-        count => Check::new(
-            "settings",
+        (count, _) => check(
             CheckState::Info,
-            format!("Settings: {count} changed from the defaults"),
+            &format!("{count} changed from the defaults"),
         ),
     }
-    .detail("Ports, limits and tools of this yard")
 }
 
 fn environments(profiles: &Profiles) -> Check {
@@ -511,13 +623,18 @@ fn environments(profiles: &Profiles) -> Check {
         .iter()
         .filter(|profile| profile.effective())
         .collect();
-    let of = |state: &str| -> Vec<&str> {
+    let of = |wanted: &dyn Fn(&str) -> bool| -> Vec<&str> {
         used.iter()
-            .filter(|profile| profile.convergence() == state)
+            .filter(|profile| wanted(profile.convergence()))
             .map(|profile| profile.name())
             .collect()
     };
-    let (waiting, unknown) = (of("changes-required"), of("unknown"));
+    let ready = of(&|state| state == "current");
+    let waiting = of(&|state| state == "changes-required");
+    // A profile without a setup of its own has no check either.
+    let without = of(&|state| state == "not-applicable");
+    let unknown = of(&|state| !matches!(state, "current" | "changes-required" | "not-applicable"));
+    let nothing = || format!("{} has nothing to set up", list(&without));
     if used.is_empty() {
         check(CheckState::Info, "none turned on")
     } else if !waiting.is_empty() {
@@ -531,23 +648,44 @@ fn environments(profiles: &Profiles) -> Check {
             CheckState::Unknown,
             &format!("the state of {} is unknown", list(&unknown)),
         )
+    } else if ready.is_empty() {
+        check(CheckState::Info, &format!("{} turned on", without.len())).detail(nothing())
     } else {
-        check(CheckState::Ok, &format!("{} ready", used.len()))
+        let check = check(CheckState::Ok, &format!("{} ready", ready.len()));
+        if without.is_empty() {
+            check
+        } else {
+            check.detail(nothing())
+        }
     }
 }
 
 fn yard_network(network: &Network, yard: &str) -> Check {
     network_fault(network).unwrap_or_else(|| {
+        let say = |text: &str| Check::new("network", CheckState::Info, format!("Network: {text}"));
+        if !network.isolation.applied {
+            return say("reaches the other yards").detail("Set on the host");
+        }
         let linked: Vec<_> = network.linked(yard).collect();
-        let text = match (network.isolation.applied, linked.is_empty()) {
-            (false, _) => "Network: reaches the other yards".into(),
-            (true, true) => "Network: separated from other yards".into(),
-            (true, false) => format!(
-                "Network: separated from other yards, linked with {}",
-                list(&linked)
-            ),
-        };
-        Check::new("network", CheckState::Info, text).detail("Set on the host")
+        let mut text = "separated from other yards".to_owned();
+        if !linked.is_empty() {
+            text = format!("{text}, linked with {}", list(&linked));
+        }
+        // A port is open in one direction only.
+        let from = network.ports.iter().filter(|port| port.from == yard);
+        let to = network.ports.iter().filter(|port| port.to == yard);
+        let ways = from
+            .map(|port| format!("Reaches port {} of {}", port.port, port.to))
+            .chain(to.map(|port| format!("{} reaches port {} here", port.from, port.port)));
+        let beyond = network.services.iter().filter(|way| way.from == yard);
+        let beyond = Some(beyond.count()).filter(|count| *count > 0);
+        let beyond =
+            beyond.map(|count| format!("Reaches {} outside the yards", plural(count, "port")));
+        let ways: Vec<_> = ways.chain(beyond).collect();
+        if ways.is_empty() {
+            return say(&text).detail("Set on the host");
+        }
+        say(&format!("{text}, with {}", plural(ways.len(), "exception"))).detail(ways.join(" · "))
     })
 }
 

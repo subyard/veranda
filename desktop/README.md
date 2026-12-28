@@ -140,6 +140,8 @@ for check in \
   a_plan_opens_only_if_the_user_stayed_and_never_focuses_the_confirming_button \
   a_plan_ends_with_its_time_and_can_be_asked_for_again \
   a_page_does_not_wait_for_its_slow_checks \
+  an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
+  every_icon_is_drawn_and_known_to_the_check_of_the_package \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
   an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
   a_finished_operation_is_read_without_live_updates_and_the_open_yard \
@@ -431,7 +433,10 @@ The DEB contains only the GUI, `org.subyard.Veranda` desktop/icon/AppStream asse
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport
-and agent tools. GTK/GLib and their transitive OS packages are system dependencies,
+and agent tools. The icons of Veranda and most icons of libadwaita are SVG files, so the package
+also depends on their loader, librsvg2-common, which GTK only recommends, and on
+adwaita-icon-theme. `subyard-veranda --check-icons` says whether every icon can be drawn; the
+package lifecycle runs it where only the dependencies are installed. GTK/GLib and their transitive OS packages are system dependencies,
 excluded from the GUI payload. Yard/Incus/runtime are not bundled. Local owners need
 Yard installed separately; remote owners need a Subyard release in the
 [admitted release](../docs/development.md#engine-admission) and an existing system SSH agent. VS Code, supported external terminals and host htop are

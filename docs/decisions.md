@@ -32,6 +32,8 @@ Current decisions only. Change an entry in place when a decision changes.
 
 - The desktop uses libadwaita on GTK4, through the crate `libadwaita` with feature `v1_5`. The lower bound is
   libadwaita 1.5 (Ubuntu 24.04); newer widgets are not used. The distribution provides the library.
+  The package depends on the SVG loader and the icon theme, because libadwaita draws icons of its own the
+  same way; icons built into Veranda would leave those missing.
 - In a trial it cost 11 to 19 MiB of resident memory and about 0.1 s of start against the same content in
   plain GTK4, with no measurable idle CPU. In return it provides the folding window, dialogs, setting rows and
   dark theme.

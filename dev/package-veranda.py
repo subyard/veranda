@@ -317,7 +317,8 @@ def main():
         write(doc/'copyright',(ROOT/'LICENSE').read_bytes())
         licenses=notices(metadata,doc)
         dependencies,sdk_inputs=shared_dependencies(binary,work,args.sdk_debs.resolve() if args.sdk_debs else None)
-        dependencies += ', openssh-client'
+        # The icons are SVG files: GTK only recommends their loader, and the theme has some of them.
+        dependencies += ', openssh-client, librsvg2-common, adwaita-icon-theme'
         needed=elf_metadata(binary)
         write(package/f'usr/share/applications/{APP_ID}.desktop',(ROOT/f'desktop/packaging/{APP_ID}.desktop').read_bytes())
         write(package/f'usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg',(ROOT/'assets/favicon.svg').read_bytes())

@@ -14,7 +14,8 @@ struct Line {
     row: gtk::ListBoxRow,
     /// Not focusable: Left and Right do the same for the focused host.
     fold: gtk::Button,
-    open: Cell<Option<bool>>,
+    /// What the button shows; nothing before the first time.
+    open: Cell<Option<Option<bool>>>,
     icon: gtk::Image,
     label: gtk::Label,
     mark: gtk::Image,
@@ -83,14 +84,17 @@ impl Line {
         }
         if new.key.1.is_some() {
             set_icon(&self.icon, new.icon);
-            self.mark.set_visible(new.problems);
+            if let Some(icon) = new.problems {
+                set_icon(&self.mark, icon);
+            }
+            self.mark.set_visible(new.problems.is_some());
             return;
         }
         // The glyph of a host tells its kind, so its state stands at the end of the row.
         set_icon(&self.mark, new.icon);
         self.mark.set_visible(new.icon != Icon::Ok);
-        if self.open.get() != new.open {
-            self.open.set(new.open);
+        if self.open.get() != Some(new.open) {
+            self.open.set(Some(new.open));
             // It keeps its place, so that the names of all hosts line up.
             self.fold
                 .set_opacity(if new.open.is_some() { 1.0 } else { 0.0 });
@@ -163,7 +167,7 @@ impl Navigator {
     }
     /// A host whose yards can be folded, and whether they are shown.
     pub fn foldable(&self, key: &NavKey) -> Option<bool> {
-        self.lines.borrow().get(key)?.open.get()
+        self.lines.borrow().get(key)?.open.get()?
     }
     pub fn focus_selected(&self) -> bool {
         self.list.selected_row().is_some_and(|row| row.grab_focus())

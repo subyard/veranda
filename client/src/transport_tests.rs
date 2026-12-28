@@ -1,6 +1,7 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
+#[cfg(target_os = "linux")]
 use crate::functions::Reason;
 use std::fs;
 use std::io::Cursor;

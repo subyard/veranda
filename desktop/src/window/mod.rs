@@ -45,6 +45,8 @@ struct Window {
     state_revision: Cell<u64>,
     /// The slow parts of a page, which arrive after its details.
     slow: RefCell<Option<(u64, Scope, u64, SlowParts)>>,
+    /// They are older than the inventory.
+    slow_old: Cell<bool>,
     operation: RefCell<Option<Operation>>,
     bar: OperationBar,
     plan: PlanDialog,
@@ -176,6 +178,17 @@ impl Window {
             && self.scope() == *scope
     }
 
+    /// Whether nothing changed since these answers for the open page. A page shows other ones as
+    /// they were, but they conclude nothing and nothing can be changed with them.
+    fn details_are_current(&self, generation: u64, scope: &Scope, invalidation: u64) -> bool {
+        self.current(generation, scope)
+            && self.model.borrow().host().fresh
+            && self
+                .worker
+                .borrow()
+                .read_is_current(&scope.connection, invalidation)
+    }
+
     fn request_details(&self) {
         if self.model.borrow().initialized && self.model.borrow().host().fresh {
             self.worker
@@ -283,15 +296,11 @@ impl Window {
         let generation = self.model.borrow().generation;
         let key = self.model.borrow().state_key();
         let details = self.details.borrow();
-        let current = details.as_ref().filter(|(g, s, invalidation, _)| {
-            *g == generation
-                && *s == scope
-                && self.model.borrow().host().fresh
-                && self
-                    .worker
-                    .borrow()
-                    .read_is_current(&scope.connection, *invalidation)
-        });
+        let current = details
+            .as_ref()
+            .filter(|(generation, scope, invalidation, _)| {
+                self.details_are_current(*generation, scope, *invalidation)
+            });
         if let (Some((_, _, _, details)), Some(key)) = (current, &key) {
             let enabled = self.model.borrow().host().fresh && self.flow.borrow().is_none();
             self.pages.render(
@@ -478,7 +487,9 @@ impl Window {
         self.enable("terminal", sessions);
         self.enable("copy", sessions);
         self.enable("monitor", sessions && !menu.yard);
-        self.more.set_sensitive(model.initialized);
+        // A host that is refused offers only what belongs to its connection.
+        self.more
+            .set_sensitive(model.initialized && (menu.remote || host.refused().is_none()));
         if self.menu.borrow().as_ref() != Some(&menu) {
             self.more.set_menu_model(Some(&menu.model()));
             *self.menu.borrow_mut() = Some(menu);
@@ -662,7 +673,7 @@ impl Window {
     fn read(&self, explicit: bool) {
         let model = self.model.borrow();
         let admitted = self.worker.borrow().read(
-            model.generation,
+            model.epoch,
             model.selection.connection_id.clone(),
             model.selection.yard_name.clone(),
             explicit,
@@ -778,6 +789,8 @@ impl Window {
                         .read_complete(generation, &connection, current, result);
                 match action {
                     ReadAction::Applied => {
+                        // The numbers of the inventory are newer than the problems one by one.
+                        self.slow_old.set(true);
                         self.render();
                         self.probe.read_finished(&connection, request, || {
                             success
@@ -847,7 +860,14 @@ impl Window {
                         .read_is_current(&scope.connection, invalidation);
                 // Otherwise the page is read again and asks for them once more.
                 if current {
+                    if let (Some(yard), Some(part)) = (&scope.yard, &parts.readiness) {
+                        if let Ok(answer) = part.value() {
+                            let mut model = self.model.borrow_mut();
+                            model.readiness(&scope.connection, yard, answer);
+                        }
+                    }
                     *self.slow.borrow_mut() = Some((generation, scope, invalidation, *parts));
+                    self.slow_old.set(false);
                     self.render();
                 }
             }
@@ -1122,6 +1142,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         state_writable: Cell::new(false),
         state_revision: Cell::new(0),
         slow: RefCell::new(None),
+        slow_old: Cell::new(false),
         operation: RefCell::new(None),
         bar: operations,
         plan: PlanDialog::new(),

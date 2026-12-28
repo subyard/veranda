@@ -181,6 +181,10 @@ pub fn toast(text: &str) -> adw::Toast {
 pub fn moment(raw: &str) -> String {
     on_this_clock(raw, "%H:%M")
 }
+pub fn unix_moment(seconds: i64) -> String {
+    let time = glib::DateTime::from_unix_utc(seconds).and_then(|time| time.format_iso8601());
+    time.map_or_else(|_| "at an unknown time".into(), |time| moment(&time))
+}
 /// The same with seconds, where two reads in a minute differ.
 pub fn exact_moment(raw: &str) -> String {
     on_this_clock(raw, "%H:%M:%S")

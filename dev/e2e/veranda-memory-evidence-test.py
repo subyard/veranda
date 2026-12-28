@@ -2072,15 +2072,21 @@ class EvidenceChecks(unittest.TestCase):
                                             if stage_of('physical-section-tab')(item)):]
         stage = compile(ast.fix_missing_locations(ast.Module(body=statements, type_ignores=[])),
                         'actual-local-section-stage', 'exec')
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, GROUPING=98),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
-        row, check, overview = (32, driver.LOCAL_YARD), (32, 'Projects: 10 in this yard'), (37, 'Overview')
-        for start, after_f6, keys_sent in ((row, check, ['F6', 'shift+Tab', 'Right', 'space', 'Left', 'space']),
-                                           ((43, 'Stop\u2026'), check, []), (row, (43, 'Stop\u2026'), ['F6'])):
-            with self.subTest(start=start, after_f6=after_f6):
+        row, create, overview = (32, driver.LOCAL_YARD), (43, 'Create\u2026'), (37, 'Overview')
+        switched = ['Right', 'space', 'Left', 'space']
+        # Later GTK goes back to the selected section, GTK 4.14 through all of them.
+        near, far = [overview], [(37, 'Environments'), (37, 'Settings'), overview]
+        for start, after_f6, back, keys_sent in (
+                (row, create, near, ['F6', 'shift+Tab', *switched]), (row, create, far, ['F6', *['shift+Tab'] * 3, *switched]),
+                (row, create, [(43, 'Refresh')], ['F6', 'shift+Tab']), (row, create, far[:2] * 2, ['F6', *['shift+Tab'] * 3]),
+                ((43, 'Stop\u2026'), create, near, []), (row, (43, 'Stop\u2026'), near, ['F6'])):
+            with self.subTest(start=start, after_f6=after_f6, back=back):
+                back = iter(back)
                 at, section, keys, result = [start], ['Overview'], [], {}
                 def items():
                     tabs = [node(37, name, 'showing', *(['selected'] if section[0] == name else []))
@@ -2090,7 +2096,7 @@ class EvidenceChecks(unittest.TestCase):
                 def key(value):
                     keys.append(value)
                     if value == 'F6': at[0] = after_f6
-                    elif value == 'shift+Tab': at[0] = overview
+                    elif value == 'shift+Tab': at[0] = next(back)
                     elif value == 'Right': at[0] = (37, 'Settings')
                     elif value == 'Left': at[0] = overview
                     else: section[0] = at[0][1]
@@ -2104,7 +2110,7 @@ class EvidenceChecks(unittest.TestCase):
                                  default_key=lambda value, deadline, focus: driver.default_input(
                                      view, focus, deadline, lambda: key(value)))
                 with patch.object(driver.time, 'monotonic', return_value=0):
-                    if len(keys_sent) > 1:
+                    if keys_sent[-1:] == ['space']:
                         exec(stage, namespace)
                         self.assertTrue(result['sections_switched_by_keyboard'])
                     else:
@@ -2131,12 +2137,15 @@ class EvidenceChecks(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, GROUPING=98),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PUSH_BUTTON=43, PAGE_TAB=37, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         def node(role, name, *states):
             return SimpleNamespace(get_role=lambda: role, get_name=lambda: name,
                                    get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states))
         selected = node(32, 'This computer / default', 'showing', 'selected')
+        # GTK 4.14 has a panel where later GTK has a grouping.
+        for page in (39, 98):
+            driver.default_scope([selected, node(page, 'default', 'showing')], atspi)
         body = node(98, 'default', 'showing')
         for role, name, physical_key in ((43, 'Refresh', 'space'), (37, 'Overview', 'Right'),
                                          (32, 'This computer / default', 'Tab')):
@@ -2161,7 +2170,7 @@ class EvidenceChecks(unittest.TestCase):
     def test_a_node_vanishing_in_the_default_scope_discards_the_observation_but_never_repeats_a_key(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, GROUPING=98),
+        atspi = SimpleNamespace(Role=SimpleNamespace(LABEL=29, LIST_ITEM=32, PANEL=39, GROUPING=98),
                                 StateType=SimpleNamespace(SHOWING='showing', SELECTED='selected', FOCUSED='focused'))
         class ApiError(Exception):
             def __init__(self, code, domain='atspi_error'): self.code, self.domain = code, domain
@@ -2614,7 +2623,7 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertEqual(commands[0], ['sudo', '-n', 'apt-get', 'update', '-qq'])
                     display = ['xvfb', 'openbox', 'xdotool', 'libx11-6'] if x11 else ['labwc', 'wlrctl', 'wlr-randr', 'wayland-utils', 'wtype', 'grim']
                     base = ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends', *display,
-                            'libgtk-4-1', 'libadwaita-1-0', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
+                            'libgtk-4-1', 'libadwaita-1-0', 'librsvg2-common', 'dbus', 'at-spi2-core', 'python3-gi', 'gir1.2-atspi-2.0', 'openssh-server']
                     observed[ime] = commands[1]
                     if not ime: self.assertEqual(commands[1], base)
                     else:
@@ -2886,20 +2895,26 @@ class EvidenceChecks(unittest.TestCase):
     def test_package_diagnostic_uses_cached_readiness_without_extra_getters_or_text(self):
         spec=importlib.util.spec_from_file_location('gtk_package',ROOT/'dev/e2e/veranda-package-ui.py')
         package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
-        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43,LIST_ITEM=32,GROUPING=98),
+        atspi=SimpleNamespace(Role=SimpleNamespace(LABEL=29,PUSH_BUTTON=43,LIST_ITEM=32,PANEL=39,GROUPING=98),
             StateType=SimpleNamespace(SHOWING='showing',ENABLED='enabled',SENSITIVE='sensitive',SELECTED='selected'))
         calls=[]
         def node(role,name,state=None):
             return SimpleNamespace(get_state_set=lambda:SimpleNamespace(contains=lambda state:state in ('showing','sensitive')),
                 get_role=lambda:role,get_name=lambda:calls.append(True) or name,get_description=lambda:state)
-        def host(state):return [node(43,'Refresh'),node(43,'Connect a server'),node(32,'This computer',state)]
+        def host(state,*said):return [node(43,'Refresh'),node(43,'Connect a server'),node(32,'This computer',state),
+            *(node(29,text) for text in said)]
         diagnostics={}
-        self.assertEqual(package.gtk_ready([*host('Can\u2019t be reached'),
+        self.assertEqual(package.gtk_ready([*host('Can\u2019t be reached','This computer can\u2019t be reached.'),
             node(29,'private_error: private detail')],atspi,diagnostics=diagnostics)['kind'],
             'gtk-controllable-actionable-owner-error')
-        for state,kind in (('Needs an update','gtk-controllable-actionable-owner-error'),
-                ('Connected','gtk-controllable-fleet'),('Connecting\u2026',None),('Not connected',None)):
-            found=package.gtk_ready(host(state),atspi)
+        needs='Needs Subyard 0.42.1 or newer. This server has 0.41.0.'
+        error='gtk-controllable-actionable-owner-error'
+        for state,said,kind in (('Needs an update',[needs],error),('Needs an update',[],None),
+                ('Needs an update',['Another text'],None),('Can\u2019t be reached',[needs],None),
+                ('Sign-in refused',['This computer did not accept the sign-in.'],error),
+                ('Server key changed',[],None),
+                ('Connected',[],'gtk-controllable-fleet'),('Connecting\u2026',[],None),('Not connected',[],None)):
+            found=package.gtk_ready(host(state,*said),atspi)
             self.assertEqual(found and found['kind'],kind,state)
         diagnostics['last_readiness']['private_text']='private detail'
         before=len(calls);observer=SimpleNamespace(diagnostics=diagnostics)

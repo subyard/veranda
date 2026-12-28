@@ -1,8 +1,10 @@
+use crate::checks::count_problems;
 use crate::sections::Section;
 use crate::state::StateKey;
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
+use veranda_lib::readiness::Readiness;
 
 /// Stable owner identity for native session preparation; names are display text.
 pub fn session_project(project: &veranda_lib::local_fleet::LocalProject) -> String {
@@ -65,6 +67,8 @@ pub struct Model {
     pub selection: NavigationSelection,
     /// A reply for an older user selection must never replace the workspace.
     pub generation: u64,
+    /// The same for what is read of a whole host: another yard of it leaves such a reply valid.
+    pub epoch: u64,
     pub initialized: bool,
 }
 
@@ -99,6 +103,7 @@ impl Model {
             hosts,
             selection: NavigationSelection::new(None, "Overview"),
             generation: 0,
+            epoch: 0,
             initialized: false,
         }
     }
@@ -242,6 +247,17 @@ impl Model {
             && (host.error.is_none() || available)
     }
 
+    /// The problems of a yard one by one, which its numbers in the lists must not contradict.
+    pub fn readiness(&mut self, connection: &Option<String>, yard: &str, answer: &Readiness) {
+        let mut hosts = self.hosts.iter_mut();
+        let host = hosts.find(|host| host.connection == *connection);
+        let snapshot = host.and_then(|host| host.snapshot.as_mut());
+        let yard = snapshot.and_then(|read| read.owner.yards.iter_mut().find(|y| y.name == yard));
+        if let Some(yard) = yard {
+            count_problems(yard, answer);
+        }
+    }
+
     /// Shows a read of the selected owner that has started.
     pub fn reading(&mut self) {
         let selected = self.selection.connection_id.clone();
@@ -271,12 +287,12 @@ impl Model {
 
     pub fn read_complete(
         &mut self,
-        generation: u64,
+        epoch: u64,
         connection: &Option<String>,
         current: bool,
         result: Result<LocalFleetSnapshot, NativeError>,
     ) -> ReadAction {
-        if !self.accepts_reply(generation, connection) {
+        if !self.accepts_reply(epoch, connection) {
             return ReadAction::Ignored;
         }
         // Errors are retained instead of endlessly retrying an opening failure
@@ -327,6 +343,7 @@ impl Model {
         }
         let changed_owner = self.selection.connection_id != connection;
         if changed_owner {
+            self.epoch += 1;
             // The reply to its read is not applied any more.
             let left = self.selection.connection_id.clone();
             if let Some(host) = self.hosts.iter_mut().find(|host| host.connection == left) {
@@ -386,8 +403,8 @@ impl Model {
         }
     }
 
-    pub fn accepts_reply(&self, generation: u64, connection: &Option<String>) -> bool {
-        self.generation == generation && self.selection.connection_id == *connection
+    pub fn accepts_reply(&self, epoch: u64, connection: &Option<String>) -> bool {
+        self.epoch == epoch && self.selection.connection_id == *connection
     }
 
     pub fn connected(&mut self, connection: ConnectionSummary) {
@@ -398,6 +415,7 @@ impl Model {
         {
             host.host_id = Some(connection.host_id);
             host.label = connection.destination;
+            self.epoch += 1;
             host.snapshot = None;
             host.fresh = false;
             host.error = None;
@@ -594,7 +612,7 @@ pub(crate) mod tests {
         model.update(&None, Ok(current("id-b")));
         assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
         assert_ne!(model.state_key(), key);
-        assert!(!model.accepts_reply(generation, &None));
+        assert!(model.generation > generation);
     }
     #[test]
     fn a_yard_without_an_id_is_keyed_by_a_name_that_no_id_matches() {
@@ -791,7 +809,7 @@ pub(crate) mod tests {
         model.connected(remote());
         assert_eq!(model.hosts.len(), 2);
         assert_eq!(model.selection.connection_id.as_deref(), Some("remote"));
-        let old = model.generation;
+        let old = model.epoch;
         model.update(&Some("remote".into()), Ok(fleet(Some("remote".into()))));
         model.connected(remote());
         assert_eq!(model.hosts.len(), 2);
@@ -805,10 +823,29 @@ pub(crate) mod tests {
         let mut model = Model::new(vec![remote()]);
         model.initialize(None);
         model.select(None, None);
-        let old = model.generation;
+        let old = model.epoch;
         model.select(Some("remote".into()), None);
         assert!(!model.accepts_reply(old, &None));
-        assert!(model.accepts_reply(model.generation, &Some("remote".into())));
+        assert!(model.accepts_reply(model.epoch, &Some("remote".into())));
+    }
+    #[test]
+    fn another_yard_during_a_read_of_its_host_leaves_the_reply_valid() {
+        let mut model = on_work(Some("id-a"));
+        model.reading();
+        let asked = model.epoch;
+        let generation = model.generation;
+        assert!(
+            !model.select(None, Some("default".into())),
+            "no second read"
+        );
+        assert!(model.generation > generation, "the page is another one");
+        assert_eq!(model.host().phase, Phase::Reading);
+        let reply = fleet_with(&[("work", Some("id-a"))]);
+        let action = model.read_complete(asked, &None, true, Ok(reply));
+        assert_eq!(action, ReadAction::Applied);
+        assert_eq!(model.host().phase, Phase::Idle);
+        assert_eq!(state(&model), HostState::Connected);
+        assert_eq!(model.selection.yard_name.as_deref(), Some("default"));
     }
     #[test]
     fn failure_keeps_names_and_explicit_error() {
@@ -897,7 +934,7 @@ pub(crate) mod tests {
         let mut newer = fleet(None);
         newer.owner.yards[0].projects[0].name = "newer".into();
         assert_eq!(
-            model.read_complete(model.generation, &None, true, Ok(newer)),
+            model.read_complete(model.epoch, &None, true, Ok(newer)),
             ReadAction::Applied
         );
         assert_eq!(

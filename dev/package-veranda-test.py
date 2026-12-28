@@ -216,10 +216,10 @@ class PackageBoundaryTest(unittest.TestCase):
             source=Path(__file__).parent.joinpath('e2e/veranda-package.sh').read_text()
             prefix,tail=source.split('\nphase install "$BASE"',1)
             runner=root/'repo/dev/e2e/veranda-package.sh';runner.parent.mkdir(parents=True)
-            runner.write_text(prefix+'\nphase() { printf "phase:%s:%s\\n" "$1" "${4:-legacy}" >> "$ORDER_EVENTS"; }\nphase install "$BASE"'+tail)
+            runner.write_text(prefix+'\nphase() { printf "phase:%s:%s\\n" "$1" "${4:-legacy}" >> "$ORDER_EVENTS"; }\nicons_with_dependencies_only() { printf "icons\\n" >> "$ORDER_EVENTS"; }\nphase install "$BASE"'+tail)
             environment=dict(os.environ,PATH=str(bin)+os.pathsep+os.environ['PATH'],SUBYARD_E2E_VM='1',ORDER_EVENTS=str(events),TMPDIR='/tmp')
             subprocess.run(['bash',str(runner),*debs],check=True,env=environment,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-            self.assertEqual(events.read_text().splitlines(),['phase:install:package','phase:upgrade:package','phase:rollback:package','harness','phase:install:gtk','phase:upgrade:gtk','phase:rollback:gtk'])
+            self.assertEqual(events.read_text().splitlines(),['phase:install:package','phase:upgrade:package','phase:rollback:package','harness','phase:install:gtk','phase:upgrade:gtk','phase:rollback:gtk','icons'])
 
     def test_cost_metrics_keep_clean_baseline_and_upgrade_rollback_context(self):
         source=Path(__file__).parent.joinpath('e2e/veranda-package.sh').read_text()

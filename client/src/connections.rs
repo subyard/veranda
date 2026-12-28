@@ -251,6 +251,28 @@ pub struct ConsentedConnection {
     expires: Instant,
     registration_allowed: bool,
 }
+/// A saved server that the way of an app goes through.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Through {
+    pub connection: String,
+    pub destination: String,
+    pub host_key: String,
+}
+impl Through {
+    /// Relies on the pin in the store in `root`, so it ends when the connection is removed.
+    pub fn command(&self, root: &Path, port: u16) -> Result<Command, NativeError> {
+        let endpoint = Endpoint::parse(&self.destination)?;
+        if !safe_id(&self.connection) || endpoint.destination != self.destination {
+            return Err(invalid_store());
+        }
+        ssh::validate_key(&self.host_key)?;
+        let alias = stored_alias(&self.connection);
+        let pin = root.join(format!("{alias}.known_hosts"));
+        ssh::proxy_command(&endpoint, &pin, &alias, &self.host_key, port)
+    }
+}
+
 impl ConsentedConnection {
     fn verify_pin(&self, path: &Path) -> Result<(), NativeError> {
         if Instant::now() >= self.expires && self.registration_allowed {
@@ -349,6 +371,17 @@ impl ConsentedConnection {
             tty,
         )
     }
+    /// What an app needs to go through this server: the data, not a command.
+    pub(crate) fn through(&self) -> Result<Through, NativeError> {
+        self.verify_pin(&self.pin_file)?;
+        let record = self.repair.as_ref().ok_or_else(changed_registration)?;
+        Ok(Through {
+            connection: record.id.clone(),
+            destination: self.endpoint.destination.clone(),
+            host_key: self.key.key.clone(),
+        })
+    }
+    #[cfg(test)]
     pub fn proxy_command(&self, port: u16) -> Result<Command, NativeError> {
         self.proxy_command_with_pin(port, &self.pin_file)
     }
@@ -746,7 +779,7 @@ impl ConnectionStore {
         if expected.is_some_and(|expected| expected != &record) {
             return Err(changed_registration());
         }
-        let alias = format!("veranda-stored-{}", record.id);
+        let alias = stored_alias(&record.id);
         let session = ConsentedConnection {
             root: self.root.clone(),
             pin_file: self.root.join(format!("{alias}.known_hosts")),
@@ -1172,7 +1205,7 @@ impl ConnectionStore {
         Ok(())
     }
     fn revoke_registered_pin_locked(&self, id: &str) -> Result<(), NativeError> {
-        let path = self.root.join(format!("veranda-stored-{id}.known_hosts"));
+        let path = self.root.join(format!("{}.known_hosts", stored_alias(id)));
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 check_private_file(&path)?;
@@ -1406,6 +1439,9 @@ fn windows_device_name(value: &str) -> bool {
             .is_some_and(|number| {
                 matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
             })
+}
+fn stored_alias(id: &str) -> String {
+    format!("veranda-stored-{id}")
 }
 fn safe_id(id: &str) -> bool {
     !id.is_empty()

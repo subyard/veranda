@@ -1,8 +1,9 @@
 //! Which key this computer offers to a yard. Only public keys are read: a private key is a path that
 //! `ssh` opens, and `ssh-keygen` writes a new one.
-use super::tool::{self, Failure};
+use super::tool::{self, After};
 use crate::connections::{ensure_private_root, StoreLock};
 use crate::local_fleet::NativeError;
+use crate::protected::Secret;
 use crate::ssh;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -16,6 +17,7 @@ const MAX_KEYS: usize = 32;
 const NAMES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
 /// The key that Veranda had made, in its own directory.
 const OWN: &str = "id_ed25519";
+const DIRECTORY: &str = "key";
 
 /// Where the private half is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +108,7 @@ impl Keys {
 
     pub(super) fn from(own: &Path, ssh: Option<&Path>, mut listing: Command) -> Self {
         let mut keys: Vec<ComputerKey> = vec![];
-        let ran = tool::run(&mut listing, None, LIMIT);
+        let ran = tool::run(&mut listing, None, LIMIT, After::Leave);
         let agent = match &ran {
             Ok(ran) if ran.code == Some(0) => Agent::Ready,
             Ok(ran) if ran.code == Some(1) => Agent::Empty,
@@ -117,7 +119,7 @@ impl Keys {
                 keys.extend(known(line, Holder::Agent, true));
             }
         }
-        let own = std::iter::once(own.join(OWN));
+        let own = std::iter::once(own.join(DIRECTORY).join(OWN));
         let usual = ssh
             .into_iter()
             .flat_map(|directory| NAMES.map(|name| directory.join(name)));
@@ -154,14 +156,50 @@ fn known(line: &str, holder: Holder, in_agent: bool) -> Option<ComputerKey> {
     })
 }
 
+/// The first line of a file of this user, if that is a public key. A link is not followed: it could
+/// lead to a private key. Until the line has proved to be a public key it is overwritten after use.
 fn read(file: &Path) -> Option<String> {
-    if !file.is_file() {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Opening a FIFO would wait for its other end.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(file).ok()?;
+    let metadata = file.metadata().ok()?;
+    // Through a link of Windows this is the link itself.
+    if !metadata.file_type().is_file() {
         return None;
     }
-    let mut text = String::new();
-    let file = std::fs::File::open(file).ok()?;
-    file.take(16 * 1024).read_to_string(&mut text).ok()?;
-    Some(text)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: the call has no conditions.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return None;
+        }
+    }
+    let mut text = Secret::new(vec![0; 16 * 1024]);
+    let mut len = 0;
+    while len < text.len() {
+        match file.read(&mut text.expose_mut()[len..]).ok()? {
+            0 => break,
+            count => len += count,
+        }
+    }
+    let line = text.expose()[..len].split(|byte| *byte == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?;
+    let mut fields = line.split_ascii_whitespace();
+    let (kind, key) = (fields.next()?, fields.next()?);
+    // The rest of the line is a comment, which can be anything.
+    ssh::public_key(kind, key).then(|| format!("{kind} {key}"))
 }
 
 /// A public key that the user copied from another device: its fingerprint, to compare there.
@@ -180,29 +218,45 @@ pub fn pasted(text: &str) -> Result<(String, String), NativeError> {
 }
 
 /// Makes the key of Veranda, without a passphrase, readable only by this user. An existing one stays.
+/// Both halves are made in a new directory, which then gets its name at once. That never replaces
+/// something, because a directory with files in it cannot be replaced.
 pub(crate) fn create(own: &Path) -> Result<ComputerKey, NativeError> {
     ensure_private_root(own)?;
     let _lock = StoreLock::acquire(own)?;
-    let private = own.join(OWN);
     let failed = || {
         NativeError::new(
             "key_not_created",
             "Veranda could not create an SSH key. Check that the OpenSSH client tools are installed.",
         )
     };
-    if !private.exists() {
-        let mut command = Command::new("ssh-keygen");
-        command
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "veranda", "-f"])
-            .arg(&private);
-        match tool::run(&mut command, None, LIMIT) {
-            Ok(ran) if ran.code == Some(0) => {}
-            Ok(_) | Err(Failure::NotStarted | Failure::TimedOut) => return Err(failed()),
+    let place = own.join(DIRECTORY);
+    if std::fs::symlink_metadata(&place).is_err() {
+        let new = own.join(format!("{DIRECTORY}-{}.new", super::route::random()?));
+        ensure_private_root(&new)?;
+        let made = make(&new.join(OWN))
+            .and_then(|()| std::fs::rename(&new, &place).ok())
+            .ok_or_else(failed);
+        if made.is_err() {
+            let _ = std::fs::remove_file(new.join(OWN));
+            let _ = std::fs::remove_file(new.join(OWN).with_extension("pub"));
+            let _ = std::fs::remove_dir(&new);
         }
+        made?;
     }
+    let private = place.join(OWN);
     read(&private.with_extension("pub"))
         .and_then(|line| known(&line, Holder::File(private), false))
         .ok_or_else(failed)
+}
+fn make(private: &Path) -> Option<()> {
+    let mut command = Command::new("ssh-keygen");
+    command
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "veranda", "-f"])
+        .arg(private);
+    let ran = tool::run(&mut command, None, LIMIT, After::Leave).ok()?;
+    let made = ran.code == Some(0) && private.is_file();
+    let public = read(&private.with_extension("pub"))?;
+    (made && known(&public, Holder::Agent, false).is_some()).then_some(())
 }
 
 /// A label that `access add` takes, from the name of a computer.

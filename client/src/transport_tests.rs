@@ -186,6 +186,9 @@ while True:
             reply(request, {'cancelled':True})
         continue
     method = request['method']
+    if method == 'operation.plan':
+        with open(os.path.join(os.path.dirname(pid_file), 'planned'), 'a') as planned:
+            planned.write(json.dumps(request['params']) + '\n')
     if mode == 'exited-parent-inherited-pipes':
         subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
                          stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
@@ -539,6 +542,14 @@ impl OwnerFixture {
     }
     pub(crate) fn store_root(&self) -> PathBuf {
         self.root.join("connections")
+    }
+    /// The parameters of every plan that the owner was asked for.
+    pub(crate) fn planned(&self) -> Vec<Value> {
+        fs::read_to_string(self.root.join("planned"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
     /// What an owner that unwinds an operation recorded, in order.
     pub(crate) fn unwound(&self) -> String {

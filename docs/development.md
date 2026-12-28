@@ -341,14 +341,18 @@ replaces or removes an entry that it was not asked to.
 - `keys.rs`: the key that this computer offers, from the SSH agent, the usual `~/.ssh/id_*.pub` or a key
   that Veranda made on request. A private key is only a path for `ssh`. `Client::plan_access_add` and
   `plan_access_revoke` are ordinary plans.
-- `route.rs`: the way to a yard, in `apps/` below the data directory of Veranda: `yards.json` with one entry
-  per host ID and yard, and `ssh_config` and `known_hosts`, which are written from it. The hop through the server
+- `route.rs`: the way to a yard, in `apps/host-HOST/id-YARD/` below the data directory of Veranda. Only
+  `ssh_config` counts there: it holds the record as comments and what `ssh` reads, so one replacement
+  publishes both. The files that it names carry the fingerprint of their key in their name and never change,
+  so an interrupted change leaves the old way whole. The hop through the server is made from saved data and
   uses the pin of the saved connection, so it ends when that connection is removed.
 - `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
-  change their list decides whether it happened.
+  change their list decides whether it happened. What has no ID is unknown, never an earlier yard. A server of
+  Orca is known by its ID; a new one by the name that Veranda made for it alone.
 - The pairing link goes from the protected stream through a pipe to a shell that becomes `orca-ide`, because
-  `std::process::Command` does not overwrite its arguments. Other users of the computer see it for the length
-  of the call.
+  `std::process::Command` does not overwrite its arguments. This constant script is the only exception from the
+  rule against shells. Other users of the computer see the link for the length of the call. The process group
+  of the call ends with it.
 - `checks.rs` turns what was read into the checks of the page, without asking anything itself.
 
 Only Linux was tried. On macOS and Windows the search for the apps answers `app_connect_unsupported`.

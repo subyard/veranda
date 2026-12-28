@@ -97,7 +97,9 @@ Veranda tells these apart by the ID of the Herdr service: `id` in `hc machine ls
 - `client.verb` issues the link over a protected stream. It is never shown. Orca takes it only as an
   argument of `orca-ide environment add --name NAME --pairing-code LINK --json`, not as an opened URL.
 - Success is `reachable: true` from `orca-ide status --environment NAME --json`, not the exit status of
-  `add`. After a failure say that the link is still valid and offer to remove the entry.
+  `add`. `NAME` gets an ending that no other server has, so that the new entry is known by it. Say that the
+  link is still valid only if Orca never got it; otherwise name the entry to look for and say nothing about
+  the link.
 - "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
 - Disconnect: `orca-ide environment rm` here and `orca-ide pair revoke ID` in the yard.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.

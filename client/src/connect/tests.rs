@@ -5,6 +5,7 @@ use super::keys::{self, Access, Agent, ComputerKey, Holder, Keys, Listed};
 use super::orca::{self, Orca, Paired, Reach};
 use super::route::{Login, Route, Routes, Server};
 use super::*;
+use crate::connections::Through;
 use crate::protected::protected_tests::{copies_in_memory, StreamOwner};
 use crate::protected::Kind;
 use crate::protocol::YardKind;
@@ -22,6 +23,9 @@ const OTHER: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
 const HOST_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
+
+const HOST_PRINT: &str = "SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA";
+const OTHER_PRINT: &str = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
 
 struct Place(PathBuf);
 impl Place {
@@ -85,7 +89,7 @@ fn endpoint(port: u16) -> Endpoint {
         user: "dev".into(),
         port,
         host_key: HOST_KEY.into(),
-        fingerprint: PRINT.into(),
+        fingerprint: HOST_PRINT.into(),
     }
 }
 /// The yard `name` of a host that has the yards `present`.
@@ -112,6 +116,35 @@ fn route(place: &Place) -> Route {
         .routes()
         .put(&own, &endpoint(2222), &key, None)
         .unwrap()
+}
+/// Where the files of the yard `id` are.
+fn folder(id: &str) -> String {
+    format!("apps/host-example-owner/id-{id}")
+}
+/// What `ssh` makes of a configuration.
+fn resolved(place: &Place, via: &str) -> Vec<String> {
+    let words: Vec<_> = via.split(' ').collect();
+    let output = Command::new(words[0])
+        .args(&words[1..words.len() - 1])
+        .args(["-G", words[4]])
+        .env("HOME", place.path("home"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().map(Into::into).collect()
+}
+fn names(place: &Place, directory: &str) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(place.path(directory))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+/// Whether a process runs and is no zombie.
+fn runs(pid: &str) -> bool {
+    fs::read(format!("/proc/{}/cmdline", pid.trim())).is_ok_and(|line| !line.is_empty())
 }
 fn accepted(core: &str) -> Login {
     Login::Accepted {
@@ -173,11 +206,70 @@ fn a_key_is_made_once_and_only_in_the_directory_of_veranda() {
     assert!(Keys::from(&own, None, none()).keys.is_empty());
     assert!(!own.exists(), "looking creates nothing");
     let made = keys::create(&own).unwrap();
-    assert_eq!(made.holder, Holder::File(own.join("id_ed25519")));
+    assert_eq!(made.holder, Holder::File(own.join("key/id_ed25519")));
     let mode = |name: &str| fs::metadata(own.join(name)).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode("id_ed25519"), 0o600);
+    assert_eq!(mode("key/id_ed25519"), 0o600);
     assert_eq!(keys::create(&own).unwrap(), made);
     assert_eq!(Keys::from(&own, None, none()).keys, [made]);
+    assert_eq!(names(&place, "apps"), ["connections.lock", "key"]);
+}
+
+#[test]
+fn a_new_key_replaces_nothing_that_is_there() {
+    let place = Place::new();
+    place
+        .routes()
+        .put(
+            &yard("work", "one", &["one"]),
+            &endpoint(1),
+            &key(Holder::Agent),
+            None,
+        )
+        .unwrap();
+    let own = place.path("apps");
+    // A public half without a private one, which leads to a file of the user.
+    let precious = place.write("precious", "KEEP");
+    fs::create_dir(own.join("key")).unwrap();
+    std::os::unix::fs::symlink(&precious, own.join("key/id_ed25519.pub")).unwrap();
+    assert_eq!(keys::create(&own).unwrap_err().code, "key_not_created");
+    assert_eq!(place.read("precious"), "KEEP");
+    assert_eq!(names(&place, "apps/key"), ["id_ed25519.pub"]);
+}
+
+#[test]
+fn only_a_public_key_in_a_file_of_its_own_is_taken() {
+    let place = Place::new();
+    let ssh = place.path("ssh");
+    let found = || Keys::from(&place.path("apps"), Some(&ssh), Command::new("false")).keys;
+    place.write("ssh/id_ed25519", "INVENTED PRIVATE KEY");
+    let public = ssh.join("id_ed25519.pub");
+    // It would be a good key, but it is somewhere else.
+    let elsewhere = place.write("elsewhere", KEY);
+    std::os::unix::fs::symlink(elsewhere, &public).unwrap();
+    assert_eq!(found(), []);
+    fs::remove_file(&public).unwrap();
+    // Opening this one must not wait for a writer.
+    let made = Command::new("mkfifo").arg(&public).status();
+    assert!(made.unwrap().success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (own, usual) = (place.path("apps"), ssh.clone());
+    std::thread::spawn(move || {
+        let _ = sender.send(Keys::from(&own, Some(&usual), Command::new("false")).keys);
+    });
+    let answer = receiver.recv_timeout(Duration::from_secs(10));
+    assert_eq!(answer.expect("the search waits"), []);
+    fs::remove_file(&public).unwrap();
+    // The private half under the wrong name is overwritten in memory, not kept.
+    let masked = masked_link();
+    let secret: Vec<u8> = masked.iter().map(|byte| byte ^ 0xa5).collect();
+    let mut text = b"-----BEGIN OPENSSH PRIVATE KEY-----\n".to_vec();
+    text.extend(&secret);
+    fs::write(&public, protected_text(text)).unwrap();
+    drop(crate::protected::Secret::new(secret));
+    assert_eq!(found(), []);
+    assert_eq!(copies_in_memory(&masked), 0);
+    place.write("ssh/id_ed25519.pub", &format!("{OTHER} x\nanything\n"));
+    assert_eq!(found()[0].public, OTHER);
 }
 
 #[test]
@@ -219,44 +311,43 @@ fn a_pasted_key_and_a_label_fit_what_the_plan_takes() {
 }
 
 #[test]
-fn a_yard_has_one_private_entry_that_ssh_resolves_with_its_pinned_key() {
+fn a_yard_has_a_private_directory_that_ssh_resolves_with_its_pinned_key() {
     let place = Place::new();
     let routes = place.routes();
     let one = yard("work", "one", &["one", "two"]);
     let two = yard("other", "two", &["one", "two"]);
-    let proxy = Some("'ssh' '-W' '127.0.0.1:2222' '--' 'server'".to_owned());
+    let through = Some(Through {
+        connection: "saved-1".into(),
+        destination: "dev@example.test:2200".into(),
+        host_key: HOST_KEY.into(),
+    });
     let agent = key(Holder::Agent);
     let first = routes
-        .put(&one, &endpoint(2222), &agent, proxy.clone())
+        .put(&one, &endpoint(2222), &agent, through.clone())
         .unwrap();
     let file = key(Holder::File(place.path("ssh/id_ed25519")));
-    routes.put(&two, &endpoint(2223), &file, None).unwrap();
+    let second = routes.put(&two, &endpoint(2223), &file, None).unwrap();
     // The same yard under a new name and port keeps what Herdr has saved.
     let renamed = yard("renamed", "one", &["one", "two"]);
     let again = routes
-        .put(&renamed, &endpoint(2299), &agent, proxy)
+        .put(&renamed, &endpoint(2299), &agent, through)
         .unwrap();
     assert_eq!(again.via(), first.via());
-    let config = place.read("apps/ssh_config");
-    assert_eq!(config.matches("Match originalhost ").count(), 2);
+    let config = place.read(&(folder("one") + "/ssh_config"));
+    assert_eq!(config.matches("Match originalhost ").count(), 1);
     assert!(!config
         .lines()
         .any(|line| line.trim_start().starts_with("Host ")));
-    for name in ["ssh_config", "known_hosts", "yards.json"] {
-        let mode = fs::metadata(place.path("apps").join(name)).unwrap().mode();
-        assert_eq!(mode & 0o777, 0o600, "{name}");
+    let files = names(&place, &folder("one"));
+    assert_eq!(files.len(), 3);
+    for name in &files {
+        let mode = fs::metadata(place.path(&folder("one")).join(name)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600, "{name}");
     }
-    // The program itself says what it makes of the file.
-    let words: Vec<_> = again.via().split(' ').collect();
-    let resolved = Command::new(words[0])
-        .args(&words[1..words.len() - 1])
-        .args(["-G", words[4]])
-        .env("HOME", place.path("home"))
-        .output()
-        .unwrap();
-    let resolved = String::from_utf8(resolved.stdout).unwrap();
-    let alias = words[4];
-    let apps = place.path("apps");
+    let alias = again.via().rsplit(' ').next().unwrap();
+    let own = place.path(&folder("one"));
+    let own = own.display();
+    let lines = resolved(&place, again.via());
     for line in [
         "hostname 127.0.0.1".into(),
         "port 2299".into(),
@@ -267,53 +358,135 @@ fn a_yard_has_one_private_entry_that_ssh_resolves_with_its_pinned_key() {
         "forwardagent no".into(),
         "globalknownhostsfile none".into(),
         format!("hostkeyalias {alias}-key"),
-        format!("identityfile {}/{alias}.pub", apps.display()),
-        format!("userknownhostsfile {}/known_hosts", apps.display()),
-        "proxycommand 'ssh' '-W' '127.0.0.1:2222' '--' 'server'".into(),
+        format!("identityfile {own}/{}", files[0]),
+        format!("userknownhostsfile {own}/{}", files[1]),
     ] {
-        assert!(resolved.lines().any(|found| found == line), "{line}");
+        assert!(lines.contains(&line), "{line}");
     }
-    let known = place.read("apps/known_hosts");
-    assert!(known.contains(&format!("{alias}-key {HOST_KEY}\n")));
-    assert_eq!(place.read(&format!("apps/{alias}.pub")), format!("{KEY}\n"));
+    // The way through the server is made from data, with the pin beside this directory.
+    let proxy = lines
+        .iter()
+        .find(|line| line.starts_with("proxycommand "))
+        .unwrap();
+    let pin = place.path("veranda-stored-saved-1.known_hosts");
+    for part in [
+        pin.to_str().unwrap(),
+        "'-p' '2200'",
+        "'-W' '127.0.0.1:2299' '--' 'example.test'",
+    ] {
+        assert!(proxy.contains(part), "{part} in {proxy}");
+    }
+    let read = |name: &str| place.read(&format!("{}/{name}", folder("one")));
+    assert_eq!(read(&files[0]), format!("{KEY}\n"));
+    assert_eq!(read(&files[1]), format!("{alias}-key {HOST_KEY}\n"));
     routes.forget_route(&renamed).unwrap();
-    assert!(!place.path(&format!("apps/{alias}.pub")).exists());
-    assert!(!place.read("apps/ssh_config").contains(alias));
+    assert!(!place.path(&folder("one")).exists());
     assert_eq!(routes.route(&renamed).unwrap(), None);
-    assert!(routes.route(&two).unwrap().is_some());
+    assert_eq!(routes.route(&two).unwrap(), Some(second));
 }
 
-use std::os::unix::fs::MetadataExt;
+#[test]
+fn an_interrupted_change_leaves_the_old_way_whole() {
+    let place = Place::new();
+    let routes = place.routes();
+    let own = yard("work", "one", &["one"]);
+    let route = route(&place);
+    let before = resolved(&place, route.via());
+    // The change to another key stops while it writes the new files.
+    let mut other = key(Holder::Agent);
+    (other.public, other.fingerprint) = (OTHER.into(), OTHER_PRINT.into());
+    let blocked = format!(
+        "{}/key-{}.pub",
+        folder("one"),
+        OTHER_PRINT[7..].replace('/', "_")
+    );
+    let blocked = place.write(&blocked, "left by someone");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(routes.put(&own, &endpoint(2299), &other, None).is_err());
+    assert_eq!(resolved(&place, route.via()), before);
+    assert_eq!(routes.route(&own).unwrap().as_ref(), Some(&route));
+    // Every file that it names is there and has its old content.
+    for line in before
+        .iter()
+        .filter(|line| line.starts_with("identityfile ") || line.starts_with("userknownhostsfile "))
+    {
+        let text = fs::read_to_string(line.split(' ').nth(1).unwrap()).unwrap();
+        assert!(text.contains(KEY) || text.contains(HOST_KEY), "{line}");
+    }
+    // Then it succeeds, and what the old way used goes.
+    fs::remove_file(blocked).unwrap();
+    let changed = routes.put(&own, &endpoint(2299), &other, None).unwrap();
+    assert_eq!(changed.fingerprint(), OTHER_PRINT);
+    assert_eq!(names(&place, &folder("one")).len(), 3);
+}
 
 #[test]
-fn only_a_yard_that_is_gone_is_an_earlier_one() {
+fn a_host_cannot_add_a_second_key() {
+    let place = Place::new();
+    let mut endpoint = endpoint(2222);
+    endpoint.host_key = format!("{HOST_KEY}\n* {OTHER}");
+    let own = yard("work", "one", &["one"]);
+    let agent = key(Holder::Agent);
+    assert!(place.routes().put(&own, &endpoint, &agent, None).is_err());
+    assert!(!place.path(&folder("one")).exists());
+}
+
+#[test]
+fn only_a_yard_that_is_gone_is_an_earlier_one_and_each_is_forgotten_by_itself() {
     let place = Place::new();
     let routes = place.routes();
     let key = key(Holder::Agent);
-    let old = yard("work", "one", &["one"]);
-    let old_way = routes.put(&old, &endpoint(2222), &key, None).unwrap();
-    let server = Server {
-        id: "e1".into(),
+    let server = |id: &str| Server {
+        id: id.into(),
         name: "work".into(),
     };
-    routes.set_orca(&old, Some(server.clone())).unwrap();
-    // The first yard was renamed, and another one has its name now.
-    let beside = yard("work", "two", &["one", "two"]);
+    let mut vias = vec![];
+    // Two generations, each with both apps.
+    for id in ["one", "zero"] {
+        let old = yard("work", id, &[id]);
+        let way = routes.put(&old, &endpoint(2222), &key, None).unwrap();
+        vias.push(way.via().to_owned());
+        routes.set_orca(&old, server(id)).unwrap();
+    }
+    // They were renamed, and another yard has their name now.
+    let beside = yard("work", "two", &["one", "two", "zero"]);
     let way = routes.put(&beside, &endpoint(2223), &key, None).unwrap();
-    assert!(!way.is_earlier(old_way.via()));
+    assert!(!vias.iter().any(|via| way.is_earlier(via)));
     assert_eq!(routes.earlier_orca(&beside).unwrap(), []);
-    // The first yard was deleted.
+    // They were deleted.
     let instead = yard("work", "two", &["two"]);
-    let way = routes.route(&instead).unwrap().unwrap();
-    assert!(way.is_earlier(old_way.via()) && !way.is_earlier(way.via()));
-    assert_eq!(routes.earlier_orca(&instead).unwrap(), [server]);
-    routes.forget_earlier(&instead).unwrap();
-    assert_eq!(routes.earlier_orca(&instead).unwrap(), []);
+    let earlier = || {
+        let way = routes.route(&instead).unwrap().unwrap();
+        assert!(!way.is_earlier(way.via()));
+        let ways: Vec<_> = vias.iter().map(|via| way.is_earlier(via)).collect();
+        (ways, routes.earlier_orca(&instead).unwrap())
+    };
+    let (one, zero) = (server("one"), server("zero"));
+    assert_eq!(
+        earlier(),
+        (vec![true, true], vec![one.clone(), zero.clone()])
+    );
+    routes.forget_earlier_server(&instead, &one).unwrap();
+    assert_eq!(earlier(), (vec![true, true], vec![zero.clone()]));
+    let machine = Machine {
+        name: "work".into(),
+        id: Some("old".into()),
+        target: vias[1].clone(),
+        state: MachineState::Unreachable,
+    };
+    routes.forget_earlier_route(&instead, &machine).unwrap();
+    assert_eq!(earlier(), (vec![true, false], vec![zero]));
+    // The way of the yard itself is not one of them.
+    let machine = Machine {
+        target: way.via().into(),
+        ..machine
+    };
+    routes.forget_earlier_route(&instead, &machine).unwrap();
     assert!(routes.route(&instead).unwrap().is_some());
 }
 
 #[test]
-fn a_path_that_needs_quotes_and_a_damaged_list_change_nothing() {
+fn a_file_that_cannot_be_published_or_read_harms_no_other_yard() {
     let place = Place::new();
     let own = yard("work", "one", &["one"]);
     let agent = key(Holder::Agent);
@@ -322,17 +495,28 @@ fn a_path_that_needs_quotes_and_a_damaged_list_change_nothing() {
     assert_eq!(error.code, "app_path_unsupported");
     assert!(!place.path("with space").exists());
     let route = route(&place);
-    let config = place.read("apps/ssh_config");
-    fs::write(place.path("apps/yards.json"), "{\"schemaVersion\":2}").unwrap();
     let routes = place.routes();
+    let file = folder("one") + "/ssh_config";
+    let config = place.read(&file);
+    // Longer than what is read again.
+    let long = key(Holder::File(place.path(&"a".repeat(70_000))));
+    let error = routes.put(&own, &endpoint(2222), &long, None).unwrap_err();
+    assert_eq!(error.code, "app_entries_invalid");
+    assert_eq!(place.read(&file), config);
+    assert_eq!(routes.route(&own).unwrap(), Some(route));
+    let damaged = config.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2");
+    assert_ne!(damaged, config);
+    fs::write(place.path(&file), &damaged).unwrap();
     for error in [
         routes.put(&own, &endpoint(1), &agent, None).unwrap_err(),
         routes.forget_route(&own).unwrap_err(),
     ] {
         assert_eq!(error.code, "app_entries_invalid");
     }
-    assert_eq!(place.read("apps/ssh_config"), config);
-    assert!(config.contains(route.via().rsplit(' ').next().unwrap()));
+    assert_eq!(place.read(&file), damaged);
+    let other = yard("work", "two", &["two"]);
+    routes.put(&other, &endpoint(2223), &agent, None).unwrap();
+    assert!(routes.route(&other).unwrap().is_some());
 }
 
 #[test]
@@ -401,7 +585,7 @@ assert arguments[-1] == '--json' and arguments[0] == 'machine'
 if arguments[1] == 'ls':
     if mode == 'core':
         # Like the Herdr that a query starts: it outlives the command and holds its output.
-        core = subprocess.Popen(['sleep', '30'])
+        core = subprocess.Popen(['sh', '-c', 'sleep 1; echo late; echo late >&2; exec sleep 30'])
         open(os.path.join(root, 'core'), 'w').write(str(core.pid))
     if mode == 'stopped': fail('unavailable', 5)
     print(json.dumps({'machines': machines}))
@@ -470,7 +654,7 @@ fn a_yard_is_added_to_herdr_once_and_nothing_else_changes() {
 fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
     let old = |target: &str| Machine {
         name: "work".into(),
-        id: "old".into(),
+        id: Some("old".into()),
         target: target.into(),
         state: MachineState::Connected,
     };
@@ -492,7 +676,7 @@ fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
         (Stub::new(json!([]), "name_taken"), Connected::NameTaken),
         (
             Stub::new(json!([]), "already_added"),
-            Connected::Failed(Failed::Unclear),
+            Connected::Failed(Failed::AlreadyAdded),
         ),
         (
             Stub::new(json!([]), "needs_login"),
@@ -527,6 +711,26 @@ fn herdr_is_left_alone_when_the_yard_or_its_name_is_there_already() {
 }
 
 #[test]
+fn a_machine_without_an_id_is_neither_this_yard_nor_an_earlier_one() {
+    for id in [json!(null), json!("")] {
+        let entry = json!({"name":"work","id":id,"target":"OWN","state":"connecting"});
+        let stub = Stub::new(json!([entry]), "");
+        assert_eq!(stub.connect(), Connected::Failed(Failed::NoIdentity));
+        assert_eq!(stub.calls(), ["machine ls"]);
+        let machines = stub.herdr.machines();
+        let login = accepted("new");
+        let checks = checks::herdr(&HerdrFacts {
+            route: Some(&stub.route),
+            login: Some(&login),
+            machines: Some(&machines),
+            ..Default::default()
+        });
+        assert_eq!(checks[4].answer, Answer::Unknown);
+        assert_eq!(checks[4].repair, None);
+    }
+}
+
+#[test]
 fn after_a_call_without_an_answer_the_list_decides() {
     let stub = Stub::new(json!([]), "hang");
     assert_eq!(stub.connect(), Connected::Failed(Failed::TimedOut));
@@ -544,7 +748,9 @@ fn a_herdr_that_a_query_started_is_neither_awaited_nor_ended() {
     assert_eq!(stub.herdr.machines(), Ok(vec![]));
     assert!(started.elapsed() < Duration::from_secs(10));
     let core: i32 = stub.place.read("core").parse().unwrap();
-    assert_eq!(unsafe { libc::kill(core, 0) }, 0, "the core was ended");
+    // It writes to the pipe that it got, which must not end it either.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(runs(&core.to_string()), "the core was ended");
     unsafe { libc::kill(core, libc::SIGKILL) };
 }
 
@@ -552,17 +758,19 @@ fn a_herdr_that_a_query_started_is_neither_awaited_nor_ended() {
 fn a_machine_is_removed_only_while_it_is_the_one_that_was_shown() {
     let stub = Stub::new(json!([machine("work", "old", "OWN")]), "");
     let mut shown = stub.herdr.machines().unwrap().remove(0);
-    shown.id = "another".into();
+    shown.id = None;
+    assert_eq!(stub.herdr.remove(&shown), Err(Failed::NoIdentity));
+    shown.id = Some("another".into());
     assert_eq!(stub.herdr.remove(&shown), Ok(()));
     assert_eq!(stub.herdr.machines().unwrap().len(), 1);
-    shown.id = "old".into();
+    shown.id = Some("old".into());
     assert_eq!(stub.herdr.remove(&shown), Ok(()));
     assert_eq!(stub.herdr.machines().unwrap(), []);
 }
 
-/// Keeps its servers in a file beside it. It notes the link only as "seen".
+/// Keeps its servers in a file beside it. It notes the link only by its length.
 const ORCA: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 root = os.path.dirname(os.path.abspath(__file__))
 def load(name, default):
     try: return json.load(open(os.path.join(root, name)))
@@ -571,25 +779,55 @@ servers, mode = load('servers', []), load('mode', '')
 arguments = sys.argv[1:]
 def answer(ok, **value):
     print(json.dumps(dict(ok=ok, id='local', **value))); sys.exit(0 if ok else 1)
+def save():
+    json.dump(servers, open(os.path.join(root, 'servers'), 'w'))
+def add(name):
+    servers.append({'id': 'e%d' % (len(servers) + 1), 'name': name, 'createdAt': 1}); save()
+def leave(link):
+    # A child that has the link and holds the output.
+    child = subprocess.Popen(['sh', '-c', 'sleep 30; :', 'sh', link])
+    open(os.path.join(root, 'child'), 'w').write(str(child.pid))
 assert arguments[-1] == '--json'
+with open(os.path.join(root, 'environment'), 'w') as seen: seen.write(' '.join(sorted(os.environ)))
 if arguments[0] == 'status':
-    assert arguments[1:3] == ['--environment', servers[-1]['name']]
-    if mode: answer(False, error={'code': mode, 'message': 'PRIVATE'})
-    answer(True, result={'runtime': {'reachable': True, 'connectionState': 'connected'}})
-if arguments[1] == 'list': answer(True, result={'environments': servers})
+    assert arguments[1] == '--environment'
+    asked = arguments[2]
+    with open(os.path.join(root, 'asked'), 'a') as names: names.write(asked + '\n')
+    if mode == 'renamed-meanwhile':
+        servers[0]['name'] = 'moved'; save()
+    if mode == 'local':
+        answer(True, result={'target': {'kind': 'local'}, 'runtime': {'reachable': True}})
+    if mode == 'elsewhere':
+        answer(True, result={'target': {'kind': 'environment', 'environment': asked},
+                             'relay': {'reachable': True}, 'runtime': {'reachable': False}})
+    if mode in ('remote_runtime_unavailable', 'unauthorized'):
+        answer(False, error={'code': mode, 'message': 'PRIVATE'})
+    answer(True, result={'target': {'kind': 'environment', 'environment': asked},
+                         'runtime': {'reachable': True, 'connectionState': 'connected'}})
+if arguments[1] == 'list':
+    if mode == 'no-list' and os.path.exists(os.path.join(root, 'added')): answer(False, error={'code': 'x'})
+    answer(True, result={'environments': servers})
 if arguments[1] == 'rm':
     servers = [server for server in servers if server['name'] != arguments[3]]
-    json.dump(servers, open(os.path.join(root, 'servers'), 'w'))
+    save()
     answer(True, result={'removed': {}})
 name, link = arguments[3], arguments[5]
 assert arguments[:3] == ['environment', 'add', '--name'] and arguments[4] == '--pairing-code'
 with open(os.path.join(root, 'added'), 'a') as added: added.write(f'{len(link)} {sys.stdin.read()!r}\n')
-if mode == 'hang': time.sleep(30)
+if mode == 'echo-hang':
+    leave(link)
+    for output in (sys.stdout, sys.stderr): print(link, file=output, flush=True)
+    time.sleep(30)
+if mode == 'hang-added':
+    add(name); time.sleep(30)
+if mode == 'other-added':
+    add('work-by-someone'); time.sleep(30)
 if mode == 'refuse':
-    print(link, file=sys.stderr); answer(False, error={'code': 'bad', 'message': link})
-if mode == 'renew': answer(True, result={'environment': servers[0], 'updatedExisting': True, 'link': link})
-servers.append({'id': 'e%d' % (len(servers) + 1), 'name': name, 'createdAt': 1})
-json.dump(servers, open(os.path.join(root, 'servers'), 'w'))
+    print(link, file=sys.stderr); answer(False, error={'code': 'unauthorized', 'message': link})
+if mode in ('renew', 'renew-other'):
+    answer(True, result={'environment': servers[0], 'updatedExisting': True, 'link': link})
+if mode == 'leaves': leave(link)
+add(name)
 answer(True, result={'environment': servers[-1], 'link': link})
 "#;
 
@@ -598,6 +836,16 @@ fn masked_link() -> [u8; 32] {
     let mut masked = [0; 32];
     getrandom::fill(&mut masked).unwrap();
     masked.map(|byte| (b'a' + byte % 26) ^ 0xa5)
+}
+/// For a secret that a test itself writes to a file.
+fn protected_text(text: Vec<u8>) -> impl AsRef<[u8]> {
+    struct Text(crate::protected::Secret);
+    impl AsRef<[u8]> for Text {
+        fn as_ref(&self) -> &[u8] {
+            self.0.expose()
+        }
+    }
+    Text(crate::protected::Secret::new(text))
 }
 fn pair(place: &Place, owner: &StreamOwner, name: &str) -> Paired {
     let plan = orca::Plan {
@@ -608,20 +856,36 @@ fn pair(place: &Place, owner: &StreamOwner, name: &str) -> Paired {
     plan.confirm(&Orca::at(place.path("orca-ide")), name)
 }
 
+fn server(id: &str, name: &str) -> Server {
+    Server {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
 #[test]
 fn a_link_goes_from_the_yard_to_orca_and_leaves_no_copy() {
-    for (mode, servers) in [
-        ("", json!([])),
-        ("remote_runtime_unavailable", json!([])),
-        ("refuse", json!([])),
-        ("hang", json!([])),
+    let own = yard("work", "one", &["one"]);
+    for (mode, servers, noted) in [
+        ("", json!([]), None),
+        ("leaves", json!([]), None),
+        ("hang-added", json!([]), None),
+        ("refuse", json!([]), None),
+        ("echo-hang", json!([]), None),
+        ("no-list", json!([]), None),
+        // Another call adds a server at the same time.
+        ("other-added", json!([]), None),
         // Orca keeps the name of a server that it has already.
-        ("renew", json!([{"id":"e7","name":"mine"}])),
+        ("renew", json!([server("e7", "mine")]), Some("e7")),
+        ("renew-other", json!([server("e7", "mine")]), Some("e8")),
     ] {
         let place = Place::new();
         place.program("orca-ide", ORCA);
         place.write("mode", &json!(mode).to_string());
         place.write("servers", &servers.to_string());
+        if let Some(id) = noted {
+            place.routes().set_orca(&own, server(id, "work")).unwrap();
+        }
         let masked = masked_link();
         let owner =
             StreamOwner::new(Kind::PairingLink, &["link", "ok"]).with("masked", json!(masked));
@@ -632,34 +896,40 @@ fn a_link_goes_from_the_yard_to_orca_and_leaves_no_copy() {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(place.read("added"), "256 ''\n", "{mode}: given once");
-        let own = yard("work", "one", &["one"]);
-        let noted = place.routes().orca(&own).unwrap();
-        let orca = Orca::at(place.path("orca-ide"));
-        let server = |id: &str, name: &str| Server {
-            id: id.into(),
-            name: name.into(),
-        };
+        if matches!(mode, "echo-hang" | "leaves") {
+            let child = place.read("child");
+            while runs(&child) {
+                assert!(Instant::now() < left, "{mode}: a process has the link");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        // Nothing of this process beyond what Orca needs.
+        assert!(!place.read("environment").contains("CARGO"));
+        let now = place.routes().orca(&own).unwrap();
         match (mode, paired) {
-            ("", Paired::Added(added)) => {
-                assert_eq!(added, server("e1", "work"));
-                assert_eq!(orca.reach(&added), Reach::Connected);
-                assert_eq!(noted, Some(added.clone()));
-                assert_eq!(orca.remove(&server("other", "work")), Ok(()));
-                assert_eq!(orca.servers().unwrap().len(), 1);
-                assert_eq!(orca.remove(&added), Ok(()));
-                assert_eq!(orca.servers().unwrap(), []);
+            ("" | "leaves" | "hang-added", Paired::Added(added)) => {
+                assert_eq!(added.id, "e1");
+                let ending = added.name.strip_prefix("work-").unwrap();
+                assert_eq!(ending.len(), 8);
+                assert!(valid_name(&added.name));
+                assert_eq!(now, Some(added));
             }
-            // The call succeeds for a server that does not answer, so only `reach` tells.
-            ("remote_runtime_unavailable", Paired::Added(added)) => {
-                assert_eq!(orca.reach(&added), Reach::Unreachable);
-            }
-            ("refuse", Paired::NotAdded(orca::Failed::Unclear)) => assert_eq!(noted, None),
-            ("hang", Paired::NotAdded(orca::Failed::TimedOut)) => assert_eq!(noted, None),
             ("renew", Paired::Added(added)) => assert_eq!(added, server("e7", "mine")),
+            // Orca had the link, so nothing is said about it.
+            (
+                "refuse" | "echo-hang" | "no-list" | "other-added" | "renew-other",
+                Paired::Unconfirmed(error),
+            ) => {
+                assert_eq!(error.code, "orca_result_unknown");
+                assert!(error.message.contains("\"work-"));
+                assert!(!error.message.contains("link"));
+                assert_eq!(now.map(|server| server.id).as_deref(), noted);
+            }
             _ => panic!("{mode}"),
         }
         let link: Vec<u8> = masked.iter().map(|byte| byte ^ 0xa5).collect();
-        for file in ["servers", "added", "apps/yards.json"] {
+        let config = folder("one") + "/ssh_config";
+        for file in ["servers", "added", &config] {
             let bytes = fs::read(place.path(file)).unwrap_or_default();
             assert!(!bytes.windows(32).any(|part| part == link), "{mode} {file}");
         }
@@ -667,35 +937,38 @@ fn a_link_goes_from_the_yard_to_orca_and_leaves_no_copy() {
 }
 
 #[test]
+fn a_link_that_orca_never_had_is_still_valid() {
+    let place = Place::new();
+    // It answers the first question and then is gone.
+    place.program(
+        "orca-ide",
+        "#!/bin/sh\nrm \"$0\"\necho '{\"ok\":true,\"result\":{\"environments\":[]}}'\n",
+    );
+    let owner =
+        StreamOwner::new(Kind::PairingLink, &["link", "ok"]).with("masked", json!(masked_link()));
+    assert!(matches!(
+        pair(&place, &owner, "work"),
+        Paired::NotAdded(orca::Failed::NotInstalled)
+    ));
+}
+
+#[test]
 fn no_link_is_issued_if_orca_cannot_take_it() {
     let place = Place::new();
     place.program("orca-ide", ORCA);
-    place.write("servers", &json!([{"id":"e7","name":"taken"}]).to_string());
     let code = |paired: Paired| match paired {
         Paired::Unchanged(error) => error.code,
         _ => panic!("something was issued"),
     };
-    for (name, expected) in [
-        ("taken", "app_name_taken"),
-        ("two words", "app_name_invalid"),
-    ] {
-        let owner = StreamOwner::new(Kind::PairingLink, &["link", "ok"]);
-        assert_eq!(code(pair(&place, &owner, name)), expected);
-        assert_eq!(owner.frames().len(), 1, "only the plan was sent");
-    }
+    let owner = StreamOwner::new(Kind::PairingLink, &["link", "ok"]);
+    assert_eq!(code(pair(&place, &owner, "two words")), "app_name_invalid");
+    assert_eq!(owner.frames().len(), 1, "only the plan was sent");
     let empty = Place::new();
     let owner = StreamOwner::new(Kind::PairingLink, &["link", "ok"]);
     assert_eq!(code(pair(&empty, &owner, "work")), "orca_unavailable");
     assert_eq!(owner.frames().len(), 1);
-    // The name of the entry of this very yard is no obstacle.
-    let own = yard("work", "one", &["one"]);
-    let server = Server {
-        id: "e7".into(),
-        name: "taken".into(),
-    };
-    place.routes().set_orca(&own, Some(server)).unwrap();
     let owner = StreamOwner::new(Kind::PairingLink, &["link", "error:internal"]);
-    assert!(matches!(pair(&place, &owner, "taken"), Paired::Unknown(_)));
+    assert!(matches!(pair(&place, &owner, "work"), Paired::Unknown(_)));
     assert!(!place.path("added").exists());
     let pairing = |route: Option<&str>| orca::Pairing {
         command: "orca".into(),
@@ -707,6 +980,71 @@ fn no_link_is_issued_if_orca_cannot_take_it() {
         let error = pairing(route).require().unwrap_err();
         assert_eq!(error.code, "pairing_needs_tailscale");
     }
+}
+
+#[test]
+fn a_server_of_orca_is_followed_by_its_id_and_not_by_its_name() {
+    let place = Place::new();
+    let orca = Orca::at(place.program("orca-ide", ORCA));
+    let put = |servers: &[Server], mode: &str| {
+        place.write("servers", &json!(servers).to_string());
+        place.write("mode", &json!(mode).to_string());
+    };
+    let noted = server("a", "work");
+    // The user renamed it and gave its name to another one.
+    let swapped = [server("a", "other"), server("b", "work")];
+    put(&swapped, "");
+    assert_eq!(orca.reach(&noted), Reach::Connected);
+    assert_eq!(place.read("asked"), "other\n");
+    for (mode, expected) in [
+        ("remote_runtime_unavailable", Reach::Unreachable),
+        ("unauthorized", Reach::Refused),
+        // An answer about Orca here, one that says so in another place, and a change meanwhile.
+        ("local", Reach::Unknown),
+        ("elsewhere", Reach::Unknown),
+        ("renamed-meanwhile", Reach::Unknown),
+    ] {
+        put(&swapped, mode);
+        assert_eq!(orca.reach(&noted), expected, "{mode}");
+    }
+    put(&swapped, "");
+    assert_eq!(orca.remove(&noted), Ok(()));
+    assert_eq!(orca.servers().unwrap(), swapped[1..]);
+    assert_eq!(orca.remove(&noted), Ok(()));
+    // One name for two, or a name that is the ID of the other one, tells nothing.
+    for ambiguous in [
+        [server("a", "work"), server("b", "work")],
+        [server("a", "b"), server("b", "work")],
+    ] {
+        put(&ambiguous, "");
+        assert_eq!(orca.reach(&noted), Reach::Unknown);
+        assert_eq!(orca.remove(&noted), Err(orca::Failed::Unclear));
+        assert_eq!(orca.servers().unwrap(), ambiguous);
+    }
+}
+
+#[test]
+fn the_limit_holds_for_the_input_too() {
+    let input = crate::protected::Secret::new(vec![b'x'; 1 << 20]);
+    let mut deaf = Command::new("sleep");
+    deaf.arg("30");
+    let started = Instant::now();
+    let limit = Duration::from_millis(300);
+    let ran = super::tool::run(&mut deaf, Some(&input), limit, super::tool::After::EndGroup);
+    assert!(matches!(ran, Err(super::tool::Failure::TimedOut)));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // One that reads gets all of it, and too much output is cut.
+    let mut count = Command::new("sh");
+    count.args(["-c", "tee /dev/stderr | wc -c"]);
+    let ran = super::tool::run(
+        &mut count,
+        Some(&input),
+        Duration::from_secs(20),
+        super::tool::After::EndGroup,
+    );
+    let Ok(ran) = ran else { panic!() };
+    assert_eq!(ran.text().trim(), (1 << 20).to_string());
+    assert_eq!(ran.errors().len(), 256 * 1024);
 }
 
 fn answers(checks: &[checks::Check]) -> Vec<(Id, Answer)> {
@@ -738,7 +1076,7 @@ fn without_evidence_no_check_passes() {
     let route = route(&place);
     let machines = Ok(vec![Machine {
         name: "work".into(),
-        id: "new".into(),
+        id: Some("new".into()),
         target: route.via().into(),
         state: MachineState::Connected,
     }]);
@@ -805,7 +1143,7 @@ fn an_entry_of_an_earlier_yard_is_named_with_its_removal() {
     let route = route(&place);
     let old = Machine {
         name: "work".into(),
-        id: "old".into(),
+        id: Some("old".into()),
         target: route.via().into(),
         state: MachineState::Unreachable,
     };
@@ -885,6 +1223,14 @@ fn an_endpoint_must_be_the_yard_that_was_asked_for_with_the_key_it_names() {
         ("/ssh/devUser", json!("dev\nProxyCommand x")),
         ("/ssh/hostKey", json!(KEY)),
         ("/ssh/hostKeyFingerprint", json!(PRINT)),
+        // The first key is right, and `ssh-keygen` reads only that one.
+        (
+            "/ssh/hostKey",
+            json!(format!(
+                "{}\n* {OTHER}",
+                answer["ssh"]["hostKey"].as_str().unwrap()
+            )),
+        ),
     ] {
         let mut wrong = answer.clone();
         *wrong.pointer_mut(place).unwrap() = value;
@@ -925,22 +1271,12 @@ fn a_key_that_is_not_listed_can_be_that_of_the_host_itself() {
 #[test]
 fn the_paths_of_the_module_stay_in_its_directory() {
     let place = Place::new();
-    route(&place);
-    let mut found: Vec<_> = fs::read_dir(place.path("apps"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !name.ends_with(".pub"))
-        .collect();
-    found.sort();
+    let route = route(&place);
     assert_eq!(
-        found,
-        [
-            "connections.lock",
-            "known_hosts",
-            "ssh_config",
-            "yards.json"
-        ]
+        names(&place, "apps"),
+        ["connections.lock", "host-example-owner"]
     );
+    assert_eq!(names(&place, &folder("one"))[2], "ssh_config");
     assert_eq!(fs::read_dir(&place.0).unwrap().count(), 1);
-    assert!(Path::new(route(&place).via().split(' ').nth(2).unwrap()).starts_with(&place.0));
+    assert!(Path::new(route.via().split(' ').nth(2).unwrap()).starts_with(&place.0));
 }

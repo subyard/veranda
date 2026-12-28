@@ -36,9 +36,9 @@ pub enum Repair {
     Connect,
     /// The plan of the verb `sync`.
     RefreshProjects,
-    /// `Herdr::remove`, then `Routes::forget_earlier`.
+    /// `Herdr::remove`, then `Routes::forget_earlier_route`.
     RemoveMachine(Machine),
-    /// `Orca::remove`, then `Routes::forget_earlier`.
+    /// `Orca::remove`, then `Routes::forget_earlier_server`.
     RemoveServer(Server),
 }
 
@@ -260,17 +260,21 @@ fn no_old_machine(facts: &HerdrFacts) -> Check {
             None,
         );
     };
-    let old = herdr::earlier(machines, route, core).next();
-    old.map_or_else(
-        || passed(id),
-        |machine| {
-            failed(
-                id,
-                "Herdr still has the yard that had this name before.",
-                Repair::RemoveMachine(machine.clone()),
-            )
-        },
-    )
+    if let Some(machine) = herdr::earlier(machines, route, core).next() {
+        failed(
+            id,
+            "Herdr still has the yard that had this name before.",
+            Repair::RemoveMachine(machine.clone()),
+        )
+    } else if herdr::nameless(machines, route).next().is_some() {
+        unknown(
+            id,
+            "Herdr has an entry for this yard and does not tell which yard it reached.",
+            None,
+        )
+    } else {
+        passed(id)
+    }
 }
 
 /// What was read for Orca.

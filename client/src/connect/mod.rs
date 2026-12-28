@@ -75,6 +75,8 @@ impl Prepared {
             && target.address == "127.0.0.1"
             && target.port != 0
             && target.host_key.starts_with("ssh-ed25519 ")
+            // One key and nothing after it. `ssh-keygen` would read only the first line.
+            && ssh::validate_key(&target.host_key).is_ok()
             && ssh::fingerprint(&target.host_key)? == target.host_key_fingerprint;
         if !valid {
             return Err(crate::transport::invalid());

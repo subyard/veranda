@@ -4655,35 +4655,31 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
 
 #[test]
 fn a_computer_is_let_in_and_out_by_the_published_plans() {
-    for (name, arguments) in [
-        (
-            "access-add",
-            vec![
-                "add",
-                "--key",
-                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
-                "--label",
-                "work-laptop",
-            ],
-        ),
-        (
-            "access-revoke",
-            vec![
-                "revoke",
-                "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
-            ],
-        ),
-    ] {
+    let golden = |name: &str| {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../contract/yard-rpc/v1/fixtures/request-plan-{name}.json"
         ));
         let golden: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        let arguments: Vec<String> = arguments.into_iter().map(Into::into).collect();
-        assert_eq!(
-            plan_parameters("access", &arguments, None),
-            golden["params"]
-        );
-    }
+        golden["params"].clone()
+    };
+    let fixture = ManagerFixture::new("manager-apps");
+    let connection = with_yard(&fixture);
+    let public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    let fingerprint = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
+    let yard = || "default".to_owned();
+    fixture
+        .client
+        .plan_access_add(connection.clone(), yard(), public, "work-laptop")
+        .unwrap();
+    fixture
+        .client
+        .plan_access_revoke(connection, yard(), fingerprint)
+        .unwrap();
+    // What the owner got.
+    assert_eq!(
+        fixture.owner.planned(),
+        [golden("access-add"), golden("access-revoke")]
+    );
 }
 
 /// The fixture's session, also for its yard.
@@ -4719,7 +4715,11 @@ fn a_route_goes_through_the_registered_host_to_the_yard_that_it_reports() {
     };
     let route = prepare("default").unwrap();
     let apps = fixture.owner.store_root().join("apps");
-    let config = std::fs::read_to_string(apps.join("ssh_config")).unwrap();
+    let config = {
+        let file = route.via().split(' ').nth(2).unwrap();
+        assert!(std::path::Path::new(file).starts_with(&apps));
+        std::fs::read_to_string(file).unwrap()
+    };
     let id = connection.as_deref().unwrap();
     let proxy = config
         .lines()
@@ -4770,8 +4770,7 @@ fn a_route_goes_through_the_registered_host_to_the_yard_that_it_reports() {
         .join(format!("veranda-stored-{id}.known_hosts"))
         .exists());
     let same = fixture.client.routes().unwrap();
-    assert!(!same.directory().join("id_ed25519").exists());
-    assert!(route.via().contains("/apps/ssh_config"));
+    assert!(!same.directory().join("key").exists());
 }
 
 #[test]

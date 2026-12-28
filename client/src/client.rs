@@ -2529,17 +2529,14 @@ impl Client {
     ) -> Result<Route, NativeError> {
         let (session, endpoint) = self.yard_endpoint(connection, yard)?;
         let yard = self.yard_ref(&session)?;
-        let proxy = match &session._pin {
+        let through = match &session._pin {
             Some(bound) => {
                 let store = self.store.lock().map_err(|_| unavailable())?;
-                let command = store
-                    .registered_ssh_command_bound(bound)?
-                    .proxy_command(endpoint.port)?;
-                Some(sessions::display_command(&command)?.replace('%', "%%"))
+                Some(store.registered_ssh_command_bound(bound)?.through()?)
             }
             None => None,
         };
-        self.routes()?.put(&yard, &endpoint, key, proxy)
+        self.routes()?.put(&yard, &endpoint, key, through)
     }
     /// What the user enters on a phone or another computer. Changes nothing.
     pub fn other_device(

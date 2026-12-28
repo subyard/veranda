@@ -1,7 +1,7 @@
 //! Herdr on this computer, through its command `hc`. Only the fields and error kinds of its JSON
 //! count, never its texts.
 use super::route::{Login, Route};
-use super::tool::{self, Failure, Ran};
+use super::tool::{self, After, Failure, Ran};
 use super::valid_name;
 use crate::local_fleet::NativeError;
 use serde::Deserialize;
@@ -29,7 +29,9 @@ pub enum MachineState {
 pub struct Machine {
     pub name: String,
     /// The permanent ID of the Herdr service in the yard.
-    pub id: String,
+    /// None if Herdr does not tell it, for example before it was connected. Then nobody knows which
+    /// yard this is.
+    pub id: Option<String>,
     /// How Herdr reaches it.
     pub target: String,
     pub state: MachineState,
@@ -74,6 +76,10 @@ pub enum Failed {
     NeedsUpdate,
     /// The yard has no Herdr.
     NotInYard,
+    /// Herdr says that it has the yard, but its list does not show it.
+    AlreadyAdded,
+    /// Herdr has a machine at the place of this yard and does not tell which yard it is.
+    NoIdentity,
 }
 
 /// What became of the wish to have the yard in Herdr.
@@ -118,7 +124,7 @@ impl Herdr {
     fn run(&self, arguments: &[&str], limit: Duration) -> Result<Ran, Failed> {
         let mut command = Command::new(&self.program);
         command.args(arguments).arg("--json");
-        tool::run(&mut command, None, limit).map_err(|failure| match failure {
+        tool::run(&mut command, None, limit, After::Leave).map_err(|failure| match failure {
             Failure::NotStarted => Failed::NotInstalled,
             Failure::TimedOut => Failed::TimedOut,
         })
@@ -133,7 +139,7 @@ impl Herdr {
         };
         let machine = |raw: Raw| Machine {
             name: raw.name,
-            id: raw.id.unwrap_or_default(),
+            id: raw.id.filter(|id| !id.is_empty()),
             target: raw.target.unwrap_or_default(),
             state: match raw.state.as_deref() {
                 Some("connecting") => MachineState::Connecting,
@@ -170,6 +176,9 @@ impl Herdr {
         if let Some(machine) = earlier(&machines, route, &core).next() {
             return Connected::Earlier(machine.clone());
         }
+        if nameless(&machines, route).next().is_some() {
+            return Connected::Failed(Failed::NoIdentity);
+        }
         if machines.iter().any(|machine| machine.name == name) {
             return Connected::NameTaken;
         }
@@ -177,7 +186,7 @@ impl Herdr {
         let error = match self.run(&add, ADD) {
             Ok(ran) => match kind(&ran).as_deref() {
                 Some("name_taken") => return Connected::NameTaken,
-                Some("already_added") => Failed::Unclear,
+                Some("already_added") => Failed::AlreadyAdded,
                 _ if ran.code == Some(0) => Failed::Unclear,
                 _ => return Connected::Failed(failed(&ran)),
             },
@@ -193,6 +202,9 @@ impl Herdr {
             Some(machine) => Connected::Already {
                 name: machine.name.clone(),
             },
+            None if nameless(&machines, route).next().is_some() => {
+                Connected::Failed(Failed::NoIdentity)
+            }
             None => Connected::Failed(error),
         }
     }
@@ -200,6 +212,9 @@ impl Herdr {
     /// Removes one machine from Herdr on this computer, if it is still the one that was shown. Its
     /// terminals in the yard keep running.
     pub fn remove(&self, machine: &Machine) -> Result<(), Failed> {
+        if machine.id.is_none() {
+            return Err(Failed::NoIdentity);
+        }
         let listed = |machines: Vec<Machine>| {
             machines
                 .iter()
@@ -218,17 +233,31 @@ impl Herdr {
 }
 
 pub(super) fn by_id<'a>(machines: &'a [Machine], core: &str) -> Option<&'a Machine> {
-    machines.iter().find(|machine| machine.id == core)
+    machines
+        .iter()
+        .find(|machine| machine.id.as_deref() == Some(core))
 }
-/// The machines that Veranda added for this yard name and that are another yard now.
+/// The machines that Veranda added for this yard name and that are another yard, by their ID.
 pub(super) fn earlier<'a>(
     machines: &'a [Machine],
     route: &'a Route,
     core: &'a str,
 ) -> impl Iterator<Item = &'a Machine> {
     machines.iter().filter(move |machine| {
-        machine.id != core && (machine.target == route.via() || route.is_earlier(&machine.target))
+        machine.id.as_deref().is_some_and(|id| id != core) && ours(machine, route)
     })
+}
+/// Those of them that have no ID, so that nothing can be said about them.
+pub(super) fn nameless<'a>(
+    machines: &'a [Machine],
+    route: &'a Route,
+) -> impl Iterator<Item = &'a Machine> {
+    machines
+        .iter()
+        .filter(move |machine| machine.id.is_none() && ours(machine, route))
+}
+fn ours(machine: &Machine, route: &Route) -> bool {
+    machine.target == route.via() || route.is_earlier(&machine.target)
 }
 
 fn kind(ran: &Ran) -> Option<String> {

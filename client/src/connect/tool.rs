@@ -1,20 +1,20 @@
-//! Runs the command of an app. Its output is bounded and overwritten after use, and no error
+//! Runs the command of an app. Its output is bounded and overwritten on every way out, and no error
 //! repeats it.
 use super::not_supported;
 use crate::child::OwnedChild;
 use crate::local_fleet::NativeError;
 use crate::protected::Secret;
 use serde::de::DeserializeOwned;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_OUTPUT: usize = 256 * 1024;
 /// For what is still in a pipe after the end of the program.
 const REST: Duration = Duration::from_millis(500);
+const STEP: Duration = Duration::from_millis(10);
 
 /// Finds a program in `PATH` or at its usual places. Only Linux was tried.
 pub(super) fn find(program: &str, places: &[PathBuf]) -> Result<Option<PathBuf>, NativeError> {
@@ -49,27 +49,81 @@ pub(super) enum Failure {
     TimedOut,
 }
 
-pub(super) struct Ran {
-    /// None if a signal ended it.
-    pub code: Option<i32>,
-    output: Secret,
-    pub errors: Secret,
+/// What happens to the processes that the program has started and left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum After {
+    /// They go on: `hc` leaves the Herdr of this computer running. What they still write is read and
+    /// dropped, because a closed pipe could end them.
+    Leave,
+    /// The program has a process group, which ends with it. For a program that is given a secret.
+    EndGroup,
 }
-impl Ran {
-    pub fn text(&self) -> &str {
-        std::str::from_utf8(self.output.expose()).unwrap_or("")
+
+/// Output in memory of a fixed size that is never moved, so that no copy is left behind.
+struct Output {
+    bytes: Secret,
+    len: usize,
+}
+impl Output {
+    fn new() -> Self {
+        Self {
+            bytes: Secret::new(vec![0; MAX_OUTPUT]),
+            len: 0,
+        }
     }
-    pub fn json<T: DeserializeOwned>(&self) -> Option<T> {
-        serde_json::from_slice(self.output.expose()).ok()
+    fn get(&self) -> &[u8] {
+        &self.bytes.expose()[..self.len]
+    }
+    /// Reads once; false at the end. Too much output is cut and then is no JSON.
+    fn read(&mut self, source: &mut impl Read) -> bool {
+        let mut surplus = Secret::new(vec![]);
+        let full = self.len == MAX_OUTPUT;
+        let place = if full {
+            surplus = Secret::new(vec![0; 4096]);
+            surplus.expose_mut()
+        } else {
+            &mut self.bytes.expose_mut()[self.len..]
+        };
+        let read = source.read(place);
+        drop(surplus);
+        match read {
+            Ok(0) => false,
+            Ok(count) => {
+                self.len += if full { 0 } else { count };
+                true
+            }
+            Err(error) => matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ),
+        }
     }
 }
 
-/// Waits for the program, not for what it starts: `hc` leaves the Herdr of this computer running,
-/// and that one must survive.
+pub(super) struct Ran {
+    /// None if a signal ended it.
+    pub code: Option<i32>,
+    output: Output,
+    errors: Output,
+}
+impl Ran {
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(self.output.get()).unwrap_or("")
+    }
+    pub fn errors(&self) -> &str {
+        std::str::from_utf8(self.errors.get()).unwrap_or("")
+    }
+    pub fn json<T: DeserializeOwned>(&self) -> Option<T> {
+        serde_json::from_slice(self.output.get()).ok()
+    }
+}
+
+/// Waits for the program at most until the limit, which holds for the input too.
 pub(super) fn run(
     command: &mut Command,
     input: Option<&Secret>,
     limit: Duration,
+    after: After,
 ) -> Result<Ran, Failure> {
     let deadline = Instant::now() + limit;
     command
@@ -80,83 +134,179 @@ pub(super) fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = OwnedChild::spawn(command).map_err(|_| Failure::NotStarted)?;
-    if let (Some(mut stdin), Some(input)) = (child.take_stdin(), input) {
-        // Shorter than a pipe holds, so this does not wait. A program that has ended already
-        // reports that itself.
-        let _ = stdin.write_all(input.expose());
+    #[cfg(unix)]
+    if after == After::EndGroup {
+        std::os::unix::process::CommandExt::process_group(command, 0);
     }
-    let output = Pipe::new(child.take_stdout());
-    let errors = Pipe::new(child.take_stderr());
+    let child = OwnedChild::spawn(command).map_err(|_| Failure::NotStarted)?;
+    exchange(child, input, deadline, after)
+}
+
+/// One thread moves everything, so nothing outlives the call with a part of it.
+#[cfg(unix)]
+fn exchange(
+    mut child: OwnedChild,
+    input: Option<&Secret>,
+    deadline: Instant,
+    after: After,
+) -> Result<Ran, Failure> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let mut stdin = child.take_stdin();
+    let (mut stdout, mut stderr) = (child.take_stdout(), child.take_stderr());
+    let (mut output, mut errors) = (Output::new(), Output::new());
+    let mut left = input.map_or(&[][..], Secret::expose);
+    for descriptor in [
+        stdin.as_ref().map(AsRawFd::as_raw_fd),
+        stdout.as_ref().map(AsRawFd::as_raw_fd),
+        stderr.as_ref().map(AsRawFd::as_raw_fd),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        blocking(descriptor, false);
+    }
+    let mut ended: Option<Instant> = None;
+    let code = loop {
+        if left.is_empty() {
+            stdin = None;
+        }
+        let watch = |descriptor: Option<i32>, events| libc::pollfd {
+            // A negative one is skipped.
+            fd: descriptor.unwrap_or(-1),
+            events,
+            revents: 0,
+        };
+        let mut watched = [
+            watch(stdin.as_ref().map(AsRawFd::as_raw_fd), libc::POLLOUT),
+            watch(stdout.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            watch(stderr.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+        ];
+        // The end of the program is no event of a pipe, so this returns often.
+        // SAFETY: the array lives through the call and has the given length.
+        unsafe {
+            libc::poll(
+                watched.as_mut_ptr(),
+                watched.len() as libc::nfds_t,
+                STEP.as_millis() as i32,
+            )
+        };
+        if let Some(pipe) = stdin.as_mut().filter(|_| watched[0].revents != 0) {
+            match pipe.write(left) {
+                Ok(count) => left = &left[count..],
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) => {}
+                // The program reports itself why it did not read on.
+                Err(_) => left = &[],
+            }
+        }
+        if watched[1].revents != 0 && !stdout.as_mut().is_some_and(|pipe| output.read(pipe)) {
+            stdout = None;
+        }
+        if watched[2].revents != 0 && !stderr.as_mut().is_some_and(|pipe| errors.read(pipe)) {
+            stderr = None;
+        }
+        if ended.is_none() && child.exited() {
+            ended = Some(Instant::now());
+        }
+        let quiet = stdout.is_none() && stderr.is_none();
+        let failed = match ended {
+            Some(at) if quiet || at.elapsed() >= REST => false,
+            None if Instant::now() >= deadline => true,
+            _ => continue,
+        };
+        if after == After::EndGroup {
+            // SAFETY: the group has the ID of the child, which nobody can reuse before `wait`.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        } else if failed {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        break if failed {
+            None
+        } else {
+            Some(status.ok().and_then(|status| status.code()))
+        };
+    };
+    if after == After::Leave {
+        drain(stdout);
+        drain(stderr);
+    }
+    code.map(|code| Ran {
+        code,
+        output,
+        errors,
+    })
+    .ok_or(Failure::TimedOut)
+}
+#[cfg(unix)]
+fn blocking(descriptor: i32, blocking: bool) {
+    // SAFETY: the descriptor is open; its flags belong to this end of the pipe only.
+    unsafe {
+        let flags = libc::fcntl(descriptor, libc::F_GETFL);
+        let flags = if blocking {
+            flags & !libc::O_NONBLOCK
+        } else {
+            flags | libc::O_NONBLOCK
+        };
+        libc::fcntl(descriptor, libc::F_SETFL, flags);
+    }
+}
+#[cfg(unix)]
+fn drain(source: Option<impl Read + std::os::fd::AsRawFd + Send + 'static>) {
+    if let Some(mut source) = source {
+        blocking(source.as_raw_fd(), true);
+        thread::spawn(move || std::io::copy(&mut source, &mut std::io::sink()));
+    }
+}
+
+/// No program gets a secret here: the apps are not supported on this system. So a reader may stay
+/// until its pipe ends.
+#[cfg(not(unix))]
+fn exchange(
+    mut child: OwnedChild,
+    input: Option<&Secret>,
+    deadline: Instant,
+    _after: After,
+) -> Result<Ran, Failure> {
+    use std::sync::mpsc;
+    fn collect(source: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Output> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut output = Output::new();
+            if let Some(mut source) = source {
+                while output.read(&mut source) {}
+            }
+            let _ = sender.send(output);
+        });
+        receiver
+    }
+    if input.is_some() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Failure::NotStarted);
+    }
+    let output = collect(child.take_stdout());
+    let errors = collect(child.take_stderr());
     while !child.exited() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Failure::TimedOut);
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(STEP);
     }
     let code = child.wait().ok().and_then(|status| status.code());
-    Ok(Ran {
-        code,
-        output: output.take(),
-        errors: errors.take(),
-    })
-}
-
-/// Collects a pipe in memory that is never moved, so that no copy is left behind. A process that
-/// stays behind may hold the pipe open.
-struct Pipe(Arc<(Mutex<Collected>, Condvar)>);
-#[derive(Default)]
-struct Collected {
-    bytes: Vec<u8>,
-    ended: bool,
-}
-impl Pipe {
-    fn new(source: Option<impl Read + Send + 'static>) -> Self {
-        let shared = Arc::new((
-            Mutex::new(Collected {
-                bytes: Vec::with_capacity(MAX_OUTPUT),
-                ended: source.is_none(),
-            }),
-            Condvar::new(),
-        ));
-        if let Some(mut source) = source {
-            let shared = shared.clone();
-            thread::spawn(move || {
-                let mut part = Secret::new(vec![0; 8192]);
-                loop {
-                    let count = source.read(part.expose_mut()).unwrap_or(0);
-                    let Ok(mut collected) = shared.0.lock() else {
-                        return;
-                    };
-                    let room = MAX_OUTPUT.saturating_sub(collected.bytes.len());
-                    if count == 0 {
-                        collected.ended = true;
-                        shared.1.notify_all();
-                        return;
-                    }
-                    // Too much output is cut and then is no JSON. After `take` it is dropped.
-                    if collected.bytes.capacity() >= MAX_OUTPUT {
-                        let count = count.min(room);
-                        collected.bytes.extend_from_slice(&part.expose()[..count]);
-                    }
-                }
-            });
-        }
-        Self(shared)
-    }
-    fn take(self) -> Secret {
-        let Ok(collected) = self.0 .0.lock() else {
-            return Secret::new(vec![]);
-        };
-        let waited = self
-            .0
-             .1
-            .wait_timeout_while(collected, REST, |collected| !collected.ended);
-        Secret::new(waited.map_or_else(
-            |_| vec![],
-            |(mut collected, _)| std::mem::take(&mut collected.bytes),
-        ))
+    let rest = |part: mpsc::Receiver<Output>| part.recv_timeout(REST);
+    match (rest(output), rest(errors)) {
+        (Ok(output), Ok(errors)) => Ok(Ran {
+            code,
+            output,
+            errors,
+        }),
+        _ => Err(Failure::TimedOut),
     }
 }

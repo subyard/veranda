@@ -75,33 +75,35 @@ impl Exchange {
         true
     }
 
-    /// The owner sent a response. False if none was due.
+    /// The owner sent a response. False if none was due, which ends the exchange.
     pub(super) fn answered(&self) -> bool {
         let mut state = self.state();
         match state.phase {
             Phase::Planning => state.phase = Phase::Reviewed,
-            Phase::Reviewed => return false,
+            Phase::Reviewed => return state.broken(),
             // It does not want the rest of the bytes.
             Phase::Ready | Phase::Sending => state.end(End::Closed),
             _ => {}
         }
         true
     }
-    /// The owner asks for the bytes. False if it may not.
+    /// The owner asks for the bytes. False if it may not, which ends the exchange.
     pub(super) fn ready(&self) -> bool {
         let mut state = self.state();
         match state.phase {
             Phase::Executing { value: true } => state.phase = Phase::Ready,
             // It did not know yet, and gets nothing.
             Phase::Ended(_) => {}
-            _ => return false,
+            _ => return state.broken(),
         }
         true
     }
-    /// The owner announces a link: one at most, and none before the execution.
+    /// The owner announces a link: one at most, and none before the execution. False if it is
+    /// not allowed, which ends the exchange.
     pub(super) fn link(&self, size: u64) -> bool {
-        let limit = std::mem::take(&mut self.state().max_link);
-        (1..=limit as u64).contains(&size)
+        let mut state = self.state();
+        let limit = std::mem::take(&mut state.max_link);
+        (1..=limit as u64).contains(&size) || state.broken()
     }
 
     /// Closes the input. When this returns, no further byte is handed to the owner.
@@ -147,12 +149,11 @@ impl Exchange {
             if state.phase == Phase::Ready {
                 state.phase = Phase::Sending;
             }
-            let writing = input.begin(&bytes[sent..]);
-            drop(state);
-            let Ok(writing) = writing else {
-                self.end(End::Closed);
+            let Ok(writing) = input.begin(&bytes[sent..]) else {
+                state.end(End::Closed);
                 break;
             };
+            drop(state);
             match writing.finish(deadline) {
                 Ok(taken) => sent += taken,
                 Err(error) => {
@@ -180,6 +181,11 @@ impl Exchange {
 }
 
 impl State {
+    /// The owner left the contract. Ends the exchange before anything else can use it.
+    fn broken(&mut self) -> bool {
+        self.end(End::Broken);
+        false
+    }
     fn end(&mut self, cause: End) {
         if let Some(input) = self.input.take() {
             input.stop();

@@ -143,6 +143,8 @@ thread; `Cancel` closes the owner's input at any time and serves one plan.
   overwritten when dropped. Pipes, the kernel and `ssh` keep copies that Veranda cannot clear.
 - `unchanged` maps the owner's error code to the outcome. The code is judged before it is mapped to a
   shown text, because several codes share one text.
+- A root operation without an answer after `operation.execute` is unknown, whoever closed the input and
+  also before the password was sent.
 - `root-authorization-unavailable` after a password was sent counts as unknown: a step of a running
   operation reports the same code.
 - `LIMITS` bounds every wait. The process then gets the same time to unwind as a session.

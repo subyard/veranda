@@ -2,9 +2,10 @@
 //! more, even if the owner has not read what came before.
 //!
 //! `begin` and `stop` never wait and are called under one lock; `Writing::finish` waits outside
-//! of it.
+//! of it, and never beyond its deadline.
 use std::io;
 use std::process::ChildStdin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) struct Input(ChildStdin);
@@ -18,8 +19,8 @@ mod unix {
     /// A stop does not wake the wait for room in the pipe, so it is noticed after this time.
     const SLICE: Duration = Duration::from_millis(50);
 
-    pub(crate) struct Writing<'a> {
-        input: &'a Input,
+    pub(crate) struct Writing {
+        input: Arc<Input>,
         taken: usize,
     }
 
@@ -36,7 +37,7 @@ mod unix {
             Ok(Self(pipe))
         }
         /// Hands over what fits into the pipe now.
-        pub(crate) fn begin<'a>(&'a self, bytes: &'a [u8]) -> io::Result<Writing<'a>> {
+        pub(crate) fn begin(self: &Arc<Self>, bytes: &[u8]) -> io::Result<Writing> {
             use io::ErrorKind::{Interrupted, WouldBlock};
             let taken = match (&self.0).write(bytes) {
                 Err(error) if !matches!(error.kind(), Interrupted | WouldBlock) => {
@@ -44,13 +45,16 @@ mod unix {
                 }
                 taken => taken.unwrap_or(0),
             };
-            Ok(Writing { input: self, taken })
+            Ok(Writing {
+                input: self.clone(),
+                taken,
+            })
         }
         /// Nothing is ever left to withdraw.
         pub(crate) fn stop(&self) {}
     }
 
-    impl Writing<'_> {
+    impl Writing {
         /// How many bytes were handed over. Without any it first waits for room.
         pub(crate) fn finish(self, deadline: Instant) -> io::Result<usize> {
             if self.taken == 0 {
@@ -71,7 +75,7 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::marker::PhantomData;
+    use crate::transport::protected::Secret;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
@@ -81,21 +85,26 @@ mod windows {
 
     const CHUNK: usize = 16 * 1024;
 
-    /// One overlapped write. The system uses the bytes and `overlapped` until it has ended.
-    pub(crate) struct Writing<'a> {
-        input: &'a Input,
+    /// One overlapped write. The system uses `bytes` and `overlapped` until it has ended, so
+    /// this owns them and is dropped only after that.
+    pub(crate) struct Writing {
+        input: Arc<Input>,
         overlapped: Box<OVERLAPPED>,
         event: OwnedHandle,
         pending: bool,
-        bytes: PhantomData<&'a [u8]>,
+        /// A copy, so that the write can outlast its caller. Cleared when dropped.
+        bytes: Secret,
     }
+    // SAFETY: the pointers in `overlapped` are the event, which this owns, and values of the
+    // system. Any thread may wait for the write.
+    unsafe impl Send for Writing {}
 
     impl Input {
         /// The standard library opens this end of the pipe for overlapped writes.
         pub(crate) fn new(pipe: ChildStdin) -> io::Result<Self> {
             Ok(Self(pipe))
         }
-        pub(crate) fn begin<'a>(&'a self, bytes: &'a [u8]) -> io::Result<Writing<'a>> {
+        pub(crate) fn begin(self: &Arc<Self>, bytes: &[u8]) -> io::Result<Writing> {
             // SAFETY: a new event without a name, owned below.
             let event = unsafe { CreateEventW(null(), 1, 0, null()) };
             if event.is_null() {
@@ -103,20 +112,20 @@ mod windows {
             }
             // SAFETY: the handle is valid and has no other owner; zeroes are a valid OVERLAPPED.
             let mut writing = Writing {
-                input: self,
+                input: self.clone(),
                 overlapped: Box::new(unsafe { std::mem::zeroed() }),
                 event: unsafe { OwnedHandle::from_raw_handle(event) },
                 pending: false,
-                bytes: PhantomData,
+                bytes: Secret::new(bytes[..bytes.len().min(CHUNK)].to_vec()),
             };
             writing.overlapped.hEvent = event;
-            // SAFETY: `Writing` keeps the bytes borrowed and `overlapped` in place until the
-            // write has ended.
+            // SAFETY: `Writing` keeps its bytes and `overlapped` in place until the write has
+            // ended.
             let started = unsafe {
                 WriteFile(
                     self.0.as_raw_handle(),
-                    bytes.as_ptr(),
-                    bytes.len().min(CHUNK) as u32,
+                    writing.bytes.expose().as_ptr(),
+                    writing.bytes.len() as u32,
                     null_mut(),
                     &mut *writing.overlapped,
                 )
@@ -137,7 +146,7 @@ mod windows {
         }
     }
 
-    impl Writing<'_> {
+    impl Writing {
         /// Waits until the bytes are handed over. After an error some of them can be.
         pub(crate) fn finish(mut self, deadline: Instant) -> io::Result<usize> {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -147,15 +156,16 @@ mod windows {
             if waited == WAIT_OBJECT_0 {
                 return self.end();
             }
-            self.cancel();
-            self.end()
-                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+            // The withdrawal has no time limit of its own, so it does not hold up the caller,
+            // who now ends the process.
+            std::thread::spawn(move || drop(self));
+            Err(io::ErrorKind::TimedOut.into())
         }
         fn cancel(&self) {
             // SAFETY: the handle is open, and `overlapped` belongs to this write.
             unsafe { CancelIoEx(self.input.0.as_raw_handle(), &*self.overlapped) };
         }
-        /// Waits for the end of the write, which a cancellation brings at once.
+        /// Waits for the end of the write.
         fn end(&mut self) -> io::Result<usize> {
             let mut taken = 0;
             // SAFETY: as in `cancel`.
@@ -174,7 +184,12 @@ mod windows {
             Ok(taken as usize)
         }
     }
-    impl Drop for Writing<'_> {
+    impl Drop for Writing {
+        /// Withdraws a pending write and waits for its end, usually at once. If the withdrawal
+        /// fails, the end of the owner's process bounds the wait: it breaks the pipe, which
+        /// ends the write. Whoever stops waiting for a write ends that process. Only another
+        /// process that holds the owner's input could keep it longer; then this thread and the
+        /// bytes stay until it exits, and nothing is freed early.
         fn drop(&mut self) {
             if self.pending {
                 self.cancel();

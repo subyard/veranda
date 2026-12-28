@@ -203,6 +203,14 @@ impl StreamOwner {
             crate::client::review_plan(raw, OPERATION, "keys", ended)
         })
     }
+    /// Only the exchange with the process, without a reader.
+    fn exchange(&self) -> (std::process::Child, Exchange) {
+        let mut command = self.command();
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let input = Input::new(child.stdin.take().unwrap()).unwrap();
+        (child, Exchange::new(input))
+    }
     fn plan(&self, kind: Kind) -> Plan {
         self.plan_with(kind, &Cancel::default(), Ok(())).unwrap()
     }
@@ -1087,11 +1095,18 @@ fn cancel_closes_the_input_at_every_point_and_sends_nothing_more() {
             "received",
             "unknown cancelled",
         ),
-        // It starts only with the password, and none of it was handed over.
+        // Without an answer a root operation is unknown, also before the password.
         (
             Kind::RootPassword,
             true,
             &["end", "ready", "exit"],
+            "",
+            "unknown cancelled",
+        ),
+        (
+            Kind::RootPassword,
+            true,
+            &["end", "error:cancelled"],
             "",
             "unchanged cancelled",
         ),
@@ -1214,6 +1229,89 @@ fn a_ready_event_before_the_execution_ends_the_stream() {
     }
 }
 
+/// Whoever finds the violation ends the exchange, so no execution fits in between.
+#[test]
+fn a_rejected_event_leaves_no_moment_for_an_execution() {
+    let owner = StreamOwner::new(Kind::Credential, &[]);
+    let rejected: [fn(&Exchange) -> bool; 3] = [
+        |exchange| exchange.ready(),
+        |exchange| exchange.link(1),
+        |exchange| exchange.answered(),
+    ];
+    for reject in rejected {
+        let (mut child, exchange) = owner.exchange();
+        assert!(exchange.answered(), "the plan");
+        assert!(!reject(&exchange));
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(!exchange.execute(later, true, 64));
+        assert_eq!(exchange.ended(), Some(End::Broken));
+        child.wait().unwrap();
+    }
+}
+
+/// The pipe is full, and its reader neither reads nor ends.
+#[test]
+fn a_write_to_an_owner_that_does_not_read_returns_in_time() {
+    let kind = Kind::Credential;
+    let bytes = vec![b'v'; MAX_BYTES];
+    for cancels in [false, true] {
+        // The write alone, while the process stays alive.
+        let mut command = StreamOwner::new(kind, &[]).command();
+        let program = command.get_program().to_owned();
+        command = Command::new(program);
+        command.args(["-I", "-c", "import time; time.sleep(60)"]);
+        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+        let exchange = Exchange::new(Input::new(child.stdin.take().unwrap()).unwrap());
+        let limit = Duration::from_millis(if cancels { 60_000 } else { 500 });
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let progress = scope.spawn(|| exchange.send(&bytes, limit));
+            if cancels {
+                thread::sleep(Duration::from_millis(500));
+                exchange.end(End::Cancelled);
+            }
+            assert_eq!(progress.join().unwrap(), Progress::Part);
+        });
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let cause = if cancels {
+            End::Cancelled
+        } else {
+            End::TimedOut
+        };
+        assert_eq!(exchange.ended(), Some(cause));
+        assert!(child.try_wait().unwrap().is_none(), "the process ended");
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        // The whole stream, which also ends the process.
+        let owner = StreamOwner::new(kind, &["ready", "pause"])
+            .with("terms", json!({"input":{"maxBytes":MAX_BYTES}}))
+            .limited(|limits| {
+                limits.bytes = limit;
+                limits.grace.operation = Duration::from_secs(1);
+            });
+        let cancel = Cancel::default();
+        let plan = owner.plan_with(kind, &cancel, Ok(())).unwrap();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let outcome = scope.spawn(|| plan.confirm(Some(Secret::new(bytes.clone()))));
+            if cancels {
+                owner.wait_for("paused");
+                thread::sleep(Duration::from_millis(300));
+                cancel.cancel();
+            }
+            let expected = if cancels {
+                "unknown cancelled"
+            } else {
+                "unknown rpc_timeout"
+            };
+            assert_eq!(told(&outcome.join().unwrap()), expected);
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+        owner.assert_ends();
+    }
+}
+
 /// The owner asks for the bytes, stops reading when the pipe is full and reads on after the
 /// client has ended the stream.
 #[test]
@@ -1311,8 +1409,7 @@ fn a_plan_that_expires_during_its_last_check_is_not_executed() {
     assert_eq!(owner.methods(), ["operation.plan"]);
 
     // The admission itself refuses too, whether or not the watch was in time.
-    let mut child = owner.command().stdin(Stdio::piped()).spawn().unwrap();
-    let exchange = Exchange::new(Input::new(child.stdin.take().unwrap()).unwrap());
+    let (mut child, exchange) = owner.exchange();
     assert!(exchange.answered());
     assert!(!exchange.execute(Instant::now(), true, 0));
     assert_eq!(exchange.ended(), Some(End::Expired));

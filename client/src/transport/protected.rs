@@ -592,8 +592,7 @@ impl Plan {
             };
             let code = code.as_deref();
             let sent = sent != Progress::Nothing;
-            let ours = matches!(self.exchange.ended(), Some(End::Cancelled | End::TimedOut));
-            return if !unchanged(self.kind, announced && !sent, sent, ours, code, &error) {
+            return if !unchanged(self.kind, announced && !sent, sent, code, &error) {
                 unknown(&error)
             } else if sent && code == Some(ErrorCode::InvalidParams.as_str()) {
                 Outcome::Unchanged(NativeError {
@@ -703,20 +702,19 @@ impl Drop for Plan {
     }
 }
 
-/// Whether nothing was changed after `operation.execute` was sent. The owner starts only with
-/// the announced bytes: `waiting` says that they were announced and none was handed over, and
-/// `ours` that this client then closed the input. `code` is the owner's own error code, or
-/// `None` if the stream ended without an answer.
+/// Whether nothing was changed after `operation.execute` was sent. `waiting` says that bytes
+/// were announced and none was handed over. `code` is the owner's own error code, or `None` if
+/// the stream ended without an answer. Then a root operation is unknown, whoever closed the
+/// input: the contract says so of every lost connection after `operation.execute`.
 fn unchanged(
     kind: Kind,
     waiting: bool,
     sent: bool,
-    ours: bool,
     code: Option<&str>,
     error: &NativeError,
 ) -> bool {
     let Some(code) = code else {
-        return waiting && (ours || kind.stores_value());
+        return waiting && kind.stores_value();
     };
     waiting
         || match ErrorCode::parse(code) {

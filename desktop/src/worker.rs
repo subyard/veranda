@@ -1966,29 +1966,45 @@ mod tests {
     }
 
     #[test]
-    fn what_a_protected_stream_left_to_do_arrives_with_its_only_event() {
+    fn what_a_stream_left_to_do_arrives_with_its_end() {
         let events = Mutex::new(Invalidations::default());
         let operations = Mutex::new(HashMap::new());
         let at = Instant::now();
-        // As the client reports the end of a protected stream: no operation has it.
-        let event = VerandaEvent {
-            connection_id: Some("a".into()),
-            yard: Some("work".into()),
-            operation_id: None,
-            state: "stale".into(),
-            message: None,
-            error: None,
-            follow_ups: vec![FollowUp::RestartHost],
-            answer: Some(veranda_lib::client::Answer {
-                host_id: "atlas".into(),
-                at,
-            }),
-            snapshot: None,
+        let end = |outcome| {
+            let event = VerandaEvent {
+                connection_id: Some("a".into()),
+                yard: Some("work".into()),
+                operation_id: None,
+                state: "unknown".into(),
+                message: None,
+                error: None,
+                follow_ups: vec![FollowUp::RestartHost],
+                answer: Some(veranda_lib::client::Answer {
+                    host_id: "atlas".into(),
+                    at,
+                }),
+                snapshot: None,
+            };
+            let event = Some(event);
+            let heard = stream_event("operation-1", Told { outcome, event });
+            receive_event(&events, &operations, &Probe::default(), heard);
         };
-        receive_event(&events, &operations, &Probe::default(), event);
-        assert!(operations.lock().unwrap().is_empty());
-        let mut events = events.lock().unwrap();
-        assert_eq!(events.take(), [(Some("a".into()), false)]);
+        // What was not started leaves nothing to do, whatever comes with its end.
+        let refused = NativeError::new("root-authorization-failed", "Refused.");
+        end(Outcome::Unchanged(refused));
+        assert!(events.lock().unwrap().left.is_empty());
+        assert!(
+            operations
+                .lock()
+                .unwrap()
+                .remove("operation-1")
+                .unwrap()
+                .unchanged
+        );
+        end(Outcome::Done(None));
+        let operations = operations.lock().unwrap();
+        assert_eq!(operations["operation-1"].event.state, "completed");
+        let events = events.lock().unwrap();
         let [left] = &events.left[..] else {
             panic!("the rest is lost");
         };

@@ -862,7 +862,12 @@ fn a_failure_on_a_stream_has_the_causes_of_any_other() {
         op.root.given = true;
         let error = root_refusal(code);
         assert!(op.terminal("operation-1", "failed", Some(&error)));
+        op.nothing_started();
         op.explain(Some(&error), Obstacle::default());
+        // The host was not changed, so nothing that it shows now is the result of this.
+        let shown = NativeError::new("unread", "Nobody asked for it.");
+        assert!(!op.ran() && !op.verifying() && !op.verified(op.request, Err(&shown)));
+        assert!(op.finding.is_none() && op.follow_ups.is_empty());
         assert!(op.bar(false).unwrap().title.starts_with("Failed: "));
         op.causes(|refusal| {
             assert_eq!(refusal.code, code);

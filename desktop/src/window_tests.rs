@@ -5449,6 +5449,24 @@ fn a_password_removes_only_the_chosen_project_of_a_server() {
     assert!(fixture.shows("another one has its name now. Nothing was changed."));
     assert_eq!((sent(), fixture.requested("operation.execute")), (0, 0));
     fixture.fits_folded("a refused removal of a server");
+    // The server refuses the password, and somebody else removes the project meanwhile.
+    listed("p-1");
+    fixture.refresh();
+    fixture.press_bar("Review again");
+    fixture.reviews("Remove project");
+    fixture.click("Remove project");
+    fixture.asked(label);
+    fixture.answer(&invented());
+    fixture.wait("the refusal", || {
+        fixture.shows("The password is wrong, or the server asks for more than a password")
+    });
+    fixture.yards_with("remote-yards", &[("default", r#"{"projects": []}"#.into())]);
+    fixture.refresh();
+    fixture.wait("the other change", || fixture.shows("Projects: none yet"));
+    assert!(fixture.shows("Failed: Remove project shop") && !fixture.shows("Removed project"));
+    assert!(!fixture.shows("The host shows the result."));
+    assert!(!fixture.shows("Still to do"));
+    let refused = sent();
     // Another plan is for the same project, and what is left after it is told and kept.
     listed("p-1");
     fixture.refresh();
@@ -5472,7 +5490,8 @@ fn a_password_removes_only_the_chosen_project_of_a_server() {
     assert!(fixture.shows(restart));
     fixture.press_bar("Dismiss");
     assert!(fixture.shows("Still to do") && fixture.shows(restart));
-    assert_eq!((sent(), fixture.requested("operation.execute")), (1, 0));
+    let executed = (sent() - refused, fixture.requested("operation.execute"));
+    assert_eq!(executed, (1, 0));
     fixture.wait("the saved rest", || {
         let saved = fixture.stored("");
         saved.contains("restart-host") && !saved.contains("unknown")

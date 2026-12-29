@@ -704,8 +704,7 @@ pub fn ended(
 /// The plan said that the host may have to be restarted, and the operation stopped. Subyard gives no
 /// reason that Veranda could recognise.
 pub fn restart_due(place: Place) -> Told {
-    let first = place.first_word();
-    let cause = format!("{first} may have to be restarted now. Restart {place} and plan again.");
+    let cause = format!("Subyard gives no reason. If {place} was not restarted since the setup began, restart it and plan again. If it was, plan again.");
     Told::new(&cause, STAY_DONE, Next::PlanAgain)
 }
 fn cause(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) -> (String, Next) {

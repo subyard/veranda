@@ -776,11 +776,11 @@ fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
     let plain = || NativeError::new("owner_request_failed", "Fixed text.");
     let says = |bar: &Bar| {
         bar.detail
-            .contains("may have to be restarted now. Restart ")
+            .contains("was not restarted since the setup began, restart it")
     };
     let pressed = |bar: &Bar| bar.buttons.iter().map(|(one, _)| *one).collect::<Vec<_>>();
     let bar = end(false, "failed", true, plain());
-    assert!(says(&bar) && bar.detail.starts_with("This computer "));
+    assert!(says(&bar) && bar.detail.contains("If this computer was"));
     assert!(pressed(&bar).contains(&Button::ReviewAgain));
     // A server is read first, because nobody knows how far it came.
     let bar = end(true, "unknown", true, plain());

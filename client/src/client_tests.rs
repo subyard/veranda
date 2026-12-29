@@ -2299,6 +2299,62 @@ fn an_outdated_session_ends_after_its_operation() {
     );
 }
 
+fn assert_renewed(mode: &str, command: &str, expected: &str) {
+    let fixture = ManagerFixture::new(mode);
+    without_reopening(&fixture);
+    let client = &fixture.client;
+    let plan = client.plan(None, None, command.into(), vec![]).unwrap();
+    client.execute(&plan.plan_id, &plan.digest, true).unwrap();
+    loop {
+        let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if event.operation_id.as_deref() == Some(&plan.operation_id) && event.answer.is_some() {
+            assert_eq!(event.state, expected);
+            if mode == "manager-stale-execution" {
+                assert_eq!(event.error.unwrap().code, "plan_stale");
+            }
+            assert!(client.outdated(&fixture.session), "{mode}");
+            break;
+        }
+    }
+    closes(&fixture.session);
+}
+
+#[test]
+fn settings_session_ends_after_a_failed_change() {
+    assert_renewed("manager-refused-execution", "init", "failed");
+}
+
+#[test]
+fn settings_session_ends_after_an_unknown_change() {
+    assert_renewed("manager-follow-ups-failed", "init", "unknown");
+}
+
+#[test]
+fn settings_session_ends_after_a_stale_execution_of_any_command() {
+    assert_renewed("manager-stale-execution", "start", "failed");
+}
+
+#[test]
+fn settings_session_ends_after_a_stale_execution_on_a_stream() {
+    use protected::Kind;
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let owner = StreamOwner::new(Kind::RootPassword, &["error:plan_stale"]);
+    let plan = fixture
+        .client
+        .plan_on_stream(
+            fixture.session.clone(),
+            owner.command(),
+            protected_request(&fixture, Kind::RootPassword),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+    assert!(matches!(plan.outcome(None), protected::Outcome::Unknown(e) if e.code == "plan_stale"));
+    assert!(fixture.client.outdated(&fixture.session));
+    closes(&fixture.session);
+}
+
 #[test]
 fn a_session_does_not_outlive_the_release_or_the_settings_that_it_opened_with() {
     for (command, ends) in [("update", true), ("config", true), ("start", false)] {

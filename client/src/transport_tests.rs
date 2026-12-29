@@ -339,6 +339,9 @@ while True:
             exact = plans.pop(operation)
             exact['plan']['confirmed'] = True
             result = {'status':'ok'}
+            if mode == 'manager-stale-execution':
+                reply(request, error='plan_stale')
+                continue
             if mode == 'manager-refused-execution':
                 error = fixture('error-yard-ssh-active')['error']
                 send({'version':1, 'type':'response', 'id':request['id'],

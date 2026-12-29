@@ -53,7 +53,11 @@ pub(crate) fn parse(result: &Value) -> Vec<FollowUp> {
 /// release that opened it, and Subyard does not say so after an update. It also plans with the
 /// settings that it opened with, and does not say so after a change of them.
 pub(crate) fn renews(command: &str, follow_ups: &[FollowUp], server: bool) -> bool {
-    matches!(command, "update" | "migrate" | "config" | "integration")
+    // Resource commands are named by the owner. Even starting one can select its profile.
+    matches!(
+        command,
+        "update" | "migrate" | "config" | "integration" | "init" | "provision" | "teardown"
+    ) || !crate::actions::COMMANDS.contains(&command)
         || follow_ups.contains(&FollowUp::Reconnect)
         || (server && follow_ups.contains(&FollowUp::NewLogin))
 }
@@ -146,10 +150,21 @@ mod tests {
     #[test]
     fn a_new_login_is_a_new_connection_only_on_a_server() {
         let login = [FollowUp::NewLogin];
-        assert!(renews("init", &login, true) && !renews("init", &login, false));
-        assert!(renews("init", &[FollowUp::Reconnect], false));
-        assert!(!renews("init", &[FollowUp::RestartHost], true));
-        for command in ["update", "migrate", "config", "integration"] {
+        assert!(renews("start", &login, true) && !renews("start", &login, false));
+        assert!(renews("start", &[FollowUp::Reconnect], false));
+        assert!(!renews("start", &[FollowUp::RestartHost], true));
+        for command in [
+            "update",
+            "migrate",
+            "config",
+            "integration",
+            "init",
+            "teardown",
+            "provision",
+            "herdr",
+            "orca",
+            "another-resource",
+        ] {
             assert!(renews(command, &[], false), "{command}");
         }
         let server = Place::Server("harbor");

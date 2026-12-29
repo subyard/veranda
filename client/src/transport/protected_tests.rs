@@ -219,7 +219,7 @@ impl StreamOwner {
             diagnostics: Some(DiagnosticLog::new(self.fixture.store_root())),
             limits: self.limits,
             admit,
-            finished: Box::new(move |follow_ups| {
+            finished: Box::new(move |follow_ups, _| {
                 finished.lock().unwrap().push(follow_ups);
                 unheard()
             }),
@@ -1530,7 +1530,7 @@ fn a_released_engine_speaks_the_same_order() {
                 diagnostics: None,
                 limits: LIMITS,
                 admit: Box::new(|| Ok(())),
-                finished: Box::new(|_| unheard()),
+                finished: Box::new(|_, _| unheard()),
             }
             .plan(&Cancel::default(), |raw, ended| {
                 crate::client::review_plan(raw, OPERATION, name, ended)

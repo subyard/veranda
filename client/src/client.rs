@@ -2084,10 +2084,10 @@ impl Client {
             }),
             // In the order of `execute_reviewed`: nobody is to hear of a new connection before the
             // end of the operation, and nobody asks for its result in an outdated session.
-            finished: Box::new(move |follow_ups| {
+            finished: Box::new(move |follow_ups, error| {
                 let answered = Instant::now();
-                let outdated =
-                    follow_ups::renews(&ran, &follow_ups, session.key.connection.is_some());
+                let outdated = error.is_some_and(execute_refused)
+                    || follow_ups::renews(&ran, &follow_ups, session.key.connection.is_some());
                 session.dirty.store(true, Ordering::Release);
                 let client = finishing.upgrade();
                 if let Some(client) = &client {
@@ -2271,7 +2271,7 @@ impl Client {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
             let answered = Instant::now();
             let server = held.session.key.connection.is_some();
-            let refused = result.as_ref().err().is_some_and(context_changed);
+            let refused = result.as_ref().err().is_some_and(execute_refused);
             let (mut follow_ups, mut failure) = (vec![], None);
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
@@ -2296,7 +2296,7 @@ impl Client {
                     ("failed", message)
                 }
             };
-            // Also after a failure: the other release can be active by then.
+            // Even a failed operation may have changed the settings or active release.
             let outdated = refused || follow_ups::renews(&held.command, &follow_ups, server);
             if let Ok(mut running) = client.running.lock() {
                 running.remove(&held.plan.operation_id);
@@ -2811,6 +2811,10 @@ pub(crate) fn required(value: &str, limit: usize) -> bool {
 /// store failures, such as a busy lock, leave the session open for retry.
 fn retires_session(error: &NativeError) -> bool {
     error.code == "connection_changed"
+}
+// A plan can be stale because its session opened with settings that no longer apply.
+fn execute_refused(error: &NativeError) -> bool {
+    context_changed(error) || error.code == ErrorCode::PlanStale.as_str()
 }
 fn context_changed(error: &NativeError) -> bool {
     error.code == ErrorCode::OwnerContextChanged.as_str()

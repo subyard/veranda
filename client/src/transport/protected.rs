@@ -204,7 +204,8 @@ fn end(engine: Arc<Engine>, grace: Grace, cause: End) {
 type Admit = Box<dyn Fn() -> Result<(), NativeError> + Send>;
 /// Told after an execution, before anybody hears of its end. Returns what is known about that beside
 /// the outcome, and what comes after everybody has heard of it.
-type Finished = Box<dyn FnOnce(Vec<FollowUp>) -> (VerandaEvent, After) + Send>;
+type Finished =
+    Box<dyn FnOnce(Vec<FollowUp>, Option<&NativeError>) -> (VerandaEvent, After) + Send>;
 type After = Box<dyn FnOnce() + Send>;
 
 /// The end of a confirmed plan.
@@ -568,7 +569,11 @@ impl Plan {
         let mut follow_ups = vec![];
         let outcome = self.exchange(&id, value, &mut follow_ups);
         if let Some(finished) = self.finished.take() {
-            *ended = Some(finished(follow_ups));
+            let error = match &outcome {
+                Outcome::Done(_) => None,
+                Outcome::Unknown(error) | Outcome::Unchanged(error) => Some(error),
+            };
+            *ended = Some(finished(follow_ups, error));
         }
         outcome
     }

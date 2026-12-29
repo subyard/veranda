@@ -895,6 +895,20 @@ fn receive_event(
         pending.hint(event.connection_id, event.snapshot.is_some());
     }
 }
+/// [`receive_event`] adds what is left to do first and the end after it. This takes them the other way
+/// round, so that no end is handed out before what it left to do.
+fn take_operations(
+    events: &Mutex<Invalidations>,
+    operations: &Mutex<HashMap<String, Heard>>,
+    keep: impl FnOnce(Vec<Remainder>),
+) -> Vec<Heard> {
+    let ended = std::mem::take(&mut *operations.lock().unwrap());
+    let left = events
+        .lock()
+        .map(|mut events| std::mem::take(&mut events.left));
+    keep(left.unwrap_or_default());
+    ended.into_values().collect()
+}
 /// One current read, preference write and trust command, independent of click/event frequency.
 /// The worker sleeps on the condition variable; no idle timer or polling loop.
 pub struct Worker {
@@ -1508,13 +1522,10 @@ impl Worker {
         wake.notify_one();
         true
     }
-    pub fn take_operations(&self) -> Vec<Heard> {
-        self.operation_events
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, heard)| heard)
-            .collect()
+    /// The operations that said something since the last call. What they left to do is given to `keep`
+    /// before that.
+    pub fn take_operations(&self, keep: impl FnOnce(Vec<Remainder>)) -> Vec<Heard> {
+        take_operations(&self.events, &self.operation_events, keep)
     }
     pub fn save(&self, selection: NavigationSelection) {
         let (lock, wake) = &*self.pending;
@@ -1529,14 +1540,6 @@ impl Worker {
         self.events
             .lock()
             .map(|mut events| events.take())
-            .unwrap_or_default()
-    }
-
-    /// What was left to do since the last call.
-    pub fn take_left(&self) -> Vec<Remainder> {
-        self.events
-            .lock()
-            .map(|mut events| std::mem::take(&mut events.left))
             .unwrap_or_default()
     }
 
@@ -2018,6 +2021,43 @@ mod tests {
         let mut state = AppState::default();
         state.keep(left, &Marks::default());
         assert_eq!(state.follow_ups.len(), 1);
+    }
+
+    /// An operation ends while the window keeps what others left to do.
+    #[test]
+    fn no_end_is_handed_out_before_what_it_left_to_do_is_kept() {
+        let (events, operations) = Default::default();
+        let end = |id: &str| {
+            let event = VerandaEvent {
+                connection_id: Some("a".into()),
+                yard: None,
+                operation_id: Some(id.into()),
+                state: "completed".into(),
+                message: None,
+                error: None,
+                follow_ups: vec![FollowUp::RestartHost],
+                answer: Some(veranda_lib::client::Answer {
+                    host_id: "atlas".into(),
+                    at: Instant::now(),
+                }),
+                snapshot: None,
+            };
+            receive_event(&events, &operations, &Probe::default(), event);
+        };
+        let state = std::cell::RefCell::new(AppState::default());
+        let ended = |between: &dyn Fn()| {
+            let heard = take_operations(&events, &operations, |left| {
+                for left in &left {
+                    state.borrow_mut().keep(left, &Marks::default());
+                }
+                between();
+            });
+            let ids: Vec<_> = heard.into_iter().map(|it| it.event.operation_id).collect();
+            (ids, state.borrow().follow_ups.len())
+        };
+        assert_eq!(ended(&|| end("one")), (vec![], 0), "it waits for its rest");
+        assert_eq!(ended(&|| {}), (vec![Some("one".into())], 1));
+        assert_eq!(ended(&|| {}), (vec![], 1), "and nothing comes twice");
     }
 
     #[test]

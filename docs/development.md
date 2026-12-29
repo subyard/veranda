@@ -387,7 +387,8 @@ cannot be confirmed there; the review says who has to do the step.
 
 Follow-ups of an operation ([`desktop/src/follow_ups.rs`](../desktop/src/follow_ups.rs)) are saved by their
 kind, without any text of the host. They arrive with the end of an operation, also of a
-[protected stream](#protected-streams), whose only event is `stale`. On this computer a restart is recognised
+[protected stream](#protected-streams), whose only event is `stale`. The window keeps them before it shows
+that end (`Worker::take_operations`), because the bar shows only what is kept. On this computer a restart is recognised
 by the boot ID and a new login by the login session or the groups. A new login on a server and another
 release end only with an answer of a session that was opened after the operation, never of a cached one.
 Subyard does not tell whether a server was restarted, so there the user says that it is done.

@@ -73,7 +73,7 @@ use subyard_veranda::state::{
 use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
-use subyard_veranda::worker::{Details, OwnerCommand, Planning, Update, Worker};
+use subyard_veranda::worker::{Details, OwnerCommand, Planning, Remainder, Update, Worker};
 use veranda_lib::actions::{Action as Planned, Extent};
 use veranda_lib::client::{product_version, Part, Setting, SlowParts};
 use veranda_lib::functions::Function;
@@ -1283,9 +1283,8 @@ impl Window {
     }
 
     /// Everything that an operation left to do goes through here, whoever carried it out.
-    fn keep_follow_ups(&self) {
-        let left = self.worker.borrow().take_left();
-        for left in &left {
+    fn keep_follow_ups(&self, left: &[Remainder]) {
+        for left in left {
             self.state.borrow_mut().keep(left, &Marks::read());
         }
         if !left.is_empty() {
@@ -1355,8 +1354,10 @@ impl Window {
         if !self.model.borrow().initialized {
             return;
         }
-        self.keep_follow_ups();
-        for heard in self.worker.borrow().take_operations() {
+        let worker = self.worker.borrow();
+        let ended = worker.take_operations(|left| self.keep_follow_ups(&left));
+        drop(worker);
+        for heard in ended {
             let event = heard.event;
             if let Some(id) = &event.operation_id {
                 let changed = self

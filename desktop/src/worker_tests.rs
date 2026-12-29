@@ -365,7 +365,7 @@ fn reopen_actor() {
             assert_eq!(result.map_err(|failure| failure.0).unwrap(), operation_id);
             started = true;
         }
-        for heard in worker.take_operations() {
+        for heard in worker.take_operations(drop) {
             let event = heard.event;
             if event.operation_id.as_deref() == Some(operation_id.as_str()) {
                 assert_eq!(event.state, "unknown");

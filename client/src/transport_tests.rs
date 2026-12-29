@@ -94,10 +94,14 @@ elif mode == 'capability-missing':
 elif mode == 'settings-unloaded':
     # The settings of the host itself: it offers no inventory and tells why.
     result['capabilities'].remove('owner-inventory-v1')
+elif mode == 'manager-shared-without-history-or-applied':
+    result['capabilities'] = [name for name in result['capabilities']
+                              if name not in ('host-sync-history-v1', 'settings-applied-v1')]
 elif mode.startswith('manager-revision-'):
     # manager-revision-REVISION-CAPABILITY: an owner of that revision without the capability.
     revision, missing = mode.removeprefix('manager-revision-').removesuffix('-slow-unwind').split('-', 1)
     result['contractRevision'] = int(revision)
+    result['capabilities'].append('config-set-pull-v1')
     if missing != 'complete': result['capabilities'].remove(missing)
 elif mode.startswith('manager-root-'):
     # manager-root-JSON: what the plan says about root and how the operation is refused.

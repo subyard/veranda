@@ -3794,12 +3794,28 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
     };
     let set = || config(&["set", "SSH_PORT", "2223"]);
     let pull = || config(&["sync", "pull"]);
+    let receive_and_save = || {
+        config(&[
+            "set", "SSH_PORT", "2223", "--scope", "shared", "--git", "--pull",
+        ])
+    };
+    let take_shared = || config(&["sync", "pull", "--set-aside"]);
     let keys = || ("keys", None, vec!["sync".into(), "--all".into()]);
     // A profile can have the name of a command.
     let provision = || ("provision", None, vec!["sync".into()]);
     for (capability, refused, accepted) in [
         ("operation-steps-v1", vec![set(), pull(), create()], vec![]),
         ("yard-bootstrap-v1", vec![create()], vec![set(), pull()]),
+        (
+            "config-set-pull-v1",
+            vec![receive_and_save()],
+            vec![take_shared()],
+        ),
+        (
+            "yard-readiness-detail-v1",
+            vec![take_shared()],
+            vec![receive_and_save()],
+        ),
         (
             "host-sync-status-v1",
             vec![pull(), keys()],
@@ -3828,6 +3844,28 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
     let manager = ManagerFixture::new("manager-revision-7-session-prepare-v1");
     let launch = manager.client.launch(None, None, None, "shell".into());
     assert_eq!(launch.err().unwrap().code, "capability_missing");
+}
+
+#[test]
+fn shared_host_says_when_settings_history_and_applied_settings_are_unavailable() {
+    use crate::shared::state::{AppliedRead, Link, Server};
+
+    let manager = ManagerFixture::new("manager-shared-without-history-or-applied");
+    let read = manager
+        .client
+        .shared_host(
+            None,
+            AlsoAsk {
+                server: true,
+                applied: true,
+                unsent: false,
+            },
+        )
+        .unwrap();
+    assert!(matches!(read.link, Ok(Link::Connected(_))));
+    let unavailable = "This server does not offer this.";
+    assert!(matches!(read.server, Server::Unavailable(why) if why == unavailable));
+    assert!(matches!(read.applied, AppliedRead::Unavailable(why) if why == unavailable));
 }
 
 /// A session of its own for a named yard, which nothing tells about changes.

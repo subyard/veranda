@@ -14,7 +14,9 @@ pub struct Integrations {
 #[derive(Clone, Debug, Deserialize)]
 struct Selection {
     /// `null` is an empty list.
+    #[serde(deserialize_with = "Option::deserialize")]
     requested: Option<Vec<String>>,
+    #[serde(deserialize_with = "Option::deserialize")]
     effective: Option<Vec<String>>,
     allows_coding_tools: bool,
     suppressed: bool,
@@ -117,6 +119,14 @@ mod tests {
             let mut wrong = answer();
             *wrong.pointer_mut(place).unwrap() = value;
             assert!(read(wrong).is_err(), "{place}");
+        }
+    }
+    #[test]
+    fn missing_lists_are_not_empty_lists() {
+        for name in ["requested", "effective"] {
+            let mut value = answer();
+            value["selection"].as_object_mut().unwrap().remove(name);
+            assert!(read(value).is_err());
         }
     }
 }

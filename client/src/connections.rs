@@ -65,6 +65,7 @@ impl NavigationSelection {
                     | "Projects"
                     | "Profiles"
                     | "Settings"
+                    | "Apps"
                     | "Environments"
                     | "Repository"
                     | "Keys and secrets"

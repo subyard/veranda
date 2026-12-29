@@ -166,6 +166,19 @@ impl Task {
                 // A folder that is used in place cannot be added from here.
                 NO_WAY_BACK,
             ),
+            (app, ["down"]) => {
+                let name = ToolId::parse(app).map_or("the app".into(), |id| id.name());
+                (
+                    say(
+                        format!("Turn off {name} in {object}"),
+                        format!("Turning off {name} in {object}"),
+                        format!("Turned off {name} in {object}"),
+                    ),
+                    "Turn off",
+                    this.into(),
+                    "You can turn the app on again, but ended sessions cannot be restored.",
+                )
+            }
             ("integration", [turn @ ("enable" | "disable"), id]) => {
                 let tool = ToolId::parse(id).map_or("a tool".into(), |tool| tool.name());
                 let on = *turn == "enable";

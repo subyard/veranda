@@ -5,6 +5,7 @@ use veranda_lib::functions::{Function, Subyard};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Overview,
+    Apps,
     Settings,
     Environments,
     Repository,
@@ -12,8 +13,9 @@ pub enum Section {
     Network,
 }
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Overview,
+        Self::Apps,
         Self::Settings,
         Self::Environments,
         Self::Repository,
@@ -24,6 +26,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::Apps => "Apps",
             Self::Settings => "Settings",
             Self::Environments => "Environments",
             Self::Repository => "Repository",
@@ -33,6 +36,7 @@ impl Section {
     }
     pub fn icon(self, yard: bool) -> &'static str {
         match self {
+            Self::Apps => "veranda-code-symbolic",
             Self::Overview if yard => "veranda-yard-symbolic",
             Self::Overview => "veranda-server-symbolic",
             Self::Settings => "veranda-settings-symbolic",
@@ -54,7 +58,12 @@ impl Section {
             Section::Network,
         ];
         match (yard, network) {
-            (true, _) => &[Self::Overview, Self::Settings, Self::Environments],
+            (true, _) => &[
+                Self::Overview,
+                Self::Apps,
+                Self::Settings,
+                Self::Environments,
+            ],
             (false, true) => &HOST,
             (false, false) => &HOST[..4],
         }

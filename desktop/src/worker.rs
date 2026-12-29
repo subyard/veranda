@@ -29,6 +29,11 @@ use veranda_lib::shared::state::{HostKey, HostRead};
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
 
 pub enum Update {
+    Installed(veranda_lib::installed::Installed),
+    Apps(
+        Basis,
+        Box<Result<veranda_lib::client::YardApps, NativeError>>,
+    ),
     Initialized {
         connections: Vec<ConnectionSummary>,
         selection: Option<Box<NavigationSelection>>,
@@ -924,6 +929,7 @@ pub struct Worker {
     slow: Arc<SlowQueue>,
     /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
     looks: Arc<SlowQueue>,
+    apps: Arc<SlowQueue>,
     loader: Arc<Loader>,
     /// It asks Git servers as well, so it holds up no inventory.
     shared: Arc<Loader<Question>>,
@@ -1327,6 +1333,7 @@ impl Worker {
                 pages,
                 slow,
                 looks: Arc::default(),
+                apps: Arc::default(),
                 loader: Arc::default(),
                 shared: Arc::default(),
                 cancellation: None,
@@ -1469,6 +1476,28 @@ impl Worker {
             let _ = replies.send_blocking(look(&native, basis));
         };
         self.looks.ask(basis, read, &self.updates);
+    }
+    pub fn detect_apps(&self) {
+        let replies = self.updates.clone();
+        thread::spawn(move || {
+            let _ = replies.send_blocking(Update::Installed(
+                veranda_lib::installed::Installed::detect(),
+            ));
+        });
+    }
+    pub fn apps(&self, basis: Basis) {
+        let native = self.client.clone();
+        self.apps.ask(
+            basis,
+            move |basis, replies| {
+                let scope = basis.scope();
+                if let Some(yard) = scope.yard.clone() {
+                    let answer = native.apps(scope.connection.clone(), yard);
+                    let _ = replies.send_blocking(Update::Apps(basis, Box::new(answer)));
+                }
+            },
+            &self.updates,
+        );
     }
     pub fn details(&self, basis: Basis) {
         let mark = self.events.lock().unwrap().asks(&basis.scope().connection);
@@ -1625,6 +1654,7 @@ impl Worker {
         self.pages.stop();
         self.slow.stop();
         self.looks.stop();
+        self.apps.stop();
         thread::spawn(move || {
             native.shutdown();
             if let Some(cancellation) = cancellation {

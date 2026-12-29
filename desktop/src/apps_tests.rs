@@ -342,7 +342,7 @@ fn each_state_of_herdr_has_its_sentence_and_button() {
         ),
         (
             |yard| yard.access["computers"] = json!([]),
-            "The yard does not know the key of this computer.",
+            "The key of this computer is missing in this yard.",
             Attention,
             Some(("Allow this computer…", "NotYet")),
         ),
@@ -466,13 +466,13 @@ fn vs_code_needs_itself_its_extension_and_the_key() {
         ),
         (
             |yard| yard.access["computers"] = json!([]),
-            "The yard does not know the key of this computer.",
+            "The key of this computer is missing in this yard.",
             Attention,
             Some("Allow this computer…"),
         ),
         (
             |yard| yard.connections.keys = None,
-            "Veranda cannot tell whether the yard accepts the key of this computer.",
+            "Veranda cannot tell whether the key of this computer is accepted.",
             Unknown,
             Some("Show projects"),
         ),
@@ -779,6 +779,7 @@ fn an_app_of_another_profile_needs_no_new_code_and_other_services_are_no_apps() 
         [
             ("later/core", "Later app"),
             ("herdr/herdr", "Herdr"),
+            ("orca", "Orca"),
             ("vscode", "VS Code")
         ]
     );
@@ -811,7 +812,12 @@ fn a_part_that_is_missing_leaves_the_others() {
     let mut apps = yard.apps();
     apps.tools = failed();
     let page = yard.page_of(&apps, None);
-    assert_eq!(page.apps.len(), 2);
+    assert_eq!(page.apps.len(), 3);
+    assert_eq!(
+        page.apps[1].sentence,
+        "This host does not offer Orca in this yard."
+    );
+    assert!(page.apps[1].switch.is_none() && page.apps[1].button.is_none());
     assert_eq!(page.tools.unwrap_err(), "No answer.");
 }
 
@@ -820,7 +826,8 @@ fn coding_tools_have_a_switch_each_and_a_tool_turned_off_stays_in_the_list() {
     let mut yard = Yard::new(&[]);
     // The host checks no name in this setting.
     yard.settings = json!([setting("lathe chisel ../x;y --yes")]);
-    let brief = |yard: &Yard| -> Vec<(String, &'static str, Option<bool>, Option<Vec<String>>)> {
+    type Summary = (String, &'static str, Option<bool>, Option<Vec<String>>);
+    let brief = |yard: &Yard| -> Vec<Summary> {
         let tools = yard.page().tools.unwrap().into_iter();
         tools
             .map(|tool| {
@@ -872,7 +879,7 @@ fn coding_tools_have_a_switch_each_and_a_tool_turned_off_stays_in_the_list() {
     yard.tools["selection"]["suppressed"] = json!(true);
     assert_eq!(
         yard.page().tools.unwrap_err(),
-        "This yard does not run coding tools."
+        "Coding tools cannot run in this yard."
     );
 }
 fn setting(names: &str) -> Value {
@@ -1000,7 +1007,7 @@ fn a_yard_is_never_called_stopped_while_something_works_in_it_or_nobody_knows() 
 
 #[test]
 fn the_newer_of_the_state_and_the_list_counts() {
-    let again = "Reading the yard again…";
+    let again = "Checking this yard…";
     let connected = "Connected as “atlas-web” · 1 project.";
     // State of the yard, when it was seen, list says running, end of an operation.
     for (state, seen, running, ended, sentence, outdated) in [
@@ -1077,7 +1084,7 @@ fn only_the_command_of_herdr_is_named_as_what_it_is() {
         assert_eq!(row.state, state);
         assert_eq!(
             row.checks[0].cause.as_deref(),
-            Some("Only the command hc of Herdr was found on this computer, not the app.")
+            Some("Veranda found Herdr’s command-line tool only.")
         );
     }
 }
@@ -1167,6 +1174,7 @@ fn asks(
 ) -> usize {
     let mut asked = 0;
     while let Some(again) = which(&yard.page()) {
+        assert_eq!(again.pause.as_secs(), [0, 5, 15, 30, 60][asked]);
         count(&mut yard.asked).begin(&again);
         asked += 1;
         assert!(asked < 100, "for ever");
@@ -1185,7 +1193,7 @@ fn turning_an_app_off_never_shows_it_on_again() {
     yard.operation = None;
     yard.ended = Some(2);
     let page = yard.page();
-    assert_eq!(page.apps[0].sentence, "Reading the yard again…");
+    assert_eq!(page.apps[0].sentence, "Checking this yard…");
     assert_eq!(page.apps[0].switch.as_ref().unwrap().on, None);
     assert!(page.outdated.is_some() && page.unchecked.is_some());
     // The next answers: the list is of now, the check is an old one.
@@ -1220,7 +1228,7 @@ fn a_yard_that_starts_with_an_app_that_is_off_shows_it_off() {
     assert_eq!(yard.row().switch.unwrap().on, None);
     // Somebody else starts it, so no operation of Veranda ends.
     yard.yard.state = "running".into();
-    assert_eq!(yard.row().sentence, "Reading the yard again…");
+    assert_eq!(yard.row().sentence, "Checking this yard…");
     assert!(yard.page().outdated.is_some());
     yard.times.remove(0);
     yard.running = true;
@@ -1247,7 +1255,7 @@ fn a_read_that_fails_is_asked_for_only_a_few_times() {
     // No new answer comes, so the times stay as they are.
     let made = asks(&mut yard, |page| page.unchecked, |asked| &mut asked.yard);
     assert_eq!(made, PAUSES.len());
-    assert_eq!(yard.row().sentence, "Reading the yard again…");
+    assert_eq!(yard.row().sentence, "Checking this yard…");
     // The operation can have set up an app that the old list calls not selected.
     yard.resources[0]["selected"] = json!(false);
     assert_eq!(yard.row().switch.unwrap().on, None);
@@ -1376,4 +1384,22 @@ fn an_app_that_cannot_run_here_has_a_switch_only_to_turn_it_off() {
     for change in blocked {
         assert!(row(change).switch.unwrap().change.is_err());
     }
+}
+
+#[test]
+fn the_next_review_only_starts_an_offered_app_that_is_off() {
+    let mut yard = Yard::new(&[machine()]);
+    assert!(start(&yard.apps(), "orca").is_none());
+    assert!(start(&yard.apps(), "herdr").is_none());
+    yard.resources[0]["state"] = json!("unknown");
+    assert!(start(&yard.apps(), "herdr").is_none());
+    yard.resources[0]["selected"] = json!(false);
+    let plan = start(&yard.apps(), "herdr").unwrap();
+    assert_eq!(words(&plan), "herdr up");
+    assert_eq!(plan.yard().1, Some(yard.yard.key()));
+    yard.resources[0]["plannable"] = json!([]);
+    assert!(start(&yard.apps(), "herdr").is_none());
+    yard.resources[0]["plannable"] = json!(["up"]);
+    yard.resources[0]["unsupported"] = json!([{"code":"policy-disabled","text":"Unavailable."}]);
+    assert!(start(&yard.apps(), "herdr").is_none());
 }

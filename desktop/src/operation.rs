@@ -140,6 +140,8 @@ pub struct Operation<P = OperationPlan> {
     pub place: Asked,
     pub take: bool,
     pub basis: Option<Box<HostRead>>,
+    pub next_apps: Vec<String>,
+    pub ends: Option<String>,
     pub task: Task,
     pub phase: Phase,
     pub plan: Option<P>,
@@ -275,6 +277,8 @@ impl<P> Operation<P> {
             take: ask.take,
             basis: ask.basis,
             unsent: None,
+            next_apps: vec![],
+            ends: None,
             task,
             phase: Phase::Planning,
             plan: None,
@@ -561,6 +565,16 @@ impl<P> Operation<P> {
     /// What the plan of the host leaves out. `yard` is what is known about its yard now. The host
     /// can add a warning to that with its assessment, and never take one away.
     fn known(&self, yard: Option<&LocalYard>, assessment: Option<&PlanAssessment>) -> OwnWords {
+        if let Some(ends) = &self.ends {
+            return OwnWords {
+                notes: Notes {
+                    losses: vec![ends.clone()],
+                    effects: vec![],
+                },
+                loses: true,
+                deletes: false,
+            };
+        }
         let Some(action) = Action::of_request(&self.command, &self.arguments) else {
             return OwnWords::default();
         };

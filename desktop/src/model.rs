@@ -983,7 +983,7 @@ pub(crate) mod tests {
         for (yard, tabs) in [
             (
                 Some("default"),
-                vec!["Overview", "Settings", "Environments"],
+                vec!["Overview", "Apps", "Settings", "Environments"],
             ),
             (None, vec!["Overview", "Settings", "Repository"]),
         ] {

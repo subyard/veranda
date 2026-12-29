@@ -20,7 +20,7 @@ use veranda_lib::protocol::{
     UnsupportedCode, YardKind,
 };
 use veranda_lib::read_start::ReadStart;
-use veranda_lib::readiness::{Finding, Readiness};
+use veranda_lib::readiness::{Finding, Readiness, Record};
 use veranda_lib::resources::{Resource, Resources};
 
 const HERDR: &str = "herdr";
@@ -357,6 +357,7 @@ pub struct Asked {
     pub yard: Tries,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Page {
     /// `YardApps` is older than the last change of the yard: `Client::apps` has to be read again.
     pub outdated: Option<Again>,
@@ -380,6 +381,23 @@ pub fn page(facts: &Facts) -> Option<Page> {
         Ok(list) => {
             let shown = list.resources.iter().filter(|resource| is_app(resource));
             apps.extend(shown.map(|resource| service(facts, resource)));
+            // An app offered at creation can be absent from the new yard's list.
+            for (profile, name, presence) in [
+                (HERDR, "Herdr", facts.installed.herdr),
+                (ORCA, "Orca", facts.installed.orca),
+            ] {
+                if presence == Presence::Installed
+                    && !list.resources.iter().any(|r| r.profile == profile)
+                {
+                    let mut row = Row::new(profile, name);
+                    row.says(
+                        CheckState::Info,
+                        format!("This host does not offer {name} in this yard."),
+                        None,
+                    );
+                    apps.push(row);
+                }
+            }
         }
         Err(text) => unread = Some(text),
     }
@@ -430,8 +448,20 @@ pub fn for_new_yard<'a>(
     kind: &YardKind,
     installed: &Installed,
 ) -> Vec<&'a str> {
+    candidates(offered, Some(kind), installed)
+}
+
+/// Presets do not disclose the kind until the host creates the yard.
+pub fn candidates<'a>(
+    offered: &[&'a str],
+    kind: Option<&YardKind>,
+    installed: &Installed,
+) -> Vec<&'a str> {
     let fits = |profile: &&&str| match **profile {
-        HERDR => installed.herdr == Presence::Installed && *kind == YardKind::Container,
+        HERDR => {
+            installed.herdr == Presence::Installed
+                && kind.is_none_or(|kind| *kind == YardKind::Container)
+        }
         ORCA => installed.orca == Presence::Installed,
         _ => false,
     };
@@ -459,7 +489,7 @@ impl Power {
             Self::Running => return None,
             Self::Starting => "The yard is starting.",
             Self::Changing => CHANGING,
-            Self::Outdated => "Veranda is reading the yard again.",
+            Self::Outdated => "Veranda is checking this yard.",
             Self::Old => "The last known state of the yard is old.",
             Self::Stopped => "The yard is not running.",
             Self::NotCreated => "The yard is not created yet.",
@@ -564,7 +594,7 @@ fn not_running(facts: &Facts, power: Power, row: &mut Row) -> bool {
         Power::Running => return false,
         Power::Starting => (CheckState::Info, "The yard is starting…"),
         Power::Changing => (CheckState::Info, "Changing…"),
-        Power::Outdated => (CheckState::Info, "Reading the yard again…"),
+        Power::Outdated => (CheckState::Info, "Checking this yard…"),
         Power::Old => (
             CheckState::Unknown,
             "The last known state is old. Choose “Check again”.",
@@ -593,7 +623,7 @@ fn here<'a>(facts: &'a Facts, profile: &str) -> Here<'a> {
     match profile {
         HERDR => Here {
             presence: installed.herdr,
-            only: (installed.hc == Presence::Installed).then_some("the command hc"),
+            only: (installed.hc == Presence::Installed).then_some("command-line tool"),
             page: Some("https://herdr.dev"),
             link: &connections.herdr,
         },
@@ -704,15 +734,9 @@ fn position(resource: &Resource) -> Option<bool> {
 fn off(facts: &Facts, resource: &Resource, here: &Here, mut row: Row) -> Row {
     let name = row.name.clone();
     let findings = findings(facts, resource, &name);
-    let current = facts.holds(facts.checked)
-        && facts
-            .readiness
-            .and_then(|part| part.value().ok())
-            .is_some_and(|r| r.freshness == ReadinessFreshness::Current && r.running);
     let sentence = if resource.selected
         && resource.state == Some(ResourceState::Down)
-        && current
-        && findings.as_ref().is_ok_and(|f| f.is_empty())
+        && findings.as_ref().is_ok_and(|f| f.findings.is_empty())
     {
         "Turned off."
     } else if resource.selected {
@@ -721,12 +745,16 @@ fn off(facts: &Facts, resource: &Resource, here: &Here, mut row: Row) -> Row {
         "Not set up in this yard."
     };
     row.says(CheckState::Info, sentence, None);
-    row.detail = needs(resource, &name);
+    row.detail = if !resource.plans(&resource.bring_up) {
+        Some(format!("This host does not offer a way to start {name}."))
+    } else {
+        needs(resource, &name)
+    };
     if has_known_kind(resource) {
         row.checks = vec![installed(&name, here)];
         row.summary = Some("Checks on this computer".into());
     }
-    if resource.selected && findings.is_ok_and(|found| found.iter().any(is_stopped)) {
+    if resource.selected && findings.is_ok_and(|found| found.findings.iter().any(is_stopped)) {
         let start = Plan::of(facts, resource, &resource.bring_up)
             .map(|plan| Button::new(format!("Start {name}"), Action::Plan(plan)));
         let cause = format!("{name} stopped by itself.");
@@ -828,7 +856,7 @@ fn installed(name: &str, here: &Here) -> AppCheck {
     let check = |answer| AppCheck::new("installed", Group::ThisComputer, title, answer);
     let only = here
         .only
-        .map(|part| format!("Only {part} of {name} was found on this computer, not the app."));
+        .map(|part| format!("Veranda found {name}’s {part} only."));
     match here.presence {
         Presence::Installed => check(Answer::Passed),
         Presence::NotFound => check(Answer::Failed)
@@ -845,7 +873,7 @@ fn installed(name: &str, here: &Here) -> AppCheck {
 
 /// Whether the yard accepts a key of this computer.
 fn key(facts: &Facts) -> AppCheck {
-    let title = "The yard accepts the key of this computer";
+    let title = "The key of this computer is accepted";
     let check = |answer| AppCheck::new("key", Group::Route, title, answer);
     let unknown = |cause: &str| check(Answer::Unknown).cause(cause);
     let access = match facts.apps.access.value() {
@@ -864,27 +892,22 @@ fn key(facts: &Facts) -> AppCheck {
     if mine.contains(&&AccessStatus::Active) {
         check(Answer::Passed)
     } else if mine.contains(&&AccessStatus::Stale) {
-        check(Answer::Failed).cause(
-            "The yard accepts the key of this computer only from an earlier address of its host.",
-        )
+        check(Answer::Failed)
+            .cause("The key of this computer works only from an earlier address of the host.")
     } else if !mine.is_empty() {
         unknown("The entry of this computer was changed in the yard.")
     } else if access.complete() {
         check(Answer::Failed)
-            .cause("The yard does not know the key of this computer.")
+            .cause("The key of this computer is missing in this yard.")
             .button(Some(Button::new("Allow this computer…", Action::NotYet)))
     } else {
-        unknown("The yard also accepts keys that its host does not name.")
+        unknown("Some accepted keys are missing from the list.")
     }
 }
 
 /// What the last check of the yard says about a service: nothing known, or its findings.
-fn findings<'a>(
-    facts: &'a Facts,
-    resource: &Resource,
-    name: &str,
-) -> Result<&'a [Finding], String> {
-    let not_checked = || "The yard was not checked yet.".to_owned();
+fn findings<'a>(facts: &'a Facts, resource: &Resource, name: &str) -> Result<&'a Record, String> {
+    let not_checked = || "No check of this yard is available yet.".to_owned();
     let changed = || "The yard may have changed since its last check.".to_owned();
     let readiness = facts.readiness.ok_or_else(not_checked)?.value()?;
     match readiness.freshness {
@@ -901,19 +924,27 @@ fn findings<'a>(
     // The list asks the service itself, now. A record that says the opposite is older.
     let up = resource.state == Some(ResourceState::Up);
     let contradicts = |found: &[Finding]| up && found.iter().any(is_stopped);
-    match record.map(|record| (&record.state, &record.findings[..])) {
-        Some((RecordState::Drift, found)) if contradicts(found) => Err(changed()),
-        Some((RecordState::Ready, _)) => Ok(&[]),
-        Some((RecordState::Drift, found)) if !found.is_empty() => Ok(found),
-        _ => Err(format!("The check of {name} gave no answer.")),
+    if let Some(record) = record.filter(|record| {
+        readiness.running
+            && match record.state {
+                RecordState::Ready => record.findings.is_empty(),
+                RecordState::Drift => !record.findings.is_empty(),
+                _ => false,
+            }
+    }) {
+        if contradicts(&record.findings) {
+            return Err(changed());
+        }
+        return Ok(record);
     }
+    Err(format!("The check of {name} gave no answer."))
 }
 
 fn is_stopped(finding: &Finding) -> bool {
     matches!(finding.id.as_str(), "core-stopped" | "service")
 }
 
-fn finding(facts: &Facts, finding: &Finding, resource: &Resource) -> AppCheck {
+fn finding(facts: &Facts, record: &Record, finding: &Finding, resource: &Resource) -> AppCheck {
     let profile = Some(resource.profile.as_str());
     let (title, meaning) = problem(finding, profile);
     let group = match finding.id.as_str() {
@@ -925,18 +956,8 @@ fn finding(facts: &Facts, finding: &Finding, resource: &Resource) -> AppCheck {
         .then(|| Plan::of(facts, resource, SYNC))
         .flatten()
         .map(|plan| Button::new("Refresh projects", Action::Plan(plan)));
-    let repair = facts
-        .readiness
-        .and_then(|part| part.value().ok())
-        .into_iter()
-        .flat_map(|answer| &answer.records)
-        .find(|record| {
-            record
-                .findings
-                .iter()
-                .any(|item| std::ptr::eq(item, finding))
-        })
-        .and_then(|record| record.offer(finding, &facts.apps.subyard, &facts.yard.name))
+    let repair = record
+        .offer(finding, &facts.apps.subyard, &facts.yard.name)
         .and_then(|offer| {
             let request = offer.request();
             let arguments = request
@@ -996,13 +1017,18 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
         service(Answer::Unknown).cause(UNKNOWN)
     });
     let findings = findings(facts, resource, name);
-    let healthy = findings.as_ref().is_ok_and(|found| found.is_empty());
+    let healthy = findings
+        .as_ref()
+        .is_ok_and(|found| found.findings.is_empty());
     let mut found: Vec<_> = findings
         .as_ref()
         .into_iter()
-        .copied()
-        .flatten()
-        .map(|one| finding(facts, one, resource))
+        .flat_map(|record| {
+            record
+                .findings
+                .iter()
+                .map(move |one| finding(facts, record, one, resource))
+        })
         .collect();
     let mut take = |group| {
         let (these, rest) = found.drain(..).partition(|check| check.group == group);
@@ -1180,7 +1206,7 @@ fn vscode(facts: &Facts) -> Row {
         (_, Presence::Installed) => extension(Answer::Passed),
         (_, Presence::NotFound) => extension(Answer::Failed)
             .cause("VS Code needs its Remote - SSH extension.")
-            .button(Some(Button::new("Install extension", Action::NotYet))),
+            .button(Some(Button::new("Install extension", Action::Get("https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh")))),
         (_, Presence::Unknown) => extension(Answer::Unknown)
             .cause("Veranda cannot tell whether VS Code has its Remote - SSH extension."),
     };
@@ -1201,7 +1227,7 @@ fn vscode(facts: &Facts) -> Row {
         row.says(CheckState::Attention, sentence, wrong.button.clone());
     } else if let Some(open) = first(Answer::Unknown) {
         if open.id == "key" {
-            let sentence = "Veranda cannot tell whether the yard accepts the key of this computer.";
+            let sentence = "Veranda cannot tell whether the key of this computer is accepted.";
             row.says(CheckState::Unknown, sentence, projects());
         } else {
             let sentence = open.cause.as_deref().unwrap_or(UNKNOWN);
@@ -1226,7 +1252,7 @@ pub struct Tool {
 /// The tools that are on, and those that a level of the setting names. The host lists no others.
 fn coding_tools(facts: &Facts, tools: &Integrations) -> Result<Vec<Tool>, String> {
     if !tools.allowed() {
-        return Err("This yard does not run coding tools.".into());
+        return Err("Coding tools cannot run in this yard.".into());
     }
     let mut names: Vec<&str> = vec![];
     let on = tools.effective().iter().chain(tools.requested());
@@ -1268,7 +1294,7 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
         let sentence = match power {
             Power::Starting => "The yard is starting…",
             Power::Changing => "Changing…",
-            Power::Outdated => "Reading the yard again…",
+            Power::Outdated => "Checking this yard…",
             Power::Stopped => "Start the yard to see its state.",
             Power::NotCreated => "This yard is not created yet.",
             Power::Old => "The last known state is old. Choose “Check again”.",
@@ -1315,6 +1341,25 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
             },
         ),
     }
+}
+
+/// Only the newly created yard can say which of the chosen apps it can start.
+pub fn start(apps: &YardApps, profile: &str) -> Option<Plan> {
+    let list = apps.resources.value().ok()?;
+    let resource = list.resources.iter().find(|r| r.profile == profile)?;
+    if !list.running
+        || !resource.unsupported.is_empty()
+        || position(resource) != Some(false)
+        || !resource.plans(&resource.bring_up)
+    {
+        return None;
+    }
+    Some(Plan {
+        yard: (apps.connection.clone(), apps.yard.clone()),
+        command: resource.command.clone(),
+        arguments: vec![resource.bring_up.clone()],
+        ends: None,
+    })
 }
 
 #[cfg(test)]

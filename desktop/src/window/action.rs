@@ -13,6 +13,9 @@ pub enum Action {
     Draft(String, String),
     /// Drop drafts of the open object.
     Forget(Vec<String>),
+    App(Box<subyard_veranda::apps::Action>),
+    CheckApps,
+    CreateWith(Scope, String, Vec<String>),
     Plan(Scope, String, Vec<String>),
     Session(Option<String>, String, bool),
     /// Start or stop a yard of the selected host.

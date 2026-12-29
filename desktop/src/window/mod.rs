@@ -1,6 +1,7 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
 mod add_project;
+mod apps;
 mod bottom;
 mod connect;
 mod create;
@@ -95,6 +96,7 @@ struct Window {
     probe: Probe,
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
+    apps: apps::Apps,
     repository: RepositoryPage,
     keys: KeysPage,
     network: NetworkPage,
@@ -541,6 +543,7 @@ impl Window {
             asked,
         };
         self.settings.render(&object, settings, callback.clone());
+        self.render_apps(&model, settings.part);
         if scope.yard.is_some() {
             let profiles = Known {
                 part: match answer {
@@ -656,6 +659,7 @@ impl Window {
         self.finder.follow(|query| self.find(query));
         self.keep_focus(focus);
         self.rendering.set(false);
+        self.continue_apps();
     }
 
     fn render_navigation(&self, model: &Model, selection: &NavKey) {
@@ -980,6 +984,8 @@ impl Window {
 
     /// Opens an object that the user chose in the navigator or on a page.
     fn choose(&self, connection: Option<String>, yard: Option<YardKey>) {
+        self.leave_chain();
+        self.apps.reset();
         let finished = |flow: &Flow| flow.phase == Phase::Done;
         if self.flow.borrow().as_ref().is_some_and(finished) {
             self.finish_remote();
@@ -1039,6 +1045,8 @@ impl Window {
     }
     /// Puts a page about all hosts before the selected object. The caller renders it.
     fn leave_object(&self, front: Front) {
+        self.leave_chain();
+        self.apps.reset();
         let finished = |flow: &Flow| flow.phase == Phase::Done;
         if self.flow.borrow().as_ref().is_some_and(finished) {
             self.finish_remote();
@@ -1376,6 +1384,9 @@ impl Window {
                         }
                         operation.explain(event.error.as_ref(), obstacle);
                         ran = operation.ran();
+                        self.apps
+                            .ended
+                            .replace(Some((operation.key.clone(), std::time::Instant::now())));
                         if ran {
                             operation.follow_ups.clone_from(&event.follow_ups);
                         }
@@ -1554,6 +1565,15 @@ impl Window {
                     self.trouble(notice);
                 }
             }
+            Update::Installed(found) => {
+                self.apps.detecting.set(false);
+                self.apps.installed.set(Some(found));
+                self.creation.found(found);
+                self.render_pages();
+            }
+            Update::Apps(basis, answer) => {
+                self.apps_answer(basis, *answer);
+            }
             Update::Slow { basis, parts } => {
                 if self.model.borrow().standing(&basis) != Standing::Current {
                     return;
@@ -1564,7 +1584,12 @@ impl Window {
                         let mut model = self.model.borrow_mut();
                         model.readiness(&scope.connection, yard, answer);
                         drop(model);
-                        self.recheck_later(&basis, answer.freshness == ReadinessFreshness::Current);
+                        if !self.apps_open() {
+                            self.recheck_later(
+                                &basis,
+                                answer.freshness == ReadinessFreshness::Current,
+                            );
+                        }
                     }
                 }
                 *self.slow.borrow_mut() = Some((basis, *parts));
@@ -1728,8 +1753,10 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     );
     let settings = SettingsPage::new();
     let environments = EnvironmentsPage::new();
+    let apps = apps::Apps::new();
     let (repository, keys, network) = (RepositoryPage::new(), KeysPage::new(), NetworkPage::new());
-    let pages_of: [(_, &gtk::Widget); 5] = [
+    let pages_of: [(_, &gtk::Widget); 6] = [
+        (Section::Apps, apps.root.upcast_ref()),
         (Section::Settings, settings.root.upcast_ref()),
         (Section::Environments, environments.root.upcast_ref()),
         (Section::Repository, repository.root.upcast_ref()),
@@ -1864,6 +1891,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         probe,
         settings,
         environments,
+        apps,
         repository,
         keys,
         network,
@@ -1993,6 +2021,12 @@ impl Window {
             };
             view.plan_closed();
             view.asked_from_here();
+            let weak = view.weak.borrow().clone();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.continue_apps();
+                }
+            });
         });
         let weak = self.weak.borrow().clone();
         let details = [&self.about_operation.dialog];
@@ -2125,6 +2159,8 @@ impl Window {
             };
             if let Some(tab) = stack.visible_child_name() {
                 if view.model.borrow_mut().select_tab(tab.to_string()) {
+                    view.leave_chain();
+                    view.render_pages();
                     view.worker
                         .borrow()
                         .save(view.model.borrow().selection.clone());

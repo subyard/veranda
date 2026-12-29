@@ -147,7 +147,27 @@ impl Window {
                 self.stack.set_visible_child_name(section.title());
             }
             Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
-            Action::Create => self.creation.present(&self.window),
+            Action::Create => {
+                self.detect_apps();
+                self.creation.present(&self.window);
+            }
+            Action::CheckApps => {
+                self.apps.reset();
+                self.detect_apps();
+                self.read(true);
+            }
+            Action::App(action) => self.app_action(made_from, *action),
+            Action::CreateWith(scope, preset, apps) => {
+                match self.request_plan(
+                    made_from,
+                    scope,
+                    ("init".into(), vec!["--profile".into(), preset], None),
+                    false,
+                ) {
+                    Ok(()) => self.operation.borrow_mut().as_mut().unwrap().next_apps = apps,
+                    Err(reason) => self.notice(&reason),
+                }
+            }
             Action::AddProject => self.adding.present(&self.window),
             Action::RemoveProject(id) => {
                 let scope = self.scope();
@@ -317,6 +337,14 @@ impl Window {
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
+        // A renewed review of the same shutdown must warn about the same sessions.
+        if let Some(previous) = self.operation.borrow().as_ref().filter(|previous| {
+            previous.key == operation.key
+                && previous.command == operation.command
+                && previous.arguments == operation.arguments
+        }) {
+            operation.ends.clone_from(&previous.ends);
+        }
         self.plan_focus.set(self.focus().as_ref());
         // While hosts are compared its button cannot be pressed, and for a frame nothing has the
         // focus.
@@ -714,7 +742,7 @@ impl Window {
         }
     }
 
-    fn show_operation(&self) {
+    pub(super) fn show_operation(&self) {
         let operation = self.operation.borrow();
         let Some(operation) = operation.as_ref() else {
             return;
@@ -859,6 +887,9 @@ impl Window {
         if !operation.verified(request, result.as_deref()) {
             return;
         }
+        if !operation.next_apps.is_empty() {
+            self.verified_apps(operation, result.as_deref().ok());
+        }
         let finished =
             operation.command == "migrate" && operation.finding == Some(Finding::Confirmed);
         let release = operation.target.release.as_ref().filter(|_| finished);
@@ -868,6 +899,7 @@ impl Window {
         });
         let settled = operation.settled;
         drop(operations);
+        self.continue_apps();
         if settled {
             self.save_state();
         }
@@ -1085,6 +1117,7 @@ impl Window {
     }
 
     pub(super) fn discard_operation(&self) {
+        self.leave_chain();
         let mut operations = self.operation.borrow_mut();
         let Some(operation) = operations.as_mut() else {
             return;

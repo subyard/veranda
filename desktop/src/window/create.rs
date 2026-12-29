@@ -19,6 +19,10 @@ pub struct CreateDialog {
     pub dialog: Popup,
     origin: gtk::Label,
     fields: gtk::ListBox,
+    apps: gtk::Box,
+    choices: RefCell<Vec<(String, gtk::Switch)>>,
+    installed: Cell<Option<veranda_lib::installed::Installed>>,
+    offered: RefCell<Vec<String>>,
     name: adw::EntryRow,
     preset: adw::ComboRow,
     note: Note,
@@ -50,6 +54,8 @@ impl CreateDialog {
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
+        let apps = gtk::Box::new(Orientation::Vertical, 8);
+        content.append(&apps);
         let (dialog, note, buttons) =
             super::operation_bar::noted("Create yard", &content, "dim-label");
         let send = sender.clone();
@@ -61,6 +67,10 @@ impl CreateDialog {
             dialog,
             origin,
             fields,
+            apps,
+            choices: RefCell::default(),
+            installed: Cell::default(),
+            offered: RefCell::default(),
             name,
             preset,
             note,
@@ -116,9 +126,14 @@ impl CreateDialog {
                 connection: self.connection.borrow().clone(),
                 yard: Some(yard),
             };
-            let arguments = vec!["--profile".into(), preset];
-            self.sender
-                .send(Action::Plan(scope, "init".into(), arguments));
+            let apps = self
+                .choices
+                .borrow()
+                .iter()
+                .filter(|(_, switch)| switch.is_active())
+                .map(|(name, _)| name.clone())
+                .collect();
+            self.sender.send(Action::CreateWith(scope, preset, apps));
         }
     }
     /// Whether the plan can be asked for, and what is in the way.
@@ -160,6 +175,14 @@ impl CreateDialog {
         let (profiles, missing) = known.split(object.state.advanced);
         // Nothing of another host is offered while the list of this one is still to come.
         let offered = profiles.into_iter().flatten();
+        let names = offered
+            .clone()
+            .map(|p| p.name().to_owned())
+            .collect::<Vec<_>>();
+        if *self.offered.borrow() != names {
+            self.offered.replace(names);
+            self.draw_apps();
+        }
         let mut presets: Vec<_> = offered
             .filter(|profile| profile.has_yard_preset())
             .map(|profile| Some(profile.name().to_owned()))
@@ -201,7 +224,55 @@ impl CreateDialog {
         }
         self.check();
     }
+    pub fn found(&self, found: veranda_lib::installed::Installed) {
+        if self.installed.replace(Some(found)) != Some(found) {
+            self.draw_apps();
+        }
+    }
+    fn draw_apps(&self) {
+        while let Some(child) = self.apps.first_child() {
+            self.apps.remove(&child);
+        }
+        let previous = self.choices.take();
+        let offered = self.offered.borrow();
+        let names = offered.iter().map(String::as_str).collect::<Vec<_>>();
+        // Presets disclose no yard kind. The created yard decides which apps it supports.
+        let found = subyard_veranda::apps::candidates(
+            &names,
+            None,
+            &self.installed.get().unwrap_or_default(),
+        );
+        self.apps.set_visible(!found.is_empty());
+        let title = heading("title-3");
+        title.set_text("Turn on in the new yard");
+        self.apps.append(&title);
+        let list = boxed();
+        for profile in found {
+            let line = row();
+            let name = if profile == "herdr" { "Herdr" } else { "Orca" };
+            set_row(&line, name, "Found on this computer");
+            let switch = gtk::Switch::builder()
+                .active(
+                    previous
+                        .iter()
+                        .find(|(id, _)| id == profile)
+                        .is_none_or(|(_, toggle)| toggle.is_active()),
+                )
+                .valign(gtk::Align::Center)
+                .build();
+            set_name(&switch, name);
+            line.add_suffix(&switch);
+            list.append(&line);
+            self.choices.borrow_mut().push((profile.into(), switch));
+        }
+        self.apps.append(&list);
+        self.apps.append(&quiet_text(
+            "The yard is created first, then each app is shown for confirmation.",
+        ));
+    }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
+        self.choices.borrow_mut().clear();
+        self.draw_apps();
         self.dialog.present_on(parent, &self.name);
     }
 }

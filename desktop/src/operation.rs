@@ -599,6 +599,12 @@ impl<P> Operation<P> {
         }
         waits
     }
+    /// Another reading of its host, from after the end, shows the result.
+    pub fn confirmed_by_reading(&mut self) {
+        if self.outcome == Some(Outcome::Completed) {
+            self.finding = Some(Finding::Confirmed);
+        }
+    }
     /// It is done, and what its host shows now is being read.
     pub fn verifying(&self) -> bool {
         self.outcome == Some(Outcome::Completed) && self.finding.is_none()

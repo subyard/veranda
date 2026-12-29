@@ -760,6 +760,63 @@ fn what_was_not_sent_is_told_by_its_evidence() {
     );
 }
 
+/// What the host reported as done is confirmed only by a reading from after that.
+#[test]
+fn a_change_for_all_is_confirmed_by_what_its_host_shows_after_the_end() {
+    let model = model(&["a"]);
+    let here = key("local");
+    let place = |host: &str| StateKey {
+        connection: None,
+        host: host.into(),
+        yard: None,
+    };
+    let (save, removal) = (save_for_all(NAME, Some("x")), save_for_all(NAME, None));
+    let mut shared = page(&model, &[follows(), follows()]);
+    let mut shows = |request: &Request, change: &dyn Fn(&mut HostRead)| {
+        // It showed the same before, and an answer to an earlier question comes late.
+        let early = shared.draft(&model, &here, NAME).remove(0);
+        shared.changing(&here);
+        assert!(!shared.shows(&place("x"), request));
+        let asked = shared.ended(&model, &here, request, End::Done, true);
+        for number in [early.number, asked[0].number - 1] {
+            shared.answered(&here, number, Ok(follows()));
+            assert!(!shared.shows(&place("x"), request), "from before the end");
+        }
+        let mut read = follows();
+        change(&mut read);
+        shared.answered(&here, asked[0].number, Ok(read));
+        assert!(!shared.shows(&place("y"), request), "another host");
+        shared.shows(&place("x"), request)
+    };
+    let gone =
+        |now: &mut HostRead| *now = read(&[(Place::Default, "off"), (Place::Exception, "x")]);
+    let hidden = |now: &mut HostRead| {
+        let settings = now.yards[0].settings.as_mut().unwrap();
+        settings.get_mut(NAME).unwrap().layers[1].value = SettingValue::Hidden;
+    };
+    assert!(shows(&save, &|_| {}));
+    assert!(!shows(&removal, &|_| {}));
+    assert!(shows(&removal, &gone));
+    assert!(!shows(&save, &gone));
+    assert!(!shows(&save_for_all(NAME, Some("z")), &|_| {}));
+    assert!(!shows(&save, &hidden) && !shows(&removal, &hidden));
+    assert!(!shows(&take_shared(), &|_| {}), "it is about no value");
+    let not_known: [&dyn Fn(&mut HostRead); 4] = [
+        &|read| copy(read).unsent = true,
+        &|read| copy(read).stuck = Some(Stuck::Changed),
+        &|read| read.link = Err("not read".into()),
+        &|read| read.yards.clear(),
+    ];
+    for change in not_known {
+        assert!(!shows(&save, change));
+        let both = |now: &mut HostRead| {
+            gone(now);
+            change(now);
+        };
+        assert!(!shows(&removal, &both), "a missing answer is no removal");
+    }
+}
+
 /// Another attempt is compared with what the dialog of the first one showed.
 #[test]
 fn a_save_is_reviewed_again_only_if_nothing_changed_since_its_dialog() {

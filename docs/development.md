@@ -400,7 +400,9 @@ result is being checked. A read that a change makes invalid, reported by any ses
 that the result is not confirmed and offers to look again. The host, the yard and the project are recognised
 by their IDs; a missing yard is a success only of its removal, and a removed project is not confirmed while
 another one has its name. For what the inventory does not tell, such as a clean-up, the bar says that the
-host reported it.
+host reported it. A value that was saved or removed for all hosts is confirmed by the reading of the shared
+settings that follows every such change (`SharedHosts::shows`): the host has that value, or none, and nothing
+unsent. Who made it is not asked.
 
 A plan of `update` names the release that it makes active (`activate and verify release VERSION-MARK`).
 "Updated Subyard" needs exactly that version from the host afterwards, and so does the end of an interrupted

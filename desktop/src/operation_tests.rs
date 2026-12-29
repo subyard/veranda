@@ -1311,3 +1311,37 @@ fn each_cause_has_its_own_way_out_and_none_that_the_host_only_writes() {
         !format!("{known:?}").contains("Subyard says") && !format!("{known:?}").contains("yard -Y")
     );
 }
+
+#[test]
+fn a_reading_of_the_shared_settings_confirms_only_what_ended_well() {
+    let words = ["set", "A", "x", "--scope", "shared", "--git", "--pull"];
+    for (state, before, title) in [
+        ("completed", None, "Saved a setting for all hosts"),
+        (
+            "completed",
+            Some(Finding::Silent),
+            "Saved a setting for all hosts",
+        ),
+        ("cancelled", None, "Cancelled: Save a setting for all hosts"),
+        (
+            "failed",
+            Some(Finding::Silent),
+            "Failed: Save a setting for all hosts",
+        ),
+    ] {
+        let mut op = planned("config", &words);
+        op.phase = Phase::Running;
+        op.operation_id = Some("operation-1".into());
+        op.confirmed_by_reading();
+        assert_eq!(op.finding, None, "it has not ended");
+        assert!(op.terminal("operation-1", state, None));
+        op.finding = before;
+        op.confirmed_by_reading();
+        let bar = op.bar(false).unwrap();
+        assert!(bar.title.starts_with(title), "{}", bar.title);
+        assert_eq!(
+            bar.detail == "The host shows the result.",
+            state == "completed"
+        );
+    }
+}

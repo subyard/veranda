@@ -341,7 +341,11 @@ fn a_dialog_ends_with_its_limit_its_operation_or_its_engine() {
     // The engine is killed; its helper is told that nobody answers.
     let operation = desk.start(None);
     let asked = desk.asked();
-    let engine = desk.lines("process")[0]["pid"].as_i64().unwrap();
+    // The cancelled initialization can have written settings. Its session has ended.
+    let engines = desk.lines("process");
+    assert_eq!(engines.len(), 2);
+    let engine = engines[1]["pid"].as_i64().unwrap();
+    assert_ne!(engines[0]["pid"], engine);
     // SAFETY: the process is the synthetic engine of this test.
     unsafe { libc::kill(engine as i32, libc::SIGKILL) };
     assert_eq!(desk.closed(), asked.id);

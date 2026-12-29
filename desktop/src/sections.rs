@@ -95,6 +95,9 @@ pub struct Gates {
     /// Terminals and editors.
     pub sessions: Gate,
     pub creation: Gate,
+    /// Projects of a yard.
+    pub adding: Gate,
+    pub removing: Gate,
     /// A look at the Git server, which changes nothing.
     pub history: Gate,
 }
@@ -125,6 +128,8 @@ impl Gates {
         Self {
             // A new yard needs a plan as well.
             creation: gate(Function::YardCreation, changes.open),
+            adding: gate(Function::AddProject, changes.open),
+            removing: gate(Function::RemoveProject, changes.open),
             sessions: gate(Function::Sessions, ready),
             history: gate(Function::SettingsHistory, ready),
             sharing: gate(Function::ReceiveAndSave, changes.open),

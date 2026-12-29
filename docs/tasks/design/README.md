@@ -25,9 +25,8 @@ on "Show advanced details". The notes under the window explain the scene.
 
 | Task | Scenes |
 | --- | --- |
-| [Window](window.md) (built) | `hosts` `large` `host` `yard` `search` `settings` `setting-edit` `host-settings` `envs` `repo` `repo-connect` `trust` `trust-revoke` `subyard-add` `network` `yard-invalid` `op-plan` `op-run` `op-unknown` `connect` `connect-key` `connect-done` `err-key` `err-unreachable` `err-missing` |
+| [Window](window.md) (built) | `hosts` `large` `host` `yard` `search` `settings` `setting-edit` `host-settings` `envs` `repo` `repo-connect` `trust` `trust-revoke` `subyard-add` `network` `yard-invalid` `add-project` `op-fail` `op-plan` `op-run` `op-unknown` `connect` `connect-key` `connect-done` `err-key` `err-unreachable` `err-missing` |
 | [Wording](window.md#wording) (built) | `setting-file` `no-subyard`; any scene with `x=0` and `x=1` |
-| [p2-no-terminal-actions](../p2-no-terminal-actions.md) | `add-project` `op-fail` `yard`; the menus of a host and a yard |
 | [Administrator password](../../development.md#administrator-password) (built) | `op-password` `op-password-wrong` `fr-password` `fr-server-password` |
 | [p2-apps-section](../p2-apps-section.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
 | [p2-apps-connect](../p2-apps-connect.md) | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |

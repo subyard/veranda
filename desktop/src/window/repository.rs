@@ -46,6 +46,8 @@ pub struct RepositoryPage {
     checking: gtk::Label,
     content: gtk::Box,
     state: Line,
+    /// Those of the state.
+    buttons: gtk::Box,
     connect: gtk::Button,
     receive: gtk::Button,
     save: gtk::Button,
@@ -74,19 +76,25 @@ impl RepositoryPage {
         let list = boxed();
         list.update_property(&[gtk::accessible::Property::Label("Shared settings")]);
         let (state, looked) = (Line::new(), Line::new());
-        let button = |line: &Line, label: &str, name: &str| {
+        let button = |line: &gtk::Box, label: &str, name: &str| {
             let button = gtk::Button::with_label(label);
             button.set_valign(gtk::Align::Center);
             set_name(&button, name);
-            line.row.add_suffix(&button);
+            line.append(&button);
             button
         };
-        let connect = button(&state, "Connect…", "Connect a repository…");
+        let [buttons, look] = [&state, &looked].map(|line| {
+            let buttons = gtk::Box::new(Orientation::Horizontal, 6);
+            buttons.set_valign(gtk::Align::Center);
+            line.row.add_suffix(&buttons);
+            buttons
+        });
+        let connect = button(&buttons, "Connect…", "Connect a repository…");
         connect.add_css_class("suggested-action");
-        let receive = button(&state, "Receive", "Receive the shared settings");
-        let save = button(&state, "Save", "Save to the shared settings");
+        let receive = button(&buttons, "Receive", "Receive the shared settings");
+        let save = button(&buttons, "Save", "Save to the shared settings");
         // The button of the window has the name "Refresh".
-        let refresh = button(&looked, "Refresh", "Refresh from the Git server");
+        let refresh = button(&look, "Refresh", "Refresh from the Git server");
         list.append(state.root());
         list.append(looked.root());
         let top = gtk::Box::new(Orientation::Vertical, 12);
@@ -147,6 +155,7 @@ impl RepositoryPage {
             checking,
             content,
             state,
+            buttons,
             connect,
             receive,
             save,
@@ -163,6 +172,12 @@ impl RepositoryPage {
             scope,
             sender,
         }
+    }
+
+    /// A narrow window has the buttons below each other, which leaves room for large text.
+    pub fn fold(&self, point: &adw::Breakpoint) {
+        let vertical = Orientation::Vertical.to_value();
+        point.add_setter(&self.buttons, "orientation", Some(&vertical));
     }
 
     /// `history` is the answer without the Git server.

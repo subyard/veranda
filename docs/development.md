@@ -303,18 +303,23 @@ After `owner_context_changed` (Subyard was updated or the yard replaced outside 
 after the follow-up `reconnect-required` of a finished operation, each session of that connection
 that was opened before the answer gets a renewal time. The client's monitor ends a session at that time and opens it again with the
 usual backoff. A session whose operation the owner has not answered is ended after the answer.
+The client keeps the time of that answer for the connection (`Client::renewals`): a session that was opened
+before it is neither kept nor used for anything new, also if it was still opening then.
 A refused plan, execution or session preparation is renewed at once. A refused read is renewed when
 the session is a minute old, so an owner that keeps refusing reads is reconnected once a minute.
 A held plan is dropped, and no plan or execution is repeated. A review of such a plan, or of one
 whose connection was lost, ends in the window.
 
-A refusal is shown in the owner's words, with its next step. If it also has a command, or if its source is
-`host` and its code is not in `HOST_CODES` (`client/src/refusals.rs`), the block "Veranda cannot do this yet"
-stands beside them. `Refusals::root` types refused administrator rights, which `password::refused` explains in
-Veranda's own words.
+A refusal is shown in Veranda's own words for its code
+([`client/src/refusal_texts.rs`](../client/src/refusal_texts.rs)); a test compares them with the
+vocabulary. `Refusals::root` is asked first: it types refused administrator rights, which
+`password::refused` explains, because what helps depends on the plan and on this Veranda. Their codes have no
+text of their own. A code without words shows the owner's description and next step as quotations. If such a
+refusal also has a command, or if its source is `host`, and it has no button, the block "Veranda cannot do
+this yet" stands beside them. `Refusals::advanced()` has all that the owner sent, for the advanced details.
 
 `wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
-place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,
+place in braces takes checked names, a path or a number. Every other text is a quotation made by `words::said()`,
 which changes nothing but inner quotation marks. The texts that released engines sent are in
 [`subyard-texts.tsv`](../desktop/src/subyard-texts.tsv), each with its sentence or without one if it is shown word
 for word. A new text of an engine is added there first. The titles of settings are in
@@ -330,6 +335,90 @@ The window writes texts through the functions in [`rows.rs`](../desktop/src/wind
 `words::visible()` for hidden characters. The client and the library never do. `Fixture::wait` also fails on such a
 character, and one window test gives U+202E to every free text of the synthetic host.
 
+`client/src/actions.rs` has the closed list of request forms that Veranda knows, each with its spelling,
+target and words. A `repair` of a refusal or a finding becomes a button only if it spells one of them
+exactly, the host offers everything that the plan needs, and the session offers
+`yard-readiness-detail-v1`. A finding repairs only the yard that was asked, with a known kind of record
+and a known verb of its own app; only a refusal repairs the whole host. All other repairs are shown
+without a button. The plan is then reviewed and confirmed like any other.
+
+A plan may take 90 seconds (`PLAN_LIMIT`), in a session and on a stream; `PlanCancel` and
+`protected::Cancel` end it earlier. After the planning has ended, `PlanCancel` does nothing, because the
+execution has the same operation. A plan that fails without a refusal has Subyard's own words only in
+`NativeError::advanced()`.
+
+A removal names its project only by the name, so the ID and the storage mode go with the operation from the
+button to its result. Before each plan, also for "Review again", the inventory must have exactly this project
+under the name (`Action::remove_project`); two projects with one name are not removed from Veranda.
+The client looks again itself (`Chosen`): before and after the plan and right before the execution the owner
+must list this project under the name in this yard, no change of the owner may come between, and the folder
+that the plan names for the project must have its ID. Otherwise the plan is dropped. The contract takes no
+project ID, so a replacement between the last look and the check of the host itself cannot be excluded.
+Subyard 0.44.0 can take the name as the ID: a project that was removed and added again under its name may
+then look the same, and only a reported change tells.
+
+The window has no action for rebuilding a yard and for removing it with its data kept or together with
+Subyard. The client knows these forms only to describe their plans; it does not take them from a repair
+either.
+
+The plans of removing a project and of removing or rebuilding a yard do not name what is lost, so the
+review does, and the safe answer always has the focus. Only the inventory says where the files of a project
+are: with `mode: bind` they stay in a folder of the host. Every other mode, an unknown or missing one, two
+answers for one name and a plan that is irreversible all the same mean that they are lost. The
+confirmation policy of a plan is no evidence. Where something is deleted, "Can be undone" says no, also if
+the host calls the plan reversible: that is about its own records.
+
+Subyard 0.42.1 and 0.43.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
+start with `-`, and take `Demo` and `demo` for the same name. The contract allows any text of 8192 characters,
+so the inventory is read with every such name; what cannot be shown is replaced, and such a project is
+not removed from Veranda. A form always sends the name: one that Subyard chose itself would be known only
+after the operation.
+
+`cleanup --soft` is planned only for environments that name something to clean up. Veranda offers it for a
+yard with such an environment turned on; the refusal `operation_steps_unsupported` without a cause then means
+that there is nothing to clean up, not that Subyard is old. With a cause it is shown like any other.
+
+An open connection to a yard, from any computer, makes `stop`, `teardown` and `cleanup --hard` fail. Veranda
+says so before the plan and in it.
+
+Subyard of contract revision 6 cannot take the administrator password from Veranda. A plan that needs it
+cannot be confirmed there; the review says who has to do the step.
+
+Follow-ups of an operation ([`desktop/src/follow_ups.rs`](../desktop/src/follow_ups.rs)) are saved by their
+kind, without any text of the host. They arrive with the end of an operation, also of a
+[protected stream](#protected-streams), whose only event is `stale`. On this computer a restart is recognised
+by the boot ID and a new login by the login session or the groups. A new login on a server and another
+release end only with an answer of a session that was opened after the operation, never of a cached one.
+Subyard does not tell whether a server was restarted, so there the user says that it is done.
+
+A sentence about a result comes from one read of its own after the end of the operation (`Client::verify`,
+[`desktop/src/result.rs`](../desktop/src/result.rs)), whatever page is open; until then the bar says that the
+result is being checked. A read that a change makes invalid, reported by any session of this owner
+(`Client::changes`), is repeated a few times. If it fails, or if the state shows something else, the bar says
+that the result is not confirmed and offers to look again. The host, the yard and the project are recognised
+by their IDs; a missing yard is a success only of its removal, and a removed project is not confirmed while
+another one has its name. For what the inventory does not tell, such as a clean-up, the bar says that the
+host reported it.
+
+A plan of `update` names the release that it makes active (`activate and verify release VERSION-MARK`).
+"Updated Subyard" needs exactly that version from the host afterwards, and so does the end of an interrupted
+update; with another version, or if the plan names none, the host only reported it. A Subyard that is not in
+order itself plans its own release first: the version stays, and the bar offers the update again. `release.readiness` tells whether
+an update is unfinished (`migration-required`, `recovering`); the page of the host then offers `Finish
+update`, or `Update Subyard` where that is not offered. The saved note of an update has its release, so a
+finished update settles the unknown outcome of the same one and of no other.
+
+A session plans with the settings that it opened with. After a change of settings or coding tools the client
+therefore opens the sessions of that host again, as after an update.
+
+The host needs seconds for `profile.list` with a turned-on environment and for `release.readiness`, so both have a
+limit of 15 seconds (`LOOKUP_TIMEOUT`) and are asked once more after it.
+
+A review says about undoing what the plan's `assessment.recovery` says. A missing or unknown value
+gives a warning that Subyard does not say it, and the safe answer has the focus. A plan with
+`confirmation: never` and no assessment at all, such as starting a yard, says nothing about undoing.
+That Veranda has no button for going back is a separate sentence.
+
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
@@ -343,7 +432,9 @@ The oldest and newest locked releases serve the previous and current GUI lanes: 
 [`client/src/functions.rs`](../client/src/functions.rs) has the table of what Veranda does: each
 function with the capabilities it needs and its name for users. Nothing else decides by capability.
 The client and the window ask `Subyard::offers(function)`, which compares the reported capabilities and
-contract revision with the table. If a capability is missing, the answer is:
+contract revision with the table. A row can also name a lowest contract revision (`since`,
+`featureRevisions` in `compatibility.json`) where no capability tells that an engine does it right. If
+something is missing, the answer is:
 
 | Contract revision of the engine | Answer |
 | --- | --- |

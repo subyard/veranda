@@ -1,5 +1,6 @@
 //! The sentences of the window, and the names that tests drive it by. Words of the engine are
 //! turned into words of the user here and nowhere else.
+use veranda_lib::actions::ToolId;
 use veranda_lib::client::{Fact, Setting};
 use veranda_lib::local_fleet::{LocalYard, NativeError};
 use veranda_lib::protocol::ProjectMode;
@@ -199,13 +200,14 @@ pub fn raw(error: &NativeError) -> Vec<(String, String)> {
     if error.unavailable.is_some() {
         facts.push(("Message".into(), error.message.clone()));
     }
-    if let Some(refusals) = &error.refusals {
-        facts.push(("Words of Subyard".into(), refusals.lines().join("\n")));
+    let words = error.advanced();
+    if !words.is_empty() {
+        facts.push(("Words of Subyard".into(), words.join("\n")));
     }
     facts
 }
 
-/// Texts of plans that Subyard 0.43.0 and 0.42.1 send, and what they mean for the user. A name in
+/// Texts of plans that Subyard 0.44.0, 0.43.0 and 0.42.1 send, and what they mean for the user. A name in
 /// braces stands for what differs; `shown` knows what it can be. A text that is not here as a
 /// whole is shown in the words of Subyard, so nothing that is added to a known one gets lost.
 /// `subyard-texts.tsv` has the texts as they were received.
@@ -400,6 +402,126 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     // Environments.
     ("enable profile {profile}", "Turns on the environment {profile}."),
     ("provision profile {profile}", "Sets up the environment {profile}."),
+    // Projects.
+    (
+        "create one independent project copy with the prepared source",
+        "The copy in the yard is independent of the original.",
+    ),
+    (
+        "register the verified project copy",
+        "Adds the checked copy to the projects of the yard.",
+    ),
+    (
+        "delete the project workspace at its approved path",
+        "Deletes the folder of the project in the yard.",
+    ),
+    (
+        "remove project registration after verified cleanup",
+        "Takes the project off the list after a check that its files are gone.",
+    ),
+    (
+        "remove project registration after verified cleanup and keep the project workspace",
+        "Takes the project off the list and keeps its files.",
+    ),
+    (
+        "remove only the prepared owned project bind device without deleting the host directory",
+        "Closes the folder of the host to the yard. The folder itself stays.",
+    ),
+    // Coding tools.
+    (
+        "yard {yard}: requested coding integrations [{tools}], effective [{tools}], from shipped defaults (default scope, config/agents.env:{uid})",
+        "The coding tools of yard {yard}: {tools}.",
+    ),
+    (
+        "yard {yard}: requested coding integrations [{tools}], effective [{tools}], from local overrides (yard scope, {path}:{uid})",
+        "The coding tools of yard {yard}: {tools}.",
+    ),
+    (
+        "yard {yard}: requested environment profiles [{environments}], effective [{environments}], from local overrides (yard scope, {path}:{uid})",
+        "The environments of yard {yard}: {environments}.",
+    ),
+    (
+        "yard {yard}: reconcile selected integrations: {tools}",
+        "Brings these coding tools of yard {yard} up to date: {tools}.",
+    ),
+    (
+        "yard {yard}: reconcile selected integration packages, configs, links, hooks and services",
+        "Brings what these coding tools need in yard {yard} up to date: programs, settings and services.",
+    ),
+    (
+        "store requested integrations for yard {yard}: {tools}",
+        "Saves the coding tools of yard {yard}: {tools}.",
+    ),
+    // Updates.
+    (
+        "publish immutable release {release}",
+        "Puts Subyard {release} on the host.",
+    ),
+    (
+        "activate and verify release {release}",
+        "Switches to Subyard {release} and checks it.",
+    ),
+    (
+        "switch the active release",
+        "Switches to the new Subyard.",
+    ),
+    (
+        "apply the exact typed migration and release activation plan",
+        "Brings the saved settings up to date and switches to the new Subyard.",
+    ),
+    (
+        "canonicalize activation runtime activation.{piece} to converged",
+        "Brings {piece} up to date.",
+    ),
+    (
+        "compact completed migration history checkpoint",
+        "Shortens the record of earlier updates.",
+    ),
+    // Cleaning up, recreating and removing.
+    (
+        "an active build may need a retry",
+        "A build that runs now may have to be started again.",
+    ),
+    (
+        "recreate selected environment while restoring registered projects from verified backup",
+        "Makes a new yard in its place. Its registered projects are put back from a checked backup.",
+    ),
+    (
+        "absent image {image}",
+        "Deletes a system image from which yards are made.",
+    ),
+    (
+        "absent volume {instance}",
+        "Deletes the lasting storage of the yard.",
+    ),
+    (
+        "absent instance {instance}",
+        "Deletes the yard itself from Incus.",
+    ),
+    (
+        "absent project {instance}",
+        "Deletes the project of the yard from Incus.",
+    ),
+    (
+        "absent profile {instance}",
+        "Deletes the settings of the yard from Incus.",
+    ),
+    (
+        "remove exact unused yard infrastructure; preserve surviving shared consumers pool {instance}",
+        "Removes what was only for this yard. The storage “{instance}” of Incus stays, because it is shared.",
+    ),
+    (
+        "remove exact unused yard infrastructure; preserve surviving shared consumers network {bridge}",
+        "Removes what was only for this yard. The network “{bridge}” stays, because it is shared.",
+    ),
+    (
+        "remove exact unused yard infrastructure; preserve surviving shared consumers host-profile {instance}",
+        "Removes what was only for this yard. The settings “{instance}” of Incus stay, because they are shared.",
+    ),
+    (
+        "remove the captured selected-yard artifact",
+        "Removes a part of this yard from the host.",
+    ),
 ];
 /// What Subyard adds to the text of a changed setting, and what stands for it.
 const EFFECTS: &[(&str, &str)] = &[
@@ -520,6 +642,37 @@ fn shown(kind: &str, value: &str) -> Option<String> {
             value.into()
         }
         "uid" if number(value) => value.into(),
+        // Which one it is says nothing to the user.
+        "image" if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            value.into()
+        }
+        "release" => {
+            let (version, build) = value.split_once('-')?;
+            let numbers: Vec<_> = version.split('.').collect();
+            let known = numbers.len() == 3 && numbers.iter().all(|part| number(part));
+            (known && build.len() == 12 && build.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| version.into())?
+        }
+        "tools" | "environments" if value.is_empty() => "none".into(),
+        "tools" | "environments" if short(200) => {
+            let names = value.split(' ');
+            let names = names.map(|id| {
+                Some(if kind == "tools" {
+                    tool(id)?
+                } else {
+                    shown("profile", id)?
+                })
+            });
+            let names: Vec<_> = names.collect::<Option<_>>()?;
+            list(&names.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+        "piece" => match value {
+            "materialized-config" => "the settings in use",
+            "core-guest-runtime" => "what Subyard runs in the yards",
+            "host-power" => "the start of the yards with the host",
+            _ => return None,
+        }
+        .into(),
         "path" if short(200) && value.starts_with('/') && name(&value[1..], "-_./") => value.into(),
         "version" if (7..=64).contains(&value.len()) => value
             .bytes()
@@ -579,6 +732,11 @@ fn shown(kind: &str, value: &str) -> Option<String> {
         _ => return None,
     };
     Some(plain)
+}
+/// The name of a coding tool of Subyard. A word that is not one is more than a list of tools.
+fn tool(id: &str) -> Option<String> {
+    let known = ["claude", "codex", "opencode", "pi"].contains(&id);
+    known.then(|| ToolId::parse(id).ok())?.map(|id| id.name())
 }
 /// Whom a shared setting is for.
 pub const SHARED: &str = "all hosts that share these settings";
@@ -841,7 +999,7 @@ mod tests {
         let data = serde_json::json!({"schemaVersion": 1, "refusals": [{"source": "config",
             "code": "x", "text": "HOST_LINKS is old",
             "action": {"verb": "migrate", "command": "yard migrate"}}]});
-        error.refusals = veranda_lib::refusals::parse(&data).ok();
+        error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
         let (plain, advanced) = (trouble(&error, false), trouble(&error, true));
         assert!(plain.contains("Subyard says: “HOST_LINKS is old”") && !plain.contains("migrate"));
         assert!(advanced.starts_with(&plain) && advanced.contains("yard migrate"));

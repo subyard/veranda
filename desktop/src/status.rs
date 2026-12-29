@@ -240,6 +240,10 @@ pub fn working(command: &str) -> &'static str {
         "stop" => "Stopping…",
         "init" => "Applying settings…",
         "provision" => "Setting up…",
+        "clone" => "Adding a project…",
+        "remove" => "Removing a project…",
+        "cleanup" => "Cleaning up…",
+        "teardown" => "Removing…",
         _ => "Changing…",
     }
 }

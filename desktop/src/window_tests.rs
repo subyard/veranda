@@ -57,7 +57,7 @@ def shared_setting(first, name, facts, yard):
                  status='effective' if place == top else 'overridden', value=has)
             for place, has in reversed(layers.items())])
 lock, counting, sequence = threading.Lock(), threading.Lock(), 0
-running, threads = {}, []
+running, planned, threads = {}, {}, []
 test = os.getppid()
 def fixture(name):
     with open(os.path.join(fixtures, name + '.frame'), 'rb') as source:
@@ -119,7 +119,10 @@ def checks(request):
         try: os.unlink(path('release-check'))
         except FileNotFoundError: continue
         break
-    reply(request, fixture('yard-readiness'))
+    result = fixture('yard-readiness')
+    if os.path.exists(path('readiness')):
+        with open(path('readiness')) as source: result['records'] = json.load(source)
+    reply(request, result)
 def history(request):
     asked = request['params']
     while asked['refresh'] and os.path.exists(path('hold-look')): time.sleep(0.01)
@@ -191,9 +194,12 @@ def stream():
     threading.Thread(target=lambda: sys.stdin.buffer.read(1) or os._exit(1), daemon=True).start()
     if os.path.exists(path('late-refusal')): return refuse(request, 'root-authorization-unavailable')
     while not os.path.exists(path('finish')): time.sleep(0.01)
-    result = fixture('operation-execute')
-    result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
-    reply(request, result)
+    finish(request)
+def refused(request, name):
+    if not os.path.exists(path(name)): return False
+    with open(path(name)) as source: error = json.load(source)
+    send(dict(version=1, type='response', id=request['id'], operationId=request['operationId'], error=error))
+    return True
 def plan(request, stream=False):
     with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
@@ -205,7 +211,12 @@ def plan(request, stream=False):
         with open(os.path.join(fixtures, 'error-config-checkout-diverged.frame'), 'rb') as source:
             error = json.loads(source.read()[4:])['error']
         return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
+    if refused(request, 'refuse-plan'): return
     result = fixture('operation-exact')
+    planned[request['operationId']] = (request['params']['command'], request['params']['arguments'])
+    if os.path.exists(path('activates')):
+        with open(path('activates')) as source:
+            result['plan']['steps'][0]['consequence'] = 'activate and verify release ' + source.read() + '-0123456789ab'
     if os.path.exists(path('new-text')):
         result['plan']['steps'][0]['consequence'] = 'write HOST_LINKS, then run yard keys sync'
     if os.path.exists(path('steps')):
@@ -223,11 +234,41 @@ def plan(request, stream=False):
     if os.path.exists(path('nothing-new')):
         result['plan']['assessment'].update(action='pull', effect='none', changed=False)
         for step in result['plan']['steps']: step['decision'] = 'skip'
+    if os.path.exists(path('recovery')): result['plan']['assessment']['recovery'] = open(path('recovery')).read()
     if os.path.exists(path('silent')):
         del result['plan']['assessment']
         result['plan'].update(confirmation='never')
+    if os.path.exists(path('privilege')):
+        with open(path('privilege')) as source: result['plan']['privilege'].update(json.load(source))
     if os.path.exists(path('deliberate')): result['plan'].update(confirmation='prompt-default-no')
     result['expiresAt'] = expires.isoformat().replace('+00:00', 'Z')
+    reply(request, result)
+def store(name, value):
+    with open(path(name + '-new'), 'w') as target: target.write(value)
+    os.replace(path(name + '-new'), path(name))
+def carry_out(command, arguments):
+    """The state of the owner has the result, unless `kept` says that nothing comes of it."""
+    if os.path.exists(path('kept')): return
+    if command in ('update', 'migrate') and os.path.exists(path('next-subyard')):
+        with open(path('next-subyard')) as source: store('subyard', source.read())
+    if command in ('update', 'migrate') and os.path.exists(path('release-state')): os.unlink(path('release-state'))
+    name = 'remote-yards' if remote else 'yards'
+    with open(path(name)) as source: yards = json.load(source)
+    for yard in [yard for yard in yards if yard[0] == selected]:
+        facts = yard[2]
+        listed = facts.get('projects', [dict(projectId=has, name=has, mode='sync', target=selected) for has in yard[1]])
+        if command in ('start', 'stop'): facts['state'] = 'RUNNING' if command == 'start' else 'STOPPED'
+        elif command == 'teardown': yards.remove(yard)
+        elif command == 'clone':
+            facts['projects'] = listed + [dict(projectId='added', name=arguments[1], mode='clone', target=selected)]
+        elif command == 'remove': facts['projects'] = [has for has in listed if has['name'] != arguments[0]]
+    store(name, json.dumps(yards))
+def finish(request):
+    result = fixture('operation-execute-follow-ups' if os.path.exists(path('follow-up')) else 'operation-execute')
+    result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
+    carry_out(*planned[request['operationId']])
+    if os.path.exists(path('left')):
+        with open(path('left')) as source: result['result'].setdefault('output', {})['followUps'] = json.load(source)
     reply(request, result)
 def execute(request):
     cancelled = running[request['operationId']]
@@ -238,10 +279,9 @@ def execute(request):
     while not cancelled.is_set():
         if os.path.exists(path('crash')): os._exit(1)
         if os.path.exists(path('fail-send')): return reply(request, code='owner_request_failed')
+        if refused(request, 'refuse-execute'): return
         if os.path.exists(path('finish')):
-            result = fixture('operation-execute-follow-ups' if os.path.exists(path('follow-up')) else 'operation-execute')
-            result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
-            return reply(request, result)
+            return finish(request)
         time.sleep(0.01)
     time.sleep(1)
     open(path('unwound'), 'w').close()
@@ -277,6 +317,8 @@ while True:
         threads.append(threading.Thread(target=checks, args=[request]))
         threads[-1].start()
         continue
+    if method == 'rpc.negotiate':
+        while os.path.exists(path('hold-open')): time.sleep(0.01)
     names = {'rpc.negotiate': 'negotiate', 'owner.inventory': 'owner-inventory', 'context.get': 'context',
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
@@ -285,6 +327,10 @@ while True:
     while method == 'host.sync.status' and os.path.exists(path('hold-status-' + host)): time.sleep(0.01)
     if method == 'owner.inventory' and os.path.exists(path('unloaded')):
         reply(request, code='owner_inventory_failed')
+        continue
+    if method == 'release.readiness':
+        state = open(path('release-state')).read() if os.path.exists(path('release-state')) else 'ready'
+        reply(request, {'status': state, 'next': 'yard migrate'})
         continue
     result = fixture(names[method]) if method in names else {'pong': True}
     if method == 'owner.inventory':
@@ -303,7 +349,7 @@ while True:
     # The golden negotiation keeps an older revision.
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
-        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1',
+        result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1', 'release-readiness-v1',
                                    'root-authorization-v1', 'root-password-input-v1',
                                    'settings-applied-v1', 'config-set-pull-v1', 'config-sync-set-aside-v1']
         if os.path.exists(path('subyard')):
@@ -311,7 +357,8 @@ while True:
             result.update(engineVersion=version, contractRevision=int(revision),
                           capabilities=[has for has in result['capabilities'] if has not in lacks])
     if method == 'profile.list':
-        while os.path.exists(path('hold-profiles')): time.sleep(0.01)
+        while os.path.exists(path('hold-profiles')) or not remote and os.path.exists(path('hold-profiles-here')):
+            time.sleep(0.01)
     if method == 'settings.list':
         while os.path.exists(path('hold-details')): time.sleep(0.01)
     if method == 'settings.list' and os.path.exists(path('persist')):
@@ -798,6 +845,10 @@ impl Fixture {
         window.set_default_size(size.0, size.1);
         self.pump(Duration::from_millis(300));
     }
+    /// The height that a part needs with the width that it has.
+    fn needs(&self, part: &impl IsA<gtk::Widget>) -> i32 {
+        part.measure(gtk::Orientation::Vertical, part.width()).1
+    }
     fn labels(&self) -> Vec<gtk::Label> {
         self.widgets()
             .into_iter()
@@ -1009,6 +1060,11 @@ impl Fixture {
                     .button("Cancel")
                     .is_some_and(|cancel| cancel.is_sensitive())
         });
+    }
+    /// Somebody else starts the only yard, which was stopped.
+    fn starts_again(&self) {
+        self.yards("yards", &["default"]);
+        self.set("change", "");
     }
     /// The requests that the owners got since `requests` was set.
     fn requested(&self, method: &str) -> usize {
@@ -1346,6 +1402,7 @@ fn an_update_outside_the_window_reconnects_once_and_repeats_no_plan() {
     fixture.set("release", "3");
     fixture.set("finish", "");
     fixture.wait("the outcome", || fixture.shows(DONE));
+    fixture.starts_again();
     reconnected();
     assert_eq!(
         (count("operation.plan"), count("operation.execute")),
@@ -2684,6 +2741,8 @@ fn closing_during_an_operation_asks_and_records_the_real_outcome() {
         !fixture.shows(QUESTION) && fixture.shows(DONE)
     });
     fixture.unset("finish");
+    fixture.starts_again();
+    fixture.wait("the running yard", || fixture.is_open("Stop…"));
 
     fixture.execute();
     fixture.window().close();
@@ -3963,8 +4022,14 @@ fn a_dialog_has_the_height_that_its_width_and_its_note_need() {
     let fits = || {
         let entry = fixture.find::<adw::EntryRow>();
         let content = entry.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
-        let (_, needed, ..) = content.measure(gtk::Orientation::Vertical, content.width());
-        content.width() > 0 && content.height() == needed
+        let sheet = content.ancestor(adw::ToolbarView::static_type()).unwrap();
+        let mut bars = std::iter::successors(sheet.first_child(), WidgetExt::next_sibling);
+        // libadwaita 1.5 makes no sheet lower than this. The rest is free below the content.
+        let lowest = adw::minor_version() == 5 && window.width() < 450 && sheet.height() == 360;
+        let over = content.height() - fixture.needs(&content);
+        content.width() > 0
+            && (over == 0 || lowest && over > 0)
+            && bars.all(|bar| bar.height() >= fixture.needs(&bar))
     };
     let resize = |width: i32| {
         window.set_default_size(width, 780);
@@ -4007,6 +4072,90 @@ fn a_dialog_has_the_height_that_its_width_and_its_note_need() {
             window.width() > 1000 && widgets.any(|widget| widget.has_css_class("navigator"))
         });
     }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_sections_stay_whole_below_every_message_of_a_narrow_window() {
+    let fixture = Fixture::open(&["default"]);
+    let window = fixture.window();
+    let settings = gtk::Settings::default().unwrap();
+    let usual = settings.gtk_xft_dpi();
+    let place = |part: &gtk::Widget| part.compute_bounds(&window).unwrap();
+    let ends = |what: &str| {
+        let bar = fixture
+            .find::<adw::ViewSwitcherBar>()
+            .upcast::<gtk::Widget>();
+        let (tabs, end) = (place(&bar), window.height() as f32);
+        assert!(bar.height() >= fixture.needs(&bar), "{what}: cut");
+        assert!(tabs.y() + tabs.height() <= end, "{what}: {tabs:?} of {end}");
+        let wide = window.width() as f32;
+        assert!(tabs.width() <= wide, "{what}: {tabs:?} of {wide}");
+        let names = fixture.labels().into_iter();
+        let names = names.filter(|name| name.is_mapped() && name.is_ancestor(&bar));
+        let names: Vec<_> = names.filter(|name| !name.text().is_empty()).collect();
+        assert_eq!(names.len(), 5, "{what}");
+        for name in names {
+            let (text, at) = (name.text(), place(name.upcast_ref()));
+            let needed = name.layout().pixel_size().1;
+            assert!(name.height() >= needed, "{what}: {text} is cut");
+            let (right, below) = (at.x() + at.width(), at.y() + at.height());
+            let inside = right <= wide && below <= end;
+            assert!(at.x() >= 0.0 && inside, "{what}: {text} at {at:?}");
+        }
+        // The messages are above them, whole or scrolled.
+        let messages = fixture.widgets().into_iter();
+        for message in messages.filter(|part| part.is_mapped() && part.has_css_class("operation")) {
+            let scroll = message.ancestor(gtk::ScrolledWindow::static_type());
+            let at = place(&scroll.unwrap());
+            assert!(at.height() > 40.0, "{what}: no room for a message");
+            assert!(at.y() + at.height() <= tabs.y() + 1.0, "{what}: covered");
+        }
+    };
+    let whole = |what: &str| {
+        for (dpi, size) in [(usual, "usual"), (2 * 96 * 1024, "double")] {
+            settings.set_gtk_xft_dpi(dpi);
+            for height in [640, 420] {
+                window.set_default_size(360, height);
+                // While it folds, its page is not there for a moment.
+                fixture.wait("the narrow window", || {
+                    let mut widgets = fixture.widgets().into_iter();
+                    window.width() < 380
+                        && (window.height() - height).abs() < 20
+                        && widgets.any(|widget| widget.is::<adw::ViewSwitcherBar>())
+                });
+                for page in fixture.stack().pages().iter::<adw::ViewStackPage>() {
+                    let page = page.unwrap();
+                    if page.is_visible() {
+                        let name = page.name().unwrap();
+                        fixture.stack().set_visible_child_name(&name);
+                        fixture.pump(Duration::from_millis(400));
+                        ends(&format!("{what}, {size} text, {height} high, {name}"));
+                    }
+                }
+            }
+        }
+        settings.set_gtk_xft_dpi(usual);
+        window.set_default_size(1100, 780);
+        fixture.pump(Duration::from_millis(500));
+    };
+    fixture.select(0);
+    fixture.wait("the host", || fixture.page() == "This computer");
+    whole("no message");
+    fixture.select(1);
+    fixture.execute();
+    fixture.set("crash", "");
+    fixture.wait("an unknown outcome", || fixture.shows("Outcome unknown"));
+    fixture.unset("crash");
+    fixture.wait("the reconnected owner", || {
+        fixture.connected() && fixture.is_open("Stop…")
+    });
+    fixture.execute();
+    fixture.select(0);
+    fixture.wait("the host", || fixture.page() == "This computer");
+    whole("two messages");
+    fixture.set("finish", "");
+    fixture.wait("the end", || fixture.shows(DONE));
 }
 
 #[test]
@@ -4966,4 +5115,919 @@ fn the_password_dialog_fits_the_narrowest_window() {
     fixture.leave_password();
     fixture.wait("the end", || fixture.shows("Cancelled: "));
     fixture.fits_folded("a cancelled password dialog");
+}
+
+impl Fixture {
+    fn entry(&self, title: &str) -> adw::EntryRow {
+        let mut rows = self.widgets().into_iter();
+        let row = rows.find_map(|widget| {
+            let row = widget.downcast::<adw::EntryRow>().ok()?;
+            (row.title() == title).then_some(row)
+        });
+        row.expect("the field is there")
+    }
+    /// Fills in the dialog for a project; the name is optional.
+    fn project(&self, address: &str, name: &str) {
+        self.entry(GIT).set_text(address);
+        self.entry(NAME).set_text(name);
+    }
+    /// The yard `default` with these projects, each a name and what Subyard says of its files.
+    fn projects(&self, projects: &[(&str, &str)]) {
+        let projects: Vec<_> = projects
+            .iter()
+            .enumerate()
+            .map(|(id, (name, mode))| {
+                let id = format!("p{id}");
+                serde_json::json!({"projectId": id, "name": name, "mode": mode, "target": "default"})
+            })
+            .collect();
+        let facts = serde_json::json!({ "projects": projects }).to_string();
+        self.yards_with("yards", &[("default", facts)]);
+        self.refresh();
+    }
+    /// Waits for the plan that this button confirms.
+    fn reviews(&self, confirm: &str) {
+        self.wait("the plan", || self.is_open(confirm));
+    }
+    fn safe(&self) -> bool {
+        let focus = self.focus().and_downcast::<gtk::Button>();
+        let inside = |button: &gtk::Button| button.ancestor(adw::Dialog::static_type()).is_some();
+        focus.is_some_and(|focus| inside(&focus) && self.buttons("Discard").contains(&focus))
+    }
+    /// Confirms the open plan and lets the host carry it out.
+    fn carry_out(&self, confirm: &str, done: &str) {
+        self.set("finish", "");
+        self.click(confirm);
+        self.wait("the end", || self.shows(done));
+        self.unset("finish");
+        self.wait("the next read", || self.connected());
+        self.dialog_goes();
+    }
+    /// A dialog that fades out still has its buttons, which do nothing.
+    fn dialog_goes(&self) {
+        self.wait("the closed dialog", || self.dialogs() == 0);
+    }
+}
+const ADD: &str = "Add project…";
+const GIT: &str = "Git address";
+const NAME: &str = "Name in the yard (optional)";
+const SHOP: &str = "https://example.org/team/shop.git";
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_project_comes_from_a_git_address_that_is_kept_nowhere() {
+    let fixture = Fixture::open(&["default", "lab"]);
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the dialog", || {
+        fixture.shows("It is copied to yard default")
+    });
+    let entry = fixture.focus().unwrap();
+    assert!(entry.ancestor(adw::EntryRow::static_type()).is_some());
+    assert!(!fixture.is_open("Review plan"));
+    for (address, name, said) in [
+        (
+            "somewhere",
+            "",
+            "This is not an address of a Git repository.",
+        ),
+        (
+            "https://me:secret@example.org/a.git",
+            "",
+            "Remove the user name and password",
+        ),
+        (
+            SHOP,
+            "Default-One",
+            "This yard has a project with that name",
+        ),
+        (SHOP, "-shop", "The name cannot start with a dash."),
+    ] {
+        fixture.project(address, name);
+        assert!(fixture.shows(said), "{address} {name}: {}", fixture.text());
+        // What holds a password is gone at once, and only that.
+        let kept = fixture.entry(GIT).text();
+        assert_eq!(
+            kept,
+            if address.contains("secret") {
+                ""
+            } else {
+                address
+            }
+        );
+        assert!(!fixture.is_open("Review plan"));
+    }
+    fixture.fits_folded("a refused project");
+    fixture.project(SHOP, "");
+    assert!(fixture.is_open("Review plan"));
+    fixture.set("recovery", "recreatable");
+    fixture.click("Review plan");
+    fixture.reviews("Add project");
+    assert!(fixture.shows("Add project shop to yard default on this computer?"));
+    assert!(fixture.shows("Copies https://example.org/team/shop.git into yard default."));
+    // Subyard means that the project can be made again; for the user it is only added.
+    assert!(fixture.shows("Yes. To go back, remove the project from the yard."));
+    fixture.discard();
+    fixture.unset("recovery");
+
+    // The dialog keeps what was not used, for this yard only and never on disk.
+    let entered = || {
+        let widgets = fixture.widgets().into_iter();
+        let rows = widgets.filter_map(|widget| widget.downcast::<adw::EntryRow>().ok());
+        rows.map(|row| row.text().to_string()).collect::<Vec<_>>()
+    };
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the dialog", || !entered().is_empty());
+    assert_eq!(entered(), [SHOP, ""]);
+    fixture.leave();
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / lab" && fixture.connected()
+    });
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the dialog", || !entered().is_empty());
+    assert_eq!(entered(), ["", ""]);
+    assert!(fixture.shows("It is copied to yard lab"));
+    fixture.project(SHOP, "store");
+    let field = fixture.find::<adw::EntryRow>();
+    field.emit_by_name::<()>("entry-activated", &[]);
+    fixture.reviews("Add project");
+    assert!(fixture.shows("Add project store to yard lab"));
+    fixture.carry_out("Add project", "Added project store to yard lab");
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the dialog", || !entered().is_empty());
+    assert_eq!(entered(), ["", ""], "it is in the yard now");
+    fixture.leave();
+    assert!(!fixture.stored("").contains("example.org"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn what_is_lost_with_a_project_or_a_yard_is_named_before_it_goes() {
+    let fixture = Fixture::open(&["default", "lab"]);
+    fixture.click("Remove default-one");
+    fixture.reviews("Remove project");
+    assert!(fixture.shows("Deletes the files of default-one in yard default."));
+    assert!(fixture.shows("No: what is deleted does not come back."));
+    assert!(fixture.shows("commits that were not pushed to a Git server are lost"));
+    fixture.wait("the safe answer", || fixture.safe());
+    fixture.fits_folded("the plan for a project");
+    fixture.discard();
+    // Only a folder that the yard uses in place stays.
+    fixture.yards_with(
+        "yards",
+        &[
+            (
+                "default",
+                r#"{"projects": [{"projectId": "p", "name": "notes", "mode": "bind", "target": "default"}]}"#.into(),
+            ),
+            ("lab", "{}".into()),
+        ],
+    );
+    fixture.refresh();
+    fixture.click("Remove notes");
+    fixture.reviews("Remove project");
+    assert!(fixture.shows("The files of the project stay in their folder on this computer."));
+    assert!(!fixture.shows("Deletes the files"));
+    fixture.wait("the safe answer", || fixture.safe());
+    fixture.discard();
+    fixture.yards("yards", &["default", "lab"]);
+    fixture.refresh();
+
+    fixture.act("remove-yard");
+    fixture.reviews("Remove yard");
+    assert!(fixture.shows("Deletes yard default with everything in it."));
+    assert!(fixture.shows("Its projects: default-one, default-two."));
+    assert!(fixture.shows("Disconnect Herdr, VS Code and terminals from this yard first"));
+    fixture.wait("the safe answer", || fixture.safe());
+    fixture.fits_folded("the plan for a yard");
+    // The page of a yard that vanished would say that Veranda changed nothing.
+    fixture.click("Remove yard");
+    fixture.wait("the removal", || fixture.shows("Removing yard default"));
+    fixture.yards("yards", &["lab"]);
+    fixture.set("change", "");
+    fixture.wait("the page of the lost yard", || {
+        fixture.shows("is no longer here")
+    });
+    fixture.set("finish", "");
+    fixture.wait("the removed yard", || {
+        fixture.shows("Removed yard default on this computer")
+    });
+    assert!(!fixture.shows("no longer"));
+    assert_eq!(fixture.page(), "This computer");
+    fixture.wait("the host", || {
+        fixture.connected() && fixture.is_open("Stop lab")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn only_the_project_that_was_chosen_is_removed() {
+    let fixture = Fixture::open(&["default"]);
+    let listed = |projects: &[(&str, &str, &str)]| {
+        let projects = projects.iter().map(|(id, name, mode)| {
+            format!(
+                r#"{{"projectId": "{id}", "name": "{name}", "mode": "{mode}", "target": "default"}}"#
+            )
+        });
+        let projects: Vec<_> = projects.collect();
+        let facts = format!(r#"{{"projects": [{}]}}"#, projects.join(","));
+        fixture.yards_with("yards", &[("default", facts)]);
+    };
+    // Subyard takes a name in small and in large letters for the same one.
+    listed(&[("p-1", "shop", "sync"), ("p-2", "Shop", "bind")]);
+    fixture.refresh();
+    fixture.set("requests", "");
+    fixture.click("Remove shop");
+    let twice = "two projects with this name";
+    fixture.wait("the reason", || fixture.shows(twice));
+    fixture.pump(Duration::from_millis(200));
+    assert!(fixture.requested("operation.plan") == 0 && !fixture.is_open("Remove project"));
+
+    let replaced = "another one has its name now";
+    for (mode, said) in [
+        ("sync", "Deletes the files of shop"),
+        ("bind", "The files of the project stay in their folder"),
+    ] {
+        // Another project gets the name while the plan is read.
+        listed(&[("p-1", "shop", mode)]);
+        fixture.refresh();
+        fixture.click("Remove shop");
+        fixture.reviews("Remove project");
+        assert!(fixture.shows(said));
+        listed(&[("p-2", "shop", mode)]);
+        fixture.set("change", "");
+        fixture.wait("the other project", || {
+            fixture.shows(replaced) && !fixture.is_open("Remove project")
+        });
+        assert!(
+            fixture.shows(said),
+            "it is about the project that was chosen"
+        );
+        fixture.fits_folded("a plan for a project that is gone");
+        fixture.discard();
+    }
+
+    // The host replaces it, and the window has not heard of that. Before the plan and before its
+    // execution the host is asked itself.
+    let refused = |title: &str| {
+        fixture.wait("the refusal", || fixture.shows(title));
+        fixture.dialog_goes();
+        fixture.click("Details");
+        fixture.wait("its reason", || fixture.shows(replaced));
+        fixture.fits_folded("a removal that was refused");
+        fixture.click("Close");
+        fixture.dialog_goes();
+        fixture.click("Dismiss");
+    };
+    listed(&[("p-1", "shop", "sync")]);
+    fixture.refresh();
+    listed(&[("p-2", "shop", "sync")]);
+    fixture.set("requests", "");
+    fixture.click("Remove shop");
+    refused("Not possible now: Remove project shop");
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    listed(&[("p-1", "shop", "sync")]);
+    fixture.refresh();
+    fixture.click("Remove shop");
+    fixture.reviews("Remove project");
+    listed(&[("p-2", "shop", "sync")]);
+    fixture.click("Remove project");
+    refused("Not started: Remove project shop");
+    assert_eq!(fixture.requested("operation.execute"), 0);
+
+    // Review again is for the same project, not for the one that has its name by then.
+    listed(&[("p-1", "shop", "sync")]);
+    fixture.refresh();
+    fixture.set("plan-seconds", "2");
+    fixture.click("Remove shop");
+    fixture.wait("the end", || fixture.is_open("Review again"));
+    fixture.unset("plan-seconds");
+    listed(&[("p-2", "shop", "sync")]);
+    fixture.refresh();
+    fixture.set("requests", "");
+    fixture.click("Review again");
+    fixture.wait("the reason", || fixture.shows(replaced));
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    listed(&[("p-1", "shop", "sync")]);
+    fixture.refresh();
+    fixture.click("Review again");
+    fixture.reviews("Remove project");
+    fixture.carry_out("Remove project", "Removed project shop");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_host_that_reads_long_holds_up_no_other_host() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.set("hold-profiles-here", "");
+    fixture.set("requests", "");
+    fixture.select(0);
+    fixture.wait("the long read", || fixture.requested("profile.list") > 0);
+    let there = || {
+        fixture.select(3);
+        fixture.wait("the yard", || {
+            fixture.page() == "user@owner.test / default" && fixture.connected()
+        });
+    };
+    there();
+    fixture.wait("its actions", || fixture.is_open("Stop…"));
+    fixture.execute();
+    fixture.click("Cancel");
+    fixture.wait("the cancelled operation", || {
+        fixture.root.join("unwound").exists() && fixture.shows("Cancelled")
+    });
+    fixture.click("Dismiss");
+    fixture.execute();
+    fixture.set("finish", "");
+    fixture.wait("the result", || {
+        fixture.shows("Stopped yard default on user@owner.test")
+    });
+    fixture.unset("finish");
+    fixture.click("Dismiss");
+
+    // What the page there still waits for is not lost to the page that was left.
+    fixture.set("requests", "");
+    fixture.select(1);
+    fixture.wait("the page here", || {
+        fixture.page() == "This computer / default"
+    });
+    fixture.set("hold-checks", "");
+    there();
+    let checks = |count| fixture.requested("yard.readiness") == count;
+    fixture.wait("the checks there", || checks(1));
+    fixture.set("requests", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("another page there", || {
+        fixture.requested("settings.list") > 0 && fixture.connected()
+    });
+    fixture.pump(Duration::from_millis(300));
+    fixture.unset("hold-profiles-here");
+    fixture.pump(Duration::from_millis(500));
+    fixture.unset("hold-checks");
+    fixture.wait("the checks of the page", || {
+        fixture.shows("Problems: 1 found") && !fixture.shows("being checked")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_menus_offer_what_the_host_can_plan() {
+    let fixture = Fixture::open(&["default"]);
+    // Without the marks of the keys.
+    let menu = || fixture.menu().replace('_', "");
+    assert!(menu().contains("Clean up…"));
+    fixture.act("clean");
+    fixture.reviews("Clean up");
+    assert!(fixture.shows("No: what is deleted does not come back."));
+    fixture.discard();
+    // Whether there is something to clean is known only to the host.
+    fixture.set(
+        "refuse-plan",
+        r#"{"code": "operation_steps_unsupported", "message": "no caches"}"#,
+    );
+    fixture.act("clean");
+    fixture.wait("the answer", || {
+        fixture.shows("Nothing to do: Clean up yard default")
+    });
+    assert!(!fixture.shows("Not possible now") && fixture.button("Details").is_none());
+    fixture.click("Dismiss");
+    // With a reason it is a refusal like any other.
+    let reason = "Caches are used by a build";
+    let refusal = format!(
+        r#"{{"source": "plan", "code": "in-use", "resource": null, "text": "{reason}", "next": null, "action": null, "names": [], "repair": null}}"#
+    );
+    fixture.set(
+        "refuse-plan",
+        &format!(
+            r#"{{"code": "operation_steps_unsupported", "message": "no", "data": {{"schemaVersion": 1, "refusals": [{refusal}]}}}}"#
+        ),
+    );
+    fixture.act("clean");
+    fixture.wait("the refusal", || {
+        fixture.is_open("Review again") && fixture.button("Details").is_some()
+    });
+    assert!(!fixture.shows("Nothing to do"));
+    fixture.click("Dismiss");
+    fixture.unset("refuse-plan");
+    let off = r#"[{"name": "sample", "effective": false}]"#;
+    fixture.set("profiles", off);
+    fixture.refresh();
+    fixture.wait("the new menu", || !menu().contains("Clean up…"));
+
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    assert!(menu().contains("Update Subyard…") && menu().contains("Finish update…"));
+    assert!(!menu().contains("Remove yard…"));
+    for (action, confirm, said) in [
+        ("update", "Update Subyard", "Installs the newest Subyard"),
+        ("finish", "Finish update", "Finish the update of Subyard on"),
+    ] {
+        fixture.act(action);
+        fixture.reviews(confirm);
+        assert!(fixture.shows(said));
+        fixture.discard();
+    }
+    // An old Subyard says what it lacks, and cannot take the password for its own update.
+    fixture.install("0.42.1 6 host-list-v1");
+    fixture.wait("the old one", || {
+        fixture.connected() && menu().contains("Needs Subyard 0.43.0 or newer.")
+    });
+    fixture.set(
+        "privilege",
+        r#"{"root": "required", "authorization": "prompt"}"#,
+    );
+    fixture.act("update");
+    fixture.wait("the plan", || fixture.button("Update Subyard").is_some());
+    assert!(fixture.shows("cannot take from Veranda"));
+    assert!(!fixture.is_open("Update Subyard"));
+    fixture.fits_folded("a plan that needs a password");
+    fixture.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_result_is_what_the_host_shows_after_it() {
+    let fixture = Fixture::open(&["default", "lab"]);
+    // The host reports the end, and its state is not read yet.
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.wait("the operation", || fixture.shows("Stopping yard default"));
+    fixture.set("hold-reads", "");
+    fixture.set("finish", "");
+    let checking = "Checking the result: Stop yard default";
+    fixture.wait("the end", || fixture.shows(checking));
+    fixture.pump(Duration::from_millis(300));
+    assert!(fixture.shows(checking) && !fixture.shows(DONE));
+    fixture.fits_folded("a result that is not read yet");
+    fixture.unset("hold-reads");
+    fixture.wait("the result", || {
+        fixture.shows(DONE) && fixture.shows("The host shows the result.")
+    });
+    fixture.unset("finish");
+    fixture.click("Dismiss");
+
+    // The host reports the end of something that it did not do.
+    fixture.yards("yards", &["default", "lab"]);
+    fixture.refresh();
+    fixture.set("kept", "");
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.set("finish", "");
+    fixture.wait("the doubt", || {
+        fixture.shows("Not confirmed: Stop yard default")
+    });
+    fixture.unset("finish");
+    assert!(!fixture.shows(DONE));
+    fixture.fits_folded("a result that is not there");
+    let stopped = r#"{"state": "STOPPED"}"#.to_owned();
+    fixture.yards_with("yards", &[("default", stopped), ("lab", "{}".into())]);
+    fixture.click("Refresh state");
+    fixture.wait("the result", || fixture.shows(DONE));
+    fixture.click("Dismiss");
+
+    // The host does not answer, which ends as such and can be asked again.
+    fixture.unset("kept");
+    fixture.starts_again();
+    fixture.wait("the running yard", || fixture.is_open("Stop…"));
+    fixture.execute();
+    fixture.set("unloaded", "");
+    fixture.set("finish", "");
+    fixture.wait("the doubt", || {
+        fixture.shows("Not confirmed: Stop yard default") && fixture.shows("could not be read")
+    });
+    fixture.unset("finish");
+    fixture.unset("unloaded");
+    fixture.click("Refresh state");
+    fixture.wait("the result", || fixture.shows(DONE));
+    fixture.click("Dismiss");
+
+    // The page of another host is open: it is asked all the same.
+    fixture.connect();
+    fixture.starts_again();
+    fixture.select(1);
+    fixture.wait("the running yard", || fixture.is_open("Stop…"));
+    fixture.execute();
+    fixture.select(2);
+    fixture.wait("the other host", || {
+        fixture.page() == "user@owner.test" && fixture.connected()
+    });
+    fixture.set("finish", "");
+    fixture.wait("the result", || {
+        fixture.shows(DONE) && fixture.page() == "user@owner.test"
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_update_says_the_version_that_is_there_afterwards() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    fixture.install("0.42.1 6");
+    fixture.wait("the old one", || {
+        fixture.connected() && fixture.shows("Subyard 0.42.1: works with this Veranda")
+    });
+    // Subyard only puts itself in order first.
+    fixture.set("activates", "0.42.1");
+    fixture.act("update");
+    fixture.reviews("Update Subyard");
+    fixture.set("finish", "");
+    fixture.click("Update Subyard");
+    fixture.wait("the repair", || {
+        fixture.shows("Repaired Subyard 0.42.1 on this computer")
+    });
+    fixture.unset("finish");
+    assert!(fixture.shows("The update can be started now.") && !fixture.shows("Updated Subyard"));
+    fixture.fits_folded("a Subyard that was only repaired");
+    fixture.set("activates", "0.44.0");
+    fixture.set("next-subyard", "0.44.0 7");
+    fixture.wait("the next read", || fixture.connected());
+    fixture.click("Update Subyard");
+    fixture.wait("the plan", || fixture.button("Discard").is_some());
+    fixture.wait("the button", || {
+        let confirm = fixture.buttons("Update Subyard");
+        confirm.iter().any(|button| button.is_sensitive())
+    });
+    fixture.set("finish", "");
+    fixture.click("Update Subyard");
+    fixture.wait("the update", || {
+        fixture.shows("Updated Subyard on this computer")
+            && fixture.shows("Its version is 0.44.0 now.")
+    });
+    fixture.unset("finish");
+    fixture.click("Dismiss");
+
+    // The host has another version afterwards than the one of the plan.
+    fixture.set("activates", "0.45.0");
+    fixture.set("next-subyard", "0.46.0 7");
+    fixture.wait("the next read", || fixture.connected());
+    fixture.dialog_goes();
+    fixture.act("update");
+    fixture.reviews("Update Subyard");
+    let general = "Reported as done: Update Subyard on this computer";
+    fixture.carry_out("Update Subyard", general);
+    assert!(fixture.shows("Veranda has no way to check it."));
+    fixture.fits_folded("a result that cannot be checked");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn an_interrupted_update_is_finished_from_the_page_of_its_host() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    let unfinished = "its update is not finished";
+    assert!(!fixture.shows(unfinished) && fixture.button("Finish update…").is_none());
+    fixture.set("activates", "0.44.0");
+    fixture.act("update");
+    fixture.reviews("Update Subyard");
+    fixture.click("Update Subyard");
+    fixture.wait("the operation", || {
+        fixture.shows("Updating Subyard on this computer")
+    });
+    fixture.set("release-state", "recovering");
+    fixture.set("exit", "");
+    let unknown = "Outcome unknown: Update Subyard on this computer";
+    fixture.wait("the unknown outcome", || fixture.shows(unknown));
+    fixture.wait("the unfinished update", || {
+        fixture.connected() && fixture.is_open("Finish update…")
+    });
+    assert!(fixture.shows(unfinished) && !fixture.shows("migrate"));
+    fixture.fits_folded("an unfinished update");
+    // It is known after a restart too, for the same update.
+    fixture.reopen();
+    fixture.wait("the unfinished update", || {
+        fixture.connected() && fixture.is_open("Finish update…")
+    });
+    assert!(fixture.shows(unknown));
+    fixture.set("requests", "");
+    fixture.click("Refresh state");
+    fixture.wait("another read", || {
+        fixture.requested("owner.inventory") > 0 && fixture.connected()
+    });
+    fixture.wait("the way out", || fixture.is_open("Finish update…"));
+    // Ready with another version than the planned one is not the end of that update.
+    fixture.click("Finish update…");
+    fixture.reviews("Finish update");
+    fixture.carry_out(
+        "Finish update",
+        "Reported as done: Finish the update of Subyard",
+    );
+    assert!(fixture.shows(unknown) && !fixture.shows("This also settles"));
+    fixture.click("Dismiss");
+    fixture.set("release-state", "recovering");
+    fixture.set("next-subyard", "0.44.0 7");
+    fixture.refresh();
+    fixture.wait("the way out", || fixture.is_open("Finish update…"));
+    fixture.click("Finish update…");
+    fixture.reviews("Finish update");
+    fixture.carry_out("Finish update", "Finished the update of Subyard on");
+    fixture.wait("the settled outcome", || !fixture.shows(unknown));
+    assert!(fixture.shows("This also settles the update that was interrupted"));
+    fixture.fits_folded("a finished update");
+    fixture.wait("the page", || {
+        !fixture.shows(unfinished) && fixture.button("Finish update…").is_none()
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_failure_and_a_problem_have_one_button_from_the_host() {
+    let fixture = Fixture::open(&["default"]);
+    let golden = |name: &str| {
+        let frames = std::env::var("VERANDA_WINDOW_FRAMES").unwrap();
+        let text = fs::read_to_string(format!("{frames}/{name}.json")).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        frame["error"].to_string()
+    };
+    // The problem of the golden answer: its app can be run.
+    fixture.wait("the problem", || fixture.is_open("Run Demo…"));
+    // A short name is never cut.
+    let run = fixture.button("Run Demo…").unwrap();
+    let label = run.child().and_downcast::<gtk::Label>().unwrap();
+    assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::None);
+    fixture.fits_folded("a problem with a button");
+    fixture.click("Run Demo…");
+    fixture.reviews("Run Demo");
+    fixture.discard();
+
+    fixture.set("refuse-plan", &golden("error-gate-refusal"));
+    fixture.click("Stop…");
+    fixture.wait("the failure", || {
+        fixture.shows("Not possible now: Stop yard")
+    });
+    fixture.unset("refuse-plan");
+    fixture.click("Details");
+    fixture.wait("the causes", || fixture.is_open("Start yard…"));
+    assert_eq!(fixture.focus(), fixture.button("Close").map(Cast::upcast));
+    assert_eq!(fixture.buttons("Finish update…").len(), 1);
+    assert!(!fixture.shows("yard -Y"), "{}", fixture.text());
+    fixture.fits_folded("the causes of a failure");
+    // The way out can belong to the whole host.
+    fixture.click("Finish update…");
+    fixture.reviews("Finish update");
+    assert!(fixture.shows("Finish the update of Subyard on this computer?"));
+    fixture.discard();
+    assert_eq!(
+        fixture.page(),
+        "This computer",
+        "the plan is about the host"
+    );
+    fixture.select(1);
+    fixture.wait("the yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+
+    // Something is connected to the yard.
+    fixture.set("refuse-execute", &golden("error-yard-ssh-active"));
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    fixture.wait("the failure", || fixture.shows("Failed: Stop yard default"));
+    fixture.unset("refuse-execute");
+    fixture.click("Details");
+    fixture.wait("the cause", || fixture.is_open("End key access…"));
+    assert!(fixture.shows("Something is still connected to yard default on this computer"));
+    assert!(fixture.shows("Disconnect the yard in Herdr"));
+    fixture.click("End key access…");
+    fixture.reviews("End key access");
+    fixture.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn what_is_left_to_do_stays_until_it_is_done() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set(
+        "left",
+        r#"[{"code": "host-reboot-required", "text": "reboot now"}, {"code": "reconnect-required", "text": "x"}, {"code": "later", "text": "run yard later"}]"#,
+    );
+    // The new session waits, so only the one of the operation could answer.
+    fixture.set("hold-open", "");
+    fixture.plan("Stop…");
+    fixture.set("finish", "");
+    fixture.click("Stop yard");
+    // What the host shows after it can only be read in the new session.
+    fixture.wait("the end", || {
+        fixture.shows("Checking the result: Stop yard")
+    });
+    fixture.unset("finish");
+    fixture.wait("the rest", || fixture.shows("Still to do"));
+    fixture.wait("the saved rest", || {
+        fixture.stored("").contains("reconnect")
+    });
+    fixture.pump(Duration::from_millis(500));
+    assert!(fixture.stored("").contains("reconnect"));
+    let connects = "Veranda connects again to use it.";
+    assert!(fixture.shows(connects));
+    fixture.unset("hold-open");
+    fixture.wait("the new connection", || {
+        !fixture.stored("").contains("reconnect") && fixture.connected()
+    });
+    fixture.wait("the result", || fixture.shows(DONE));
+    // The bar agrees with the page.
+    assert!(!fixture.shows(connects), "{}", fixture.text());
+    fixture.click("Dismiss");
+    let restart = "Restart this computer to finish.";
+    let unknown = "that this Veranda does not know";
+    assert!(fixture.shows(restart) && fixture.shows(unknown));
+    assert!(!fixture.shows("reboot now") && !fixture.shows("run yard later"));
+    fixture.fits_folded("what is left to do");
+    // The host has it as well, and another start of Veranda.
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.shows(restart)
+    });
+    fixture.reopen();
+    fixture.wait("the rest", || fixture.shows(restart));
+    // Only what Veranda cannot find out asks the user.
+    let done = fixture.buttons("Done");
+    let done: Vec<_> = done.iter().filter(|done| done.is_visible()).collect();
+    assert_eq!(done.len(), 1);
+    done[0].grab_focus();
+    done[0].emit_clicked();
+    fixture.wait("the end", || !fixture.shows(unknown));
+    assert!(fixture.focus().is_some(), "the keyboard stays on the page");
+    fixture.wait("the saved end", || !fixture.stored("").contains("unknown"));
+    assert!(fixture.shows(restart));
+    // As after a restart of the computer.
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    fixture.window().close();
+    fixture.wait("the closed window", || fixture.app.windows().is_empty());
+    let mut files = fs::read_dir(fixture.root.join("state")).unwrap();
+    let saved = files.find_map(|file| {
+        let path = file.unwrap().path();
+        let text = fs::read_to_string(&path).ok()?;
+        text.contains(boot.trim()).then_some((path, text))
+    });
+    let (path, text) = saved.expect("the restart is saved with its mark");
+    fs::write(path, text.replace(boot.trim(), "another-start")).unwrap();
+    build_ui(
+        &fixture.app,
+        fixture.root.join("state"),
+        Probe::from_environment(),
+    );
+    fixture.wait("the local owner", || fixture.connected());
+    assert!(!fixture.shows("Still to do"));
+    fixture.wait("the saved end", || {
+        !fixture.stored("").contains("restart-host")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_taken_name_gets_a_free_one_that_can_be_changed() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.projects(&[("Shop", "clone"), ("shop-2", "sync")]);
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the dialog", || {
+        fixture.shows("It is copied to yard default")
+    });
+    let name = || fixture.entry(NAME).text().to_string();
+    fixture.entry(GIT).set_text(SHOP);
+    assert_eq!(name(), "shop-3");
+    assert!(fixture.shows("a project with the name of this address already"));
+    fixture.fits_folded("a proposed name");
+    // Another address takes the proposal back.
+    let other = "https://example.org/team/other.git";
+    fixture.entry(GIT).set_text(other);
+    assert_eq!(name(), "");
+    fixture.entry(NAME).set_text("mine");
+    fixture.entry(GIT).set_text(SHOP);
+    assert_eq!(name(), "mine", "what the user wrote stays");
+    // Without a name nothing is asked for that could get another one.
+    fixture.entry(NAME).set_text("");
+    assert!(!fixture.is_open("Review plan"));
+    fixture.entry(GIT).set_text(other);
+    fixture.entry(GIT).set_text(SHOP);
+    fixture.click("Review plan");
+    fixture.reviews("Add project");
+    assert!(fixture.shows("Add project shop-3 to yard default on this computer?"));
+    fixture.carry_out("Add project", "Added project shop-3 to yard default");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_password_in_an_address_is_taken_out_of_the_window() {
+    let fixture = Fixture::open(&["default"]);
+    let address = || fixture.entry(GIT).text().to_string();
+    let open = || {
+        ActionRowExt::activate(&fixture.row(ADD));
+        fixture.wait("the dialog", || {
+            fixture.shows("It is copied to yard default")
+        });
+    };
+    open();
+    // Letter by letter, as from a keyboard.
+    let field = fixture.entry(GIT);
+    let mut length = 0;
+    for letter in "https://me:secret@".chars() {
+        field.insert_text(&letter.to_string(), &mut length);
+    }
+    let said = "Remove the user name and password";
+    assert_eq!(address(), "");
+    assert!(fixture.shows(said) && !fixture.shows("secret"));
+    // The rest of it follows.
+    field.set_text("example.org/a.git");
+    assert!(fixture.shows(said));
+    field.set_text("");
+    let text = field.delegate().and_downcast::<gtk::Text>().unwrap();
+    assert!(!text.enables_undo());
+    WidgetExt::activate_action(&text, "text.undo", None).ok();
+    assert_eq!(address(), "", "undo brings nothing back");
+    fixture.fits_folded("a refused password");
+    fixture.leave();
+    open();
+    assert_eq!(address(), "");
+    assert!(fixture.shows(said));
+    // The beginning of one is not kept in a closed dialog either.
+    fixture.entry(GIT).set_text("https://example.org/a.git");
+    assert!(!fixture.shows(said));
+    fixture.entry(GIT).set_text("https://me:sec");
+    fixture.leave();
+    open();
+    assert_eq!(address(), "");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn long_names_of_a_host_are_cut_only_for_the_eye() {
+    let fixture = Fixture::open(&["default"]);
+    // Letters that no number of a machine has.
+    let long = "n".repeat(128);
+    let tool = format!("N{}", &long[1..]);
+    fixture.set(
+        "readiness",
+        &format!(
+            r#"[{{"kind": "resource", "profile": "sample", "name": "{long}", "state": "drift", "findings": [{{"id": "core-stopped", "reason": "x", "repair": {{"command": "{long}", "arguments": ["run"], "yard": "default"}}}}]}}]"#
+        ),
+    );
+    fixture.projects(&[(&long, "clone"), ("two words", "bind")]);
+    let cut = |name: &str| {
+        let button = fixture.button(name).expect("the whole name");
+        assert_eq!(button.tooltip_text().as_deref(), Some(name));
+        let (needed, natural, ..) = button.measure(gtk::Orientation::Horizontal, -1);
+        assert!(needed <= 120 && natural <= 320, "{needed} {natural}");
+    };
+    let run = format!("Run {tool}…");
+    fixture.wait("the problem", || fixture.is_open(&run));
+    cut(&run);
+    fixture.fits_folded("long names on a page");
+    fixture.click(&run);
+    fixture.reviews(&format!("Run {tool}"));
+    cut(&format!("Run {tool}"));
+    fixture.fits_folded("long names in a plan");
+    fixture.discard();
+    fixture.click(&format!("Remove {long}"));
+    fixture.reviews("Remove project");
+    fixture.fits_folded("a long name in a plan");
+    fixture.discard();
+    fixture.click("Remove two words");
+    fixture.reviews("Remove project");
+    fixture.discard();
+    fixture.set(
+        "refuse-plan",
+        &format!(
+            r#"{{"code": "precondition-blocked", "message": "no", "data": {{"schemaVersion": 1, "refusals": [{{"source": "host", "code": "resource-conflict", "text": "no", "repair": {{"command": "integration", "arguments": ["enable", "{long}"], "yard": "default"}}}}]}}}}"#
+        ),
+    );
+    fixture.click("Stop…");
+    fixture.wait("the failure", || fixture.shows("Not possible now"));
+    fixture.unset("refuse-plan");
+    fixture.click("Details");
+    let turn = format!("Turn on {tool}…");
+    fixture.wait("the cause", || fixture.is_open(&turn));
+    cut(&turn);
+    fixture.fits_folded("a long name in the causes");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_page_is_read_while_a_plan_is_made() {
+    let fixture = Fixture::open(&["default", "lab"]);
+    fixture.set("hold-plan", "");
+    fixture.click("Stop…");
+    fixture.wait("the planning", || {
+        fixture.shows("The host is preparing the plan")
+            && fixture.shows("Disconnect Herdr, VS Code and terminals")
+    });
+    fixture.set("requests", "");
+    fixture.refresh();
+    assert!(fixture.requested("owner.inventory") > 0);
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / lab"
+            && fixture.connected()
+            && fixture.requested("settings.list") > 0
+    });
+    assert!(fixture.shows("The host is preparing the plan"));
+    fixture.unset("hold-plan");
+    fixture.wait("the plan", || fixture.button("Review").is_some());
+    fixture.click("Discard");
 }

@@ -2,6 +2,7 @@
 pub mod checks;
 pub mod failure;
 pub mod fleet;
+pub mod follow_ups;
 pub mod model;
 pub mod navigator;
 pub mod network;
@@ -11,6 +12,7 @@ pub mod probe;
 pub mod profiles;
 pub mod remote;
 pub mod repository;
+pub mod result;
 pub mod search;
 pub mod sections;
 pub mod settings;

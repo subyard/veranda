@@ -43,6 +43,7 @@ GTK-free library, tested without a display:
 | `search.rs` | results of the search |
 | `operation.rs` | phases of an operation; `Bar` and `Review` |
 | `wording.rs` | sentences and names |
+| `follow_ups.rs` | what an operation left to do, and how Veranda sees that it is done |
 | `state.rs`, `remote.rs`, `worker.rs`, `probe.rs` | drafts and outcomes, trust flow, work off the GTK thread, measurement |
 
 GTK binary:
@@ -62,6 +63,7 @@ GTK binary:
 | `window/repository.rs`, `keys.rs`, `network.rs` | the three sections that only a host has; the dialog to connect a repository |
 | `window/shared_page.rs`, `sharing.rs` | "Shared settings" with the removal of a value; `impl Window`: its reads, its plans, the save for all hosts |
 | `window/create.rs` | the dialog for a new yard |
+| `window/add_project.rs` | the dialog that adds a project from a Git address |
 | `window/fleet_page.rs` | "Hosts and yards" |
 | `window/search.rs` | search dialog; settings are found only for the open object, whose details are known |
 | `window/menu.rs` | main menu, appearance, About, shortcuts |

@@ -1,6 +1,6 @@
 //! Typed owner launch descriptors become fixed native invocations, never frontend paths.
 use crate::connections::{ConnectionStore, ConsentedConnection, SessionScript};
-use crate::local_fleet::{safe_id, safe_name, NativeError};
+use crate::local_fleet::{safe_id, safe_name, NativeError, MAX_TEXT};
 use crate::protocol::{DesktopAuthentication, SessionKind, SessionScope};
 use crate::{ssh, transport};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,7 @@ impl Descriptor {
             || self.scope.as_str() != if host_scope { "host" } else { "yard" }
             || self.project_id.as_deref() != project
             || !safe_name(yard)
-            || project.is_some_and(|id| !safe_id(id, 128))
+            || project.is_some_and(|id| !safe_id(id, MAX_TEXT))
         {
             return Err(transport::invalid());
         }

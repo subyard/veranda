@@ -1,22 +1,26 @@
 //! Typed owner refusals from Yard RPC `error.data`. The owner sends only
 //! value-free texts; this client still accepts the data only within the
-//! contract bounds and otherwise keeps the fixed text for the error code.
-use crate::local_fleet::safe_name;
-use crate::protocol::{RefusalSource, MAX_ARRAY_ITEMS};
+//! contract bounds and otherwise keeps the fixed text for the error code. The window shows
+//! Veranda's own words for the codes that it knows.
+use crate::functions::Subyard;
+use crate::local_fleet::LocalOwnerHost;
+use crate::protocol::{Object, RefusalSource, MAX_ARRAY_ITEMS};
+use crate::refusal_texts;
+use crate::repair::{Offer, Repair};
 use crate::words::{hidden, said};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const MAX_TEXT: usize = 512;
+pub(crate) const MAX_TEXT: usize = 512;
 const MAX_NAME: usize = 128;
-/// The host refusals whose published next step is no command.
-const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
+const MAX_NAMES: usize = 16;
 /// Stands with every other step.
 pub const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
 pub const NEEDS_ROOT: &str =
     "This needs administrator rights on the host, and it did not get them.";
 
-/// One independent owner refusal and its next step.
+/// One independent owner refusal. `text`, `next` and `command` are the owner's own words, only for
+/// advanced details: the last two are for a terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Refusal {
     pub source: RefusalSource,
@@ -29,31 +33,12 @@ pub struct Refusal {
     /// The rendered recovery command, such as `yard migrate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The way out that the owner offers. Whoever makes a button of it checks that it is known.
+    /// The settings, environments or tools that it is about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// Absent also if the owner sent one that is not within the contract.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair: Option<Repair>,
-}
-
-/// A request for `operation.plan` within the bounds of the contract.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Repair {
-    pub command: String,
-    pub arguments: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yard: Option<String>,
-}
-impl Repair {
-    /// `None` for anything else; the refusal is then shown without a button.
-    fn decode(value: &Value) -> Option<Self> {
-        let repair = Self::deserialize(value).ok()?;
-        let short = |value: &String| text(value, MAX_NAME);
-        (short(&repair.command)
-            && repair.arguments.len() <= 16
-            && repair.arguments.iter().all(short)
-            && repair.yard.as_deref().is_none_or(safe_name))
-        .then_some(repair)
-    }
 }
 
 /// Every refusal the owner determined, in the owner's order.
@@ -84,7 +69,9 @@ struct WireRefusal {
     resource: Option<String>,
     text: String,
     next: Option<String>,
-    action: Option<WireAction>,
+    action: Option<Object<WireAction>>,
+    #[serde(default)]
+    names: Vec<String>,
     repair: Option<Value>,
 }
 
@@ -117,7 +104,7 @@ impl Rejected {
 /// Accepts the whole data object or nothing: a partially valid list could
 /// hide the refusal that matters. Unknown sources retain an explicit marker.
 pub fn parse(data: &Value) -> Result<Refusals, Rejected> {
-    let wire = WireData::deserialize(data).map_err(|_| Rejected::Shape)?;
+    let Object(wire) = Object::<WireData>::deserialize(data).map_err(|_| Rejected::Shape)?;
     if wire.schema_version != 1 {
         return Err(Rejected::Schema);
     }
@@ -127,17 +114,20 @@ pub fn parse(data: &Value) -> Result<Refusals, Rejected> {
     let mut items = Vec::with_capacity(wire.refusals.len());
     let incomplete = wire.incomplete;
     for refusal in wire.refusals {
-        let refusal = WireRefusal::deserialize(refusal).map_err(|_| Rejected::Shape)?;
+        let Object(refusal) =
+            Object::<WireRefusal>::deserialize(refusal).map_err(|_| Rejected::Shape)?;
         if !name(refusal.source.as_str())
             || !name(&refusal.code)
             || !text(&refusal.text, MAX_TEXT)
             || !optional(&refusal.resource, MAX_NAME)
             || !optional(&refusal.next, MAX_TEXT)
+            || refusal.names.len() > MAX_NAMES
+            || !refusal.names.iter().all(|name| known_name(name))
         {
             return Err(Rejected::Text);
         }
         let command = match refusal.action {
-            Some(action) => {
+            Some(Object(action)) => {
                 if !name(&action.verb)
                     || !text(&action.command, MAX_TEXT)
                     || !action.command.starts_with("yard ")
@@ -155,6 +145,7 @@ pub fn parse(data: &Value) -> Result<Refusals, Rejected> {
             text: refusal.text,
             next: refusal.next,
             command,
+            names: refusal.names,
             repair: refusal.repair.as_ref().and_then(Repair::decode),
         });
     }
@@ -172,8 +163,27 @@ fn name(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
 }
-fn text(value: &str, limit: usize) -> bool {
+/// A setting, environment, tool or kind of yard.
+fn known_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_NAME
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+pub(crate) fn text(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(|c| c.is_control() || hidden(c))
+}
+
+/// Words of the owner for advanced details, if they can be shown safely.
+pub(crate) fn shown(value: &Value, limit: usize) -> Option<String> {
+    let text = value.as_str()?;
+    let safe = !text.is_empty()
+        && text.chars().count() <= limit
+        && !text
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || hidden(c));
+    safe.then(|| text.into())
 }
 
 fn optional(value: &Option<String>, limit: usize) -> bool {
@@ -181,19 +191,31 @@ fn optional(value: &Option<String>, limit: usize) -> bool {
 }
 
 impl Refusal {
+    fn known(&self) -> Option<String> {
+        refusal_texts::text(&self.source, &self.code, &self.names)
+    }
+    /// Veranda's own words. For a code without them those of Subyard, marked as such.
+    pub fn explained(&self) -> String {
+        self.known().unwrap_or_else(|| said(&self.text))
+    }
     /// Something has to be done that Veranda cannot do: a command, or an unknown step on the host.
+    /// Its own words say what to do.
     pub fn asks(&self) -> bool {
-        let known = self.next.is_some() && HOST_CODES.contains(&&*self.code);
-        self.command.is_some() || self.source == RefusalSource::Host && !known
+        self.known().is_none() && (self.command.is_some() || self.source == RefusalSource::Host)
     }
     /// The host wants the rights of an administrator.
     pub fn needs_root(&self) -> bool {
         self.source == RefusalSource::Host && self.code == "root-authorization-unavailable"
     }
-    /// What helps, in the words of Subyard.
+    /// What helps, in the words of Subyard, if there are none of Veranda.
     pub fn help(&self) -> Option<String> {
-        let next = self.next.as_deref()?;
+        let next = self.next.as_deref().filter(|_| self.known().is_none())?;
         Some(format!("What helps, as {}", said(next)))
+    }
+    /// The way out that the owner offers, if Veranda knows it. `subyard` and `host` are those of
+    /// the connection that answered.
+    pub fn offer(&self, subyard: &Subyard, host: &LocalOwnerHost) -> Option<Offer> {
+        self.repair.as_ref()?.offer(subyard, host)
     }
 }
 
@@ -209,7 +231,8 @@ pub enum RootRefusal {
 }
 
 impl Refusals {
-    /// The refused administrator rights, if they are the whole cause.
+    /// The refused administrator rights, if they are the whole cause. Whoever explains a failure asks
+    /// this first: what helps depends on the plan and on this Veranda.
     pub fn root(&self) -> Option<RootRefusal> {
         let [only] = &self.items[..] else {
             return None;
@@ -225,56 +248,52 @@ impl Refusals {
             _ => None,
         }
     }
-    /// The refusals for users: the words of Subyard, marked as such. A command is no answer in
-    /// Veranda, so a step that needs one is one that Veranda does not offer.
+    /// The refusals for users: words of Veranda, or those of Subyard marked as such. A command is
+    /// no answer in Veranda, so a step that needs one is one that Veranda does not offer.
     pub fn plain(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
         for refusal in &self.items {
-            lines.push(said(&refusal.text));
-            lines.extend(refusal.help());
+            let mut said = vec![refusal.explained()];
+            said.extend(refusal.help());
             if refusal.needs_root() {
-                lines.push(NEEDS_ROOT.into());
+                said.push(NEEDS_ROOT.into());
             } else if refusal.asks() {
-                lines.push(NO_STEP.into());
+                said.push(NO_STEP.into());
+            }
+            // Several causes can have the same words.
+            if !lines.windows(said.len()).any(|lines| lines == said) {
+                lines.extend(said);
             }
         }
         lines.extend(self.left_out());
         lines
     }
-    fn left_out(&self) -> Vec<String> {
+    /// Causes that the owner has and did not send.
+    pub fn left_out(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.omitted != 0 {
-            lines.push(format!(
-                "{} more causes that the host did not name.",
-                self.omitted
-            ));
+        match self.omitted {
+            0 => {}
+            1 => lines.push("There is 1 more cause that the host did not name.".into()),
+            more => lines.push(format!("{more} more causes that the host did not name.")),
         }
         if self.incomplete {
             lines.push("There are other causes that the host did not name.".into());
         }
         lines
     }
-    /// For the advanced details: one line per refusal with its next step or command, then what was left out.
-    pub fn lines(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+    /// All that the owner sent, for advanced details only.
+    pub fn advanced(&self) -> Vec<String> {
+        let mut lines = vec![];
         for refusal in &self.items {
-            let source = if matches!(refusal.source, RefusalSource::Unknown(_)) {
-                "unknown source · "
-            } else {
-                ""
-            };
-            lines.push(format!("• {source}{}", refusal.text));
-            let next = match (&refusal.next, &refusal.command) {
-                (Some(next), Some(command)) => Some(format!("{next}, then run {command}")),
-                (None, Some(command)) => Some(format!("run {command}")),
-                (Some(next), None) => Some(next.clone()),
-                (None, None) => None,
-            };
-            if let Some(next) = next {
-                lines.push(format!("  Next: {next}"));
+            lines.push(format!("{} ({})", refusal.code, refusal.source.as_str()));
+            lines.push(refusal.text.clone());
+            lines.extend(refusal.resource.clone());
+            if !refusal.names.is_empty() {
+                lines.push(refusal.names.join(", "));
             }
+            lines.extend(refusal.next.clone());
+            lines.extend(refusal.command.clone());
         }
-        lines.extend(self.left_out());
         lines
     }
 }

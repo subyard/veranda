@@ -2,7 +2,7 @@
 use crate::child::OwnedChild;
 use crate::diagnostics::{Class, DiagnosticLog};
 use crate::functions::{Function, Subyard};
-use crate::local_fleet::{read_frame, write_frame, NativeError};
+use crate::local_fleet::{read_frame, write_frame, NativeError, OwnerText};
 use crate::protocol::MAX_ARRAY_ITEMS;
 use crate::vocabulary::{ErrorCode, EventName, Method, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,8 @@ struct Frame {
 #[derive(Deserialize)]
 struct Fault {
     code: String,
+    #[serde(default)]
+    message: Option<Value>,
     #[serde(default)]
     data: Option<Value>,
 }
@@ -1309,18 +1311,26 @@ fn ssh_failure(line: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+const MAX_OWNER_TEXT: usize = 8192;
 /// The fixed text for the code, plus the owner's typed refusals when its
 /// data is within the contract; other data is ignored. A code this client
 /// shows only as a generic failure, and ignored data, are logged.
 fn owner_fault(error: &Fault, shared: &Shared, method: &str, request: &str) -> NativeError {
     let mut fault = public_fault(&error.code);
     if let Some(data) = &error.data {
-        fault.refusals = crate::refusals::parse(data).ok();
+        fault.refusals = crate::refusals::parse(data).ok().map(Box::new);
         if fault.refusals.is_none() {
             shared.record(Class::ErrorDataRejected, method, &error.code, request);
         }
     }
-    if fault.code == "owner_request_failed" {
+    // Its only explanation. Before the plan nothing secret was sent.
+    if fault.code == ErrorCode::PlanFailed.as_str() && method == "operation.plan" {
+        let words = error.message.as_ref().filter(|_| fault.refusals.is_none());
+        fault.owner_text = words
+            .and_then(|words| crate::refusals::shown(words, MAX_OWNER_TEXT))
+            .map(|words| Box::new(OwnerText(words)));
+    }
+    if fault.code == "owner_request_failed" || fault.code == ErrorCode::PlanFailed.as_str() {
         shared.record(Class::OwnerError, method, &error.code, request);
     }
     fault
@@ -1347,7 +1357,16 @@ fn public_fault(code: &str) -> NativeError {
             "confirmation_required",
             "Review and confirm the plan before it is carried out.",
         ),
-        Some(ErrorCode::OperationStepsUnsupported) | Some(ErrorCode::MethodNotFound) | Some(ErrorCode::IncompatibleVersion) => (
+        Some(ErrorCode::PlanFailed) => (
+            "plan_failed",
+            "Subyard could not prepare this change, so nothing was changed. For example, a name is already used, or a repository was not found.",
+        ),
+        // Subyard gives no reason: a cleanup without anything to do is answered with it too.
+        Some(ErrorCode::OperationStepsUnsupported) => (
+            "operation_steps_unsupported",
+            "Subyard has no exact plan for this, so nothing was changed. There is nothing to do, or this Subyard release cannot do it.",
+        ),
+        Some(ErrorCode::MethodNotFound) | Some(ErrorCode::IncompatibleVersion) => (
             "incompatible_engine",
             "Subyard on the host is too old for this. Update it there.",
         ),

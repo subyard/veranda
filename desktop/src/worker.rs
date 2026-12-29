@@ -1,23 +1,28 @@
+use crate::follow_ups::Marks;
 use crate::model::{Basis, Link};
 use crate::password::Obstacle;
 use crate::probe::{Probe, Request};
 use crate::shared::Question;
-use crate::state::{AppState, Scope};
+use crate::state::{AppState, Scope, StateKey};
 use async_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
+use veranda_lib::actions::Chosen;
 use veranda_lib::askpass::{self, Reply};
 use veranda_lib::client::{
     retryable_not_submitted, Assessment, Client, ConnectionAttempt, HostDetails, OperationPlan,
-    Part, PlanCancel, Planned, Removal, Setting, SlowParts, VerandaEvent, YardDetails, EVICTED,
+    Part, PlanCancel, Planned, Removal, Setting, SlowParts, VerandaEvent, Verified, YardDetails,
+    EVICTED,
 };
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
+use veranda_lib::follow_ups::FollowUp;
 use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
-use veranda_lib::protected::{self, Outcome};
+use veranda_lib::protected::{self, Outcome, Told};
 use veranda_lib::shared::state::{HostKey, HostRead};
 
 /// The connection of an owner and its first read.
@@ -97,6 +102,11 @@ pub enum Update {
         revision: u64,
         result: Result<(), NativeError>,
     },
+    /// What the host shows after the operation of this request.
+    Verified {
+        request: u64,
+        result: Result<Box<Verified>, NativeError>,
+    },
     Planned {
         request: u64,
         result: Result<Planned, NativeError>,
@@ -163,16 +173,19 @@ impl Details {
     }
 }
 
+/// What a plan is asked for.
+pub struct PlanRequest {
+    pub request: u64,
+    pub scope: Scope,
+    pub command: String,
+    pub arguments: Vec<String>,
+    /// What was chosen, if the request has only its name.
+    pub chosen: Option<Chosen>,
+    /// On a stream that takes the administrator password, whatever the plan says of it.
+    pub enter: bool,
+}
+
 pub enum OwnerCommand {
-    Plan {
-        request: u64,
-        scope: Scope,
-        command: String,
-        arguments: Vec<String>,
-        /// On a stream that takes the administrator password, whatever the plan says of it.
-        enter: bool,
-        cancel: Arc<Planning>,
-    },
     /// Saves the intent of a plan on a stream, which is sent after that.
     Intend {
         request: u64,
@@ -249,11 +262,15 @@ fn save_outcomes(
     native: &Client,
     mut baseline: Result<Vec<u8>, NativeError>,
     events: HashMap<String, Heard>,
+    left: &[Remainder],
 ) -> Result<(), NativeError> {
     let bytes = baseline.as_ref().map_err(Clone::clone)?;
     let mut state = AppState::decode(bytes)?;
     for (id, heard) in &events {
         state.outcome(id, &heard.event.state);
+    }
+    for left in left {
+        state.keep(left, &Marks::read());
     }
     if state.encode()? == *bytes {
         return Ok(());
@@ -293,6 +310,15 @@ fn save_state(
 pub(crate) struct Invalidations {
     hints: HashMap<Option<String>, Hint>,
     links: HashMap<Option<String>, Link>,
+    /// What operations left to do, of sessions and of protected streams.
+    left: Vec<Remainder>,
+}
+
+/// What one operation left to do on its host.
+pub struct Remainder {
+    pub host: StateKey,
+    pub follow_ups: Vec<FollowUp>,
+    pub ended: Instant,
 }
 
 #[derive(Default)]
@@ -301,7 +327,9 @@ struct Hint {
     dirty: bool,
     available: bool,
     last_available: u64,
-    failed_at: Option<u64>,
+    failed: Option<(u64, NativeError)>,
+    /// How often something of this host was asked for. An answer to an earlier question is obsolete.
+    asked: u64,
 }
 
 impl Invalidations {
@@ -331,18 +359,40 @@ impl Invalidations {
         self.version(connection)
     }
 
-    pub(crate) fn finished(&mut self, connection: &Option<String>, failed: bool) {
+    pub(crate) fn finished(&mut self, connection: &Option<String>, error: Option<&NativeError>) {
         let entry = self.hints.entry(connection.clone()).or_default();
-        entry.failed_at = failed.then_some(entry.version);
+        entry.failed = error.map(|error| (entry.version, error.clone()));
+    }
+
+    /// The window asks for an inventory or a page. Returns the mark of this question.
+    fn asks(&mut self, connection: &Option<String>) -> (u64, u64) {
+        let entry = self.hints.entry(connection.clone()).or_default();
+        entry.asked += 1;
+        (entry.version, entry.asked)
+    }
+
+    /// A page was read. It says nothing about the host if something was asked for or changed since.
+    fn page_finished(
+        &mut self,
+        connection: &Option<String>,
+        mark: (u64, u64),
+        error: Option<&NativeError>,
+    ) {
+        let entry = self.hints.get(connection);
+        if entry.is_some_and(|entry| (entry.version, entry.asked) == mark) {
+            self.finished(connection, error);
+        }
+    }
+
+    /// Why this host is not read by itself: it failed, and nothing says that it is there again.
+    fn closed(&self, connection: &Option<String>, explicit: bool) -> Option<&NativeError> {
+        let entry = self.hints.get(connection).filter(|_| !explicit)?;
+        let (failed, error) = entry.failed.as_ref()?;
+        (entry.last_available <= *failed).then_some(error)
     }
 
     pub(crate) fn permits_read(&self, connection: &Option<String>, explicit: bool) -> bool {
-        explicit
-            || self.hints.get(connection).is_none_or(|entry| {
-                entry
-                    .failed_at
-                    .is_none_or(|failed| entry.last_available > failed)
-            })
+        self.closed(connection, explicit).is_none()
     }
 
     fn take(&mut self) -> Vec<(Option<String>, bool)> {
@@ -364,7 +414,8 @@ struct Pending {
     read: Option<(u64, Option<String>, Option<String>, bool)>,
     /// Belongs to `read` if that is explicit.
     request: Request,
-    details: Option<Basis>,
+    /// With the mark of the question.
+    details: Option<(Basis, (u64, u64))>,
     state: Option<(u64, AppState)>,
     owner: Option<OwnerCommand>,
     save: Option<NavigationSelection>,
@@ -373,13 +424,14 @@ struct Pending {
     stopped: bool,
 }
 
-/// Reads the slow parts on a thread of its own, so that they hold up neither the page nor what
-/// the user does next. Only the last page that was asked for counts.
+/// Reads parts of a page on a thread of its own, so that they do not hold up what the user does
+/// next. Only the last page that was asked for counts.
 #[derive(Default)]
 struct SlowQueue(Mutex<Wanted>);
+type Read = Box<dyn FnOnce(Basis, &Sender<Update>) + Send>;
 #[derive(Default)]
 struct Wanted {
-    page: Option<Basis>,
+    page: Option<(Basis, Read)>,
     /// The objects that are being read. A slow answer of one that was left holds up no other.
     reading: Vec<Scope>,
     stopped: bool,
@@ -388,8 +440,8 @@ struct Wanted {
 const SLOW_LIMIT: usize = 4;
 impl Wanted {
     /// The page that can be read now; an object is never read twice at a time.
-    fn next(&mut self) -> Option<Basis> {
-        let page = self.page.as_ref().filter(|_| !self.stopped)?;
+    fn next(&mut self) -> Option<(Basis, Read)> {
+        let (page, _) = self.page.as_ref().filter(|_| !self.stopped)?;
         if self.reading.len() >= SLOW_LIMIT || self.reading.contains(page.scope()) {
             return None;
         }
@@ -401,29 +453,28 @@ impl SlowQueue {
     fn ask(
         self: &Arc<Self>,
         basis: Basis,
-        read: impl Fn(Basis) -> Update + Send + 'static,
+        read: impl FnOnce(Basis, &Sender<Update>) + Send + 'static,
         replies: &Sender<Update>,
     ) {
         let next = {
             let mut wanted = self.0.lock().unwrap();
-            wanted.page = Some(basis);
+            wanted.page = Some((basis, Box::new(read)));
             wanted.next()
         };
-        if let Some(basis) = next {
+        if let Some(next) = next {
             let (queue, replies) = (self.clone(), replies.clone());
-            thread::spawn(move || queue.run(basis, read, &replies));
+            thread::spawn(move || queue.run(next, &replies));
         }
     }
     fn stop(&self) {
         self.0.lock().unwrap().stopped = true;
     }
     /// Reads until nothing is wanted that could be read here.
-    fn run(&self, first: Basis, read: impl Fn(Basis) -> Update, replies: &Sender<Update>) {
+    fn run(&self, first: (Basis, Read), replies: &Sender<Update>) {
         let mut next = Some(first);
-        while let Some(basis) = next {
+        while let Some((basis, read)) = next {
             let scope = basis.scope().clone();
-            // Nobody listens any more once the window is closed; the queue is stopped then.
-            let _ = replies.send_blocking(read(basis));
+            read(basis, replies);
             let mut wanted = self.0.lock().unwrap();
             wanted.reading.retain(|other| *other != scope);
             next = wanted.next();
@@ -437,7 +488,22 @@ fn read_slowly(
     replies: &Sender<Update>,
 ) {
     let native = native.clone();
-    queue.ask(basis, move |basis| slow_parts(&native, basis), replies);
+    // Nobody listens any more once the window is closed; the queues are stopped then.
+    let read = move |basis, replies: &Sender<Update>| {
+        let _ = replies.send_blocking(slow_parts(&native, basis));
+    };
+    queue.ask(basis, read, replies);
+}
+fn read_page(native: &Client, basis: &Basis) -> Result<Details, NativeError> {
+    let Scope { connection, yard } = basis.scope().clone();
+    match yard {
+        Some(yard) => native
+            .yard(connection, yard)
+            .map(|details| Details::Yard(Box::new(details))),
+        None => native
+            .host(connection)
+            .map(|details| Details::Host(Box::new(details))),
+    }
 }
 fn slow_parts(native: &Client, basis: Basis) -> Update {
     let Scope { connection, yard } = basis.scope().clone();
@@ -688,7 +754,7 @@ fn load(native: &impl Peek, events: &Mutex<Invalidations>, load: &Load) -> Optio
         .transpose()?;
     let session = native.has_session(connection);
     let mut events = events.lock().unwrap();
-    events.finished(connection, result.is_err());
+    events.finished(connection, result.as_ref().err());
     Some(Update::Loaded {
         load: load.clone(),
         session,
@@ -784,11 +850,26 @@ fn receive_event(
     events: &Mutex<Invalidations>,
     operations: &Mutex<HashMap<String, Heard>>,
     probe: &Probe,
-    event: VerandaEvent,
+    heard: impl Into<Heard>,
 ) {
+    let Heard { event, unchanged } = heard.into();
+    let nothing = unchanged || event.follow_ups.is_empty();
+    if let (Some(answer), false) = (event.answer.clone(), nothing) {
+        if let Ok(mut events) = events.lock() {
+            events.left.push(Remainder {
+                host: StateKey {
+                    connection: event.connection_id.clone(),
+                    host: answer.host_id,
+                    yard: None,
+                },
+                follow_ups: event.follow_ups.clone(),
+                ended: answer.at,
+            });
+        }
+    }
     if let Some(id) = &event.operation_id {
         if let Ok(mut operations) = operations.lock() {
-            record_operation(&mut operations, id.clone(), event.into());
+            record_operation(&mut operations, id.clone(), Heard { event, unchanged });
         }
     } else if let Ok(mut pending) = events.lock() {
         if event.state == EVICTED {
@@ -823,7 +904,9 @@ pub struct Worker {
     updates: Sender<Update>,
     /// Ends with the last saved desktop document.
     thread: Option<JoinHandle<Result<Vec<u8>, NativeError>>>,
-    /// For the slow parts of a page, and for a look at the Git server.
+    /// For the parts of a page. The owner looks some of them up in the yard, which can take long.
+    pages: Arc<SlowQueue>,
+    /// For its slow parts, and for a look at the Git server.
     slow: Arc<SlowQueue>,
     /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
     looks: Arc<SlowQueue>,
@@ -865,7 +948,8 @@ impl Worker {
         let replies = updates.clone();
         let invalidations = events.clone();
         let slow = Arc::new(SlowQueue::default());
-        let later = slow.clone();
+        let pages = Arc::new(SlowQueue::default());
+        let parts = pages.clone();
         let thread = thread::spawn(move || {
             let mut document = native.desktop_document();
             let state = document
@@ -888,7 +972,7 @@ impl Worker {
             invalidations
                 .lock()
                 .unwrap()
-                .finished(&None, local.is_err());
+                .finished(&None, local.as_ref().err());
             let remote = selection
                 .as_ref()
                 .and_then(|selection| selection.connection_id.as_ref())
@@ -899,7 +983,7 @@ impl Worker {
                     invalidations
                         .lock()
                         .unwrap()
-                        .finished(&connection, result.is_err());
+                        .finished(&connection, result.as_ref().err());
                     (connection, result)
                 });
             if replies
@@ -967,17 +1051,6 @@ impl Worker {
                 }
                 if let Some(owner) = owner {
                     let update = match owner {
-                        OwnerCommand::Plan {
-                            request,
-                            scope,
-                            command,
-                            arguments,
-                            enter,
-                            cancel,
-                        } => Update::Planned {
-                            request,
-                            result: plan(&native, scope, (command, arguments), enter, &cancel),
-                        },
                         OwnerCommand::Intend {
                             request,
                             operation_id,
@@ -1164,15 +1237,15 @@ impl Worker {
                         break;
                     }
                 }
-                let read = read.filter(|((_, connection, _, explicit), _)| {
-                    invalidations
-                        .lock()
-                        .unwrap()
-                        .permits_read(connection, *explicit)
+                let closed = read.as_ref().and_then(|((_, connection, _, explicit), _)| {
+                    let events = invalidations.lock().unwrap();
+                    events.closed(connection, *explicit).cloned()
                 });
                 if let Some(((generation, connection, yard, explicit), request)) = read {
                     let invalidation = invalidations.lock().unwrap().started(&connection);
-                    let result =
+                    // The window waits for an end of what was admitted, also if it is not read.
+                    let refused = closed.is_some();
+                    let result = closed.map_or(Ok(()), Err).and_then(|()| {
                         native
                             .retain_read_scope(connection.clone(), yard)
                             .and_then(|()| {
@@ -1181,11 +1254,12 @@ impl Worker {
                                 } else {
                                     native.fleet(connection.clone())
                                 }
-                            });
-                    invalidations
-                        .lock()
-                        .unwrap()
-                        .finished(&connection, result.is_err());
+                            })
+                    });
+                    if !refused {
+                        let mut events = invalidations.lock().unwrap();
+                        events.finished(&connection, result.as_ref().err());
+                    }
                     if replies
                         .send_blocking(Update::Fleet {
                             generation,
@@ -1199,32 +1273,20 @@ impl Worker {
                         break;
                     }
                 }
-                if let Some(basis) = details {
-                    let Scope { connection, yard } = basis.scope();
-                    let result = native
-                        .retain_read_scope(connection.clone(), yard.clone())
-                        .and_then(|()| match yard {
-                            Some(yard) => native
-                                .yard(connection.clone(), yard.clone())
-                                .map(|details| Details::Yard(Box::new(details))),
-                            None => native
-                                .host(connection.clone())
-                                .map(|details| Details::Host(Box::new(details))),
-                        });
-                    invalidations
-                        .lock()
-                        .unwrap()
-                        .finished(connection, result.is_err());
-                    let slow = result.is_ok().then(|| basis.clone());
-                    if replies
-                        .send_blocking(Update::Details { basis, result })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    if let Some(basis) = slow {
-                        read_slowly(&later, &native, basis, &replies);
-                    }
+                if let Some((basis, mark)) = details {
+                    let Scope { connection, yard } = basis.scope().clone();
+                    // The read says it as well if this could not be done.
+                    let _ = native.retain_read_scope(connection, yard);
+                    let (native, invalidations) = (native.clone(), invalidations.clone());
+                    let read = move |basis: Basis, replies: &Sender<Update>| {
+                        let result = read_page(&native, &basis);
+                        let mut events = invalidations.lock().unwrap();
+                        let connection = &basis.scope().connection;
+                        events.page_finished(connection, mark, result.as_ref().err());
+                        drop(events);
+                        let _ = replies.send_blocking(Update::Details { basis, result });
+                    };
+                    parts.ask(basis, read, &replies);
                 }
                 if let Some(selection) = save {
                     let result = native.save_navigation_selection(&selection);
@@ -1248,6 +1310,7 @@ impl Worker {
                 client,
                 updates,
                 thread: Some(thread),
+                pages,
                 slow,
                 looks: Arc::default(),
                 loader: Arc::default(),
@@ -1330,12 +1393,15 @@ impl Worker {
         explicit: bool,
     ) -> bool {
         let request = explicit.then(|| self.probe.read_started(&connection));
-        if !self
-            .events
-            .lock()
-            .unwrap()
-            .permits_read(&connection, explicit)
-        {
+        let admitted = {
+            let mut events = self.events.lock().unwrap();
+            let admitted = events.permits_read(&connection, explicit);
+            if admitted {
+                events.asks(&connection);
+            }
+            admitted
+        };
+        if !admitted {
             self.probe.read_discarded(&connection, request);
             return false;
         }
@@ -1385,14 +1451,17 @@ impl Worker {
     /// Asks the Git server for the history of the settings of a host.
     pub fn look_at_repository(&self, basis: Basis) {
         let native = self.client.clone();
-        let read = move |basis| look(&native, basis);
+        let read = move |basis, replies: &Sender<Update>| {
+            let _ = replies.send_blocking(look(&native, basis));
+        };
         self.looks.ask(basis, read, &self.updates);
     }
     pub fn details(&self, basis: Basis) {
+        let mark = self.events.lock().unwrap().asks(&basis.scope().connection);
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if !pending.stopped {
-            pending.details = Some(basis);
+            pending.details = Some((basis, mark));
             wake.notify_one();
         }
     }
@@ -1403,6 +1472,31 @@ impl Worker {
             pending.state = Some((revision, state));
             wake.notify_one();
         }
+    }
+    /// Asks for a plan on a thread of its own: that can take most of a minute, and what is read
+    /// meanwhile does not wait for it. The thread ends with the plan, its cancellation or the
+    /// shutdown of the client.
+    pub fn plan(&self, ask: PlanRequest, cancel: Arc<Planning>) -> bool {
+        if self.pending.0.lock().unwrap().stopped {
+            return false;
+        }
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        thread::spawn(move || {
+            let request = ask.request;
+            let result = plan(&native, ask, &cancel);
+            // Nobody listens any more once the window is closed.
+            let _ = replies.send_blocking(Update::Planned { request, result });
+        });
+        true
+    }
+    /// Reads the host once more after the operation of this request, on a thread of its own and
+    /// whatever page is open. It always answers: see `Client::verify`.
+    pub fn verify(&self, request: u64, connection: Option<String>, release: bool) {
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        thread::spawn(move || {
+            let result = native.verify(connection, release).map(Box::new);
+            let _ = replies.send_blocking(Update::Verified { request, result });
+        });
     }
     pub fn owner(&self, command: OwnerCommand) -> bool {
         let (lock, wake) = &*self.pending;
@@ -1438,6 +1532,14 @@ impl Worker {
             .unwrap_or_default()
     }
 
+    /// What was left to do since the last call.
+    pub fn take_left(&self) -> Vec<Remainder> {
+        self.events
+            .lock()
+            .map(|mut events| std::mem::take(&mut events.left))
+            .unwrap_or_default()
+    }
+
     /// The latest automatic reconnect state of each owner that changed.
     pub fn take_links(&self) -> Vec<(Option<String>, Link)> {
         self.events
@@ -1459,10 +1561,11 @@ impl Worker {
     pub fn send(&self, plan: Box<protected::Plan>) -> Option<Reply> {
         let id = plan.review().operation_id.clone();
         let (operations, updates) = (self.operation_events.clone(), self.updates.clone());
+        let (events, probe) = (self.events.clone(), self.probe.clone());
         let ended_id = id.clone();
-        let ended = move |outcome| {
-            let heard = stream_event(&ended_id, outcome);
-            record_operation(&mut operations.lock().unwrap(), ended_id, heard);
+        let ended = move |end| {
+            let heard = stream_event(&ended_id, end);
+            receive_event(&events, &operations, &probe, heard);
             let _ = updates.try_send(Update::Events);
         };
         let updates = self.updates.clone();
@@ -1470,16 +1573,16 @@ impl Worker {
             let _ = updates.send_blocking(Update::StreamLost(id));
         };
         let asked = ended.clone();
-        let answered = move |outcome: Option<Outcome>| {
+        let answered = move |end: Option<Told>| {
             // Without an answer the window has said already what happened.
-            if let Some(outcome) = outcome {
-                asked(outcome);
+            if let Some(end) = end {
+                asked(end);
             }
         };
         match askpass::for_stream(plan, lost, answered) {
             Ok(reply) => Some(reply),
             Err(plan) => {
-                thread::spawn(move || ended(plan.confirm(None)));
+                thread::spawn(move || plan.confirm(None, ended));
                 None
             }
         }
@@ -1512,9 +1615,11 @@ impl Worker {
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
         let operations = self.operation_events.clone();
+        let events = self.events.clone();
         // Their threads end with the shutdown of the client, and nobody has to wait for them.
         self.loader.stop();
         self.shared.stop();
+        self.pages.stop();
         self.slow.stop();
         self.looks.stop();
         thread::spawn(move || {
@@ -1523,7 +1628,11 @@ impl Worker {
                 let _ = cancellation.join();
             }
             if let (Ok(document), Ok(mut operations)) = (worker.join(), operations.lock()) {
-                let _ = save_outcomes(&native, document, std::mem::take(&mut *operations));
+                let left = events
+                    .lock()
+                    .map(|mut events| std::mem::take(&mut events.left));
+                let ended = std::mem::take(&mut *operations);
+                let _ = save_outcomes(&native, document, ended, &left.unwrap_or_default());
             }
             if let Some(selection) = final_selection {
                 let result = native.save_navigation_selection(&selection);
@@ -1534,14 +1643,15 @@ impl Worker {
     }
 }
 
-fn plan(
-    native: &Arc<Client>,
-    scope: Scope,
-    (command, arguments): (String, Vec<String>),
-    enter: bool,
-    cancel: &Planning,
-) -> Result<Planned, NativeError> {
-    let Scope { connection, yard } = scope;
+fn plan(native: &Arc<Client>, ask: PlanRequest, cancel: &Planning) -> Result<Planned, NativeError> {
+    let PlanRequest {
+        scope: Scope { connection, yard },
+        command,
+        arguments,
+        chosen,
+        enter,
+        ..
+    } = ask;
     if enter {
         let request = protected::Request {
             kind: protected::Kind::RootPassword,
@@ -1549,31 +1659,41 @@ fn plan(
             yard,
             command,
             arguments,
+            chosen,
         };
         let plan = native.plan_protected(request, &cancel.stream)?;
         return Ok(Planned::Stream(Box::new(plan)));
     }
     let both = (&cancel.session, &cancel.stream);
-    native.plan_authorized(connection, yard, command, arguments, both)
+    native.plan_authorized(connection, yard, (command, arguments, chosen), both)
 }
 
-/// The outcome of a stream in the form of the event that ends an operation of a session.
-fn stream_event(id: &str, outcome: Outcome) -> Heard {
-    let unchanged = matches!(outcome, Outcome::Unchanged(_));
-    let (state, error) = match outcome {
+/// The end of a stream in the form of the event that ends an operation of a session.
+fn stream_event(id: &str, end: Told) -> Heard {
+    let unchanged = matches!(end.outcome, Outcome::Unchanged(_));
+    let (state, error) = match end.outcome {
         Outcome::Done(_) => ("completed", None),
         Outcome::Unchanged(error) if error.code == "cancelled" => ("cancelled", Some(error)),
         Outcome::Unchanged(error) => ("failed", Some(error)),
         Outcome::Unknown(error) => ("unknown", Some(error)),
     };
-    let event = VerandaEvent {
+    // Without one nothing was sent, and nobody answered.
+    let event = end.event.unwrap_or(VerandaEvent {
         connection_id: None,
         yard: None,
+        operation_id: None,
+        state: String::new(),
+        message: None,
+        error: None,
+        follow_ups: vec![],
+        answer: None,
+        snapshot: None,
+    });
+    let event = VerandaEvent {
         operation_id: Some(id.into()),
         state: state.into(),
-        message: None,
         error,
-        snapshot: None,
+        ..event
     };
     Heard { event, unchanged }
 }
@@ -1725,16 +1845,13 @@ mod tests {
         let queue = Arc::new(SlowQueue::default());
         let (replies, updates) = async_channel::unbounded();
         let (free, held) = async_channel::unbounded::<()>();
-        let slow = move |basis: Basis| {
-            held.recv_blocking().unwrap();
-            Update::Looked {
-                basis,
-                history: Part::Failed(cancelled()),
-            }
+        let quick = |basis: Basis, replies: &Sender<Update>| {
+            let history = Part::Failed(cancelled());
+            let _ = replies.send_blocking(Update::Looked { basis, history });
         };
-        let quick = |basis| Update::Looked {
-            basis,
-            history: Part::Failed(cancelled()),
+        let slow = move |basis: Basis, replies: &Sender<Update>| {
+            held.recv_blocking().unwrap();
+            quick(basis, replies);
         };
         let answered = || match updates.recv_blocking().unwrap() {
             Update::Looked { basis, .. } => basis.scope().yard.clone().unwrap(),
@@ -1827,6 +1944,8 @@ mod tests {
             state: EVICTED.into(),
             message: None,
             error: None,
+            follow_ups: vec![],
+            answer: None,
             snapshot: None,
         };
         let connection = Some("a".into());
@@ -1840,10 +1959,49 @@ mod tests {
         assert_eq!(told(event(None)), Some(Link::Dropped));
         // What was dropped during a read counts, and what was dropped before it does not.
         let mut hints = hints.lock().unwrap();
-        hints.finished(&connection, false);
+        hints.finished(&connection, None);
         assert!(!hints.links.is_empty());
         hints.started(&connection);
         assert!(hints.links.is_empty());
+    }
+
+    #[test]
+    fn what_a_protected_stream_left_to_do_arrives_with_its_only_event() {
+        let events = Mutex::new(Invalidations::default());
+        let operations = Mutex::new(HashMap::new());
+        let at = Instant::now();
+        // As the client reports the end of a protected stream: no operation has it.
+        let event = VerandaEvent {
+            connection_id: Some("a".into()),
+            yard: Some("work".into()),
+            operation_id: None,
+            state: "stale".into(),
+            message: None,
+            error: None,
+            follow_ups: vec![FollowUp::RestartHost],
+            answer: Some(veranda_lib::client::Answer {
+                host_id: "atlas".into(),
+                at,
+            }),
+            snapshot: None,
+        };
+        receive_event(&events, &operations, &Probe::default(), event);
+        assert!(operations.lock().unwrap().is_empty());
+        let mut events = events.lock().unwrap();
+        assert_eq!(events.take(), [(Some("a".into()), false)]);
+        let [left] = &events.left[..] else {
+            panic!("the rest is lost");
+        };
+        assert_eq!((left.host.host.as_str(), left.ended), ("atlas", at));
+        assert_eq!(left.host.connection.as_deref(), Some("a"));
+        assert_eq!(
+            (&left.host.yard, &left.follow_ups[..]),
+            (&None, &[FollowUp::RestartHost][..])
+        );
+        // It is saved also when the window closes before it takes it.
+        let mut state = AppState::default();
+        state.keep(left, &Marks::default());
+        assert_eq!(state.follow_ups.len(), 1);
     }
 
     #[test]
@@ -1875,6 +2033,8 @@ mod tests {
             state: state.into(),
             message: None,
             error: None,
+            follow_ups: vec![],
+            answer: None,
             snapshot: None,
         };
         for index in 0..32 {
@@ -1904,7 +2064,11 @@ mod tests {
             (Outcome::Unchanged(error("refused")), "failed", true),
             (Outcome::Unknown(error("refused")), "unknown", false),
         ] {
-            let heard = stream_event("operation-1", outcome);
+            let end = Told {
+                outcome,
+                event: None,
+            };
+            let heard = stream_event("operation-1", end);
             assert_eq!((&*heard.event.state, heard.unchanged), (state, unchanged));
         }
     }
@@ -1968,7 +2132,7 @@ mod tests {
         hints.hint(None, true); // Initial session snapshot during opening.
         hints.hint(None, false); // Same opening then loses transport.
         pending.read(0, None, None, false); // UI scheduled before receiving its error.
-        hints.finished(&None, true);
+        hints.finished(&None, Some(&cancelled()));
         let (_, connection, _, explicit) = pending.read.take().unwrap();
         assert!(!hints.permits_read(&connection, explicit));
         assert!(hints.permits_read(&None, true)); // Explicit Refresh is allowed.
@@ -1978,12 +2142,44 @@ mod tests {
         assert!(!hints.permits_read(&None, false));
         hints.hint(None, true); // Recovery hint after failed read completion.
         assert!(hints.permits_read(&None, false));
-        hints.finished(&None, false);
+        hints.finished(&None, None);
         let quiet = hints.version(&None);
         assert_eq!(quiet, hints.version(&None));
         hints.take();
         assert!(hints.take().is_empty());
         assert!(pending.read.is_none());
+    }
+
+    #[test]
+    fn an_obsolete_page_says_nothing_about_its_host() {
+        let error = cancelled();
+        // A newer inventory, a newer page and a change of the host.
+        let since: [fn(&mut Invalidations); 3] = [
+            |hints| {
+                hints.asks(&None);
+                hints.finished(&None, None);
+            },
+            |hints| {
+                hints.asks(&None);
+            },
+            |hints| hints.hint(None, false),
+        ];
+        for newer in since {
+            let mut hints = Invalidations::default();
+            let mark = hints.asks(&None);
+            newer(&mut hints);
+            hints.page_finished(&None, mark, Some(&error));
+            assert!(hints.permits_read(&None, false));
+            // Nor does it open what a failure closed since.
+            hints.finished(&None, Some(&error));
+            hints.page_finished(&None, mark, None);
+            assert!(!hints.permits_read(&None, false));
+        }
+        let mut hints = Invalidations::default();
+        let mark = hints.asks(&None);
+        hints.asks(&Some("other".into()));
+        hints.page_finished(&None, mark, Some(&error));
+        assert!(!hints.permits_read(&None, false));
     }
 
     #[test]
@@ -1994,7 +2190,7 @@ mod tests {
         assert_eq!(hints.version(&None), cached_details);
         hints.hint(None, true);
         assert_ne!(hints.version(&None), cached_details);
-        hints.finished(&None, false); // Inventory became available; old details did not.
+        hints.finished(&None, None); // Inventory became available; old details did not.
         hints.take();
         assert_ne!(hints.version(&None), cached_details);
         let refreshed_details = hints.version(&None);
@@ -2024,6 +2220,8 @@ mod tests {
             state: "running".into(),
             message: None,
             error: None,
+            follow_ups: vec![],
+            answer: None,
             snapshot: None,
         };
         let probe = Probe::default();

@@ -3,7 +3,7 @@
 //! `sudo` starts the helper program that a local session names in `SUDO_ASKPASS`. The helper
 //! carries the question over a private socket to the window and the answer back. The password
 //! is only in the entry, one [`Secret`], the socket and the helper.
-use crate::protected::{Outcome, Password, Plan, Secret};
+use crate::protected::{Password, Plan, Secret, Told};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod broker;
@@ -134,7 +134,7 @@ impl Drop for Reply {
 pub fn for_stream(
     plan: Box<Plan>,
     lost: impl FnOnce() + Send + 'static,
-    ended: impl FnOnce(Option<Outcome>) + Send + 'static,
+    ended: impl FnOnce(Option<Told>) + Send + 'static,
 ) -> Result<Reply, Box<Plan>> {
     let limit = plan.max_input().unwrap_or(0);
     if limit == 0 || plan.password() == Password::NotNeeded {
@@ -145,7 +145,7 @@ pub fn for_stream(
     });
     Ok(Reply::new(limit, move |answer| {
         std::thread::spawn(move || match answer {
-            Some(value) => ended(Some(plan.confirm(Some(value)))),
+            Some(value) => plan.confirm(Some(value), |end| ended(Some(end))),
             None => {
                 drop(plan);
                 ended(None);

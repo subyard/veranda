@@ -189,6 +189,35 @@ fn plan_target_accepts_future_values() {
     assert_eq!(plan.plan.confirmation, "prompt-default-yes");
 }
 
+fn fixture_plan_recovery() -> Option<PlanRecovery> {
+    let exact = decode::<ExactPlan>(fixture("operation-exact")).unwrap();
+    exact.plan.recovery()
+}
+
+#[test]
+fn the_recovery_of_a_plan_is_open_and_may_be_missing() {
+    let recovery = |assessment: Value| {
+        let mut value = plan_with_extra_members();
+        value["plan"]["assessment"] = assessment;
+        let exact = decode::<ExactPlan>(value).unwrap();
+        exact.validate("selection-1", "config").unwrap();
+        exact.plan.recovery()
+    };
+    assert_eq!(
+        recovery(json!({"recovery":"irreversible"})),
+        Some(PlanRecovery::Irreversible)
+    );
+    assert_eq!(
+        recovery(json!({"recovery":"later"})),
+        Some(PlanRecovery::Unknown("later".into()))
+    );
+    assert_eq!(recovery(Value::Null), None);
+    assert_eq!(fixture_plan_recovery(), None);
+    for silent in [json!({}), json!({"recovery": 7}), json!("later")] {
+        assert_eq!(recovery(silent), Some(PlanRecovery::Unknown("".into())));
+    }
+}
+
 #[test]
 fn administrator_rights_of_a_plan_are_open_values_within_bounds() {
     let read = |privilege: Value| {
@@ -284,7 +313,10 @@ fn unused_plan_members_cannot_reject_a_plan() {
         let plan = decode::<ExactPlan>(value).unwrap();
         plan.validate("selection-1", "config").unwrap();
         assert_eq!(plan.plan.confirmation, "prompt-default-yes");
-        assert_eq!((plan.plan.privilege, plan.plan.assessment), (None, None));
+        assert_eq!(
+            (&plan.plan.privilege, plan.plan.assessment()),
+            (&None, None)
+        );
     }
 }
 

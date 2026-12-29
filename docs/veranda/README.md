@@ -39,7 +39,8 @@ nothing either.
 
 - **Overview** turns the facts of the host into checks: one line each, with its problems and the time of the
   check. It holds the yards of a host, or the projects of a yard. A project opens in VS Code or in a
-  terminal. A check is shown as passed only when the host said so. There is no health score.
+  terminal, comes from a Git address and can be removed. What an operation left to do, such as a restart,
+  stands on top until it is done; the user is asked only where nothing tells it. A check is shown as passed only when the host said so. There is no health score.
 - **Settings** shows the values in force, where each comes from and what the user wrote but did not save.
   Secrets, projects and observed facts are not settings and are never listed there.
 - **Environments** turns the toolchains of a yard on and off together, and sets one up. "On" is what the
@@ -60,9 +61,15 @@ Veranda shows no agent status and guesses no activity of a project.
 - The review names the steps that need the administrator password. On this computer Veranda asks for it while
   the operation runs, for a server after the confirmation. The dialog names the operation and the host, and it
   stays while the user looks at another page. Cancelling it cancels the operation.
+- What is lost with a project or a yard is named before it goes, with the projects of the yard. Then the
+  focus is on the safe button. Nothing is said to stay unless the host says where it is.
+- A refusal and a problem have a sentence of Veranda and at most one button. The button is built from what the
+  host offers and leads to a plan like any other. No text names a command to type.
 - The plan works once and for a limited time. The confirming button names the action and never takes the
   focus by itself.
 - One operation runs at a time. Its bar stays while the user moves between objects.
+- The window claims a result only when the state of the host, read afterwards, shows it.
+- An unfinished update of Subyard is said on the page of its host, with the button that finishes it.
 - An interrupted operation stays unknown until the host tells its outcome. The user can dismiss it.
   Veranda repeats nothing.
 - Terminal, `htop` and VS Code are ways into a yard or host and no operations. If `htop` is missing, a shell

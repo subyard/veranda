@@ -197,7 +197,7 @@ impl Window {
         };
         self.send_plan(
             scope,
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             (Asked::Shared, take),
             enter,
         )
@@ -381,7 +381,7 @@ impl Window {
         let asked = self.request_plan(
             now.as_ref(),
             self.scope(),
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             enter,
         );
         match asked {
@@ -528,7 +528,7 @@ impl Window {
         let request = take_shared();
         self.send_plan(
             self.scope(),
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             (Asked::Object, true),
             enter,
         )

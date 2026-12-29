@@ -10,44 +10,30 @@ fn fixture(name: &str) -> Value {
 }
 
 #[test]
-fn golden_gate_refusals_render_every_cause_and_typed_next_step() {
+fn golden_gate_refusals_show_every_cause_and_no_command() {
     let frame = fixture("error-gate-refusal");
     let refusals = parse(&frame["error"]["data"]).unwrap();
     assert_eq!(refusals.items.len(), 2);
-    assert_eq!(refusals.items[0].code, "precondition-blocked");
     assert_eq!(
-        refusals.items[0].command.as_deref(),
-        Some("yard -Y default start")
-    );
-    assert_eq!(
-        refusals.lines(),
-        vec![
-            "• yard default has a pending configuration change",
-            "  Next: start the yard, then run yard -Y default start",
-            "• profile route-client runtime is unavailable",
-            "  Next: run yard migrate",
+        refusals.plain(),
+        [
+            "Something on this host must be done before Subyard accepts changes.",
+            "A part of the installed Subyard is not ready yet.",
         ]
     );
+    let advanced = refusals.advanced().join("\n");
+    assert!(advanced.contains("precondition-blocked (release-gate)"));
+    assert!(advanced.contains("yard -Y default start"));
+    assert!(advanced.contains("yard default has a pending configuration change"));
 }
 
 #[test]
-fn golden_config_refusals_never_show_the_owner_message() {
-    let frame = fixture("error-config-refusal");
-    let mut error = crate::local_fleet::NativeError::new("owner_request_failed", "Fixed text.");
-    error.refusals = Some(parse(&frame["error"]["data"]).unwrap());
-    let summary = error.summary();
-    assert!(summary.starts_with("owner_request_failed: Fixed text.\n• profile \"route-client\""));
-    assert!(summary.contains("• selected yard role forbids non-empty HOST_LINKS\n  Next: "));
-    assert!(!summary.contains(frame["error"]["message"].as_str().unwrap()));
-}
-
-#[test]
-fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command() {
+fn no_golden_refusal_shows_a_step_for_a_terminal_or_the_owner_message() {
+    let mut seen = 0;
     let fixtures = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../contract/yard-rpc/v1/fixtures"
     );
-    let mut steps = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(fixtures).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         let Some(name) = name
@@ -56,26 +42,84 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
         else {
             continue;
         };
-        let refusals = parse(&fixture(name)["error"]["data"]).unwrap();
-        let lines = refusals.lines();
-        assert!(!lines.join("\n").contains("unknown source"), "{name}");
-        if refusals.items[0].source == RefusalSource::Host {
-            steps.insert(name.to_owned(), lines.get(1).cloned());
+        let frame = fixture(name);
+        let refusals = parse(&frame["error"]["data"]).unwrap();
+        let mut error = crate::local_fleet::NativeError::new("owner_request_failed", "Fixed text.");
+        error.refusals = Some(Box::new(refusals.clone()));
+        let summary = error.plain();
+        assert!(!summary.contains(frame["error"]["message"].as_str().unwrap()));
+        for item in &refusals.items {
+            seen += 1;
+            // The next step of a code without own words is a quotation.
+            let next = item.next.as_ref().filter(|_| item.help().is_none());
+            for hidden in [next, item.command.as_ref()].into_iter().flatten() {
+                assert!(!summary.contains(hidden.as_str()), "{name}: {summary}");
+                assert!(refusals.advanced().contains(hidden), "{name}");
+            }
         }
     }
-    // Only the advanced details have the step of a refusal that Veranda does not know.
-    let shown = |name: &str| steps[name].as_deref().unwrap_or("");
-    assert_eq!(
-        shown("error-root-refusal"),
-        "  Next: run yard init in an operator terminal on this host"
-    );
-    let plain = |name: &str| parse(&fixture(name)["error"]["data"]).unwrap().plain();
-    for name in [
-        "error-config-checkout-diverged",
-        "error-incus-access-new-login",
+    assert!(seen > 0);
+}
+
+/// A new code of the contract needs a text here, or a reason to have none.
+#[test]
+fn every_code_of_the_contract_has_words_of_veranda() {
+    let vocabulary: Value =
+        serde_json::from_str(include_str!("../../contract/yard-rpc/v1/vocabulary.json")).unwrap();
+    let keys = |codes: &Value| -> Vec<String> {
+        // One list, or codes with their own first revision.
+        match codes {
+            Value::Array(codes) => codes
+                .iter()
+                .map(|code| code.as_str().unwrap().into())
+                .collect(),
+            codes => codes.as_object().unwrap().keys().cloned().collect(),
+        }
+    };
+    let gate: serde_json::Map<_, _> = vocabulary["errorCodes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, code)| code["group"] == "release-gate")
+        .map(|(name, code)| (name.clone(), code.clone()))
+        .collect();
+    for (source, codes) in [
+        (
+            RefusalSource::Config,
+            &vocabulary["refusalCodes"]["config"]["codes"],
+        ),
+        (
+            RefusalSource::Host,
+            &vocabulary["refusalCodes"]["host"]["codes"],
+        ),
+        (RefusalSource::ReleaseGate, &Value::Object(gate)),
     ] {
-        assert!(plain(name).iter().any(|line| line == NO_STEP), "{name}");
+        let mut listed = refusal_texts::listed(&source);
+        listed.sort_unstable();
+        let mut expected = keys(codes);
+        // Their words depend on how the password was asked for.
+        expected.retain(|code| !code.starts_with("root-authorization-"));
+        expected.sort_unstable();
+        assert_eq!(listed, expected, "{}", source.as_str());
     }
+    for source in [
+        RefusalSource::Config,
+        RefusalSource::Host,
+        RefusalSource::ReleaseGate,
+    ] {
+        for code in refusal_texts::listed(&source) {
+            let shown = refusal_texts::text(&source, code, &[]).unwrap();
+            assert!(
+                shown.ends_with('.') && !shown.contains("{}"),
+                "{code}: {shown}"
+            );
+            assert!(
+                !shown.contains("yard ") || !shown.contains(" yard -"),
+                "{shown}"
+            );
+        }
+    }
+    let plain = |name: &str| parse(&fixture(name)["error"]["data"]).unwrap().plain();
     assert_eq!(
         plain("error-root-refusal"),
         [
@@ -84,33 +128,39 @@ fn every_golden_refusal_has_a_known_source_and_a_host_refusal_names_no_command()
             NEEDS_ROOT,
         ]
     );
-    assert!(plain("error-yard-ssh-active")[1].contains("close remote clients and shells"));
-    assert!(plain("error-config-git-auth")[1].contains("Check Git credentials"));
 }
 
 #[test]
-fn a_command_beside_the_words_of_a_host_is_only_an_advanced_detail() {
+fn names_are_shown_except_those_of_settings() {
     let mut data = valid();
-    data["refusals"][0]["source"] = json!("host");
-    data["refusals"][0]["next"] = json!("Run git pull on the owner host");
-    let refusals = parse(&data).unwrap();
-    let help = "What helps, as Subyard says: “Run git pull on the owner host”";
-    assert_eq!(refusals.plain(), ["Subyard says: “t”", help, NO_STEP]);
+    data["refusals"][0]["code"] = json!("unknown-integration");
+    data["refusals"][0]["names"] = json!(["later-tool"]);
     assert_eq!(
-        refusals.lines(),
-        ["• t", "  Next: Run git pull on the owner host"]
+        parse(&data).unwrap().plain(),
+        ["“later-tool” is not known to this Subyard. Turn it off, or update Subyard."]
     );
-
-    data["refusals"][0]["action"] = json!({"verb": "init", "command": "yard init"});
-    data["refusals"][0]["code"] = json!("yard-ssh-active");
-    data["refusals"][0]["next"] = json!("close remote clients");
+    data["refusals"][0]["code"] = json!("role-forbids-setting");
+    data["refusals"][0]["names"] = json!(["HOST_LINKS"]);
     let refusals = parse(&data).unwrap();
-    assert!(!refusals.plain().concat().contains("yard init"));
-    assert!(refusals.plain()[1].contains("close remote clients"));
-    assert_eq!(refusals.plain()[2], NO_STEP);
     assert_eq!(
-        refusals.lines(),
-        ["• t", "  Next: close remote clients, then run yard init"]
+        refusals.plain(),
+        ["A setting is not allowed in this kind of yard. Reset it."]
+    );
+    assert!(refusals.advanced().contains(&"HOST_LINKS".to_owned()));
+    data["refusals"][0]["names"] = json!(["a b"]);
+    assert_eq!(parse(&data), Err(Rejected::Text));
+}
+
+#[test]
+fn a_repair_outside_the_contract_drops_the_repair_and_keeps_the_refusal() {
+    let mut data = valid();
+    data["refusals"][0]["repair"] = json!({"command": "start", "arguments": [], "yard": "default"});
+    assert!(parse(&data).unwrap().items[0].repair.is_some());
+    data["refusals"][0]["repair"]["future"] = json!(true);
+    let refusals = parse(&data).unwrap();
+    assert_eq!(
+        (refusals.items.len(), &refusals.items[0].repair),
+        (1, &None)
     );
 }
 
@@ -127,7 +177,7 @@ fn unknown_fields_are_ignored_and_markers_are_rendered() {
     data["incomplete"] = json!(true);
     let refusals = parse(&data).unwrap();
     assert_eq!(refusals.items.len(), 1);
-    let lines = refusals.lines();
+    let lines = refusals.plain();
     assert_eq!(lines[1], "3 more causes that the host did not name.");
     assert_eq!(
         lines[2],
@@ -163,7 +213,7 @@ fn the_words_of_subyard_are_marked_and_never_changed() {
             "2 more causes that the host did not name.",
         ]
     );
-    assert!(refusals.lines().join("\n").contains("yard migrate"));
+    assert!(refusals.advanced().join("\n").contains("yard migrate"));
 }
 
 #[test]
@@ -176,7 +226,7 @@ fn a_refusal_from_an_unknown_source_keeps_its_text_and_shows_unknown() {
         RefusalSource::Unknown("future-source".into())
     );
     assert_eq!(refusals.items[0].source.label(), "unknown");
-    assert_eq!(refusals.lines(), ["• unknown source · t"]);
+    assert_eq!(refusals.plain(), ["Subyard says: “t”"]);
 }
 
 #[test]
@@ -199,6 +249,23 @@ fn data_outside_the_contract_is_rejected_whole() {
         (
             "not an object",
             Box::new(|v| *v = json!("text")),
+            Rejected::Shape,
+        ),
+        (
+            "array",
+            Box::new(|v| *v = json!([1, v["refusals"]])),
+            Rejected::Shape,
+        ),
+        (
+            "refusal as an array",
+            Box::new(|v| {
+                v["refusals"][0] = json!(["config", "x", null, "t", null, null, [], null])
+            }),
+            Rejected::Shape,
+        ),
+        (
+            "action as an array",
+            Box::new(|v| v["refusals"][0]["action"] = json!(["start", "yard start"])),
             Rejected::Shape,
         ),
         (

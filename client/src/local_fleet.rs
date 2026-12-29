@@ -14,12 +14,18 @@ use std::sync::mpsc;
 #[cfg(test)]
 use std::thread;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(test)]
 use crate::vocabulary::PROTOCOL_VERSION;
 const MAX_READINESS_COUNT: u32 = 65536;
 const MAX_FRAME_SIZE: usize = 1024 * 1024;
+/// The limit of the contract for every text of the inventory. Subyard itself makes shorter names,
+/// but one that it does not make must not hide a whole host.
+pub(crate) const MAX_TEXT: usize = 8192;
+/// Stands for what cannot be shown. No name that holds it is sent to Subyard.
+pub(crate) const HIDDEN: char = '\u{fffd}';
 #[cfg(test)]
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -74,7 +80,7 @@ impl YardKey {
     pub fn valid(&self) -> bool {
         match self {
             Self::Id(id) => yard_id(id),
-            Self::Name(name) => safe_name(name),
+            Self::Name(name) => owner_text(name.clone()).is_ok_and(|shown| shown == *name),
         }
     }
 }
@@ -123,7 +129,14 @@ pub struct LocalFleetSnapshot {
     pub subyard: Subyard,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub veranda_version: Option<String>,
+    /// When the session that answered was opened.
+    #[serde(skip)]
+    pub session_began: Option<Instant>,
 }
+
+/// Behind a pointer in `NativeError`, which nearly every result carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OwnerText(pub(crate) String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NativeError {
@@ -131,7 +144,10 @@ pub struct NativeError {
     pub message: String,
     /// The owner's typed refusals; `message` stays this client's fixed text.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refusals: Option<crate::refusals::Refusals>,
+    pub refusals: Option<Box<crate::refusals::Refusals>>,
+    /// The owner's unverified words for a failure without refusals, only for `advanced`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_text: Option<Box<OwnerText>>,
     /// Set only when Veranda does not admit the owner's Subyard: the answer for the whole host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<Unavailable>,
@@ -146,6 +162,7 @@ impl NativeError {
             code: code.into(),
             message: message.into(),
             refusals: None,
+            owner_text: None,
             unavailable: None,
             unloaded: None,
         }
@@ -156,11 +173,11 @@ impl NativeError {
         self.unloaded.as_ref().map_or(&[], |unloaded| &unloaded.0)
     }
 
-    /// The fixed message followed by every owner refusal and its next step.
+    /// The fixed message and what the owner sent, for logs and advanced details.
     pub fn detail(&self) -> String {
         let mut lines = vec![self.message.clone()];
         if let Some(refusals) = &self.refusals {
-            lines.extend(refusals.lines());
+            lines.extend(refusals.advanced());
         }
         lines.join("\n")
     }
@@ -175,6 +192,17 @@ impl NativeError {
         let mut lines = vec![message];
         lines.extend(self.refusals.iter().flat_map(|refusals| refusals.plain()));
         lines.join("\n")
+    }
+
+    /// What the owner sent about it, for advanced details only: it can name commands and files.
+    pub fn advanced(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.owner_text.iter().map(|text| text.0.clone()).collect();
+        lines.extend(
+            self.refusals
+                .iter()
+                .flat_map(|refusals| refusals.advanced()),
+        );
+        lines
     }
 
     /// `code: detail`, for status lines and banners.
@@ -470,7 +498,7 @@ impl OwnerInventory {
         let mut yard_ids = HashSet::new();
         let mut yards = Vec::with_capacity(self.yards.len());
         for yard in self.yards {
-            if !safe_name(&yard.name) || !yard_names.insert(yard.name.clone()) {
+            if !yard_names.insert(yard.name.clone()) {
                 return Err(invalid_response("Subyard sent an invalid local yard."));
             }
             // A shared ID would let one yard's saved state reach another.
@@ -493,27 +521,7 @@ impl OwnerInventory {
                     "Subyard sent invalid results of yard checks.",
                 ));
             }
-            if !safe_id(yard.kind.as_str(), 128)
-                || yard
-                    .role
-                    .as_ref()
-                    .is_some_and(|role| !safe_id(role.as_str(), 128))
-            {
-                return Err(invalid_response("Subyard sent an invalid yard kind."));
-            }
-            if yard.state.is_empty()
-                || yard.state.len() > 64
-                || yard.state.chars().any(char::is_control)
-            {
-                return Err(invalid_response("Subyard sent an invalid yard state."));
-            }
-            if yard.waiting_for_addresses.len() > MAX_ARRAY_ITEMS
-                || yard
-                    .waiting_for_addresses
-                    .iter()
-                    .chain(&yard.start_state)
-                    .any(|text| text.len() > 255 || text.chars().any(char::is_control))
-            {
+            if yard.waiting_for_addresses.len() > MAX_ARRAY_ITEMS {
                 return Err(invalid_response("Subyard sent an invalid start state."));
             }
             if yard.projects.len() > MAX_ARRAY_ITEMS {
@@ -523,12 +531,7 @@ impl OwnerInventory {
             let mut project_ids = HashSet::with_capacity(yard.projects.len());
             let mut projects = Vec::with_capacity(yard.projects.len());
             for project in yard.projects {
-                if !safe_id(&project.project_id, 128)
-                    || !safe_id(&project.name, 50)
-                    || project
-                        .mode
-                        .as_ref()
-                        .is_some_and(|mode| !safe_id(mode.as_str(), 128))
+                if !safe_id(&project.project_id, MAX_TEXT)
                     || !project_ids.insert(project.project_id.clone())
                 {
                     return Err(invalid_response(
@@ -537,18 +540,22 @@ impl OwnerInventory {
                 }
                 projects.push(LocalProject {
                     id: project.project_id,
-                    name: project.name,
+                    name: owner_text(project.name)?,
                     mode: project.mode,
                 });
             }
             yards.push(LocalYard {
                 id: yard.id,
-                name: yard.name,
+                name: owner_text(yard.name)?,
                 kind: yard.kind,
                 role: yard.role,
-                state: yard.state,
-                start_state: yard.start_state,
-                waiting_for_addresses: yard.waiting_for_addresses,
+                state: owner_text(yard.state)?,
+                start_state: yard.start_state.map(owner_text).transpose()?,
+                waiting_for_addresses: yard
+                    .waiting_for_addresses
+                    .into_iter()
+                    .map(owner_text)
+                    .collect::<Result<_, _>>()?,
                 projects,
                 readiness: yard.readiness,
             });
@@ -565,6 +572,7 @@ impl OwnerInventory {
             connection_id: None,
             subyard: Subyard::default(),
             veranda_version: None,
+            session_began: None,
         })
     }
 }
@@ -630,6 +638,24 @@ pub(crate) fn yard_id(value: &str) -> bool {
         })
 }
 
+/// A text of the owner that stays on one line. The window draws other hidden characters as signs.
+fn owner_text(text: String) -> Result<String, NativeError> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(invalid_response("Subyard sent a text that is too long."));
+    }
+    if text.is_empty() {
+        return Ok(HIDDEN.into());
+    }
+    let hide = |c: char| {
+        if c.is_control() {
+            HIDDEN
+        } else {
+            c
+        }
+    };
+    Ok(text.chars().map(hide).collect())
+}
+
 pub(crate) fn safe_id(value: &str, max_len: usize) -> bool {
     !value.is_empty()
         && value.len() <= max_len
@@ -652,6 +678,21 @@ pub(crate) fn safe_name(value: &str) -> bool {
         })
 }
 
+/// The only project of a host that sent this name.
+#[cfg(test)]
+pub(crate) fn listed(name: &str) -> LocalProject {
+    let inventory: OwnerInventory = serde_json::from_value(serde_json::json!({
+        "schema": 1, "hostId": "host", "observedAt": "now", "yards": [{
+            "name": "default", "kind": "container", "state": "Running",
+            "projects": [{"projectId": "p", "name": name, "mode": "clone"}]
+        }]
+    }))
+    .unwrap();
+    let mut snapshot = inventory
+        .into_snapshot("0".into(), "default".into())
+        .unwrap();
+    snapshot.owner.yards[0].projects.remove(0)
+}
 #[cfg(test)]
 fn safe_error_code(value: &str) -> bool {
     !value.is_empty()
@@ -859,6 +900,60 @@ mod tests {
             inventory,
         ));
         assert_eq!(result.unwrap_err().code, "invalid_response");
+    }
+
+    #[test]
+    fn no_text_that_the_contract_permits_makes_a_host_unreadable() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../contract/yard-rpc/v1/owner-inventory.schema.json"
+        ))
+        .unwrap();
+        let yard = "/properties/yards/items/properties";
+        let project = format!("{yard}/projects/items/properties");
+        for (schema_path, path) in [
+            (format!("{project}/name"), "/yards/0/projects/0/name"),
+            (format!("{project}/mode"), "/yards/0/projects/0/mode"),
+            (
+                format!("{project}/projectId"),
+                "/yards/0/projects/0/projectId",
+            ),
+            (format!("{yard}/name"), "/yards/0/name"),
+            (format!("{yard}/kind"), "/yards/0/kind"),
+            (format!("{yard}/role"), "/yards/0/role"),
+            (format!("{yard}/state"), "/yards/0/state"),
+            (format!("{yard}/startState"), "/yards/0/startState"),
+        ] {
+            let field = schema.pointer(&schema_path).unwrap();
+            assert_eq!(field["maxLength"], MAX_TEXT, "{path}");
+            // An identity is sent back and stays a plain word.
+            let identity = path.ends_with("projectId");
+            for (text, shown) in [
+                ("a".repeat(51), None),
+                ("a".repeat(MAX_TEXT), None),
+                ("\u{e9}".repeat(MAX_TEXT), None),
+                ("two words".into(), None),
+                (String::new(), Some("\u{fffd}")),
+                ("a\n\u{202e}b".into(), Some("a\u{fffd}\u{202e}b")),
+            ]
+            .into_iter()
+            .filter(|(text, _)| !identity || text.starts_with('a') && text.len() > 50)
+            {
+                let mut inventory = valid_inventory();
+                let object = inventory.pointer_mut(path.rsplit_once('/').unwrap().0);
+                object.unwrap()[path.rsplit('/').next().unwrap()] = json!(text);
+                let frames = success_frames(json!(["owner-inventory-v1", "context"]), inventory);
+                let snapshot = run_exchange(frames).0.expect(path);
+                let yard = &snapshot.owner.yards[0];
+                let read = match path {
+                    "/yards/0/name" => &yard.name,
+                    "/yards/0/state" => &yard.state,
+                    "/yards/0/projects/0/name" => &yard.projects[0].name,
+                    _ => continue,
+                };
+                assert_eq!(read, shown.unwrap_or(&text), "{path}");
+                assert!(yard.key().valid());
+            }
+        }
     }
 
     #[test]

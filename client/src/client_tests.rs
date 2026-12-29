@@ -874,6 +874,8 @@ struct ManagerFixture {
     owner: OwnerFixture,
     client: Arc<Client>,
     session: Arc<Session>,
+    /// Whether a session was to end already when the end of an operation was told.
+    ends_early: Arc<AtomicBool>,
     events: mpsc::Receiver<VerandaEvent>,
 }
 impl ManagerFixture {
@@ -885,6 +887,8 @@ impl ManagerFixture {
         let (sender, events) = mpsc::channel();
         let handle = Arc::new(std::sync::OnceLock::<Weak<Client>>::new());
         let receiver = handle.clone();
+        let ends_early = Arc::new(AtomicBool::new(false));
+        let told = ends_early.clone();
         let client = Client::new(
             owner.store_root(),
             Arc::new(move |event: VerandaEvent| {
@@ -892,6 +896,13 @@ impl ManagerFixture {
                 if event.state == "plan_dropped" {
                     if let Some(client) = receiver.get().and_then(Weak::upgrade) {
                         assert!(client.discard("already-dropped").is_err());
+                    }
+                }
+                if event.operation_id.is_some() {
+                    if let Some(client) = receiver.get().and_then(Weak::upgrade) {
+                        let sessions = client.sessions.lock().unwrap();
+                        let due = |one: &Arc<Session>| one.renew_at.lock().unwrap().is_some();
+                        told.store(sessions.values().any(due), Ordering::Release);
                     }
                 }
                 let _ = sender.send(event);
@@ -991,17 +1002,14 @@ impl ManagerFixture {
             owner,
             client,
             session,
+            ends_early,
             events,
         }
     }
     fn plan(&self) -> OperationPlan {
+        // Its session stays open afterwards.
         self.client
-            .plan(
-                None,
-                None,
-                "config".into(),
-                vec!["set".into(), "SSH_PORT".into(), "2223".into()],
-            )
+            .plan(None, None, "start".into(), vec![])
             .unwrap()
     }
     fn stats(&self) -> Value {
@@ -1243,7 +1251,7 @@ fn transient_connection_store_errors_keep_session_and_reviewed_plan_for_retry() 
         .plan(
             fixture.session.key.connection.clone(),
             None,
-            "config".into(),
+            "start".into(),
             vec!["set".into(), "SSH_PORT".into(), "2223".into()],
         )
         .unwrap();
@@ -1474,6 +1482,7 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 initial_snapshot: Mutex::new(Some(InitialSnapshot {
                     epoch: 0,
                     outcomes: 0,
+                    changes: 0,
                     fleet: snapshot,
                 })),
                 dirty: Arc::new(AtomicBool::new(false)),
@@ -1641,6 +1650,7 @@ fn keep_initial(session: &Session, fleet: &LocalFleetSnapshot) {
     *session.initial_snapshot.lock().unwrap() = Some(InitialSnapshot {
         epoch: session.epoch.load(Ordering::Acquire),
         outcomes: 0,
+        changes: 0,
         fleet: fleet.clone(),
     });
 }
@@ -1833,9 +1843,10 @@ fn a_long_planning_can_be_cancelled_and_holds_nothing_else_up() {
     let cancel = PlanCancel::default();
     let plan = |cancel: &PlanCancel| {
         let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
-        let planned = fixture
-            .client
-            .plan_until(None, None, "config".into(), arguments, cancel);
+        let planned =
+            fixture
+                .client
+                .plan_until(None, None, ("config".into(), arguments, None), cancel);
         planned.err().unwrap().code
     };
     thread::scope(|scope| {
@@ -1848,9 +1859,12 @@ fn a_long_planning_can_be_cancelled_and_holds_nothing_else_up() {
         thread::spawn(move || done.send(client.discard("other").is_err()));
         assert_eq!(waits.recv_timeout(Duration::from_secs(2)), Ok(true));
         assert!(!planning.is_finished());
+        assert_eq!(fixture.stats()["retained"], 1);
         assert!(cancel.cancel());
         assert_eq!(planning.join().unwrap(), "cancelled");
     });
+    // The owner was told and stopped as well.
+    assert_eq!(fixture.stats()["retained"], 0);
     assert_eq!(plan(&cancel), "cancelled");
     assert!(fixture.client.plans.lock().unwrap().is_empty());
 }
@@ -1863,7 +1877,7 @@ fn a_cancellation_after_the_planning_leaves_the_execution_alone() {
     let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
     let plan = fixture
         .client
-        .plan_until(None, None, "config".into(), arguments, &cancel)
+        .plan_until(None, None, ("config".into(), arguments, None), &cancel)
         .unwrap();
     let started = fixture
         .client
@@ -1877,6 +1891,11 @@ fn a_cancellation_after_the_planning_leaves_the_execution_alone() {
     fixture.client.cancel(&started.operation_id).unwrap();
     let ended = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(ended.state, "cancelled");
+    // Its session ends after that, or "reconnecting" could come before it.
+    assert!(!fixture.ends_early.load(Ordering::Acquire));
+    let stale = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_ne!(stale.state, "cancelled");
+    assert!(fixture.client.outdated(&fixture.session));
 }
 
 #[test]
@@ -1888,7 +1907,7 @@ fn a_cancellation_ends_the_wait_even_if_the_owner_cannot_be_told() {
         let planning = scope.spawn(|| {
             let arguments = vec!["set".into(), "SSH_PORT".into(), "2223".into()];
             let client = &fixture.client;
-            client.plan_until(None, None, "config".into(), arguments, &cancel)
+            client.plan_until(None, None, ("config".into(), arguments, None), &cancel)
         });
         while !matches!(*cancel.state(), Planning::Waiting(Some(_))) {
             thread::sleep(Duration::from_millis(5));
@@ -2188,7 +2207,7 @@ fn gap_during_planning_discards_the_review_before_it_can_be_executed() {
 #[test]
 fn gap_during_snapshot_is_not_erased_by_the_query_completion() {
     let fixture = ManagerFixture::new("manager-gap-snapshot");
-    let _ = snapshot(&fixture.session, 0);
+    let _ = snapshot(&fixture.session, (0, 0));
     assert!(fixture.session.dirty.load(Ordering::Acquire));
     assert!(
         fixture.session.rpc.take_stale(),
@@ -2270,6 +2289,279 @@ fn an_outdated_session_ends_after_its_operation() {
         outcome(&fixture, &started.operation_id).as_deref(),
         Some("cancelled")
     );
+}
+
+#[test]
+fn a_session_does_not_outlive_the_release_or_the_settings_that_it_opened_with() {
+    for (command, ends) in [("update", true), ("config", true), ("start", false)] {
+        // An older Subyard reports nothing that is still to do.
+        let fixture = ManagerFixture::new("manager");
+        without_reopening(&fixture);
+        let client = &fixture.client;
+        let plan = client.plan(None, None, command.into(), vec![]).unwrap();
+        client.execute(&plan.plan_id, &plan.digest, true).unwrap();
+        loop {
+            let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            if event.operation_id.as_deref() == Some(&*plan.operation_id) && event.answer.is_some()
+            {
+                assert_eq!(event.state, "completed", "{command}");
+                break;
+            }
+        }
+        if ends {
+            closes(&fixture.session);
+        } else {
+            thread::sleep(RENEW_RETRY * 3);
+            assert!(!fixture.session.rpc.is_closed());
+        }
+    }
+}
+
+#[test]
+fn a_session_that_opened_before_a_change_is_neither_kept_nor_used() {
+    let fixture = ManagerFixture::new("manager-cancel");
+    without_reopening(&fixture);
+    let client = &fixture.client;
+    let plan = fixture.plan();
+    let started = client.execute(&plan.plan_id, &plan.digest, true).unwrap();
+    // Another yard is being opened: its process has the old settings already.
+    let key = SessionKey {
+        connection: None,
+        yard: Some("work".into()),
+    };
+    let open = |change: bool| {
+        client.session_with_open(key.clone(), false, |_| {
+            let session = named_session(&fixture, "manager", YardKey::Name("work".into()));
+            client.sessions.lock().unwrap().remove(&key);
+            if change {
+                client.renew(&fixture.session, Instant::now(), Duration::ZERO);
+            }
+            Ok(session)
+        })
+    };
+    let refused = open(true).err().unwrap();
+    assert_eq!(refused.code, REPLACED);
+    assert!(!client.sessions.lock().unwrap().contains_key(&key));
+    assert!(client.backoff.lock().unwrap().is_empty(), "no failure");
+    // The open session serves nobody any more, and its operation goes on.
+    let owner = &fixture.session.key;
+    assert!(client.cached_session(owner).unwrap().is_none());
+    assert!(client
+        .verify_in(Ok(fixture.session.clone()), false)
+        .is_err());
+    assert!(fixture.session.rpc.executing() && !fixture.session.rpc.is_closed());
+    let next = open(false).unwrap();
+    assert!(Arc::ptr_eq(
+        &client.cached_session(&key).unwrap().unwrap(),
+        &next
+    ));
+    let command = fixture.owner.command("manager");
+    let fresh = client.launch_session(owner, None, command);
+    let fresh = fresh.unwrap();
+    // An answer that is not valid any more is asked for again, and not for ever.
+    let asked = std::cell::Cell::new(0);
+    let verified = client.verify_with(true, || {
+        asked.set(asked.get() + 1);
+        Ok(match asked.get() {
+            1 => fixture.session.clone(),
+            _ => fresh.clone(),
+        })
+    });
+    assert!(verified.unwrap().release.is_some() && asked.get() == 2);
+    asked.set(0);
+    let verified = client.verify_with(false, || {
+        asked.set(asked.get() + 1);
+        Ok(fixture.session.clone())
+    });
+    assert!(verified.is_err() && asked.get() == ATTEMPTS);
+    // Only the owner of that change is concerned.
+    let elsewhere = ManagerFixture::with_registration("manager", true);
+    elsewhere
+        .client
+        .renewals
+        .lock()
+        .unwrap()
+        .insert(None, Instant::now());
+    let there = &elsewhere.session.key;
+    assert!(elsewhere.client.cached_session(there).unwrap().is_some());
+    client.cancel(&started.operation_id).unwrap();
+    closes(&fixture.session);
+}
+
+/// A session as the client opens it, so that its events are received.
+fn opened(fixture: &ManagerFixture, mode: &str) -> Arc<Session> {
+    let command = fixture.owner.command(mode);
+    let key = &fixture.session.key;
+    let session = fixture.client.launch_session(key, None, command).unwrap();
+    session.refreshing.store(true, Ordering::Release);
+    session
+}
+
+#[test]
+fn a_removal_is_planned_and_executed_only_for_the_project_that_was_chosen() {
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let (client, owner) = (&fixture.client, &fixture.owner);
+    let session = opened(&fixture, "manager-scripted");
+    let key = session.key.clone();
+    client.sessions.lock().unwrap().insert(key, session.clone());
+    let chosen = Chosen {
+        yard: YardKey::Name("default".into()),
+        project: crate::local_fleet::LocalProject {
+            id: "p-1".into(),
+            name: "shop".into(),
+            mode: Some(ProjectMode::Copied),
+        },
+    };
+    let has = |id: &str, mode: &str| json!({"projects": [{"projectId": id, "name": "shop", "mode": mode, "target": "default"}]});
+    let with = |mut line: Value, member: &str, value: Value| {
+        line[member] = value;
+        line
+    };
+    let (one, two) = (|| has("p-1", "sync"), || has("p-2", "sync"));
+    let folder = |line, id: &str| with(line, "folder", json!(format!("/projects/{id}/src")));
+    let event = |line| with(line, "event", json!(true));
+    let plan = |chosen: &Chosen| {
+        let asked = ("remove".into(), vec!["shop".into()], Some(chosen.clone()));
+        client.plan_until(None, Some("default".into()), asked, &PlanCancel::default())
+    };
+    let stats = |member: &str| {
+        let answer = session
+            .rpc
+            .call("synthetic.stats", "", json!({}), QUERY_TIMEOUT);
+        answer.unwrap()[member].as_u64().unwrap()
+    };
+    // The list before the plan, the plan and the list after it.
+    for (case, lines) in [
+        ("replaced before it", vec![two()]),
+        ("other files", vec![has("p-1", "bind")]),
+        (
+            "two of the name",
+            vec![with(
+                one(),
+                "projects",
+                json!([
+                    one()["projects"][0], {"projectId": "p-2", "name": "Shop", "mode": "sync", "target": "default"}
+                ]),
+            )],
+        ),
+        (
+            "replaced after it",
+            vec![one(), folder(one(), "p-1"), two()],
+        ),
+        // It was there before and after, and the plan is for the other one.
+        (
+            "replaced for the plan",
+            vec![one(), folder(one(), "p-2"), one()],
+        ),
+        (
+            "a change at the first list",
+            vec![event(one()), one(), one()],
+        ),
+        ("a change at the plan", vec![one(), event(one()), one()]),
+        (
+            "a change at the second list",
+            vec![one(), one(), event(one())],
+        ),
+    ] {
+        let kept = lines.len() == 1;
+        owner.script(&lines);
+        let discards = stats("discards");
+        assert_eq!(plan(&chosen).err().unwrap().code, NOT_CHOSEN, "{case}");
+        assert_eq!(stats("retained"), 0, "{case}");
+        assert_eq!(stats("discards") == discards, kept, "{case}");
+    }
+    owner.script(&[one()]);
+    let mut elsewhere = chosen.clone();
+    elsewhere.yard = YardKey::Id("yard-2".into());
+    assert_eq!(plan(&elsewhere).err().unwrap().code, NOT_CHOSEN);
+
+    let reviewed = |id: &str| {
+        owner.script(&[one(), folder(one(), id), one()]);
+        plan(&chosen).unwrap()
+    };
+    // The same look once more before anything is carried out.
+    for lines in [vec![two()], vec![event(one()); ATTEMPTS]] {
+        let plan = reviewed("p-1");
+        owner.script(&lines);
+        let refused = client.execute(&plan.plan_id, &plan.digest, true).err();
+        assert_eq!(refused.unwrap().code, NOT_CHOSEN);
+        assert_eq!((stats("executes"), stats("retained")), (0, 0));
+        assert!(client.execute(&plan.plan_id, &plan.digest, true).is_err());
+    }
+    let plan = reviewed("p-1");
+    owner.script(&[event(one()), one()]);
+    client.execute(&plan.plan_id, &plan.digest, true).unwrap();
+    assert_eq!(stats("executes"), 1);
+}
+
+#[test]
+fn a_change_of_the_owner_makes_a_read_after_an_operation_void() {
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let (client, owner) = (&fixture.client, &fixture.owner);
+    let session = opened(&fixture, "manager-scripted");
+    let other = opened(&fixture, "manager-events");
+    let changes = || {
+        let burst = |rpc: &RpcClient| rpc.call("synthetic.burst", "", json!({}), QUERY_TIMEOUT);
+        burst(&other.rpc).unwrap();
+    };
+    // Nor does the list count that the session opened with.
+    let projects =
+        json!([{"projectId": "new", "name": "new", "mode": "sync", "target": "default"}]);
+    changes();
+    owner.script(&[json!({"projects": projects})]);
+    let read = client.snapshot(&session).unwrap();
+    assert_eq!(read.owner.yards[0].projects[0].id, "new");
+
+    let asked = AtomicU64::new(0);
+    let verify = || {
+        asked.store(0, Ordering::Release);
+        client.verify_with(false, || {
+            asked.fetch_add(1, Ordering::AcqRel);
+            Ok(session.clone())
+        })
+    };
+    let event = || json!({"event": true});
+    for (lines, tries, valid) in [
+        (vec![json!({})], 1, true),
+        (vec![event(), json!({})], 2, true),
+        (vec![event(); ATTEMPTS], ATTEMPTS, false),
+    ] {
+        owner.script(&lines);
+        assert_eq!(verify().is_ok(), valid);
+        assert_eq!(asked.load(Ordering::Acquire), tries as u64);
+    }
+    // Another session of the same host reports the change.
+    owner.script(&[json!({"held": true}), json!({})]);
+    thread::scope(|scope| {
+        let read = scope.spawn(verify);
+        while !owner.holds() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        changes();
+        owner.release();
+        assert!(read.join().unwrap().is_ok());
+    });
+    assert_eq!(asked.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn a_read_goes_on_in_the_session_that_replaces_its_own() {
+    for replaced in [true, false] {
+        let fixture = ManagerFixture::new("manager");
+        without_reopening(&fixture);
+        let old = &fixture.session;
+        old.initial_snapshot.lock().unwrap().take();
+        old.retired.store(replaced, Ordering::Release);
+        old.rpc.retire();
+        let next = named_session(&fixture, "manager", YardKey::Name("work".into()));
+        let read = fixture.client.read_through(old, || {
+            assert!(replaced, "a lost connection is an error");
+            Ok(next)
+        });
+        assert_eq!(read.is_ok(), replaced);
+    }
 }
 
 #[test]
@@ -2377,6 +2669,104 @@ fn a_held_plan_ends_with_its_renewed_session_and_says_so() {
     assert_eq!(event.state, "plan_dropped");
     assert!(plan.session_ended());
     assert!(fixture.client.plans.lock().unwrap().is_empty());
+}
+
+#[test]
+fn what_an_operation_still_needs_comes_with_its_result() {
+    let fixture = ManagerFixture::new("manager-follow-ups");
+    let plan = fixture.plan();
+    assert_eq!(plan.recovery(), Some(&PlanRecovery::Irreversible));
+    let started = Instant::now();
+    fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    let event = loop {
+        let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if event.state == "completed" {
+            break event;
+        }
+    };
+    // Which host answered and when: only a session that began later has the new state.
+    let answer = event.answer.unwrap();
+    let read = fixture.client.fleet(None).unwrap();
+    assert_eq!(answer.host_id, read.owner.id);
+    assert!(answer.at > started && read.session_began.unwrap() < started);
+    assert_eq!(
+        event.follow_ups,
+        [
+            FollowUp::NewLogin,
+            FollowUp::Unknown {
+                code: Some("later".into()),
+                text: Some("run yard later".into())
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_plan_that_failed_has_a_plain_sentence_and_the_owner_text_only_in_the_details() {
+    let fixture = ManagerFixture::new("manager-name-in-use");
+    let planned = fixture
+        .client
+        .plan(None, None, "clone".into(), vec!["https://a.b/c".into()]);
+    let error = planned.err().unwrap();
+    assert_eq!(error.code, "plan_failed");
+    assert!(error.message.contains("a name is already used"));
+    let said = "project name \"c\" conflicts\nchoose another";
+    assert!(!error.summary().contains("conflicts"));
+    assert_eq!(error.advanced(), [said]);
+}
+
+/// The last event of an operation whose owner answers it in this mode.
+fn ended(mode: &str) -> VerandaEvent {
+    let fixture = ManagerFixture::new(mode);
+    let plan = fixture.plan();
+    fixture
+        .client
+        .execute(&plan.plan_id, &plan.digest, true)
+        .unwrap();
+    loop {
+        let event = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if event.operation_id.as_deref() == Some(&plan.operation_id)
+            && matches!(event.state.as_str(), "completed" | "failed" | "unknown")
+        {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn a_result_that_is_not_accepted_asks_for_nothing() {
+    let event = ended("manager-follow-ups-failed");
+    assert_eq!(event.state, "unknown");
+    assert_eq!(event.follow_ups, []);
+}
+
+#[test]
+fn a_failed_operation_keeps_its_refusals_and_their_repair() {
+    let event = ended("manager-refused-execution");
+    assert_eq!(event.state, "failed");
+    let error = event.error.unwrap();
+    let refusal = &error.refusals.as_ref().unwrap().items[0];
+    assert_eq!(refusal.code, "yard-ssh-active");
+    assert!(refusal.repair.is_some());
+    assert_eq!(event.message, Some(error.detail()));
+}
+
+#[test]
+fn an_unfixed_migration_is_not_even_planned() {
+    let old = ManagerFixture::new("manager-revision-6-complete");
+    let plan = |command: &str| {
+        let refused = old.client.plan(None, None, command.into(), vec![]);
+        refused.err().map(|error| error.message)
+    };
+    let refused = plan("migrate").unwrap();
+    assert!(refused.contains("Needs Subyard 0.43.0"), "{refused}");
+    assert_eq!(old.stats()["discards"], 0);
+    // Only the migration is held back.
+    let update = plan("update");
+    assert!(!update.is_some_and(|text| text.contains("Needs Subyard")));
 }
 
 #[test]
@@ -3183,7 +3573,7 @@ fn failure<T>(part: &Part<T>) -> Option<&NativeError> {
 }
 /// The parts of a yard page and of a host page in reading order: empty if read, or the text shown,
 /// with the code of an error.
-fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 11] {
+fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 12] {
     fn shown<T>(part: &Part<T>) -> String {
         failure(part)
             .map_or_else(|| part.value().err(), |error| Some(error.summary()))
@@ -3205,6 +3595,7 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 11] {
         ("host network", shown(&host_slow.network)),
         ("host servers", shown(&host_slow.known_hosts.unwrap())),
         ("host history", shown(&host_slow.history.unwrap())),
+        ("host release", shown(&host_slow.release.unwrap())),
     ]
 }
 
@@ -3230,6 +3621,7 @@ fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
             ("network-status-v1", &["yard network", "host network"]),
             ("host-list-v1", &["host servers"]),
             ("host-sync-history-v1", &["host history"]),
+            ("release-readiness-v1", &["host release"]),
             ("complete", &[]),
         ] {
             let manager = ManagerFixture::new(&format!("manager-revision-{revision}-{capability}"));
@@ -3262,6 +3654,7 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
         ("network.status", &["yard network", "host network"]),
         ("host.list", &["host servers"]),
         ("host.sync.history", &["host history"]),
+        ("release.readiness", &["host release"]),
     ] {
         let manager = ManagerFixture::new(&format!("manager-fails-{method}"));
         for (part, shown) in page_parts(&manager.client) {
@@ -3281,13 +3674,39 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
             let yard = || Some("default".to_owned());
             let error = match method {
                 "host.sync.status" => manager.client.host(None).err(),
-                "host.list" | "host.sync.history" => manager.client.slow_parts(None, None).err(),
+                "host.list" | "host.sync.history" | "release.readiness" => {
+                    manager.client.slow_parts(None, None).err()
+                }
                 "yard.readiness" | "network.status" => {
                     manager.client.slow_parts(None, yard()).err()
                 }
                 _ => manager.client.yard(None, "default".into()).err(),
             };
             assert_eq!(error.unwrap().code, code, "{cause} {method}");
+        }
+    }
+}
+
+#[test]
+fn what_takes_the_owner_long_is_asked_for_once_more() {
+    for (late, failed) in [(1, false), (2, true)] {
+        for (method, affected) in [
+            ("profile.list", "yard profiles"),
+            ("release.readiness", "host release"),
+        ] {
+            let manager = ManagerFixture::new(&format!("manager-late-{late}-{method}"));
+            let shown = if affected == "yard profiles" {
+                let yard = manager.client.yard(None, "default".into()).unwrap();
+                failure(&yard.profiles).cloned()
+            } else {
+                let host = manager.client.slow_parts(None, None).unwrap();
+                failure(&host.release.unwrap()).cloned()
+            };
+            assert_eq!(shown.is_some(), failed, "{late} {method}");
+            if let Some(error) = shown {
+                assert_eq!(error.code, "rpc_timeout");
+                assert!(error.plain().contains("Refresh to read this again."));
+            }
         }
     }
 }
@@ -3334,9 +3753,10 @@ fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
         ("network.status", &["yard network", "host network"]),
         ("host.list", &["host servers"]),
         ("host.sync.history", &["host history"]),
+        ("release.readiness", &["host release"]),
     ] {
         for (answer, unreadable) in [("schema", true), ("shape", true), ("value", false)] {
-            if (answer, method) == ("schema", "yard.status") {
+            if answer == "schema" && ["yard.status", "release.readiness"].contains(&method) {
                 continue; // It has no schema version.
             }
             for newer in [true, false] {
@@ -3438,11 +3858,8 @@ fn named_session(manager: &ManagerFixture, mode: &str, yard_key: YardKey) -> Arc
     session
 }
 fn start(manager: &ManagerFixture, yard: Option<String>) -> String {
-    let arguments = ["set", "SSH_PORT", "2223"].map(String::from).into();
-    let plan = manager
-        .client
-        .plan(None, yard, "config".into(), arguments)
-        .unwrap();
+    let plan = manager.client.plan(None, yard, "start".into(), vec![]);
+    let plan = plan.unwrap();
     let started = manager.client.execute(&plan.plan_id, &plan.digest, true);
     started.unwrap().operation_id
 }
@@ -3521,7 +3938,7 @@ fn the_judgement_of_a_plan_is_kept_and_its_words_are_bounded_like_those_of_a_ste
     let request = json!({"summary": "Stop it", "consequences": ["Sessions end."], "default": "no"});
     let (valid, plan) = exact(assessment.clone(), request.clone());
     assert!(valid);
-    let kept = plan.assessment.unwrap();
+    let kept = plan.assessment().unwrap();
     assert!(!kept.changed && kept.consequences.unwrap() == ["Work ends."]);
     assert_eq!(plan.confirmation_request.unwrap().default, "no");
 
@@ -3540,7 +3957,7 @@ fn the_judgement_of_a_plan_is_kept_and_its_words_are_bounded_like_those_of_a_ste
     assert!(!exact(assessment, wrong).0);
     // A form that is not known says nothing.
     let (valid, plan) = exact(json!({"effect": "mutation"}), json!("later"));
-    assert!(valid && plan.assessment.is_none() && plan.confirmation_request.is_none());
+    assert!(valid && plan.assessment().is_none() && plan.confirmation_request.is_none());
 }
 
 #[cfg(target_os = "linux")]
@@ -3574,6 +3991,7 @@ fn protected_request(fixture: &ManagerFixture, kind: protected::Kind) -> protect
         yard: None,
         command: "keys".into(),
         arguments: vec!["add".into(), "invented".into()],
+        chosen: None,
     }
 }
 
@@ -3622,8 +4040,18 @@ fn a_protected_plan_is_bound_to_the_registration_that_was_reviewed() {
         if let Some(change) = change {
             external_trust_change(&fixture, change);
         }
-        let outcome = plan.confirm(Some(Secret::new(b"INVENTED-value".to_vec())));
+        let (mut outcome, mut event) = (None, None);
+        plan.confirm(Some(Secret::new(b"INVENTED-value".to_vec())), |end| {
+            outcome = Some(end.outcome);
+            event = end.event;
+        });
+        let outcome = outcome.unwrap();
         owner.assert_ends();
+        assert_eq!(
+            event.is_some_and(|event| event.answer.is_some()),
+            matches!(outcome, Outcome::Done(_)),
+            "only an owner that ran it has answered"
+        );
         if matches!(change, None | Some("unrelated")) {
             assert!(matches!(outcome, Outcome::Done(None)), "{change:?}");
             assert_eq!(owner.file("received"), b"INVENTED-value");
@@ -3677,7 +4105,7 @@ fn a_protected_plan_does_not_outlive_the_session_that_it_was_reviewed_with() {
             }
             _ => fixture.client.stopped.store(true, Ordering::Release),
         }
-        let outcome = plan.confirm(Some(Secret::new(b"INVENTED-value".to_vec())));
+        let outcome = plan.outcome(Some(Secret::new(b"INVENTED-value".to_vec())));
         owner.assert_ends();
         let Outcome::Unchanged(error) = outcome else {
             panic!("{change}");
@@ -3840,8 +4268,8 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         let (sender, ended) = mpsc::channel();
         let (losing, lost) = mpsc::channel();
         let losing = move || losing.send(()).unwrap();
-        let reply = for_stream(plan, losing, move |outcome| {
-            let told = outcome.map(|outcome| match outcome {
+        let reply = for_stream(plan, losing, move |end| {
+            let told = end.map(|end| match end.outcome {
                 Outcome::Done(_) => "done".to_string(),
                 Outcome::Unchanged(error) => format!("unchanged {}", error.code),
                 Outcome::Unknown(error) => format!("unknown {}", error.code),
@@ -3905,5 +4333,5 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         panic!("no stream");
     };
     let plan = for_stream(plan, || {}, |_| panic!("nothing was asked")).err();
-    assert!(matches!(plan.unwrap().confirm(None), Outcome::Done(None)));
+    assert!(matches!(plan.unwrap().outcome(None), Outcome::Done(None)));
 }

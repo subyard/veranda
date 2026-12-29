@@ -1,16 +1,24 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
+use crate::follow_ups::Left;
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
+use crate::result::{self, Finding, Target};
 use crate::shared::Unsent;
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
-use crate::task::Task;
+use crate::task::{in_use, Task, LASTING};
 use crate::wording::{self, plural};
 use std::time::Instant;
-use veranda_lib::client::{retryable_not_submitted, OperationPlan, Planned, Step as PlanStep};
-use veranda_lib::local_fleet::NativeError;
+use veranda_lib::actions::{Action, Notes, Place};
+use veranda_lib::client::{
+    retryable_not_submitted, OperationPlan, Planned, Step as PlanStep, Verified,
+};
+use veranda_lib::follow_ups::FollowUp;
+use veranda_lib::local_fleet::{LocalProject, LocalYard, NativeError};
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment};
 use veranda_lib::protected;
-use veranda_lib::refusals::NEEDS_ROOT;
+use veranda_lib::protocol::PlanRecovery;
+use veranda_lib::refusals::{Refusal, NEEDS_ROOT};
+use veranda_lib::repair::Offer;
 use veranda_lib::shared::state::HostRead;
 use veranda_lib::words::trim;
 
@@ -31,6 +39,8 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     NotPlanned(NativeError),
+    /// The yard has nothing that could be cleaned up.
+    NothingToCleanUp,
     NotSubmitted(NativeError),
     /// The session that made the plan was lost or renewed during the review.
     ReviewEnded,
@@ -72,6 +82,8 @@ pub struct Ask {
     pub from: Opened,
     pub command: String,
     pub arguments: Vec<String>,
+    /// The project that is removed: the request has only its name.
+    pub project: Option<LocalProject>,
     /// The user wants to enter the administrator password of the server for it.
     pub enter: bool,
     pub place: Asked,
@@ -122,6 +134,7 @@ pub struct Operation<P = OperationPlan> {
     pub from: Opened,
     pub command: String,
     pub arguments: Vec<String>,
+    pub project: Option<LocalProject>,
     pub enter: bool,
     pub root: Root,
     pub place: Asked,
@@ -143,6 +156,14 @@ pub struct Operation<P = OperationPlan> {
     pub outcome: Option<Outcome>,
     /// Its host has something that is not on the Git server.
     pub unsent: Option<Unsent>,
+    /// The Subyard of the host before and after an update.
+    pub target: Target,
+    /// What its host showed after it. None while that is being read.
+    pub finding: Option<Finding>,
+    /// It finished an update that was interrupted before.
+    pub settled: bool,
+    /// What is still to do after it succeeded.
+    pub follow_ups: Vec<FollowUp>,
     /// The deadline, and when the user confirmed, on the clock of this computer.
     pub valid_until: String,
     pub confirmed: String,
@@ -247,6 +268,7 @@ impl<P> Operation<P> {
             from: ask.from,
             command: ask.command,
             arguments: ask.arguments,
+            project: ask.project,
             enter: ask.enter,
             root: Root::default(),
             place: ask.place,
@@ -263,6 +285,10 @@ impl<P> Operation<P> {
             deadline: None,
             note: None,
             outcome: None,
+            target: Target::default(),
+            finding: None,
+            settled: false,
+            follow_ups: vec![],
             valid_until: String::new(),
             confirmed: String::new(),
             steps: vec![],
@@ -286,7 +312,15 @@ impl<P> Operation<P> {
         self.outcome = Some(outcome);
     }
     pub fn not_planned(&mut self, error: NativeError) {
-        self.finish(Outcome::NotPlanned(error));
+        // Subyard says this of a yard whose environments name no caches, and without a detail.
+        let clean = error.code == "operation_steps_unsupported"
+            && error.refusals.is_none()
+            && Action::of_request(&self.command, &self.arguments) == Some(Action::CLEAN_UP);
+        self.finish(if clean {
+            Outcome::NothingToCleanUp
+        } else {
+            Outcome::NotPlanned(error)
+        });
     }
     /// Whether a reply or a click is about this operation in this phase.
     pub fn awaits(&self, request: u64, phase: Phase) -> bool {
@@ -433,13 +467,6 @@ impl<P> Operation<P> {
         self.finish(outcome);
         true
     }
-    /// Whose administrator password it is.
-    fn place(&self) -> password::Place<'_> {
-        match self.key.connection {
-            None => password::Place::Here,
-            Some(_) => password::Place::Server(&self.task.host),
-        }
-    }
     /// The user closed the dialog of this submitted operation, which cancels it.
     pub fn declined(&mut self) {
         self.root.declined = true;
@@ -523,6 +550,146 @@ impl<P> Operation<P> {
     }
 }
 
+impl<P> Operation<P> {
+    /// The host of the operation as sentences name it.
+    pub fn place(&self) -> Place<'_> {
+        match self.key.connection {
+            None => Place::Here,
+            Some(_) => Place::Server(&self.task.host),
+        }
+    }
+    /// What the plan of the host leaves out. `yard` is what is known about its yard now. The host
+    /// can add a warning to that with its assessment, and never take one away.
+    fn known(&self, yard: Option<&LocalYard>, assessment: Option<&PlanAssessment>) -> OwnWords {
+        let Some(action) = Action::of_request(&self.command, &self.arguments) else {
+            return OwnWords::default();
+        };
+        let last = assessment.is_some_and(|said| {
+            said.effect == "destruction" || said.recovery == PlanRecovery::Irreversible
+        });
+        let name = self.scope.yard.as_deref().unwrap_or_default();
+        // Where the files of a project are is told of the one that was chosen.
+        let chosen = self
+            .project
+            .as_ref()
+            .zip(yard)
+            .map(|(project, yard)| LocalYard {
+                projects: vec![project.clone()],
+                ..yard.clone()
+            });
+        let yard = chosen.as_ref().or(yard);
+        OwnWords {
+            notes: action.notes(self.place(), name, yard, last),
+            loses: action.loses(),
+            deletes: action.deletes(yard, last),
+        }
+    }
+    /// Takes what the host showed after this request was done, or that it did not answer.
+    pub fn verified(&mut self, request: u64, now: Result<&Verified, &NativeError>) -> bool {
+        let waits = self.request == request && self.verifying();
+        if waits {
+            let asked = result::Asked {
+                command: &self.command,
+                arguments: &self.arguments,
+                key: &self.key,
+                project: self.project.as_ref(),
+                target: &self.target,
+            };
+            self.finding = Some(now.map_or(Finding::Unread, |now| result::find(&asked, now)));
+        }
+        waits
+    }
+    /// It is done, and what its host shows now is being read.
+    pub fn verifying(&self) -> bool {
+        self.outcome == Some(Outcome::Completed) && self.finding.is_none()
+    }
+    /// The bar after the host reported that it is done.
+    fn result(&self) -> Bar {
+        let (task, place) = (&self.task, self.place());
+        let again = &[Button::Refresh, Button::Dismiss][..];
+        let (icon, title, detail, buttons) = match &self.finding {
+            None => (
+                Icon::Busy,
+                format!("Checking the result: {}", task.title),
+                "The host reported that it is done. What it shows now is not read yet.".into(),
+                &[Button::Dismiss][..],
+            ),
+            Some(Finding::Confirmed) => (
+                Icon::Ok,
+                task.done.clone(),
+                "The host shows the result.".into(),
+                &[Button::Dismiss][..],
+            ),
+            Some(Finding::Silent) => (
+                Icon::Ok,
+                format!("Reported as done: {}", task.title),
+                "The host says so. Veranda has no way to check it.".into(),
+                &[Button::Dismiss][..],
+            ),
+            Some(Finding::Updated(version)) => (
+                Icon::Ok,
+                task.done.clone(),
+                format!("Its version is {version} now."),
+                &[Button::Dismiss][..],
+            ),
+            Some(Finding::Current(version)) => (
+                Icon::Ok,
+                format!("Nothing changed: Subyard {version} stays {}", wording::on(&task.host)),
+                "The host found no newer version.".into(),
+                &[Button::Dismiss][..],
+            ),
+            Some(Finding::Repaired(version)) => (
+                Icon::Attention,
+                format!("Repaired Subyard {version} {}", wording::on(&task.host)),
+                "The update can be started now.".into(),
+                &[Button::Update, Button::Dismiss][..],
+            ),
+            Some(Finding::Denied) => (
+                Icon::Attention,
+                format!("Not confirmed: {}", task.title),
+                "The host reported that it is done, but it shows something else. Refresh to look again.".into(),
+                again,
+            ),
+            Some(Finding::Unread) => (
+                Icon::Unknown,
+                format!("Not confirmed: {}", task.title),
+                "The host reported that it is done, but its state could not be read. Refresh to look again.".into(),
+                again,
+            ),
+        };
+        let mut said = vec![detail];
+        if self.settled {
+            said.push(
+                "This also settles the update that was interrupted: its outcome is known now."
+                    .into(),
+            );
+        }
+        said.extend(self.follow_ups.iter().map(|next| next.text(place)));
+        let left = self.follow_ups.iter().any(|next| next.needs_user(place));
+        Bar {
+            icon: if left && icon == Icon::Ok {
+                Icon::Attention
+            } else {
+                icon
+            },
+            title,
+            detail: said.join(" "),
+            buttons: buttons.iter().map(|button| (*button, None)).collect(),
+        }
+    }
+    /// Drops what is not left to do on its host any more, so that the bar and the page agree.
+    pub fn settle_follow_ups(&mut self, left: &[Left]) {
+        let host = &self.key;
+        self.follow_ups.retain(|follow_up| {
+            left.iter().any(|left| {
+                left.is(follow_up)
+                    && left.scope.connection == host.connection
+                    && left.scope.host == host.host
+            })
+        });
+    }
+}
+
 impl Operation<OperationPlan> {
     pub fn reviewed(
         &mut self,
@@ -564,6 +731,8 @@ impl Operation<OperationPlan> {
             })
             .collect();
         self.root.notice = Some(notice);
+        self.target.release = plan.release();
+        self.target.nothing = plan.steps().iter().all(|step| step.decision() == "skip");
         self.phase = Phase::Review;
         self.plan = Some(plan);
         true
@@ -575,8 +744,14 @@ impl Operation<OperationPlan> {
             .as_ref()
             .is_some_and(|plan| changes_nothing(plan.assessment(), plan.steps()))
     }
-    /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
-    pub fn review(&self, obstacle: Option<&str>, advanced: bool) -> Option<Review> {
+    /// The content of the plan dialog. `obstacle` is what the window knows against confirming now,
+    /// and `yard` what it knows about the yard of the plan.
+    pub fn review(
+        &self,
+        obstacle: Option<&str>,
+        yard: Option<&LocalYard>,
+        advanced: bool,
+    ) -> Option<Review> {
         let note = self.note.as_ref().map(|note| note.shown(advanced));
         let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
         let expired = self.phase == Phase::Expired;
@@ -587,6 +762,8 @@ impl Operation<OperationPlan> {
                 confirmation: plan.confirmation(),
                 consequences: plan.consequences(),
                 assessment: plan.assessment(),
+                recovery: plan.recovery(),
+                own: self.known(yard, plan.assessment()),
                 request: plan.confirmation_request(),
                 steps: plan.steps(),
                 digest: &plan.digest,
@@ -596,7 +773,6 @@ impl Operation<OperationPlan> {
         let notice = self.root.notice.as_ref();
         let blocked = notice.and_then(|notice| notice.obstacle.as_deref());
         let obstacle = obstacle.or(blocked);
-        let warnings = judgement.warnings.into_iter().map(str::to_owned);
         let restart = notice.and_then(|notice| notice.restart.clone());
         Some(Review {
             heading: format!("{}?", self.task.title),
@@ -615,7 +791,8 @@ impl Operation<OperationPlan> {
                     notice.map(|notice| notice.fact(&judgement.consequences)),
                 ),
             ],
-            warnings: warnings.chain(restart).collect(),
+            warnings: judgement.warnings.into_iter().chain(restart).collect(),
+            first: self.task.first,
             consequences: judgement
                 .consequences
                 .into_iter()
@@ -625,7 +802,7 @@ impl Operation<OperationPlan> {
                 })
                 .collect(),
             said: judgement.said,
-            confirm: self.task.confirm,
+            confirm: self.task.confirm.clone(),
             guarded: judgement.guarded,
             obstacle: if expired {
                 let over = "This plan is no longer valid. Review a new one.";
@@ -650,12 +827,25 @@ pub struct Consequence {
     pub of_steps: bool,
 }
 
+/// What Veranda says about a plan, whatever the host says.
+#[derive(Default)]
+struct OwnWords {
+    notes: Notes,
+    /// The safe answer has the focus.
+    loses: bool,
+    /// Something goes that does not come back.
+    deletes: bool,
+}
+
 /// What the host says about a plan.
 struct Told<'a> {
     target: &'a str,
     confirmation: &'a str,
     consequences: &'a [String],
     assessment: Option<&'a PlanAssessment>,
+    /// None only where the host assesses nothing.
+    recovery: Option<&'a PlanRecovery>,
+    own: OwnWords,
     request: Option<&'a ConfirmationRequest>,
     steps: &'a [veranda_lib::client::Step],
     digest: &'a str,
@@ -665,7 +855,7 @@ struct Judgement {
     /// None where the host has nothing to say about it.
     undo: Option<String>,
     changes: String,
-    warnings: Vec<&'static str>,
+    warnings: Vec<String>,
     consequences: Vec<Consequence>,
     said: Vec<(String, String)>,
     guarded: bool,
@@ -674,12 +864,18 @@ struct Judgement {
 fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     // The host assesses what a user has to weigh. It asks for no confirmation of the rest, such
     // as the start of a yard, and says nothing about it.
-    let harmless = told.assessment.is_none() && told.confirmation == "never";
+    let harmless = told.recovery.is_none() && told.confirmation == "never" && !told.own.loses;
     let (undo, lasting) = if harmless {
         (None, None)
     } else {
-        let (undo, lasting) = task.undo(told.assessment.map(|said| &said.recovery));
-        (Some(undo), lasting)
+        let (undo, lasting) = task.undo(told.recovery);
+        // The way back of the host brings no deleted file back.
+        if told.own.deletes && !changes_nothing(told.assessment, told.steps) {
+            let undo = "No: what is deleted does not come back.";
+            (Some(undo.into()), lasting.and(Some(LASTING)))
+        } else {
+            (Some(undo), lasting)
+        }
     };
     let deliberate = told.confirmation == "prompt-default-no"
         || told.request.is_some_and(|request| request.default == "no");
@@ -705,6 +901,9 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         if !trim(text).is_empty() && !words.contains(&text.as_str()) {
             words.push(text);
             let text = wording::consequence(text);
+            if consequences.iter().any(|told| told.text == text) {
+                continue;
+            }
             let same = |step: &&&PlanStep| {
                 step.consequence().map(wording::consequence).as_ref() == Some(&text)
             };
@@ -731,6 +930,15 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
                 of_steps: true,
             });
         }
+    }
+    // The words of Veranda come first; those of the host say the rest.
+    if !nothing {
+        let own = told.own.notes.effects.iter().map(|text| Consequence {
+            text: text.clone(),
+            steps: vec![],
+            of_steps: false,
+        });
+        consequences.splice(..0, own);
     }
     if nothing {
         let same = "Nothing changes: everything is already as this plan wants it.";
@@ -760,10 +968,12 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         }
         said.push(("Plan digest".into(), told.digest.into()));
     }
-    let warnings = [
+    let general = [
         lasting,
         deliberate.then_some("The host asks to decide this deliberately."),
     ];
+    let mut warnings = told.own.notes.losses.clone();
+    warnings.extend(general.into_iter().flatten().map(str::to_owned));
     Judgement {
         undo,
         changes: if nothing {
@@ -771,10 +981,10 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         } else {
             task.changes.clone()
         },
-        warnings: warnings.into_iter().flatten().collect(),
+        warnings,
         consequences,
         said,
-        guarded: deliberate || destroys || lasting.is_some(),
+        guarded: deliberate || destroys || lasting.is_some() || told.own.loses,
     }
 }
 
@@ -818,12 +1028,14 @@ pub struct Review {
     /// A fact without a text is not shown.
     pub facts: [(&'static str, Option<String>); 4],
     pub warnings: Vec<String>,
+    /// What has to be done before confirming.
+    pub first: Option<&'static str>,
     /// In words for the user, or marked as those of Subyard. Beside each stands whether it needs
     /// administrator rights.
     pub consequences: Vec<(String, &'static str)>,
     /// What else the host says about the plan, for the details.
     pub said: Vec<(String, String)>,
-    pub confirm: &'static str,
+    pub confirm: String,
     /// It may be final, or the host asks to decide deliberately: the button looks like that, and
     /// the first focus is on the safe one.
     pub guarded: bool,
@@ -891,10 +1103,12 @@ pub enum Button {
     Refresh,
     /// The page Repository of the host.
     Repository,
+    /// Asks for the same update again, after Subyard only repaired itself.
+    Update,
     Dismiss,
 }
 impl Button {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Review,
         Self::ReviewAgain,
         Self::EnterPassword,
@@ -903,6 +1117,7 @@ impl Button {
         Self::Cancel,
         Self::Refresh,
         Self::Repository,
+        Self::Update,
         Self::Dismiss,
     ];
     pub fn label(self) -> &'static str {
@@ -915,6 +1130,7 @@ impl Button {
             Self::Cancel => "Cancel",
             Self::Refresh => "Refresh state",
             Self::Repository => "Repository",
+            Self::Update => "Update Subyard",
             Self::Dismiss => "Dismiss",
         }
     }
@@ -980,11 +1196,16 @@ impl<P> Operation<P> {
             Phase::Planning => bar(
                 Icon::Busy,
                 task.title.clone(),
-                if self.long {
-                    "The host is still preparing the plan, which can take a minute. Nothing is changed yet."
-                } else {
-                    "The host is preparing the plan. Nothing is changed yet."
-                },
+                [
+                    if self.long {
+                        "The host is still preparing the plan, which can take a minute. Nothing is changed yet."
+                    } else {
+                        "The host is preparing the plan. Nothing is changed yet."
+                    },
+                    task.first.unwrap_or_default(),
+                ]
+                .join(" ")
+                .trim_end(),
                 free(&[Button::Cancel]),
             ),
             Phase::Expired => bar(
@@ -1039,10 +1260,14 @@ impl<P> Operation<P> {
                     unsent?,
                     ended(&[Button::Dismiss]),
                 ),
-                Outcome::Completed => bar(
-                    Icon::Ok,
-                    task.done.clone(),
-                    "The host checked the result.",
+                Outcome::Completed => {
+                    let shown = self.result();
+                    bar(shown.icon, shown.title, &shown.detail, shown.buttons)
+                }
+                Outcome::NothingToCleanUp => bar(
+                    Icon::Info,
+                    format!("Nothing to do: {}", task.title),
+                    "The environments of this yard keep no files that could be made again. Nothing was changed.",
                     free(&[Button::Dismiss]),
                 ),
                 Outcome::Cancelled => bar(
@@ -1145,38 +1370,92 @@ pub fn unknown_bar(titles: &[String], lost: Option<&str>) -> Option<Bar> {
     })
 }
 
+const NOT_OFFERED: &str = "A step on the host is needed that Subyard does not offer to Veranda.";
 /// Why something failed, for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Causes {
-    /// Each with what helps, if the host says it.
-    pub rows: Vec<(String, Option<String>)>,
+    pub rows: Vec<Cause>,
     /// Something has to be done that Veranda cannot do. A command is no answer.
     pub missing: Option<&'static str>,
 }
-pub fn causes(error: &NativeError) -> Causes {
-    let Some(refusals) = &error.refusals else {
-        return Causes {
-            rows: vec![(error.plain(), None)],
-            missing: None,
-        };
-    };
-    let mut missing = None;
-    let rows = refusals.items.iter().map(|refusal| {
-        if refusal.needs_root() {
-            missing = Some(NEEDS_ROOT);
-        } else if refusal.asks() {
-            missing = missing.or(Some(
-                "A step on the host is needed that Subyard does not offer to Veranda.",
-            ));
-        }
-        (wording::said(&refusal.text), refusal.help())
-    });
-    let mut rows: Vec<_> = rows.collect();
-    if refusals.omitted > 0 || refusals.incomplete {
-        let more = "The host has further causes that it did not send.";
-        rows.push((more.into(), None));
+/// One cause of a failure, in words of Veranda or marked as those of Subyard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cause {
+    pub text: String,
+    /// What helps, if the host says it.
+    pub next: Option<String>,
+    /// The way out that the host offers.
+    pub offer: Option<Offer>,
+}
+
+impl<P> Operation<P> {
+    /// The host names no yard for a connection that keeps it busy.
+    fn explained(&self, refusal: &Refusal) -> String {
+        let yard = self.scope.yard.as_deref();
+        let yard = yard.filter(|_| refusal.code == "yard-ssh-active");
+        yard.map_or_else(|| refusal.explained(), |yard| in_use(yard, &self.task.host))
     }
-    Causes { rows, missing }
+    /// Why it failed. `offer` makes a button of a refusal if Veranda knows the way out.
+    pub fn causes(&self, offer: impl Fn(&Refusal) -> Option<Offer>) -> Causes {
+        let mut missing = None;
+        let mut causes: Vec<Cause> = vec![];
+        let Some(error) = self.failure() else {
+            return Causes {
+                rows: causes,
+                missing,
+            };
+        };
+        // What helps against refused administrator rights depends on the plan and this Veranda, so
+        // `explain` has the words. Other refusals have their own, and maybe a way out.
+        let refusals = error.refusals.as_ref();
+        let own = refusals.is_none_or(|refusals| refusals.root().is_some());
+        if let Some(told) = self.root.told.as_ref().filter(|_| own) {
+            let text = told.text.clone();
+            causes.push(Cause {
+                text,
+                next: None,
+                offer: None,
+            });
+            return Causes {
+                rows: causes,
+                missing,
+            };
+        }
+        let mut add = |text: String, next: Option<String>, offer| {
+            let cause = Cause { text, next, offer };
+            // Several refusals can have the same words and the same way out.
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+        };
+        let Some(refusals) = &error.refusals else {
+            add(error.plain(), None, None);
+            // Nothing was named, so the usual reason is worth a look.
+            if let Some(first) = self.task.first {
+                add(first.into(), None, None);
+            }
+            return Causes {
+                rows: causes,
+                missing,
+            };
+        };
+        for refusal in &refusals.items {
+            let offer = offer(refusal);
+            if refusal.needs_root() {
+                missing = Some(NEEDS_ROOT);
+            } else if refusal.asks() && offer.is_none() {
+                missing = missing.or(Some(NOT_OFFERED));
+            }
+            add(self.explained(refusal), refusal.help(), offer);
+        }
+        for more in refusals.left_out() {
+            add(more, None, None);
+        }
+        Causes {
+            rows: causes,
+            missing,
+        }
+    }
 }
 
 #[cfg(test)]

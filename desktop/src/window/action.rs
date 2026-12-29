@@ -1,8 +1,10 @@
 //! What the pages of the window ask for. The window decides whether it is done.
 use std::cell::RefCell;
 use std::rc::Rc;
+use subyard_veranda::follow_ups::Left;
 use subyard_veranda::sections::Section;
 use subyard_veranda::state::Scope;
+use veranda_lib::actions::{Action as Planned, Request};
 use veranda_lib::local_fleet::YardKey;
 
 #[derive(Clone)]
@@ -23,6 +25,12 @@ pub enum Action {
     Select(YardKey),
     /// Name a new yard for the selected host.
     Create,
+    /// Name a Git repository to copy into the open yard.
+    AddProject,
+    /// Take a project out of the open yard.
+    RemoveProject(String),
+    /// The user did what an operation left to do.
+    Done(Left),
     /// Name the repository for the settings of the selected host.
     Repository,
     /// Set the changes of the selected host aside and take the shared settings.
@@ -37,6 +45,20 @@ pub enum Action {
     Look,
     /// Read the open host again.
     Read,
+}
+impl Action {
+    /// Asks a host for the plan of a request that the client made or checked.
+    pub fn request(connection: Option<String>, request: &Request) -> Self {
+        let (yard, command, arguments) = request.clone().into_parts();
+        Self::Plan(Scope { connection, yard }, command, arguments)
+    }
+    /// The same for something that belongs to this yard, or to the whole host.
+    pub fn of(connection: Option<String>, action: &Planned, yard: Option<String>) -> Self {
+        Self::request(
+            connection,
+            &action.request(yard.as_deref().unwrap_or_default()),
+        )
+    }
 }
 pub type Callback = Rc<dyn Fn(Action)>;
 

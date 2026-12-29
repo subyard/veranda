@@ -6,6 +6,28 @@ use std::fs;
 use std::path::PathBuf;
 
 const OPERATION: &str = "operation-test";
+impl Plan {
+    /// Confirms it and returns only how it ended.
+    pub(crate) fn outcome(self, value: Option<Secret>) -> Outcome {
+        let mut ended = None;
+        self.confirm(value, |end| ended = Some(end.outcome));
+        ended.expect("the end is always told")
+    }
+}
+fn unheard() -> (VerandaEvent, After) {
+    let event = VerandaEvent {
+        connection_id: None,
+        yard: None,
+        operation_id: None,
+        state: "unknown".into(),
+        message: None,
+        error: None,
+        follow_ups: vec![],
+        answer: None,
+        snapshot: None,
+    };
+    (event, Box::new(|| {}))
+}
 const VALUE: &str = "INVENTED-value-7f3a";
 /// What the scripted owner returns as a link.
 const LINK: &str = "invented://pair?code=INVENTED-link-91";
@@ -124,7 +146,7 @@ pub(crate) struct StreamOwner {
     script: Value,
     limits: Limits,
     /// What the client was told at the end of an execution.
-    finished: Arc<Mutex<Vec<bool>>>,
+    finished: Arc<Mutex<Vec<Vec<FollowUp>>>>,
 }
 
 impl StreamOwner {
@@ -197,7 +219,10 @@ impl StreamOwner {
             diagnostics: Some(DiagnosticLog::new(self.fixture.store_root())),
             limits: self.limits,
             admit,
-            finished: Box::new(move |reconnect| finished.lock().unwrap().push(reconnect)),
+            finished: Box::new(move |follow_ups| {
+                finished.lock().unwrap().push(follow_ups);
+                unheard()
+            }),
         }
         .plan(cancel, |raw, ended| {
             crate::client::review_plan(raw, OPERATION, "keys", ended)
@@ -298,7 +323,7 @@ fn a_value_follows_its_plan_confirmation_and_ready_event_and_only_as_raw_bytes()
             "nothing before the review"
         );
         let digest = plan.review().digest.clone();
-        assert_eq!(told(&plan.confirm(secret(VALUE))), "done");
+        assert_eq!(told(&plan.outcome(secret(VALUE))), "done");
         owner.assert_ends();
         let frames = owner.frames();
         assert_eq!(frames.len(), 2, "one plan and one execution: {frames:?}");
@@ -309,7 +334,7 @@ fn a_value_follows_its_plan_confirmation_and_ready_event_and_only_as_raw_bytes()
         assert_eq!(frames[1]["operationId"], frames[0]["operationId"]);
         assert_eq!(owner.file("received"), VALUE.as_bytes());
         assert_eq!(owner.file("rest"), b"", "nothing follows the bytes");
-        assert_eq!(*owner.finished.lock().unwrap(), [false]);
+        assert_eq!(*owner.finished.lock().unwrap(), [vec![]]);
     }
 }
 
@@ -322,7 +347,7 @@ fn a_link_is_delivered_only_after_the_successful_final_response() {
         (plan.max_input(), plan.password()),
         (None, Password::NotNeeded)
     );
-    let Outcome::Done(Some(link)) = plan.confirm(None) else {
+    let Outcome::Done(Some(link)) = plan.outcome(None) else {
         panic!("no link");
     };
     assert_eq!(link.expose(), LINK.as_bytes());
@@ -347,7 +372,7 @@ fn the_bytes_reach_no_frame_argument_variable_log_or_error() {
         let owner = StreamOwner::new(kind, &then);
         let outcome = owner
             .plan(kind)
-            .confirm(value.then(|| secret(VALUE)).flatten());
+            .outcome(value.then(|| secret(VALUE)).flatten());
         let Outcome::Unknown(error) = outcome else {
             panic!("{then:?}: {}", told(&outcome));
         };
@@ -462,7 +487,7 @@ fn no_copy_of_a_sent_value_stays_in_the_memory_of_this_process() {
     for then in [["ready", "take", "ok"], ["ready", "take", "exit"]] {
         let owner = StreamOwner::new(Kind::Credential, &then);
         let plan = owner.plan(Kind::Credential);
-        let outcome = plan.confirm(Some(marked()));
+        let outcome = plan.outcome(Some(marked()));
         assert_eq!(told(&outcome).starts_with("done"), then[2] == "ok");
         assert_eq!(copies_in_memory(&masked), 0, "{then:?}");
     }
@@ -486,7 +511,7 @@ fn no_copy_of_a_received_link_stays_in_the_memory_of_this_process() {
         let owner = StreamOwner::new(Kind::PairingLink, then)
             .with("masked", json!(masked))
             .with("terms", json!({"output":{"maxBytes":terms}}));
-        let outcome = owner.plan(Kind::PairingLink).confirm(None);
+        let outcome = owner.plan(Kind::PairingLink).outcome(None);
         assert_eq!(told(&outcome), expected, "{then:?}");
         if let Outcome::Done(Some(link)) = &outcome {
             assert_eq!(link.len(), 256);
@@ -841,7 +866,7 @@ fn every_error_and_loss_has_the_outcome_that_the_contract_states() {
                             RootPassword => Secret::new(vec![b'v'; 1024]),
                             _ => Secret::new(vec![b'v'; 65536]),
                         });
-                        let outcome = owner.plan(*kind).confirm(value);
+                        let outcome = owner.plan(*kind).outcome(value);
                         assert_eq!(told(&outcome), *expected, "{kind:?} {then:?}");
                         if let Outcome::Unknown(error) = &outcome {
                             assert!(error.message.contains("does not know"), "{then:?}");
@@ -894,9 +919,14 @@ fn a_plan_whose_input_or_output_is_not_the_one_of_the_stream_is_refused() {
 }
 
 #[test]
+fn a_stream_may_plan_as_long_as_a_session() {
+    assert_eq!(LIMITS.plan, PLAN_LIMIT);
+}
+
+#[test]
 fn errors_before_a_plan_say_why_and_leave_no_process() {
     for (before, code) in [
-        ("error:plan_failed", "owner_request_failed"),
+        ("error:plan_failed", "plan_failed"),
         (
             "error:interactive_or_payload_command",
             "protected_operation",
@@ -945,7 +975,7 @@ fn the_password_question_follows_the_plan() {
         let plan = owner.plan(Kind::RootPassword);
         assert_eq!(plan.password(), expected, "{privilege}");
         if expected == Password::NotNeeded {
-            let refused = plan.confirm(secret(VALUE));
+            let refused = plan.outcome(secret(VALUE));
             assert_eq!(told(&refused), "unchanged protected_value_invalid");
             assert_eq!(owner.methods(), ["operation.plan"]);
         }
@@ -984,7 +1014,7 @@ fn a_value_that_does_not_fit_or_a_changed_registration_sends_nothing() {
     ] {
         let owner = StreamOwner::new(kind, &["ready", "take", "ok"]);
         let plan = owner.plan_with(kind, &Cancel::default(), admit).unwrap();
-        assert_eq!(told(&plan.confirm(value)), format!("unchanged {code}"));
+        assert_eq!(told(&plan.outcome(value)), format!("unchanged {code}"));
         owner.assert_ends();
         assert_eq!(owner.methods(), ["operation.plan"]);
         assert!(owner.finished.lock().unwrap().is_empty());
@@ -1024,7 +1054,7 @@ fn every_wait_has_a_limit_and_a_late_answer_to_the_closed_input_counts() {
             });
         let plan = owner.plan(kind);
         let started = Instant::now();
-        let outcome = plan.confirm(Some(Secret::new(vec![b'v'; MAX_BYTES])));
+        let outcome = plan.outcome(Some(Secret::new(vec![b'v'; MAX_BYTES])));
         assert_eq!(told(&outcome), expected, "{then:?}");
         assert!(started.elapsed() < Duration::from_secs(8), "{then:?}");
         owner.assert_ends();
@@ -1060,7 +1090,7 @@ fn cancel_closes_the_input_at_every_point_and_sends_nothing_more() {
     let owner = StreamOwner::new(kind, &["ready", "take", "ok"]);
     let plan = owner.plan_with(kind, &reviewed, Ok(())).unwrap();
     reviewed.cancel();
-    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged cancelled");
+    assert_eq!(told(&plan.outcome(secret(VALUE))), "unchanged cancelled");
     owner.assert_ends();
     assert_eq!(owner.methods(), ["operation.plan"]);
 
@@ -1136,7 +1166,7 @@ fn cancel_closes_the_input_at_every_point_and_sends_nothing_more() {
         let owner = StreamOwner::new(kind, then);
         let plan = owner.plan_with(kind, &running, Ok(())).unwrap();
         thread::scope(|scope| {
-            let outcome = scope.spawn(|| plan.confirm(value.then(|| secret(VALUE)).flatten()));
+            let outcome = scope.spawn(|| plan.outcome(value.then(|| secret(VALUE)).flatten()));
             if reached.is_empty() {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while owner
@@ -1193,7 +1223,7 @@ fn an_unused_plan_ends_its_process_when_it_is_dropped_or_expires() {
         assert!(Instant::now() < deadline, "the review does not end");
         thread::sleep(POLL);
     }
-    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged plan_stale");
+    assert_eq!(told(&plan.outcome(secret(VALUE))), "unchanged plan_stale");
     assert_eq!(owner.methods(), ["operation.plan"]);
 }
 
@@ -1216,7 +1246,7 @@ fn a_ready_event_before_the_execution_ends_the_stream() {
                     thread::sleep(POLL);
                 }
                 let value = (kind != Kind::PairingLink).then(|| secret(VALUE)).flatten();
-                let Outcome::Unchanged(error) = plan.confirm(value) else {
+                let Outcome::Unchanged(error) = plan.outcome(value) else {
                     panic!("{kind:?} {early}");
                 };
                 error
@@ -1294,7 +1324,7 @@ fn a_write_to_an_owner_that_does_not_read_returns_in_time() {
         let plan = owner.plan_with(kind, &cancel, Ok(())).unwrap();
         let started = Instant::now();
         thread::scope(|scope| {
-            let outcome = scope.spawn(|| plan.confirm(Some(Secret::new(bytes.clone()))));
+            let outcome = scope.spawn(|| plan.outcome(Some(Secret::new(bytes.clone()))));
             if cancels {
                 owner.wait_for("paused");
                 thread::sleep(Duration::from_millis(300));
@@ -1338,7 +1368,7 @@ fn no_byte_is_handed_over_after_a_cancel_a_limit_or_a_shutdown() {
         let cancel = Cancel::default();
         let plan = owner.plan_with(kind, &cancel, Ok(())).unwrap();
         thread::scope(|scope| {
-            let outcome = scope.spawn(|| plan.confirm(Some(Secret::new(vec![b'v'; MAX_BYTES]))));
+            let outcome = scope.spawn(|| plan.outcome(Some(Secret::new(vec![b'v'; MAX_BYTES]))));
             owner.wait_for("paused");
             // Time to fill the pipe, and for the limit to pass.
             thread::sleep(Duration::from_millis(300));
@@ -1367,7 +1397,7 @@ fn an_owner_that_answers_without_the_rest_of_the_bytes_is_heard_at_once() {
         .with("terms", json!({"input":{"maxBytes":MAX_BYTES}}));
     let plan = owner.plan(kind);
     let started = Instant::now();
-    let outcome = plan.confirm(Some(Secret::new(vec![b'v'; MAX_BYTES])));
+    let outcome = plan.outcome(Some(Secret::new(vec![b'v'; MAX_BYTES])));
     assert!(
         told(&outcome).starts_with("unchanged "),
         "{}",
@@ -1388,7 +1418,7 @@ fn a_cancel_serves_one_plan_and_that_plan_never_executes_after_it() {
     assert_eq!(refused.err().unwrap().code, "cancel_already_used");
     assert!(other.file("child.pid").is_empty(), "no process was started");
     cancel.cancel();
-    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged cancelled");
+    assert_eq!(told(&plan.outcome(secret(VALUE))), "unchanged cancelled");
     owner.assert_ends();
     assert_eq!(owner.methods(), ["operation.plan"]);
     let refused = other.plan_with(kind, &cancel, Ok(()));
@@ -1404,7 +1434,7 @@ fn a_plan_that_expires_during_its_last_check_is_not_executed() {
         Ok(())
     });
     let plan = owner.plan_admitted(kind, &Cancel::default(), slow).unwrap();
-    assert_eq!(told(&plan.confirm(secret(VALUE))), "unchanged plan_stale");
+    assert_eq!(told(&plan.outcome(secret(VALUE))), "unchanged plan_stale");
     owner.assert_ends();
     assert_eq!(owner.methods(), ["operation.plan"]);
 
@@ -1425,7 +1455,7 @@ fn shutdown_counts_a_running_stream_and_gives_it_time_to_answer() {
     let plan = owner.plan(Kind::RootPassword);
     assert!(!owner.processes.executing(), "a review is no operation");
     thread::scope(|scope| {
-        let outcome = scope.spawn(|| plan.confirm(secret(VALUE)));
+        let outcome = scope.spawn(|| plan.outcome(secret(VALUE)));
         owner.wait_for("received");
         assert!(owner.processes.executing());
         owner.processes.shutdown();
@@ -1443,8 +1473,16 @@ fn a_follow_up_that_asks_for_a_new_session_is_reported() {
         "followUps",
         json!([{"code":"reconnect-required","text":"another release is active"}]),
     );
-    assert_eq!(told(&owner.plan(Kind::RootPassword).confirm(None)), "done");
-    assert_eq!(*owner.finished.lock().unwrap(), [true]);
+    assert_eq!(told(&owner.plan(Kind::RootPassword).outcome(None)), "done");
+    assert_eq!(*owner.finished.lock().unwrap(), [vec![FollowUp::Reconnect]]);
+
+    let owner = StreamOwner::new(Kind::RootPassword, &["ok:failed"]).with(
+        "followUps",
+        json!([{"code":"reconnect-required","text":"another release is active"}]),
+    );
+    let outcome = told(&owner.plan(Kind::RootPassword).outcome(None));
+    assert!(outcome.starts_with("unknown"), "{outcome}");
+    assert_eq!(*owner.finished.lock().unwrap(), [vec![]]);
 }
 
 /// The released engine that offers the streams, in a home of its own. Neither operation needs
@@ -1492,7 +1530,7 @@ fn a_released_engine_speaks_the_same_order() {
                 diagnostics: None,
                 limits: LIMITS,
                 admit: Box::new(|| Ok(())),
-                finished: Box::new(|_| {}),
+                finished: Box::new(|_| unheard()),
             }
             .plan(&Cancel::default(), |raw, ended| {
                 crate::client::review_plan(raw, OPERATION, name, ended)
@@ -1516,12 +1554,12 @@ fn a_released_engine_speaks_the_same_order() {
         assert!(!saved.exists(), "{}: a plan changes nothing", engine.0);
         let outcome = plan(Kind::RootPassword, "config", setting)
             .unwrap()
-            .confirm(None);
+            .outcome(None);
         assert_eq!(told(&outcome), "done", "{}", engine.0);
         assert!(saved.exists(), "{}", engine.0);
         // This home has no credential ledger, and a session form is not admitted.
         let refused = plan(Kind::Credential, "keys", json!(["add", "invented"]));
-        assert_eq!(refused.err().unwrap().code, "owner_request_failed");
+        assert_eq!(refused.err().unwrap().code, "plan_failed");
         let refused = plan(Kind::Credential, "keys", json!(["list"]));
         assert_eq!(refused.err().unwrap().code, "protected_operation");
     }

@@ -171,6 +171,27 @@ fn reopen_actor() {
             break state.unwrap();
         }
     };
+    // A read that was admitted ends, also if its host failed before its turn came.
+    {
+        let failed = NativeError::new("rpc_timeout", "Late.");
+        let mut pending = worker.pending.0.lock().unwrap();
+        pending.read(7, None, None, false);
+        worker.events.lock().unwrap().finished(&None, Some(&failed));
+        worker.pending.1.notify_one();
+    }
+    loop {
+        if let Update::Fleet {
+            generation, result, ..
+        } = updates.recv_blocking().unwrap()
+        {
+            assert_eq!(
+                (generation, result.unwrap_err().code),
+                (7, "rpc_timeout".into())
+            );
+            break;
+        }
+    }
+    worker.events.lock().unwrap().finished(&None, None);
     // A definite native rejection must release the persisted intent, even after
     // more than the 32-slot history bound, using the same UI save transition.
     let scope = Scope {
@@ -178,14 +199,17 @@ fn reopen_actor() {
         yard: None,
     };
     for index in 0..40 {
-        assert!(worker.owner(OwnerCommand::Plan {
-            enter: false,
-            cancel: Default::default(),
-            request: index,
-            scope: scope.clone(),
-            command: "config".into(),
-            arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()],
-        }));
+        assert!(worker.plan(
+            PlanRequest {
+                request: index,
+                scope: scope.clone(),
+                command: "config".into(),
+                arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()],
+                chosen: None,
+                enter: false,
+            },
+            Default::default()
+        ));
         let mut plan = loop {
             if let Update::Planned { result, .. } = updates.recv_blocking().unwrap() {
                 break in_session(result);
@@ -205,6 +229,7 @@ fn reopen_actor() {
                 operation_id: id.clone(),
                 command: "config".into(),
                 outcome: "unknown".into(),
+                release: None,
             })
             .unwrap();
         if index == 0 {
@@ -261,14 +286,17 @@ fn reopen_actor() {
             break state;
         }
     };
-    assert!(worker.owner(OwnerCommand::Plan {
-        enter: false,
-        cancel: Default::default(),
-        request: 1,
-        scope: scope.clone(),
-        command: "config".into(),
-        arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()]
-    }));
+    assert!(worker.plan(
+        PlanRequest {
+            request: 1,
+            scope: scope.clone(),
+            command: "config".into(),
+            arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()],
+            chosen: None,
+            enter: false,
+        },
+        Default::default()
+    ));
     let plan = loop {
         if let Update::Planned { result, .. } = updates.recv_blocking().unwrap() {
             break in_session(result);
@@ -285,6 +313,7 @@ fn reopen_actor() {
             operation_id: operation_id.clone(),
             command: "config".into(),
             outcome: "unknown".into(),
+            release: None,
         })
         .unwrap();
     // The intent save encounters the same store lock contention as session
@@ -321,6 +350,7 @@ fn reopen_actor() {
             operation_id: operation_id.clone(),
             command: "config".into(),
             outcome: "unknown".into(),
+            release: None,
         })
         .unwrap();
     assert!(worker.owner(OwnerCommand::Execute {

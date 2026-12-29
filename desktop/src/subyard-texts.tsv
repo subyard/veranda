@@ -1,4 +1,4 @@
-# Texts of plans and refusals as Subyard 0.43.0 and 0.42.1 sent them, with invented names.
+# Texts of plans and refusals as Subyard 0.44.0, 0.43.0 and 0.42.1 sent them, with invented names.
 # A text with a sentence after the tab is translated. One without is shown word for word,
 # as “Subyard says”: Veranda has no function for it, or only its true words help.
 # Settings
@@ -96,12 +96,12 @@ yard default: detaches any attached yx-* device that no selected profile request
 enable profile android	Turns on the environment android.
 provision profile android	Sets up the environment android.
 # Projects
-create one independent project copy with the prepared source
-register the verified project copy
-delete the project workspace at its approved path
-remove project registration after verified cleanup
-remove project registration after verified cleanup and keep the project workspace
-remove only the prepared owned project bind device without deleting the host directory
+create one independent project copy with the prepared source	The copy in the yard is independent of the original.
+register the verified project copy	Adds the checked copy to the projects of the yard.
+delete the project workspace at its approved path	Deletes the folder of the project in the yard.
+remove project registration after verified cleanup	Takes the project off the list after a check that its files are gone.
+remove project registration after verified cleanup and keep the project workspace	Takes the project off the list and keeps its files.
+remove only the prepared owned project bind device without deleting the host directory	Closes the folder of the host to the yard. The folder itself stays.
 # Access and secrets
 let the computer with ssh-ed25519 key SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA into yard default as dev, labelled "laptop", through this host's SSH relay (source 127.0.0.1,::1) and without agent forwarding
 take access to yard default from ssh-ed25519 key SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, labelled "laptop"; SSH connections that are already open stay until they close
@@ -111,43 +111,51 @@ kind=opaque zone=global consumer=none local-only=false exclusive=false
 host host-0123456789abcdef can read the value
 read the protected value only after confirmation and publish one signed immutable revision
 # Coding tools and apps
+yard default: requested environment profiles [android github], effective [android github], from local overrides (yard scope, /srv/example/config.env:3)	The environments of yard default: android and github.
+yard lab: requested environment profiles [], effective [], from local overrides (yard scope, /srv/example/config.env:2)	The environments of yard lab: none.
+yard lab: requested coding integrations [], effective [], from local overrides (yard scope, /srv/example/config.env:3)	The coding tools of yard lab: none.
 converge command:opencode
 converge file:/etc/subyard/agent-project-hooks
 converge readiness check 11
 converge services
 yard default: adopt existing file for _projects under integration management: /etc/subyard/agent-project-hooks
 yard default: declared default environment profiles with additions [example], effective [github example]
-yard default: reconcile selected integration packages, configs, links, hooks and services
-yard default: reconcile selected integrations: claude codex pi
-yard default: requested coding integrations [claude codex pi], effective [claude codex pi], from shipped defaults (default scope, config/agents.env:34)
-store requested integrations for yard default: claude codex pi
+yard default: reconcile selected integration packages, configs, links, hooks and services	Brings what these coding tools need in yard default up to date: programs, settings and services.
+yard default: reconcile selected integrations: claude codex pi	Brings these coding tools of yard default up to date: Claude Code, Codex and Pi.
+yard default: requested coding integrations [claude codex pi], effective [claude codex pi], from shipped defaults (default scope, config/agents.env:34)	The coding tools of yard default: Claude Code, Codex and Pi.
+store requested integrations for yard default: claude codex pi	Saves the coding tools of yard default: Claude Code, Codex and Pi.
 reconcile only the approved selected integration artifacts, packages, routes and installed project hooks
 install or refresh Herdr Core without a tailnet proxy, because the owner host has no Tailscale
 remove the Herdr proxy and SSH drop-in and stop all Herdr terminals, including arrivals. Observed live terminals: 0
 # Updates and migrations
-activate and verify release 0.43.0-0123456789ab
-publish immutable release 0.43.0-0123456789ab
-switch the active release
-apply the exact typed migration and release activation plan
-canonicalize activation runtime activation.host-power to converged
-compact completed migration history checkpoint
+activate and verify release 0.43.0-0123456789ab	Switches to Subyard 0.43.0 and checks it.
+publish immutable release 0.43.0-0123456789ab	Puts Subyard 0.43.0 on the host.
+switch the active release	Switches to the new Subyard.
+apply the exact typed migration and release activation plan	Brings the saved settings up to date and switches to the new Subyard.
+canonicalize activation runtime activation.host-power to converged	Brings the start of the yards with the host up to date.
+compact completed migration history checkpoint	Shortens the record of earlier updates.
 establish scoped runtime installation inventory without native yard ownership
 transform power-metadata setting power-metadata to nm-device-guard-reader-v1
 accept only the [device-subyard] NetworkManager guard; rollback to a release that requires the released guard becomes unavailable
 # Recreating and removing
-an active build may need a retry
-recreate selected environment while restoring registered projects from verified backup
+remove exact unused yard infrastructure; preserve surviving shared consumers host-profile default	Removes what was only for this yard. The settings “default” of Incus stay, because they are shared.
+remove exact unused yard infrastructure; preserve surviving shared consumers pool default	Removes what was only for this yard. The storage “default” of Incus stays, because it is shared.
+absent profile default	Deletes the settings of the yard from Incus.
+absent project subyard	Deletes the project of the yard from Incus.
+absent instance yard	Deletes the yard itself from Incus.
+an active build may need a retry	A build that runs now may have to be started again.
+recreate selected environment while restoring registered projects from verified backup	Makes a new yard in its place. Its registered projects are put back from a checked backup.
 recreate selected environment while restoring registered projects from verified backup; if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host; the recreation refuses if the host cannot isolate, such as without nft or with a foreign port on the yard bridge, until yard network isolation off lets it continue
-absent image 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-absent volume yard-srv
+absent image 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	Deletes a system image from which yards are made.
+absent volume yard-srv	Deletes the lasting storage of the yard.
 preserved network incusbr0
 preserve remote hosts, host projects, user Git repositories, shared packages and account lingering
 preserve the secret-free owner coordination lock so waiting commands cannot bypass serialization
 preserve the shared host network lock used by other installations
 permanently remove /srv/subyard including owned credentials, host secrets, agent sessions, logs and backups
-remove exact unused yard infrastructure; preserve surviving shared consumers network incusbr0
+remove exact unused yard infrastructure; preserve surviving shared consumers network incusbr0	Removes what was only for this yard. The network “incusbr0” stays, because it is shared.
 remove only this installation's shell startup and completion blocks
-remove the captured selected-yard artifact
+remove the captured selected-yard artifact	Removes a part of this yard from the host.
 remove this installation's CLI launcher /usr/local/bin/yard
 remove this yard's saved network links, pairs and owned ACL
 remove unused network incusbr0

@@ -9,9 +9,10 @@ use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use subyard_veranda::checks::Missing;
-use subyard_veranda::operation::{steps, Bar, Button, Closed, Review, Showing, Step};
+use subyard_veranda::operation::{steps, Bar, Button, Causes, Closed, Review, Showing, Step};
 use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
+use veranda_lib::repair::Offer;
 
 type Press = Rc<dyn Fn(Button)>;
 
@@ -50,7 +51,7 @@ impl Line {
             let button = gtk::Button::with_label(kind.label());
             if matches!(
                 kind,
-                Button::Review | Button::EnterPassword | Button::Refresh
+                Button::Review | Button::EnterPassword | Button::Refresh | Button::Update
             ) {
                 button.add_css_class("suggested-action");
             }
@@ -92,6 +93,7 @@ impl Line {
                             | Button::ReviewAgain
                             | Button::EnterPassword
                             | Button::Refresh
+                            | Button::Update
                     );
                     allow(button, &gate, free || !leads);
                 }
@@ -226,6 +228,7 @@ pub struct PlanDialog {
     origin: gtk::Label,
     facts: [adw::ActionRow; 4],
     warning: gtk::Label,
+    first: gtk::Label,
     consequences: gtk::ListBox,
     happens: gtk::Label,
     details: adw::ExpanderRow,
@@ -254,6 +257,7 @@ impl PlanDialog {
             fact
         });
         let warning = text("warning");
+        let first = text("body");
         let happens = heading("heading");
         happens.set_text("What will happen");
         let consequences = boxed();
@@ -266,6 +270,7 @@ impl PlanDialog {
             head.upcast_ref::<gtk::Widget>(),
             fact_list.upcast_ref(),
             warning.upcast_ref(),
+            first.upcast_ref(),
             happens.upcast_ref(),
             consequences.upcast_ref(),
             detail_list.upcast_ref(),
@@ -287,6 +292,7 @@ impl PlanDialog {
             origin,
             facts,
             warning,
+            first,
             consequences,
             happens,
             details,
@@ -322,10 +328,10 @@ impl PlanDialog {
                 row.set_visible(value.is_some());
                 set_row(row, name, value.as_deref().unwrap_or_default());
             }
-            set_text(&self.warning, &review.warnings.join("\n"));
-            self.warning.set_visible(!review.warnings.is_empty());
             let line = |(text, mark): &(String, &str)| (text.clone(), (*mark).to_owned());
             fill(&self.consequences, review.consequences.iter().map(line));
+            set_text(&self.first, review.first.unwrap_or_default());
+            self.first.set_visible(review.first.is_some());
             for old in self.inside.take() {
                 self.details.remove(&old);
             }
@@ -341,7 +347,7 @@ impl PlanDialog {
                 });
             *self.inside.borrow_mut() = rows.collect();
             self.details.set_expanded(false);
-            self.confirm.set_label(review.confirm);
+            name_button(&self.confirm, &review.confirm);
             self.confirm.set_css_classes(&[if review.guarded {
                 "destructive-action"
             } else {
@@ -349,6 +355,9 @@ impl PlanDialog {
             }]);
         }
         set_text(&self.origin, &review.origin);
+        // It names the projects of the yard, which can change while the plan is read.
+        set_text(&self.warning, &review.warnings.join("\n"));
+        self.warning.set_visible(!review.warnings.is_empty());
         let known = !review.consequences.is_empty();
         self.happens.set_visible(known);
         self.consequences.set_visible(known);
@@ -472,11 +481,45 @@ impl DetailsDialog {
     pub fn open(&self) -> bool {
         self.dialog.parent().is_some()
     }
-    /// Rows have a title and a text of their own. `missing` is what Veranda cannot do yet, and
-    /// `support` has the advanced details.
+    /// Why an operation failed. A cause has at most one button, which asks for another plan.
+    pub fn show_failure(
+        &self,
+        parent: &impl IsA<gtk::Widget>,
+        texts: (&str, &str),
+        causes: Causes,
+        support: Vec<(String, String)>,
+        repair: impl Fn(&Offer) + Clone + 'static,
+    ) {
+        self.fill(texts, vec![], causes.missing, support);
+        self.rows.set_visible(!causes.rows.is_empty());
+        for cause in causes.rows {
+            let row = row();
+            set_row(&row, &cause.text, cause.next.as_deref().unwrap_or_default());
+            if let Some(offer) = cause.offer {
+                let button = gtk::Button::new();
+                name_button(&button, &format!("{}…", offer.action().button()));
+                button.set_valign(gtk::Align::Center);
+                let repair = repair.clone();
+                button.connect_clicked(move |_| repair(&offer));
+                row.add_suffix(&button);
+            }
+            self.rows.append(&row);
+        }
+        self.present(parent);
+    }
     pub fn show(
         &self,
         parent: &impl IsA<gtk::Widget>,
+        texts: (&str, &str),
+        rows: Vec<(String, String)>,
+    ) {
+        self.fill(texts, rows, None, vec![]);
+        self.present(parent);
+    }
+    /// Rows have a title and a text of their own. `missing` is what Veranda cannot do yet, and
+    /// `support` has the advanced details.
+    fn fill(
+        &self,
         (title, text): (&str, &str),
         rows: Vec<(String, String)>,
         missing: Option<&str>,
@@ -503,7 +546,6 @@ impl DetailsDialog {
             row
         });
         *self.facts.borrow_mut() = facts.collect();
-        self.present(parent);
     }
     pub fn show_unknown(&self, parent: &impl IsA<gtk::Widget>) {
         set_text(&self.title, "Outcome unknown");

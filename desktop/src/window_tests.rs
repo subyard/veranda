@@ -6346,7 +6346,9 @@ fn creation_reviews(state: &str) {
     f.refresh();
     f.set("requests", "");
     ActionRowExt::activate(&f.row("Create yard…"));
-    f.wait("detected", || f.shows("each app is shown"));
+    f.wait("detected", || {
+        f.shows("confirm starting the yard if needed, then each app is shown")
+    });
     assert!(f.app_switch("Herdr").is_active() && f.app_switch("Orca").is_active());
     f.find::<adw::EntryRow>().set_text("other");
     if state == "one" {
@@ -6522,7 +6524,9 @@ fn apps_of_a_yard_never_open_after_leaving_creation() {
     f.refresh();
     f.set("requests", "");
     ActionRowExt::activate(&f.row("Create yard…"));
-    f.wait("detected", || f.shows("each app is shown"));
+    f.wait("detected", || {
+        f.shows("confirm starting the yard if needed, then each app is shown")
+    });
     f.find::<adw::EntryRow>().set_text("other");
     f.click("Review plan");
     f.wait("creation", || {
@@ -6659,6 +6663,9 @@ fn apps_of_a_yard_verify_a_switch_once_after_leaving() {
     f.services("up");
     f.stack().set_visible_child_name("Apps");
     f.wait("running", || f.shows("Ready in this yard."));
+    f.wait("enabled Herdr switch", || {
+        f.app_switch("Herdr").is_sensitive() && f.app_switch("Herdr").is_mapped()
+    });
     f.app_switch("Herdr").activate();
     f.click("Turn off");
     f.wait("in progress", || f.shows("Turning Herdr off in this yard"));
@@ -6700,6 +6707,9 @@ fn apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt() {
     f.stack().set_visible_child_name("Apps");
     f.wait("off", || {
         f.shows("Checks on this computer") && f.shows("Herdr")
+    });
+    f.wait("enabled Herdr switch", || {
+        f.app_switch("Herdr").is_sensitive() && f.app_switch("Herdr").is_mapped()
     });
     f.app_switch("Herdr").activate();
     f.click("Set up and start Herdr");
@@ -6794,6 +6804,9 @@ fn apps_of_a_yard_renew_between_on_and_off() {
     f.services("off");
     f.stack().set_visible_child_name("Apps");
     f.wait("off", || f.shows("Not set up in this yard."));
+    f.wait("enabled Herdr switch", || {
+        f.app_switch("Herdr").is_sensitive() && f.app_switch("Herdr").is_mapped()
+    });
     f.app_switch("Herdr").activate();
     f.click("Set up and start Herdr");
     f.wait("starting", || f.shows("Setting up Herdr in this yard"));
@@ -6803,6 +6816,9 @@ fn apps_of_a_yard_renew_between_on_and_off() {
         f.shows("Turned on Herdr in yard")
             && f.shows("Ready in this yard.")
             && f.app_switch("Herdr").is_sensitive()
+    });
+    f.wait("enabled Herdr switch", || {
+        f.app_switch("Herdr").is_sensitive() && f.app_switch("Herdr").is_mapped()
     });
     f.app_switch("Herdr").activate();
     f.services("down");
@@ -6818,6 +6834,9 @@ fn apps_of_a_yard_resume_checks_after_dismiss() {
     f.services("down");
     f.stack().set_visible_child_name("Apps");
     f.wait("off", || f.shows("Not running in this yard."));
+    f.wait("enabled Herdr switch", || {
+        f.app_switch("Herdr").is_sensitive() && f.app_switch("Herdr").is_mapped()
+    });
     f.app_switch("Herdr").activate();
     f.click("Set up and start Herdr");
     f.wait("starting", || f.shows("Setting up Herdr in this yard"));

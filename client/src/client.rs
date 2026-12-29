@@ -181,6 +181,7 @@ struct HeldPlan {
     /// With the name of its yard.
     chosen: Option<(Option<String>, Chosen)>,
     command: String,
+    argument_count: usize,
     plan: OperationPlan,
     expires: Instant,
     epoch: u64,
@@ -1942,6 +1943,7 @@ impl Client {
                 session,
                 chosen: chosen.map(|chosen| (named, chosen)),
                 command,
+                argument_count: arguments.len(),
                 plan: plan.clone(),
                 expires,
                 epoch,
@@ -2061,6 +2063,7 @@ impl Client {
         let epoch = session.epoch.load(Ordering::Acquire);
         let (bound, planned) = (session.clone(), session.clone());
         let ran = request.command.clone();
+        let argument_count = request.arguments.len();
         let chosen = request.chosen.clone().map(|chosen| (request.yard, chosen));
         let held = chosen.clone();
         let plan = protected::Opening {
@@ -2087,7 +2090,12 @@ impl Client {
             finished: Box::new(move |follow_ups, error| {
                 let answered = Instant::now();
                 let outdated = error.is_some_and(execute_refused)
-                    || follow_ups::renews(&ran, &follow_ups, session.key.connection.is_some());
+                    || follow_ups::renews(
+                        &ran,
+                        argument_count,
+                        &follow_ups,
+                        session.key.connection.is_some(),
+                    );
                 session.dirty.store(true, Ordering::Release);
                 let client = finishing.upgrade();
                 if let Some(client) = &client {
@@ -2297,7 +2305,8 @@ impl Client {
                 }
             };
             // Even a failed operation may have changed the settings or active release.
-            let outdated = refused || follow_ups::renews(&held.command, &follow_ups, server);
+            let outdated = refused
+                || follow_ups::renews(&held.command, held.argument_count, &follow_ups, server);
             if let Ok(mut running) = client.running.lock() {
                 running.remove(&held.plan.operation_id);
             }

@@ -197,7 +197,7 @@ impl Window {
         };
         self.send_plan(
             scope,
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             (Asked::Shared, take),
             enter,
         )
@@ -381,7 +381,7 @@ impl Window {
         let asked = self.request_plan(
             now.as_ref(),
             self.scope(),
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             enter,
         );
         match asked {
@@ -458,8 +458,8 @@ impl Window {
         }
         self.render();
     }
-    /// A change of the shared settings ended on this host. What waits there now is told beside it, and
-    /// follows each later answer.
+    /// A change of the shared settings ended on this host. Whether the host shows its result, and what
+    /// waits there now, is told with it and follows each later answer.
     fn tell_unsent(&self, host: &HostKey) {
         let mut operation = self.operation.borrow_mut();
         let ended = operation
@@ -478,6 +478,9 @@ impl Window {
                 self.saved_for_all(host, &asked);
             }
             operation.unsent = unsent;
+            if shared.shows(&operation.key, &asked) {
+                operation.confirmed_by_reading();
+            }
         }
     }
     /// What this request saved is on the host now. Another text that the user wrote meanwhile stays.
@@ -528,7 +531,7 @@ impl Window {
         let request = take_shared();
         self.send_plan(
             self.scope(),
-            (request.command, request.arguments),
+            (request.command, request.arguments, None),
             (Asked::Object, true),
             enter,
         )

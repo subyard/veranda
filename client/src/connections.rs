@@ -53,7 +53,7 @@ impl NavigationSelection {
             || self
                 .yard_name
                 .as_deref()
-                .is_some_and(|yard| !crate::local_fleet::safe_name(yard))
+                .is_some_and(|yard| !YardKey::new(None, yard).valid())
             || self.yard_id.is_some() && self.yard_name.is_none()
             || self.yard_key().is_some_and(|key| !key.valid())
             || !matches!(
@@ -1974,7 +1974,7 @@ mod tests {
             },
             NavigationSelection {
                 connection_id: None,
-                yard_name: Some("../escape".into()),
+                yard_name: Some("a\nb".into()),
                 ..selection.clone()
             },
             NavigationSelection {

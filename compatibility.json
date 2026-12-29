@@ -43,8 +43,53 @@
     "knownHosts": [
       "host-list-v1"
     ],
+    "releaseState": [
+      "release-readiness-v1"
+    ],
     "settingsReview": [
       "settings-review-v1"
+    ],
+    "addProject": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "removeProject": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "codingTools": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "updateSubyard": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "finishMigration": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "rebuildYard": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "removeYard": [
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
     ],
     "cancellation": [
       "cancellation"
@@ -112,6 +157,9 @@
       "operation-exact-plan-v1",
       "operation-steps-v1"
     ]
+  },
+  "featureRevisions": {
+    "finishMigration": 7
   },
   "contract": {
     "revision": 7,

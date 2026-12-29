@@ -1,12 +1,14 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
 use std::time::Instant;
-use subyard_veranda::operation::{
-    causes, steps, unknown_bar, Ask, Asked, Button, Causes, Closed, Refused,
-};
+use subyard_veranda::operation::{steps, unknown_bar, Ask, Asked, Button, Closed, Refused};
 use subyard_veranda::repository::ADDRESS;
+use subyard_veranda::result::Finding;
 use subyard_veranda::shared::page::View;
-use veranda_lib::client::Planned;
+use subyard_veranda::worker::PlanRequest;
+use veranda_lib::actions::{Action as Planned, Chosen, InputError};
+use veranda_lib::client::{Planned as Made, Verified};
+use veranda_lib::repair::Offer;
 use veranda_lib::shared::plan::{take_shared, way_out, Request};
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
@@ -15,6 +17,9 @@ pub(super) const NOT_SAVED: &str =
 
 pub(super) const GONE: &str =
     "This yard is gone, or another one has its name now. Nothing was asked for it.";
+const NO_PROJECT: &str = "This project is not in the yard any more.";
+const OTHER_PROJECT: &str =
+    "This project is gone, or another one has its name now. Discard this plan.";
 const REMOVED: &str = "This server was removed from Veranda.";
 const LOST: &str =
     "The server was removed from Veranda, so its state cannot be read from here any more.";
@@ -25,6 +30,30 @@ const OPENED: &str = "Opened. Ask again when it is read.";
 pub(super) const READING: &str = "The host is being read. Ask again in a moment.";
 pub(super) const CONNECTING: &str = "A server is being connected. Finish or cancel that first.";
 pub(super) const SILENT: &str = "The server does not answer now, so nothing was asked.";
+
+/// The yard of a plan as it is known now.
+fn yard_of<'a>(model: &'a Model, operation: &Operation) -> Option<&'a LocalYard> {
+    let scope = model.find(&operation.key)?;
+    model.yard_of(&scope.connection, scope.yard.as_deref()?)
+}
+
+/// What a plan is asked for.
+pub(super) type Wanted = (String, Vec<String>, Option<LocalProject>);
+
+/// Whether the yard still has exactly this project under its name.
+fn still_there(
+    model: &Model,
+    scope: &Scope,
+    project: Option<&LocalProject>,
+) -> Result<(), InputError> {
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let name = scope.yard.as_deref().unwrap_or_default();
+    let yard = model.yard_of(&scope.connection, name);
+    let listed = yard.map_or(&[][..], |yard| &yard.projects);
+    Planned::remove_project(project, listed).map(|_| ())
+}
 
 /// An operation that nobody knows the outcome of.
 struct Unresolved {
@@ -46,7 +75,7 @@ impl Window {
         if project.is_some() {
             self.action(made_from, Action::Session(project, kind.into(), false));
         } else {
-            self.notice("This project is not in the yard any more.");
+            self.notice(NO_PROJECT);
         }
     }
 
@@ -119,6 +148,41 @@ impl Window {
             }
             Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
             Action::Create => self.creation.present(&self.window),
+            Action::AddProject => self.adding.present(&self.window),
+            Action::RemoveProject(id) => {
+                let scope = self.scope();
+                let found = {
+                    let model = self.model.borrow();
+                    let yard = model.yard();
+                    yard.and_then(|yard| {
+                        let project = yard.projects.iter().find(|project| project.id == id)?;
+                        let action = Planned::remove_project(project, &yard.projects);
+                        Some((project.clone(), action))
+                    })
+                };
+                let asked = match found {
+                    Some((project, Ok(action))) => {
+                        let name = scope.yard.clone().unwrap_or_default();
+                        let (_, command, arguments) = action.request(&name).into_parts();
+                        let wanted = (command, arguments, Some(project));
+                        self.request_plan(made_from, scope, wanted, false)
+                    }
+                    Some((_, Err(InputError::NameInvalid))) => {
+                        Err("Veranda cannot name this project to Subyard.".into())
+                    }
+                    Some((_, Err(reason))) => Err(reason.text().into()),
+                    None => Err(NO_PROJECT.into()),
+                };
+                if let Err(reason) = asked {
+                    self.notice(&reason);
+                }
+            }
+            Action::Done(left) => {
+                if self.state_writable.get() && self.state.borrow_mut().follow_up_done(&left) {
+                    self.save_state();
+                    self.render_details();
+                }
+            }
             Action::Repository => {
                 let key = self.model.borrow().state_key();
                 let state = self.state.borrow();
@@ -168,9 +232,8 @@ impl Window {
                 }
             }
             Action::Plan(scope, command, arguments) => {
-                if let Err(reason) =
-                    self.request_plan(made_from, scope, (command, arguments), false)
-                {
+                let wanted = (command, arguments, None);
+                if let Err(reason) = self.request_plan(made_from, scope, wanted, false) {
                     self.notice(&reason);
                 }
             }
@@ -183,19 +246,31 @@ impl Window {
         &self,
         made_from: Option<&Basis>,
         scope: Scope,
-        (command, arguments): (String, Vec<String>),
+        (command, arguments, project): Wanted,
         enter: bool,
     ) -> Result<(), String> {
         if let Some(reason) = self.refusal(made_from, Function::Changes) {
             return Err(reason);
         }
-        self.send_plan(scope, (command, arguments), (Asked::Object, false), enter)
+        if let Some(action) = Planned::of_request(&command, &arguments) {
+            let model = self.model.borrow();
+            let read = model.host().snapshot.as_ref();
+            let missing = read.and_then(|read| action.offered(&read.subyard).err());
+            if let Some(answer) = missing {
+                return Err(answer.text);
+            }
+        }
+        // What is shown is what the host has now, or it was refused above.
+        still_there(&self.model.borrow(), &scope, project.as_ref())
+            .map_err(|reason| reason.text().to_owned())?;
+        let wanted = (command, arguments, project);
+        self.send_plan(scope, wanted, (Asked::Object, false), enter)
     }
     /// Only after the page has answered whether it can be asked for.
     pub(super) fn send_plan(
         &self,
         scope: Scope,
-        (command, arguments): (String, Vec<String>),
+        wanted: Wanted,
         (place, take): (Asked, bool),
         enter: bool,
     ) -> Result<(), String> {
@@ -216,9 +291,17 @@ impl Window {
             return Err(GONE.into());
         };
         let request = self
-            .plan_of(&scope, &command, &arguments, enter)
+            .plan_of(&scope, &key, &wanted, enter)
             .ok_or_else(|| BUSY.to_owned())?;
+        let (command, arguments, project) = wanted;
         let task = self.task(&scope, &command, &arguments);
+        let before = {
+            let model = self.model.borrow();
+            let mut hosts = model.hosts.iter();
+            let host = hosts.find(|host| host.connection == scope.connection);
+            let read = host.and_then(|host| host.snapshot.as_ref());
+            read.map(|read| read.subyard.version().to_owned())
+        };
         let ask = Ask {
             request,
             scope,
@@ -226,12 +309,14 @@ impl Window {
             from,
             command,
             arguments,
+            project,
             enter,
             place,
             take,
             basis: None,
         };
-        let operation = Operation::planning(ask, task);
+        let mut operation = Operation::planning(ask, task);
+        operation.target.before = before;
         self.plan_focus.set(self.focus().as_ref());
         // While hosts are compared its button cannot be pressed, and for a frame nothing has the
         // focus.
@@ -256,8 +341,8 @@ impl Window {
     fn plan_of(
         &self,
         scope: &Scope,
-        command: &str,
-        arguments: &[String],
+        key: &StateKey,
+        (command, arguments, project): &Wanted,
         enter: bool,
     ) -> Option<u64> {
         let request = self
@@ -267,14 +352,16 @@ impl Window {
             .expect("operation request exhausted");
         self.next_request.set(request);
         let cancel = Arc::new(Planning::default());
-        let taken = self.worker.borrow().owner(OwnerCommand::Plan {
+        let chosen = key.yard.clone().zip(project.clone());
+        let ask = PlanRequest {
             request,
             scope: scope.clone(),
-            command: command.into(),
-            arguments: arguments.to_vec(),
+            command: command.clone(),
+            arguments: arguments.clone(),
+            chosen: chosen.map(|(yard, project)| Chosen { yard, project }),
             enter,
-            cancel: cancel.clone(),
-        });
+        };
+        let taken = self.worker.borrow().plan(ask, cancel.clone());
         taken.then(|| {
             *self.planning.borrow_mut() = Some(cancel);
             request
@@ -303,17 +390,25 @@ impl Window {
                 && operation.take
                 && operation.arguments == take_shared().arguments
                 && !operation.discard_requested;
-            first.then(|| (operation.scope.clone(), operation.enter))
+            first.then(|| {
+                (
+                    operation.scope.clone(),
+                    operation.key.clone(),
+                    operation.enter,
+                )
+            })
         });
-        let Some(((scope, enter), next)) = wanted.zip(way_out(error)) else {
+        let Some(((scope, key, enter), next)) = wanted.zip(way_out(error)) else {
             return false;
         };
-        let Some(number) = self.plan_of(&scope, &next.command, &next.arguments, enter) else {
+        let wanted = (next.command, next.arguments, None);
+        let Some(number) = self.plan_of(&scope, &key, &wanted, enter) else {
             return false;
         };
-        let task = self.task(&scope, &next.command, &next.arguments);
+        let (command, arguments, _) = wanted;
+        let task = self.task(&scope, &command, &arguments);
         if let Some(operation) = self.operation.borrow_mut().as_mut() {
-            operation.leads_on(number, next.arguments, task);
+            operation.leads_on(number, arguments, task);
         }
         self.wait_for_plan(number);
         self.render_operation();
@@ -346,19 +441,55 @@ impl Window {
     fn replan_with(&self, asks: bool) {
         let again = self.operation.borrow().as_ref().and_then(|operation| {
             (!operation.busy()).then(|| {
-                (
-                    operation.key.clone(),
+                let wanted = (
                     operation.command.clone(),
                     operation.arguments.clone(),
-                    operation.enter || asks,
-                    (operation.place, operation.take),
-                )
+                    operation.project.clone(),
+                );
+                let page = (operation.place, operation.take);
+                let enter = operation.enter || asks;
+                (operation.key.clone(), wanted, enter, page)
             })
         });
         // Without an operation there is no button either.
-        let Some((key, command, arguments, enter, (place, take))) = again else {
-            return;
+        if let Some((key, wanted, enter, page)) = again {
+            self.ask_at(key, wanted, page, enter);
+        }
+    }
+
+    /// Asks for what the host offers as the way out of a failure, on the host that failed.
+    fn repair(&self, offer: &Offer) {
+        let connection = {
+            let operation = self.operation.borrow();
+            let ended = operation.as_ref().filter(|operation| !operation.busy());
+            let Some(operation) = ended else {
+                return;
+            };
+            operation.key.connection.clone()
         };
+        let (yard, command, arguments) = offer.request().clone().into_parts();
+        let key = self
+            .model
+            .borrow()
+            .state_key_for(&connection, yard.as_deref());
+        if self.about_operation.open() {
+            self.about_operation.dialog.close();
+        }
+        let wanted = (command, arguments, None);
+        match key {
+            Some(key) => self.ask_at(key, wanted, (Asked::Object, false), false),
+            None => self.say(GONE),
+        }
+    }
+
+    /// Asks for a plan for the object with this key, whatever is open now.
+    fn ask_at(
+        &self,
+        key: StateKey,
+        (command, arguments, project): Wanted,
+        (place, take): (Asked, bool),
+        enter: bool,
+    ) {
         // It starts with the question that the host refuses.
         let arguments = if take {
             take_shared().arguments
@@ -400,7 +531,10 @@ impl Window {
                 let asked = match request.saves_for_all() {
                     Some(save) => self.save_again(now.as_ref(), save, enter),
                     None if take => self.take_shared(now.as_ref(), enter),
-                    None => self.request_plan(now.as_ref(), scope, (command, arguments), enter),
+                    None => {
+                        let wanted = (command, arguments, project);
+                        self.request_plan(now.as_ref(), scope, wanted, enter)
+                    }
                 };
                 if let Err(reason) = asked {
                     self.say(&reason);
@@ -466,17 +600,12 @@ impl Window {
         }
         match button {
             Button::Review => self.open_review(),
-            Button::ReviewAgain => self.replan(),
+            Button::ReviewAgain | Button::Update => self.replan(),
             Button::EnterPassword => self.replan_with(true),
             Button::Discard => self.discard_operation(),
             Button::Details => self.show_operation(),
             Button::Cancel => self.cancel_operation(),
-            Button::Refresh => {
-                let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
-                if let Some(key) = key {
-                    self.read_again(&key);
-                }
-            }
+            Button::Refresh => self.look_again(),
             Button::Repository => {
                 let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
                 if let Some(key) = key {
@@ -516,7 +645,12 @@ impl Window {
         self.render_operation();
         let shown = self.operation.borrow().as_ref().and_then(|operation| {
             let obstacle = self.obstacle(operation);
-            let review = operation.review(obstacle.map(|(text, _)| text), self.advanced())?;
+            let model = self.model.borrow();
+            let review = operation.review(
+                obstacle.map(|(text, _)| text),
+                yard_of(&model, operation),
+                self.advanced(),
+            )?;
             Some((operation.request, review.guarded))
         });
         if let Some((request, guarded)) = shown {
@@ -570,6 +704,8 @@ impl Window {
                 } else {
                     ("The host is being read again. One moment.", false)
                 })
+            } else if still_there(&model, &now, operation.project.as_ref()).is_err() {
+                other(OTHER_PROJECT)
             } else {
                 None
             }
@@ -586,17 +722,19 @@ impl Window {
         let task = &operation.task;
         self.watching.set(operation.submitted());
         if let Some(error) = operation.failure() {
-            let causes = match &operation.root.told {
-                Some(told) => Causes {
-                    rows: vec![(told.text.clone(), None)],
-                    missing: None,
-                },
-                None => causes(error),
+            let model = self.model.borrow();
+            let hosts = model.hosts.iter();
+            let read = hosts
+                .filter(|host| host.connection == operation.key.connection)
+                .find_map(|host| host.snapshot.as_ref());
+            let causes = operation.causes(|refusal| refusal.offer(&read?.subyard, &read?.owner));
+            drop(model);
+            let weak = self.weak.borrow().clone();
+            let repair = move |offer: &Offer| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    view.repair(offer);
+                }
             };
-            let rows = causes
-                .rows
-                .into_iter()
-                .map(|(cause, next)| (cause, next.unwrap_or_default()));
             let title = operation
                 .bar(false)
                 .map(|bar| bar.title)
@@ -606,12 +744,12 @@ impl Window {
                 true => wording::raw(error),
                 false => vec![],
             };
-            self.about_operation.show(
+            self.about_operation.show_failure(
                 &self.window,
                 (&title, text),
-                rows.collect(),
-                causes.missing,
+                causes,
                 support,
+                repair,
             );
         } else {
             let text = format!(
@@ -622,8 +760,6 @@ impl Window {
                 &self.window,
                 (&format!("{}…", task.doing), &text),
                 steps(&operation.steps, self.advanced()),
-                None,
-                vec![],
             );
         }
     }
@@ -638,11 +774,30 @@ impl Window {
         // The line says why, where none of them can be looked up.
         let last = self.unresolved().into_iter().rfind(|note| note.known);
         if let Some(note) = last {
-            self.read_again(&note.key);
+            self.read_at(&note.key);
         }
     }
 
-    fn read_again(&self, key: &StateKey) {
+    /// Reads the host again where the operation was done and its result was not seen.
+    fn look_again(&self) {
+        let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
+        let Some(key) = key else {
+            return;
+        };
+        if self.model.borrow().knows(&key.connection) {
+            if let Some(operation) = self.operation.borrow_mut().as_mut() {
+                operation.finding = None;
+            }
+            self.verify();
+            self.render_operation();
+            self.read_at(&key);
+        } else {
+            self.say(REMOVED);
+        }
+    }
+
+    /// Opens the object with this key and reads its host.
+    fn read_at(&self, key: &StateKey) {
         let generation = self.model.borrow().generation;
         if !self.go_to(key) {
             return;
@@ -685,12 +840,49 @@ impl Window {
             })
     }
 
+    /// Asks the host of the finished operation what it shows now, whatever page is open.
+    pub(super) fn verify(&self) {
+        let operation = self.operation.borrow();
+        if let Some(operation) = operation.as_ref().filter(|operation| operation.verifying()) {
+            let connection = operation.key.connection.clone();
+            let release = operation.command == "migrate";
+            let worker = self.worker.borrow();
+            worker.verify(operation.request, connection, release);
+        }
+    }
+
+    fn verified(&self, request: u64, result: Result<Box<Verified>, NativeError>) {
+        let mut operations = self.operation.borrow_mut();
+        let Some(operation) = operations.as_mut() else {
+            return;
+        };
+        if !operation.verified(request, result.as_deref()) {
+            return;
+        }
+        let finished =
+            operation.command == "migrate" && operation.finding == Some(Finding::Confirmed);
+        let release = operation.target.release.as_ref().filter(|_| finished);
+        operation.settled = release.is_some_and(|release| {
+            let mut state = self.state.borrow_mut();
+            state.finished_update(&operation.key, release.as_str())
+        });
+        let settled = operation.settled;
+        drop(operations);
+        if settled {
+            self.save_state();
+        }
+        self.render_operation();
+    }
+
     /// The bar, the plan under review and the unknown outcomes.
     pub(super) fn render_operation(&self) {
         self.settle_operation();
         let focus = self.focus();
         let unknown = self.render_outcomes();
         let running;
+        if let Some(operation) = self.operation.borrow_mut().as_mut() {
+            operation.settle_follow_ups(&self.state.borrow().follow_ups);
+        }
         {
             let operation = self.operation.borrow();
             let operation = operation.as_ref();
@@ -708,7 +900,9 @@ impl Window {
             );
             if let Some(operation) = operation {
                 let (obstacle, again) = self.obstacle(operation).unzip();
-                if let Some(review) = operation.review(obstacle, self.advanced()) {
+                let model = self.model.borrow();
+                let yard = yard_of(&model, operation);
+                if let Some(review) = operation.review(obstacle, yard, self.advanced()) {
                     let again = again.unwrap_or_default();
                     self.plan.set(
                         (operation.request, self.advanced()),
@@ -852,6 +1046,11 @@ impl Window {
             operation_id: plan.operation_id.clone(),
             command: operation.command.clone(),
             outcome: "unknown".into(),
+            release: operation
+                .target
+                .release
+                .as_ref()
+                .map(|release| release.as_str().to_owned()),
         };
         let mut state = self.state.borrow().clone();
         if let Err(error) = state.intent(note) {
@@ -1000,8 +1199,8 @@ impl Window {
                     match result {
                         Ok(plan) => {
                             let deadline = match &plan {
-                                Planned::Session(plan) => plan.deadline(),
-                                Planned::Stream(plan) => plan.expires(),
+                                Made::Session(plan) => plan.deadline(),
+                                Made::Stream(plan) => plan.expires(),
                             };
                             let time = deadline.saturating_duration_since(Instant::now());
                             let obstacle = self.worker.borrow().password_obstacle();
@@ -1034,6 +1233,7 @@ impl Window {
                     self.present_review();
                 }
             }
+            Update::Verified { request, result } => self.verified(request, result),
             Update::Executed { request, result } => {
                 let mut started = None;
                 let mut operations = self.operation.borrow_mut();

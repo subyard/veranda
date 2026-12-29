@@ -6,7 +6,9 @@
 use super::exchange::{End, Exchange, Progress};
 use super::input::Input;
 use super::*;
-use crate::client::{reconnect_required, validate_execution, OperationPlan};
+use crate::actions::Chosen;
+use crate::client::{validate_execution, OperationPlan, VerandaEvent};
+use crate::follow_ups::{self, FollowUp};
 use crate::ssh::RpcMode;
 use crate::vocabulary::EventName;
 use std::sync::atomic::compiler_fence;
@@ -94,6 +96,8 @@ pub struct Request {
     pub command: String,
     /// Shown, logged and stored by the owner: never put a secret here.
     pub arguments: Vec<String>,
+    /// What was chosen for it, if the arguments only name that.
+    pub chosen: Option<Chosen>,
 }
 
 /// Whether to ask the user for the administrator password.
@@ -125,7 +129,7 @@ pub(crate) struct Limits {
     grace: Grace,
 }
 pub(crate) const LIMITS: Limits = Limits {
-    plan: Duration::from_secs(40),
+    plan: PLAN_LIMIT,
     ready: Duration::from_secs(40),
     bytes: Duration::from_secs(30),
     result: Duration::from_secs(600),
@@ -198,8 +202,18 @@ fn end(engine: Arc<Engine>, grace: Grace, cause: End) {
 
 /// Asked right before the plan is executed.
 type Admit = Box<dyn Fn() -> Result<(), NativeError> + Send>;
-/// Told after an execution whether the owner asks for a new session.
-type Finished = Box<dyn FnOnce(bool) + Send>;
+/// Told after an execution, before anybody hears of its end. Returns what is known about that beside
+/// the outcome, and what comes after everybody has heard of it.
+type Finished = Box<dyn FnOnce(Vec<FollowUp>) -> (VerandaEvent, After) + Send>;
+type After = Box<dyn FnOnce() + Send>;
+
+/// The end of a confirmed plan.
+pub struct Told {
+    pub outcome: Outcome,
+    /// The event of the owner without that outcome, if the execution was sent: who answered and
+    /// what is left to do there.
+    pub event: Option<VerandaEvent>,
+}
 
 pub(crate) struct Opening<'a> {
     pub command: Command,
@@ -504,8 +518,23 @@ impl Plan {
     }
 
     /// Executes the reviewed plan once and sends or receives its bytes. Blocks until the
-    /// owner answered or the stream ended; the value is cleared as soon as it is written.
-    pub fn confirm(mut self, value: Option<Secret>) -> Outcome {
+    /// owner answered or the stream ended; the value is cleared as soon as it is written. `told`
+    /// hears of the end before a new connection can be made because of it.
+    pub fn confirm(mut self, value: Option<Secret>, told: impl FnOnce(Told)) {
+        let mut finished = None;
+        let outcome = self.carry_out(value, &mut finished);
+        drop(self);
+        let (event, after) = finished.unzip();
+        told(Told { outcome, event });
+        if let Some(after) = after {
+            after();
+        }
+    }
+    fn carry_out(
+        &mut self,
+        value: Option<Secret>,
+        ended: &mut Option<(VerandaEvent, After)>,
+    ) -> Outcome {
         if let Err(error) = self.accepts(value.as_ref()) {
             return Outcome::Unchanged(error);
         }
@@ -536,10 +565,10 @@ impl Plan {
             return Outcome::Unchanged(self.loss());
         }
         drop(reviewed.expiry);
-        let mut reconnect = false;
-        let outcome = self.exchange(&id, value, &mut reconnect);
+        let mut follow_ups = vec![];
+        let outcome = self.exchange(&id, value, &mut follow_ups);
         if let Some(finished) = self.finished.take() {
-            finished(reconnect);
+            *ended = Some(finished(follow_ups));
         }
         outcome
     }
@@ -563,7 +592,12 @@ impl Plan {
         }
     }
 
-    fn exchange(&mut self, id: &str, mut value: Option<Secret>, reconnect: &mut bool) -> Outcome {
+    fn exchange(
+        &mut self,
+        id: &str,
+        mut value: Option<Secret>,
+        follow_ups: &mut Vec<FollowUp>,
+    ) -> Outcome {
         const METHOD: &str = "operation.execute";
         let announced = value.is_some();
         let (mut sent, mut link) = (Progress::Nothing, None);
@@ -590,11 +624,11 @@ impl Plan {
                     continue;
                 }
                 Step::Answer(result) => {
-                    *reconnect = reconnect_required(&result);
                     let complete = (sent == Progress::All) == announced
                         && link.is_some() == (self.kind == Kind::PairingLink)
                         && validate_execution(&result, &self.operation_id).is_ok();
                     if complete {
+                        *follow_ups = follow_ups::parse(&result);
                         return Outcome::Done(link);
                     }
                     self.broken(METHOD, id);
@@ -771,9 +805,6 @@ fn unknown(error: &NativeError) -> Outcome {
             "Veranda does not know whether this took effect. Refresh and look at the state of the host before you try again.",
         )
     })
-}
-fn cancelled() -> NativeError {
-    public_fault(ErrorCode::Cancelled.as_str())
 }
 fn timed_out() -> NativeError {
     NativeError::new(

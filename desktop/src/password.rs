@@ -2,9 +2,9 @@
 //! after a refusal. The widgets only show it.
 use crate::operation::{whether, Consequence};
 use std::collections::VecDeque;
-use std::fmt;
 use std::ops::Range;
 use std::time::Instant;
+use veranda_lib::actions::Place;
 use veranda_lib::askpass::{Asks, Problem, Question, Reply, Unfit};
 use veranda_lib::client::{OperationPlan, Step};
 use veranda_lib::local_fleet::NativeError;
@@ -17,27 +17,11 @@ use veranda_lib::words::asked;
 /// The step of `init` that can stop for a restart of the host. Subyard names it only as text.
 const NETWORK_STEP: &str = "init.stage.network";
 
-/// Whose administrator password it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place<'a> {
-    Here,
-    /// By the name that the user knows.
-    Server(&'a str),
-}
-impl fmt::Display for Place<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Here => "this computer",
-            Self::Server(name) => name,
-        })
-    }
-}
-impl Place<'_> {
-    fn first_word(self) -> String {
-        match self {
-            Self::Here => "This computer".into(),
-            Self::Server(name) => name.into(),
-        }
+/// The host at the start of a sentence.
+fn first_word(place: Place) -> String {
+    match place {
+        Place::Here => "This computer".into(),
+        Place::Server(name) => name.into(),
     }
 }
 
@@ -250,7 +234,7 @@ fn rights(
             "nobody can be asked for it",
             format!(
                 "{} has no sudo, so Subyard cannot do the steps that need administrator rights.",
-                place.first_word()
+                first_word(place)
             ),
         ),
         Way::Stream(Password::NotNeeded) => {
@@ -290,7 +274,7 @@ fn restart(steps: &[Step], place: Place, asked: bool) -> Option<String> {
         step.id() == NETWORK_STEP && step.decision() != "skip" && step.desired().contains("reboot")
     });
     stops.then(|| {
-        let first = place.first_word();
+        let first = first_word(place);
         let password = if asked {
             "is asked once more"
         } else {
@@ -714,7 +698,7 @@ pub fn ended(
         // Its time passed or its session ended.
         (true, "plan_stale") => "The plan is no longer valid.".into(),
         (true, "protected_value_refused" | "protected_value_invalid") => {
-            format!("{} did not take the password.", place.first_word())
+            format!("{} did not take the password.", first_word(place))
         }
         _ => error.plain(),
     };
@@ -743,7 +727,7 @@ fn cause(refusal: RootRefusal, place: Place, known: &Known, obstacle: Obstacle) 
             format!("Veranda cannot send the administrator password to {place}. {answer}")
         }
         (RootRefusal::Unavailable, _) if known.reason == Some(NoAuthorization::NoSudo) => {
-            format!("{} has no sudo.", place.first_word())
+            format!("{} has no sudo.", first_word(place))
         }
         (RootRefusal::Unavailable, Place::Here) => {
             obstacle.text(known.reason.as_ref()).into()

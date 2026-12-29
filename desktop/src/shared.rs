@@ -5,6 +5,7 @@ pub mod page;
 
 use crate::model::{self, Model, Phase};
 use crate::settings::{change, Change};
+use crate::state::StateKey;
 use crate::status::{failure, HostState};
 use std::collections::{BTreeMap, BTreeSet};
 use veranda_lib::client::{AlsoAsk, Setting};
@@ -12,7 +13,8 @@ use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::shared::plan::{ended, others, peer, save_for_all, Peer, Request};
 use veranda_lib::shared::state::{
-    still, Away, Host, HostKey, HostRead, Link, News, Place, Server, SettingValue, Still, Stuck,
+    still, Away, Copy, Host, HostKey, HostRead, Link, News, Place, Server, SettingValue, Still,
+    Stuck,
 };
 use veranda_lib::shared::texts;
 
@@ -569,6 +571,22 @@ impl SharedHosts {
         }
         lines
     }
+    /// Whether the last reading of its host shows what this change for all hosts was for, and nothing
+    /// waits there. A reading from before the end of an operation does not count, see [`Self::ended`].
+    pub fn shows(&self, key: &StateKey, request: &Request) -> bool {
+        let own = self.host(&HostKey(key.connection.clone()));
+        let read = own.and_then(Host::read);
+        let Some(read) = read.filter(|read| read.host_id == key.host) else {
+            return false;
+        };
+        let sent = |copy: &Copy| !copy.unsent && copy.stuck.is_none();
+        let shown = request.for_all().and_then(|(name, value)| {
+            let value = value.map(|value| SettingValue::Text(value.into()));
+            let now = read.any(name)?.at(Place::Shared);
+            Some(SettingValue::same(now, value.as_ref()))
+        });
+        read.copy().is_some_and(sent) && shown == Some(true)
+    }
     /// What to tell after this operation, once its host was read again: the inner `None` if nothing
     /// waits there. `before` is what was told until now; only a list of what waits there changes whether it
     /// is about what the operation saved.
@@ -606,9 +624,8 @@ impl SharedHosts {
 
 /// Only the host's own count, which can be old, speaks against a save there.
 fn counts_against(read: &HostRead) -> bool {
-    let counts = |copy: &veranda_lib::shared::state::Copy| {
-        copy.stuck != Some(Stuck::Changed) && (copy.unsent || copy.stuck.is_some())
-    };
+    let counts =
+        |copy: &Copy| copy.stuck != Some(Stuck::Changed) && (copy.unsent || copy.stuck.is_some());
     !read.is_fresh()
         && read.subyard.offers(Function::ReceiveAndSave).is_ok()
         && read.copy().is_some_and(counts)

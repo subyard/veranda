@@ -95,7 +95,7 @@ impl<K: PartialEq, W: Row> Rows<K, W> {
 /// icon button keeps its name as tooltip.
 pub fn allow(button: &gtk::Button, gate: &Gate, usable: bool) {
     button.set_sensitive(gate.open && usable);
-    let name = button.icon_name().map(|_| button.widget_name());
+    let name = cut_name(button);
     let text = gate.reason.as_deref().or(name.as_deref());
     set_tooltip(button, text);
 }
@@ -234,6 +234,40 @@ pub fn set_row(row: &adw::ActionRow, title: &str, subtitle: &str) {
     if row.subtitle().unwrap_or_default() != *subtitle {
         row.set_subtitle(&subtitle);
     }
+}
+/// The most letters of a button that names something of a host.
+const NAMED: usize = 28;
+/// A name of so many letters is never cut, however narrow the window is.
+const SHORT: usize = 18;
+/// Names a button after something of a host, whose name can be long: a part of it is seen, and the
+/// tooltip and assistive tools have all of it.
+pub fn name_button(button: &gtk::Button, text: &str) {
+    let text = &*visible(text);
+    let label = button.child().and_downcast::<gtk::Label>();
+    let label = label
+        .filter(|label| label.max_width_chars() == NAMED as i32)
+        .unwrap_or_else(|| {
+            let label = gtk::Label::builder().max_width_chars(NAMED as i32).build();
+            button.set_child(Some(&label));
+            label
+        });
+    if label.text() != text {
+        label.set_ellipsize(match text.chars().count() <= SHORT {
+            true => gtk::pango::EllipsizeMode::None,
+            false => gtk::pango::EllipsizeMode::Middle,
+        });
+        label.set_text(text);
+        set_name(button, text);
+        button.set_tooltip_text(cut_name(button).as_deref());
+    }
+}
+/// What the tooltip of a button says that does not show its whole name.
+fn cut_name(button: &gtk::Button) -> Option<glib::GString> {
+    let label = button.child().and_downcast::<gtk::Label>();
+    let cut = label.is_some_and(|label| {
+        label.max_width_chars() == NAMED as i32 && label.text().chars().count() > NAMED
+    });
+    (cut || button.icon_name().is_some()).then(|| button.widget_name())
 }
 /// The mark of a row that opens something.
 pub fn next() -> gtk::Image {
@@ -426,9 +460,8 @@ impl<K: PartialEq, W: Row> Group<K, W> {
     pub fn new(title: &str) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let label = gtk::Label::new(Some(title));
-        label.add_css_class("heading");
-        label.set_accessible_role(gtk::AccessibleRole::Heading);
+        let label = heading("heading");
+        label.set_text(title);
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
         count.set_xalign(0.0);

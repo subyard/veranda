@@ -1,9 +1,14 @@
 //! Nonsecret presentation drafts. No trust or operation-plan capabilities persist.
+use crate::follow_ups::{Left, Marks};
+use crate::worker::Remainder;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use veranda_lib::local_fleet::{NativeError, YardKey};
 
 /// Version 2 keys state by host and yard identity. Version 1 is discarded.
 const SCHEMA: u32 = 2;
+/// Each host has a few kinds of them at most.
+const MAX_LEFT: usize = 64;
 
 /// Runtime address of an owner request: a connection and a yard's current name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +44,9 @@ pub struct OperationNote {
     pub command: String,
     /// Saved before execute is sent; a restart cannot imply a confirmed outcome.
     pub outcome: String,
+    /// The release that an update makes active: what finishes it names the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
 }
 
 /// The colours that the user chose instead of those of the system.
@@ -76,6 +84,9 @@ pub struct AppState {
     pub advanced: bool,
     pub drafts: Vec<Draft>,
     pub operations: Vec<OperationNote>,
+    /// What is still to do on a host. Left out while there is nothing, as above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<Left>,
 }
 
 impl Default for AppState {
@@ -86,6 +97,7 @@ impl Default for AppState {
             advanced: false,
             drafts: vec![],
             operations: vec![],
+            follow_ups: vec![],
         }
     }
 }
@@ -232,10 +244,15 @@ impl AppState {
                 return Err(invalid());
             }
         }
+        let left = &self.follow_ups;
+        if left.len() > MAX_LEFT || left.iter().any(|left| !left.scope.valid() || !left.valid()) {
+            return Err(invalid());
+        }
         if self.operations.iter().any(|note| {
             !note.scope.valid()
                 || !identity(&note.operation_id)
                 || !identity(&note.command)
+                || note.release.as_ref().is_some_and(|name| !identity(name))
                 || !matches!(
                     note.outcome.as_str(),
                     "unknown" | "completed" | "failed" | "cancelled"
@@ -367,8 +384,11 @@ impl AppState {
     pub fn forget(&mut self, scope: &StateKey, fields: &[String]) -> bool {
         self.settle(scope, |field, _| fields.iter().any(|gone| gone == field))
     }
-    /// Drops the drafts of a removed connection. Its unknown outcomes stay until dismissed.
+    /// Drops the drafts of a removed connection and what was left to do there. Its unknown
+    /// outcomes stay until dismissed.
     pub fn forget_drafts(&mut self, connection: &str) {
+        self.follow_ups
+            .retain(|left| left.scope.connection.as_deref() != Some(connection));
         self.drafts
             .retain(|draft| draft.scope.connection.as_deref() != Some(connection));
     }
@@ -376,6 +396,51 @@ impl AppState {
     pub fn dismiss(&mut self, id: &str) {
         self.operations
             .retain(|note| note.operation_id != id || note.outcome != "unknown");
+    }
+    /// The update to this release is finished on the host, so its interrupted attempts are no
+    /// longer unknown. Returns whether there were any.
+    pub fn finished_update(&mut self, host: &StateKey, release: &str) -> bool {
+        let mut found = false;
+        for note in &mut self.operations {
+            if note.outcome == "unknown"
+                && matches!(&*note.command, "update" | "migrate")
+                && note.release.as_deref() == Some(release)
+                && (&note.scope.connection, &note.scope.host) == (&host.connection, &host.host)
+            {
+                note.outcome = "completed".into();
+                found = true;
+            }
+        }
+        found
+    }
+    /// Keeps what is still to do on a host, each step once.
+    pub fn keep(&mut self, rest: &Remainder, marks: &Marks) {
+        for follow_up in &rest.follow_ups {
+            let left = Left::new(&rest.host, follow_up, marks, rest.ended);
+            self.follow_ups
+                .retain(|old| old.scope != left.scope || old.kind != left.kind);
+            if self.follow_ups.len() == MAX_LEFT {
+                self.follow_ups.remove(0);
+            }
+            self.follow_ups.push(left);
+        }
+    }
+    /// Drops what was done on this computer meanwhile. Returns whether there was any.
+    pub fn settle_follow_ups(&mut self, marks: &Marks) -> bool {
+        self.drop_follow_ups(|left| left.done(marks))
+    }
+    /// The host answered. The session that did so ends what was left to do before it was opened.
+    pub fn answered(&mut self, host: &StateKey, session_began: Instant) -> bool {
+        self.drop_follow_ups(|left| left.scope == *host && left.ends_with(session_began))
+    }
+    /// The user says so.
+    pub fn follow_up_done(&mut self, done: &Left) -> bool {
+        self.drop_follow_ups(|left| left == done)
+    }
+    fn drop_follow_ups(&mut self, done: impl Fn(&Left) -> bool) -> bool {
+        let before = self.follow_ups.len();
+        self.follow_ups.retain(|left| !done(left));
+        self.follow_ups.len() != before
     }
     pub fn outcome(&mut self, id: &str, outcome: &str) {
         if !matches!(outcome, "completed" | "failed" | "cancelled" | "unknown") {
@@ -474,6 +539,7 @@ mod tests {
                 operation_id: "operation-1".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
+                release: None,
             })
             .unwrap();
         assert_eq!(
@@ -506,6 +572,7 @@ mod tests {
                     operation_id: id.clone(),
                     command: "init".into(),
                     outcome: "unknown".into(),
+                    release: None,
                 })
                 .unwrap();
             state.not_submitted(&id, &proof);
@@ -518,6 +585,7 @@ mod tests {
                 operation_id: "admitted".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
+                release: None,
             })
             .unwrap();
         state.outcome("admitted", "unknown");
@@ -533,6 +601,7 @@ mod tests {
             operation_id: format!("operation-{index}"),
             command: "init".into(),
             outcome: "unknown".into(),
+            release: None,
         };
         for index in 0..32 {
             state.intent(note(index)).unwrap();
@@ -564,6 +633,7 @@ mod tests {
             operation_id: format!("operation-{index}"),
             command: "init".into(),
             outcome: "unknown".into(),
+            release: None,
         };
         for index in 0..32 {
             state.intent(note(index)).unwrap();
@@ -579,6 +649,48 @@ mod tests {
             .operations
             .iter()
             .all(|note| note.operation_id != "operation-0"));
+    }
+    #[test]
+    fn a_finished_update_settles_its_interrupted_attempts_on_that_host_only() {
+        let (host, other) = (
+            scope(None),
+            StateKey {
+                connection: None,
+                ..scope(None)
+            },
+        );
+        let mut state = AppState::default();
+        for (id, scope, command, release) in [
+            ("interrupted", &host, "update", Some("0.44.0-a")),
+            ("another-update", &host, "update", Some("0.43.0-b")),
+            ("unnamed", &host, "update", None),
+            ("another-host", &other, "update", Some("0.44.0-a")),
+            ("something-else", &host, "init", Some("0.44.0-a")),
+        ] {
+            state
+                .intent(OperationNote {
+                    scope: scope.clone(),
+                    operation_id: id.into(),
+                    command: command.into(),
+                    outcome: "unknown".into(),
+                    release: release.map(Into::into),
+                })
+                .unwrap();
+        }
+        // It is told after a restart too.
+        let mut state = AppState::decode(&state.encode().unwrap()).unwrap();
+        assert!(state.finished_update(&host, "0.44.0-a"));
+        let left: Vec<_> = state.unknown().map(|note| &*note.operation_id).collect();
+        assert_eq!(
+            left,
+            [
+                "another-update",
+                "unnamed",
+                "another-host",
+                "something-else"
+            ]
+        );
+        assert!(!state.finished_update(&host, "0.44.0-a"));
     }
     #[test]
     fn a_removed_connection_leaves_no_drafts_but_its_unknown_outcomes() {
@@ -598,6 +710,7 @@ mod tests {
                 operation_id: "operation-1".into(),
                 command: "init".into(),
                 outcome: "unknown".into(),
+                release: None,
             })
             .unwrap();
         state.forget_drafts("remote");

@@ -77,6 +77,7 @@ fn compatibility_names_known_contract_and_capabilities() {
         [
             "contract",
             "featureCapabilities",
+            "featureRevisions",
             "productVersion",
             "requiredCapabilities",
             "rpc",
@@ -103,6 +104,7 @@ fn compatibility_names_known_contract_and_capabilities() {
     assert_eq!(policy["productVersion"], env!("CARGO_PKG_VERSION"));
     // The table in functions.rs is what the client uses; this file publishes it.
     let mut features = serde_json::Map::new();
+    let mut revisions = serde_json::Map::new();
     for function in Function::ALL.iter().copied() {
         let needs: Vec<_> = function.needs().iter().map(|need| need.as_str()).collect();
         if function == Function::Inventory {
@@ -110,6 +112,10 @@ fn compatibility_names_known_contract_and_capabilities() {
         } else {
             features.insert(function.key().into(), serde_json::json!(needs));
         }
+        if function.revision() != 0 {
+            revisions.insert(function.key().into(), function.revision().into());
+        }
     }
     assert_eq!(policy["featureCapabilities"], Value::Object(features));
+    assert_eq!(policy["featureRevisions"], Value::Object(revisions));
 }

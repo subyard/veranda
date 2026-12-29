@@ -69,7 +69,7 @@ result = fixture('negotiate')['result']
 # The published golden is illustrative and keeps an older revision.
 result['contractRevision'] = CONTRACT_REVISION
 result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1',
-                           'settings-review-v1']
+                           'settings-review-v1', 'release-readiness-v1']
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
@@ -104,7 +104,7 @@ elif mode.startswith('manager-revision-'):
 elif mode.startswith('manager-root-'):
     # manager-root-JSON: what the plan says about root and how the operation is refused.
     root = json.loads(mode.removeprefix('manager-root-'))
-    result['contractRevision'] = 7
+    result['contractRevision'] = root.get('revision', 7)
     result['capabilities'] += root['capabilities']
 elif mode.startswith('manager-answers-'):
     # manager-answers-REVISION-FAULT-METHOD: one answer that does not follow the contract.
@@ -117,12 +117,14 @@ negotiated['id'] = negotiate['id']
 negotiated['result'] = result
 send(negotiated)
 pending = None
+scripted = {}
 held_sequence = 0
 held_requests = {}
 plans = {}
 execute_count = 0
 discard_count = 0
 burst_sequence = 0
+late_answers = 0
 armed = None
 unwinding = None
 def record(name):
@@ -202,6 +204,27 @@ while True:
             value['error']['data'] = request['params']['data']
         send(value)
         continue
+    if mode == 'manager-scripted' and method in ('owner.inventory', 'operation.plan'):
+        # Each line belongs to one answer. Its projects stay for the answers after the last line.
+        script = os.path.join(os.path.dirname(pid_file), 'script')
+        lines = []
+        if os.path.exists(script):
+            with open(script) as source: lines = source.read().splitlines()
+        if lines:
+            scripted = json.loads(lines[0])
+            with open(script, 'w') as output: output.write('\n'.join(lines[1:]))
+        else: scripted.pop('event', None)
+        if scripted.get('event'):
+            burst_sequence += 1
+            event(burst_sequence, 'incus.lifecycle', '')
+        if scripted.pop('held', None):
+            open(os.path.join(os.path.dirname(pid_file), 'holding'), 'w').close()
+            while not os.path.exists(os.path.join(os.path.dirname(pid_file), 'release')): time.sleep(0.01)
+        if method == 'owner.inventory':
+            result = fixture('owner-inventory')['result']
+            if 'projects' in scripted: result['yards'][0]['projects'] = scripted['projects']
+            reply(request, result)
+            continue
     if mode == 'manager-events':
         if method == 'synthetic.gapped-mixed':
             for skipped, name, op in [(0, 'incus.lifecycle', ''), (1, 'operation.progress', 'operation-other'), (0, 'request.accepted', 'request-ignored')]:
@@ -245,6 +268,10 @@ while True:
     if mode == 'manager-fails-' + method:
         reply(request, error='internal')
         continue
+    if mode.startswith('manager-late-') and mode.endswith('-' + method):
+        # manager-late-COUNT-METHOD: the first answers never come.
+        late_answers += 1
+        if late_answers <= int(mode.split('-')[2]): continue
     if mode == 'manager-exits-' + method:
         os._exit(1)
     if mode == 'manager-refuses-' + method:
@@ -258,6 +285,11 @@ while True:
             # Reads nothing until it is released, then answers late.
             while not os.path.exists(os.path.join(os.path.dirname(pid_file), 'release')):
                 time.sleep(0.01)
+        if method == 'operation.plan' and mode == 'manager-name-in-use':
+            send({'version':1, 'type':'response', 'id':request['id'], 'operationId':operation,
+                  'error':{'code':'plan_failed',
+                           'message':'project name "c" conflicts\nchoose another'}})
+            continue
         if method == 'operation.plan':
             exact = fixture('operation-exact')['result']
             exact['plan']['operationId'] = operation
@@ -272,6 +304,11 @@ while True:
                 exact['expiresAt'] = (expiry + datetime.timedelta(days=1)).isoformat(timespec='seconds')
             if mode.startswith('manager-root-') and root.get('privilege'):
                 exact['plan']['privilege'] = root['privilege']
+            if mode == 'manager-follow-ups':
+                exact['plan']['assessment'] = {'action':'config', 'effect':'mutation', 'changed':True,
+                                               'recovery':'irreversible'}
+            if 'folder' in scripted:
+                exact['plan']['steps'][0].update(id='project.remove.state', target='subyard/yard:' + scripted['folder'])
             plans[operation] = exact
             if mode == 'manager-gap-plan':
                 event(1)
@@ -300,10 +337,22 @@ while True:
                 continue
             exact = plans.pop(operation)
             exact['plan']['confirmed'] = True
-            reply(request, {'plan':exact['plan'], 'result':{'status':'ok'}})
+            result = {'status':'ok'}
+            if mode == 'manager-refused-execution':
+                error = fixture('error-yard-ssh-active')['error']
+                send({'version':1, 'type':'response', 'id':request['id'],
+                      'operationId':operation, 'error':error})
+                continue
+            if mode == 'manager-follow-ups-failed':
+                result['status'] = 'failed'
+            if mode.startswith('manager-follow-ups'):
+                result['output'] = {'followUps':[{'code':'new-login-required', 'text':'t'},
+                                                 {'code':'later', 'text':'run yard later'}]}
+            reply(request, {'plan':exact['plan'], 'result':result})
             continue
         if method == 'synthetic.stats':
-            reply(request, {'executes':execute_count, 'discards':discard_count, 'retained':len(plans)})
+            reply(request, {'executes':execute_count, 'discards':discard_count,
+                            'retained':len(plans) + len(held_requests)})
             continue
         if method == 'owner.inventory' and mode == 'manager-gap-snapshot':
             event(1)
@@ -382,6 +431,11 @@ while True:
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
              'host.list':'host-list', 'host.sync.history':'host-sync-history',
              'settings.validate':'settings-validate'}
+    if method == 'release.readiness':
+        # It has no golden answer.
+        asked = mode.startswith('manager-answers-') and method == answer_method
+        reply(request, ({} if answer_fault == 'shape' else {'status':''}) if asked else {'status':'ready'})
+        continue
     if mode.startswith('manager-answers-') and method == answer_method:
         result = fixture(names[method])['result']
         if answer_fault == 'schema': result['schemaVersion'] = 2
@@ -474,6 +528,14 @@ impl OwnerFixture {
     /// Lets an owner in a gated mode finish unwinding.
     pub(crate) fn release(&self) {
         fs::write(self.root.join("release"), "").unwrap();
+    }
+    /// What an owner in the mode `manager-scripted` answers next.
+    pub(crate) fn script(&self, lines: &[Value]) {
+        let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+        fs::write(self.root.join("script"), lines.join("\n")).unwrap();
+    }
+    pub(crate) fn holds(&self) -> bool {
+        self.root.join("holding").exists()
     }
     fn open(&self, mode: &str) -> (RpcClient, mpsc::Receiver<Event>) {
         let (sender, receiver) = mpsc::channel();
@@ -642,6 +704,7 @@ fn released_engines_negotiate_with_native_rust_client() {
                     | Function::SettingsHistory
                     | Function::KnownHosts
                     | Function::SettingsReview
+                    | Function::FinishMigration
                     | Function::Credentials
                     | Function::ProfileConnection
                     | Function::PairingLinks
@@ -1129,15 +1192,14 @@ fn owner_error_data_reaches_the_fault_and_invalid_data_keeps_the_fixed_text() {
     assert_eq!(gate.code, "owner_repair_required");
     let refusals = gate.refusals.as_ref().unwrap();
     assert_eq!(refusals.items.len(), 2);
-    assert!(gate
-        .summary()
-        .contains("Next: start the yard, then run yard -Y default start"));
-    assert!(!gate.summary().contains("release activation is blocked"));
+    assert!(refusals.items[0].repair.is_some());
+    assert!(!gate.plain().contains("yard -Y default start"));
+    assert!(!gate.plain().contains("release activation is blocked"));
     let invalid = call(
         json!({"fixture": "error-config-refusal", "data": {"schemaVersion": 1,
         "refusals": [{"source": "config", "code": "x", "text": "a\u{1b}[31m"}]}}),
     );
-    assert_eq!(invalid.code, "owner_request_failed");
+    assert_eq!(invalid.code, "plan_failed");
     assert_eq!(invalid.refusals, None);
     assert!(!invalid.summary().contains("plan init"));
     let result = client
@@ -1145,6 +1207,14 @@ fn owner_error_data_reaches_the_fault_and_invalid_data_keeps_the_fixed_text() {
         .unwrap();
     assert_eq!(result["pong"], true);
     client.close();
+}
+
+/// Subyard answers a cleanup without anything to do like a request that it cannot plan.
+#[test]
+fn a_missing_plan_is_not_called_nothing_to_do() {
+    let fault = public_fault("operation_steps_unsupported");
+    assert_eq!(fault.code, "operation_steps_unsupported");
+    assert!(fault.message.contains("or this Subyard release cannot"));
 }
 
 fn logged(

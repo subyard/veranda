@@ -31,6 +31,18 @@ impl Request {
             _ => None,
         }
     }
+    /// The shared value that this makes or removes, and what it is afterwards.
+    pub fn for_all(&self) -> Option<(&str, Option<&str>)> {
+        let words: Vec<_> = self.arguments.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["unset", name, "--scope", "shared", "--git", ..] if self.command == "config" => {
+                Some((name, None))
+            }
+            _ => self
+                .saves_for_all()
+                .map(|(name, value)| (name, Some(value))),
+        }
+    }
     /// It writes to the Git server.
     pub fn publishes(&self) -> bool {
         let words: Vec<_> = self.arguments.iter().map(String::as_str).collect();

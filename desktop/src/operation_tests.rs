@@ -1,9 +1,12 @@
 use super::*;
 use crate::password::Carried;
+use crate::result::Finding;
 use crate::task::Place;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 use std::time::Duration;
+use veranda_lib::functions::{Function, Subyard};
+use veranda_lib::protocol::ProjectMode;
 
 /// The clock of these tests stands still: a plan arrives at 0 and is valid until 60.
 fn at(second: u64) -> Instant {
@@ -39,6 +42,7 @@ fn operation<P>() -> Operation<P> {
         place: Asked::Object,
         take: false,
         basis: None,
+        project: None,
     };
     Operation::planning(ask, task)
 }
@@ -209,6 +213,8 @@ fn judged_with(confirmation: &str, plan: Value, advanced: bool) -> Judgement {
             confirmation,
             consequences: &consequences.unwrap_or_default(),
             assessment: assessment.as_ref(),
+            recovery: assessment.as_ref().map(|said| &said.recovery),
+            own: OwnWords::default(),
             request: request.as_ref(),
             steps: &steps,
             digest: "abc",
@@ -570,20 +576,29 @@ fn a_failure_says_what_was_reported_without_a_command() {
     let mut op = reviewing();
     op.phase = Phase::Running;
     let mut error = NativeError::new("precondition-blocked", "Subyard refused it.");
-    let plain = causes(&error);
-    assert_eq!(plain.rows, [("Subyard refused it.".to_owned(), None)]);
-    assert_eq!(plain.missing, None);
+    let said = |op: &Operation<&'static str>| {
+        let causes = op.causes(|_| None).rows.into_iter();
+        causes.map(|cause| cause.text).collect::<Vec<_>>()
+    };
+    op.outcome = Some(Outcome::Failed(error.clone()));
+    // Without a cause the usual one is named: the yard is stopped.
+    let shown = said(&op);
+    assert_eq!(shown[0], "Subyard refused it.");
+    assert!(shown[1].starts_with("Disconnect Herdr, VS Code and terminals"));
+    op.outcome = None;
     let refusal: serde_json::Value = serde_json::from_str(include_str!(
         "../../contract/yard-rpc/v1/fixtures/error-gate-refusal.json"
     ))
     .unwrap();
-    error.refusals = veranda_lib::refusals::parse(&refusal["error"]["data"]).ok();
+    error.refusals = veranda_lib::refusals::parse(&refusal["error"]["data"])
+        .ok()
+        .map(Box::new);
     assert!(
         error.detail().contains("yard "),
         "the command is for support"
     );
     assert!(op.terminal("operation-1", "failed", Some(&error)));
-    let shown = causes(op.failure().unwrap());
+    let shown = op.causes(|_| None);
     assert!(
         !shown.rows.is_empty() && !format!("{shown:?}").contains("yard -Y"),
         "{shown:?}"
@@ -596,28 +611,29 @@ fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
     let with = |refusal: Value| {
         let mut error = NativeError::new("a", "b");
         let data = json!({"schemaVersion": 1, "refusals": [refusal]});
-        error.refusals = veranda_lib::refusals::parse(&data).ok();
-        causes(&error)
+        error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+        let mut op = planned("start", &[]);
+        op.not_planned(error);
+        op.causes(|_| None)
     };
     let action = json!({"verb": "migrate", "command": "yard migrate"});
     let shown = with(
         json!({"source": "config", "code": "x", "text": "HOST_LINKS is old", "action": action}),
     );
-    assert_eq!(
-        shown.rows,
-        [("Subyard says: “HOST_LINKS is old”".to_owned(), None)]
-    );
+    let [cause] = &shown.rows[..] else { panic!() };
+    assert_eq!(cause.text, "Subyard says: “HOST_LINKS is old”");
+    assert_eq!((&cause.next, &cause.offer), (&None, &None));
     assert!(shown.missing.is_some());
     let shown = with(
         json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT", "action": action}),
     );
     // What the command does is still missing in Veranda.
     let next = "What helps, as Subyard says: “change SSH_PORT”";
-    assert_eq!(shown.rows[0].1.as_deref(), Some(next));
+    assert_eq!(shown.rows[0].next.as_deref(), Some(next));
     assert!(shown.missing.is_some());
     let shown =
         with(json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT"}));
-    assert_eq!(shown.rows[0].1.as_deref(), Some(next));
+    assert_eq!(shown.rows[0].next.as_deref(), Some(next));
     assert_eq!(shown.missing, None);
     let shown = with(
         json!({"source": "host", "code": "root-authorization-unavailable",
@@ -628,7 +644,7 @@ fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
         Some("This needs administrator rights on the host, and it did not get them.")
     );
     let shown = with(json!({"source": "config", "code": "x", "text": "t"}));
-    assert_eq!((shown.rows[0].1.as_ref(), shown.missing), (None, None));
+    assert_eq!((shown.rows[0].next.as_ref(), shown.missing), (None, None));
 }
 
 #[test]
@@ -728,10 +744,9 @@ fn asking(streamed: bool) -> Operation<&'static str> {
 }
 fn root_refusal(code: &str) -> NativeError {
     let data = json!({"schemaVersion":1,"refusals":[{"source":"host","code":code,"text":"t"}]});
-    NativeError {
-        refusals: veranda_lib::refusals::parse(&data).ok(),
-        ..NativeError::new("owner_request_failed", "Fixed text.")
-    }
+    let mut error = NativeError::new("owner_request_failed", "Fixed text.");
+    error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+    error
 }
 
 #[test]
@@ -837,6 +852,44 @@ fn an_answered_server_is_silent_until_the_end() {
     assert_eq!(op.cancel_target(), Some("operation-1"));
 }
 
+/// Refused rights have the words that depend on the plan. Every other refusal of a server keeps its own
+/// words and its way out, also after a password.
+#[test]
+fn a_failure_on_a_stream_has_the_causes_of_any_other() {
+    let causes = |code: &str| {
+        let mut op = asking(true);
+        op.root.asking = false;
+        op.root.given = true;
+        let error = root_refusal(code);
+        assert!(op.terminal("operation-1", "failed", Some(&error)));
+        op.nothing_started();
+        op.explain(Some(&error), Obstacle::default());
+        // The host was not changed, so nothing that it shows now is the result of this.
+        let shown = NativeError::new("unread", "Nobody asked for it.");
+        assert!(!op.ran() && !op.verifying() && !op.verified(op.request, Err(&shown)));
+        assert!(op.finding.is_none() && op.follow_ups.is_empty());
+        assert!(op.bar(false).unwrap().title.starts_with("Failed: "));
+        op.causes(|refusal| {
+            assert_eq!(refusal.code, code);
+            let needs = Function::UpdateSubyard.needs().iter();
+            let needs = needs.map(|need| need.as_str().to_owned()).collect();
+            Offer::of_host(Action::UPDATE_SUBYARD, &Subyard::new("0.44.0", 7, needs))
+        })
+    };
+    let rights = causes("root-authorization-failed");
+    let [only] = &rights.rows[..] else {
+        panic!("{rights:?}");
+    };
+    assert!(only.text.starts_with("The password is wrong") && only.offer.is_none());
+    assert_eq!(rights.missing, None, "the password helps");
+    let other = causes("config-checkout-diverged");
+    let [only] = &other.rows[..] else {
+        panic!("{other:?}");
+    };
+    assert!(only.offer.is_some());
+    assert!(!only.text.contains("password") && !only.text.contains("stay done"));
+}
+
 #[test]
 fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
     let end = |streamed: bool, state: &str, restart: bool, error: NativeError| {
@@ -912,6 +965,18 @@ fn what_is_not_sent_hides_no_end_of_an_operation() {
     let (bar, offered) = ended("unknown", false).unwrap();
     assert!(bar.title == "Not everything was sent" && bar.detail == "Something waits.");
     assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    // What is left to do after it is told beside that.
+    let mut op = reviewing();
+    op.phase = Phase::Finished;
+    op.outcome = Some(Outcome::Completed);
+    op.follow_ups = vec![FollowUp::RestartHost];
+    op.unsent = Some(Unsent {
+        saved: true,
+        text: "Something waits.".into(),
+    });
+    let said =
+        "Something waits. Restart this computer to finish. The change takes effect after that.";
+    assert_eq!(op.bar(false).unwrap().detail, said);
     for outcome in ["failed", "unknown", "completed"] {
         let (bar, offered) = ended(outcome, true).unwrap();
         assert!(bar.title.starts_with("Not sent") && offered.contains(&Button::Repository));
@@ -972,5 +1037,311 @@ fn a_password_hides_nothing_that_waits_on_the_host() {
         assert!(!op.ran());
         op.not_sent(password::dialog_cancelled(false), by_user);
         assert!(!op.ran());
+    }
+}
+
+const GONE: &str = "No: what is deleted does not come back.";
+
+fn planned(command: &str, arguments: &[&str]) -> Operation<()> {
+    let mut op = operation();
+    op.command = command.into();
+    op.arguments = arguments.iter().map(|word| (*word).to_owned()).collect();
+    let place = Place {
+        host: "atlas",
+        yard: Some("web"),
+        new: false,
+    };
+    op.task = Task::new(command, &op.arguments, place);
+    op
+}
+/// The plan of a command, judged with everything that Veranda adds.
+fn weighed(op: &Operation<()>, confirmation: &str, plan: Value) -> Judgement {
+    stored(op, confirmation, plan, &[])
+}
+/// The same with the ways in which the yard has the project `shop`; a folder used in place without
+/// any.
+fn stored(
+    op: &Operation<()>,
+    confirmation: &str,
+    plan: Value,
+    modes: &[Option<ProjectMode>],
+) -> Judgement {
+    let assessment: Option<PlanAssessment> =
+        serde_json::from_value(plan["assessment"].clone()).unwrap();
+    let recovery = assessment.as_ref().map(|said| &said.recovery);
+    let steps: Vec<_> = serde_json::from_value(plan["steps"].clone()).unwrap();
+    let mut yard = crate::model::tests::fleet(None).owner.yards.remove(0);
+    yard.name = "web".into();
+    yard.projects[0].name = "shop".into();
+    yard.projects[0].mode = Some(ProjectMode::Bound);
+    for mode in modes {
+        let mut project = yard.projects[0].clone();
+        project.mode = mode.clone();
+        yard.projects.push(project);
+    }
+    if !modes.is_empty() {
+        yard.projects.remove(0);
+    }
+    judge(
+        &op.task,
+        &Told {
+            target: "local-owner",
+            confirmation,
+            consequences: &["The host says this.".into()],
+            assessment: assessment.as_ref(),
+            recovery,
+            own: op.known(Some(&yard), assessment.as_ref()),
+            request: None,
+            steps: &steps,
+            digest: "abc",
+        },
+        false,
+    )
+}
+fn assessed(recovery: &str) -> Value {
+    json!({"steps": [step("apply", "It is done.")], "assessment":
+        {"action": "x", "effect": "mutation", "changed": true, "recovery": recovery}})
+}
+
+#[test]
+fn what_is_lost_is_named_whatever_the_host_says() {
+    let teardown = planned("teardown", &[]);
+    for (confirmation, plan) in [
+        ("prompt-default-yes", assessed("reversible")),
+        ("never", json!({"steps": [step("apply", "It is done.")]})),
+    ] {
+        let shown = weighed(&teardown, confirmation, plan);
+        assert!(shown.guarded, "the safe answer has the focus");
+        assert_eq!(shown.undo.as_deref(), Some(GONE));
+        assert!(shown.warnings[0].contains("Deletes yard web with everything in it."));
+        assert!(shown.warnings[1].starts_with("Its projects: "));
+        assert!(shown.warnings[2].contains("commits that were not pushed"));
+        assert!(shown.consequences[0]
+            .text
+            .contains("use in place stay: shop"));
+        let said = "Subyard says: “The host says this.”";
+        assert_eq!(shown.consequences.last().unwrap().text, said);
+    }
+    // Only a folder used in place stays, unless the host contradicts that.
+    let remove = planned("remove", &["shop"]);
+    let kept = weighed(&remove, "prompt-default-yes", assessed("reversible"));
+    assert!(kept.warnings.is_empty() && kept.guarded);
+    assert!(kept.consequences[0].text.contains("stay in their folder"));
+    assert_eq!(
+        kept.undo.as_deref(),
+        Some("Yes. Veranda has no button for going back.")
+    );
+    let bound = Some(ProjectMode::Bound);
+    for (modes, recovery) in [
+        (vec![bound.clone()], "irreversible"),
+        (vec![Some(ProjectMode::Cloned)], "reversible"),
+        (vec![Some(ProjectMode::Copied)], "reversible"),
+        (
+            vec![Some(ProjectMode::Unknown("later".into()))],
+            "reversible",
+        ),
+        (vec![None], "reversible"),
+        (vec![bound, None], "not-needed"),
+    ] {
+        // The host asks for nothing special, which is no evidence.
+        let lost = stored(&remove, "prompt-default-yes", assessed(recovery), &modes);
+        assert!(lost.warnings[0].contains("Deletes the files of shop"));
+        assert_eq!(lost.undo.as_deref(), Some(GONE));
+        assert!(!lost
+            .consequences
+            .iter()
+            .any(|told| told.text.contains("stay")));
+    }
+    let clean = weighed(
+        &planned("cleanup", &["--soft"]),
+        "prompt-default-yes",
+        assessed("recreatable"),
+    );
+    assert!(!clean.guarded && clean.warnings.is_empty());
+    assert_eq!(clean.undo.as_deref(), Some(GONE));
+    assert!(!clean
+        .consequences
+        .iter()
+        .any(|told| told.text.contains("stay")));
+}
+
+#[test]
+fn a_yard_without_anything_to_clean_up_is_no_failure() {
+    let unsupported = || NativeError::new("operation_steps_unsupported", "Update Subyard.");
+    let mut clean = planned("cleanup", &["--soft"]);
+    clean.not_planned(unsupported());
+    let bar = clean.bar(false).unwrap();
+    assert_eq!(bar.title, "Nothing to do: Clean up yard web on atlas");
+    assert!(!bar.detail.contains("Update"));
+    assert_eq!(buttons(&clean), [Button::Dismiss]);
+    assert_eq!(clean.failure(), None);
+    // A refusal that names its reason is one, with what it offers.
+    let refusal = json!({"source": "plan", "code": "steps", "text": "Not now."});
+    let data = json!({"schemaVersion": 1, "refusals": [refusal]});
+    let mut named = unsupported();
+    named.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+    assert!(named.refusals.is_some());
+    let mut clean = planned("cleanup", &["--soft"]);
+    clean.not_planned(named);
+    assert!(clean.failure().is_some());
+    // It says nothing else about another operation, and another error is one here as well.
+    let mut rebuild = planned("cleanup", &["--hard"]);
+    rebuild.not_planned(unsupported());
+    assert!(rebuild.failure().is_some());
+    let mut clean = planned("cleanup", &["--soft"]);
+    clean.not_planned(NativeError::new("timeout", "No answer."));
+    assert!(clean.failure().is_some());
+}
+
+#[test]
+fn a_result_says_what_is_still_to_do() {
+    let mut op = planned("update", &[]);
+    op.phase = Phase::Running;
+    op.operation_id = Some("operation-1".into());
+    assert!(op.terminal("operation-1", "completed", None));
+    // The word of the host alone is no result.
+    let bar = op.bar(false).unwrap();
+    assert_eq!(bar.icon, Icon::Busy);
+    assert!(bar.title.starts_with("Checking the result: Update Subyard"));
+    op.finding = Some(Finding::Updated("0.44.0".into()));
+    let bar = op.bar(false).unwrap();
+    assert_eq!(
+        (bar.icon, &*bar.title),
+        (Icon::Ok, "Updated Subyard on atlas")
+    );
+    assert_eq!(bar.detail, "Its version is 0.44.0 now.");
+    op.follow_ups = vec![FollowUp::Reconnect];
+    let bar = op.bar(false).unwrap();
+    assert_eq!(bar.icon, Icon::Ok, "Veranda does this itself");
+    assert!(bar.detail.contains("Veranda connects again"));
+    op.follow_ups.push(FollowUp::RestartHost);
+    let bar = op.bar(false).unwrap();
+    assert_eq!(bar.icon, Icon::Attention);
+    assert!(bar.detail.contains("Restart this computer to finish."));
+    // What was done meanwhile is told neither here nor on the page of the host.
+    let left = |host: &StateKey| {
+        let marks = crate::follow_ups::Marks::default();
+        Left::new(host, &FollowUp::RestartHost, &marks, Instant::now())
+    };
+    op.settle_follow_ups(&[left(&op.key.clone())]);
+    assert_eq!(op.follow_ups, [FollowUp::RestartHost]);
+    let mut other = op.key.clone();
+    other.connection = Some("other".into());
+    op.settle_follow_ups(&[left(&other)]);
+    assert_eq!(op.bar(false).unwrap().icon, Icon::Ok);
+}
+
+#[test]
+fn a_result_that_the_host_does_not_show_is_not_claimed() {
+    let mut op = planned("update", &[]);
+    let failed = NativeError::new("rpc_timeout", "Late.");
+    assert!(!op.verified(op.request, Err(&failed)), "it did not end");
+    op.phase = Phase::Running;
+    op.operation_id = Some("operation-1".into());
+    assert!(op.terminal("operation-1", "completed", None));
+    assert!(!op.verified(op.request + 1, Err(&failed)), "another one");
+    assert!(op.verified(op.request, Err(&failed)));
+    assert_eq!(op.finding, Some(Finding::Unread));
+    assert!(!op.verified(op.request, Err(&failed)), "nobody asked again");
+    for (finding, title, button) in [
+        (
+            Finding::Repaired("0.42.1".into()),
+            "Repaired Subyard 0.42.1 on atlas",
+            Button::Update,
+        ),
+        (
+            Finding::Denied,
+            "Not confirmed: Update Subyard on atlas",
+            Button::Refresh,
+        ),
+        (
+            Finding::Unread,
+            "Not confirmed: Update Subyard on atlas",
+            Button::Refresh,
+        ),
+    ] {
+        op.finding = Some(finding);
+        let bar = op.bar(false).unwrap();
+        assert_eq!(bar.title, title);
+        assert_ne!(bar.icon, Icon::Ok);
+        assert_eq!(buttons(&op), [button, Button::Dismiss]);
+    }
+    op.finding = Some(Finding::Repaired("0.42.1".into()));
+    let bar = op.bar(false).unwrap();
+    assert_eq!(bar.detail, "The update can be started now.");
+    let mut op = planned("migrate", &[]);
+    op.phase = Phase::Finished;
+    op.outcome = Some(Outcome::Completed);
+    op.finding = Some(Finding::Confirmed);
+    op.settled = true;
+    let bar = op.bar(false).unwrap();
+    assert_eq!(bar.title, "Finished the update of Subyard on atlas");
+    assert!(bar
+        .detail
+        .contains("settles the update that was interrupted"));
+}
+
+#[test]
+fn each_cause_has_its_own_way_out_and_none_that_the_host_only_writes() {
+    let refusal: Value = serde_json::from_str(include_str!(
+        "../../contract/yard-rpc/v1/fixtures/error-gate-refusal.json"
+    ))
+    .unwrap();
+    let mut data = refusal["error"]["data"].clone();
+    let list = data["refusals"].as_array_mut().unwrap();
+    let mut later = list[0].clone();
+    later["code"] = "a-later-code".into();
+    later["next"] = "Run yard later".into();
+    list.extend([later.clone(), later]);
+    let refusals = veranda_lib::refusals::parse(&data).ok().unwrap();
+    let count = refusals.items.len();
+    let mut error = NativeError::new("precondition-blocked", "Subyard refused it.");
+    error.refusals = Some(Box::new(refusals));
+    let mut op = planned("start", &[]);
+    op.not_planned(error);
+    let causes = op.causes(|_| None);
+    assert!(causes.rows.len() < count, "the same cause is said once");
+    // Only what Subyard has no known words for is a quotation.
+    let (later, known) = causes.rows.split_last().unwrap();
+    assert!(later.text.starts_with("Subyard says: “"));
+    let step = "What helps, as Subyard says: “Run yard later”";
+    assert_eq!(later.next.as_deref(), Some(step));
+    assert_eq!(causes.missing, Some(NOT_OFFERED));
+    assert!(
+        !format!("{known:?}").contains("Subyard says") && !format!("{known:?}").contains("yard -Y")
+    );
+}
+
+#[test]
+fn a_reading_of_the_shared_settings_confirms_only_what_ended_well() {
+    let words = ["set", "A", "x", "--scope", "shared", "--git", "--pull"];
+    for (state, before, title) in [
+        ("completed", None, "Saved a setting for all hosts"),
+        (
+            "completed",
+            Some(Finding::Silent),
+            "Saved a setting for all hosts",
+        ),
+        ("cancelled", None, "Cancelled: Save a setting for all hosts"),
+        (
+            "failed",
+            Some(Finding::Silent),
+            "Failed: Save a setting for all hosts",
+        ),
+    ] {
+        let mut op = planned("config", &words);
+        op.phase = Phase::Running;
+        op.operation_id = Some("operation-1".into());
+        op.confirmed_by_reading();
+        assert_eq!(op.finding, None, "it has not ended");
+        assert!(op.terminal("operation-1", state, None));
+        op.finding = before;
+        op.confirmed_by_reading();
+        let bar = op.bar(false).unwrap();
+        assert!(bar.title.starts_with(title), "{}", bar.title);
+        assert_eq!(
+            bar.detail == "The host shows the result.",
+            state == "completed"
+        );
     }
 }

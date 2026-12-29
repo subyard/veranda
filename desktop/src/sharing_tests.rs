@@ -345,9 +345,19 @@ fn a_shared_value_is_removed_after_the_page_said_what_each_host_has_then() {
     fixture.confirm("Remove for all hosts");
     fixture.set("finish", "");
     fixture.wait("the end", || {
-        fixture.shows("Removed a shared value, from this computer")
+        fixture.shows("Reported as done: Remove a shared value, from this computer")
     });
     kept();
+    // The host still showed the value. Once it does not, the result is there.
+    let without = has(json!({"default": "off"}));
+    fixture.shares(json!({"here": without, "far": hides("prompt", "no")}));
+    fixture.compare();
+    fixture.click("Refresh");
+    fixture.checked();
+    fixture.wait("the result", || {
+        fixture.shows("Removed a shared value, from this computer")
+            && fixture.shows("The host shows the result.")
+    });
 }
 
 /// The plan of a save is over or lost. Meanwhile the value changed on the host.
@@ -869,7 +879,10 @@ fn a_save_for_all_with_a_password_is_compared_before_and_read_after() {
     fixture.shares(json!({"here": follows("prompt"), "far": follows("ask")}));
     fixture.unset("looked-here");
     fixture.set("finish", "");
-    fixture.wait("the end", || fixture.shows("Saved a setting for all hosts"));
+    fixture.wait("the end", || {
+        fixture.shows("Saved a setting for all hosts")
+            && fixture.shows("The host shows the result.")
+    });
     assert_eq!(sent(), 1);
     fixture.wait("the look of the other host", || {
         fixture.root.join("looked-here").exists()
@@ -1020,7 +1033,10 @@ fn this_computer_asks_during_a_save_for_all_and_is_read_after_it() {
     fixture.shares(json!({"here": follows("ask"), "far": follows("prompt")}));
     fixture.unset("looked-far");
     fixture.set("finish", "");
-    fixture.wait("the end", || fixture.shows("Saved a setting for all hosts"));
+    fixture.wait("the end", || {
+        fixture.shows("Saved a setting for all hosts")
+            && fixture.shows("The host shows the result.")
+    });
     fixture.wait("the look of the other host", || {
         fixture.root.join("looked-far").exists()
     });

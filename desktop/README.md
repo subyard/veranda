@@ -29,7 +29,10 @@ CLI and never handles private keys, passwords or tokens.
 
 A row of the navigator tells its state in its tooltip and accessible description. Overview
 turns what the host reports into checks: a line for each fact, with its problems and the time of
-the check. It has no repair actions yet.
+the check. A problem has a button when the host names a repair that Veranda knows. "Still to do" on top
+keeps what an operation left to the user: to restart the computer, to log in again or to connect again. A row
+goes when Veranda sees that it is done. Only where nothing tells that, as for the restart of a server, it has
+`Done`.
 
 ## Owner pages and operation review
 
@@ -84,6 +87,13 @@ unknown target can still be confirmed because the confirmation choice comes from
 `confirmation` field. The plan works once. Closing the dialog or Discard releases it, and after its
 time is over the same plan can be asked for again. The dialog opens only if focus did not move since
 the plan was requested; otherwise the bar at the bottom of the window offers Review.
+
+`Add project…` copies a project from a Git address into the yard. An address with a user name and a password is
+refused and taken out of the field at once, without undo, and nothing that was typed is saved as a draft. If the
+yard has a project with the name of the address, a free name is written into the field and can be changed. The
+bin in the row of a project removes it. `More actions` of a yard has `Clean up…` and `Remove yard…`; that of a
+host has `Update Subyard…` and `Finish update…`. Before a project or a yard goes, the plan names what is lost
+with it. The details of a failure list its causes, each with at most one button that comes from the host.
 
 A plan can take most of a minute. The bar says so, and Cancel ends the wait at once.
 
@@ -169,6 +179,22 @@ for check in \
   settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_them \
   environments_are_turned_on_together_and_set_up_one_by_one \
   every_page_and_dialog_fits_the_narrowest_window \
+  the_sections_stay_whole_below_every_message_of_a_narrow_window \
+  a_project_comes_from_a_git_address_that_is_kept_nowhere \
+  what_is_lost_with_a_project_or_a_yard_is_named_before_it_goes \
+  only_the_project_that_was_chosen_is_removed \
+  a_password_removes_only_the_chosen_project_of_a_server \
+  a_host_that_reads_long_holds_up_no_other_host \
+  the_menus_offer_what_the_host_can_plan \
+  a_failure_and_a_problem_have_one_button_from_the_host \
+  what_is_left_to_do_stays_until_it_is_done \
+  a_result_is_what_the_host_shows_after_it \
+  an_update_says_the_version_that_is_there_afterwards \
+  an_interrupted_update_is_finished_from_the_page_of_its_host \
+  a_taken_name_gets_a_free_one_that_can_be_changed \
+  a_password_in_an_address_is_taken_out_of_the_window \
+  long_names_of_a_host_are_cut_only_for_the_eye \
+  a_page_is_read_while_a_plan_is_made \
   a_dialog_that_serves_every_host_never_mixes_what_was_written_for_them \
   a_dialog_says_that_its_host_is_read_only_while_it_is \
   a_cancelled_connection_leads_back_to_where_it_was_opened \
@@ -252,7 +278,9 @@ two more: `a_refresh_is_measured_to_its_own_answer` and
 
 This private display and Cairo renderer belong only to the widget check; resource
 measurements use their own renderer and lifecycle policy. CI runs both the default
-headless tests and these explicit widget checks.
+headless tests and these explicit widget checks, and `dev/check-display-tests.py` fails for one that is
+missing in its list. libadwaita 1.5 of Ubuntu 24.04 measures the bars at the bottom without their width;
+[`bottom.rs`](src/window/bottom.rs) gives them the right height.
 
 ## Measurement build
 

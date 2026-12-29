@@ -9,6 +9,8 @@ for check in check-secrets check-repo check-commits lint-workflows; do
 done
 printf '== check-links\n'
 python3 dev/check-links.py || failed+=("check-links")
+printf '== check-display-tests\n'
+python3 dev/check-display-tests.py || failed+=("check-display-tests")
 printf '== e2e-scripts-test\n'
 python3 -I -B dev/ci/e2e-scripts-test.py || failed+=("e2e-scripts-test")
 printf '== lint-workflows --self-test\n'

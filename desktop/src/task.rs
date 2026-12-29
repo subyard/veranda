@@ -1,9 +1,23 @@
 //! What an operation is called, and what Veranda knows about each kind of it. The host only
 //! names a command.
 use crate::wording::on;
+use veranda_lib::actions::{Action, GitAddress, ToolId};
 use veranda_lib::protocol::PlanRecovery;
 
 const NO_WAY_BACK: &str = "Veranda has no button for going back.";
+/// The button for what Veranda has no words for.
+const OTHER: &str = "Confirm change";
+pub const LASTING: &str = "This cannot be undone.";
+/// Subyard refuses to end a yard that is in use, even from another computer.
+const DISCONNECT: &str = "Disconnect Herdr, VS Code and terminals from this yard first, on every computer that uses it. Subyard stops no yard that is in use.";
+
+/// The same after Subyard refused it.
+pub fn in_use(yard: &str, host: &str) -> String {
+    format!(
+        "Something is still connected to yard {yard} {}, from this computer or another one. Disconnect the yard in Herdr, and close the VS Code windows and the terminals that are open in it. Then try again.",
+        on(host)
+    )
+}
 
 /// The words for one operation: "Stop yard web", said in every tense that the window needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,13 +29,17 @@ pub struct Task {
     /// "Yard web on atlas is stopped"
     pub done: String,
     /// The confirming button.
-    pub confirm: &'static str,
+    pub confirm: String,
     /// What a plan of this kind changes.
     pub changes: String,
     /// What the user chose for a new yard to start from.
     pub preset: Option<String>,
+    /// What has to be done before it can work.
+    pub first: Option<&'static str>,
     /// How Veranda leads back, if the host says that there is a way.
     way_back: &'static str,
+    /// It only brings something new.
+    adds: bool,
     /// The host that the plan comes from.
     pub host: String,
 }
@@ -45,7 +63,7 @@ impl Task {
             "this host"
         };
         let say = |title: String, doing: String, done: String| (title, doing, done);
-        let ((title, doing, done), confirm, changes, way_back) = match (command, &words[..]) {
+        let ((mut title, mut doing, mut done), confirm, changes, way_back) = match (command, &words[..]) {
             ("start", _) => (
                 say(
                     format!("Start {object}"),
@@ -77,6 +95,105 @@ impl Task {
                 "Apply settings",
                 this.into(),
                 "To go back, change the settings back and apply them again.",
+            ),
+            ("cleanup", ["--soft"]) => (
+                say(
+                    format!("Clean up {object}"),
+                    format!("Cleaning up {object}"),
+                    format!("Cleaned up {object}"),
+                ),
+                "Clean up",
+                "caches in this yard".into(),
+                NO_WAY_BACK,
+            ),
+            ("cleanup", ["--hard"]) => (
+                say(
+                    format!("Rebuild {object}"),
+                    format!("Rebuilding {object}"),
+                    format!("Rebuilt {object}"),
+                ),
+                "Rebuild yard",
+                this.into(),
+                NO_WAY_BACK,
+            ),
+            ("teardown", words) => removal(&object, place.host, words),
+            ("update", _) => (
+                say(
+                    format!("Update Subyard {}", on(place.host)),
+                    format!("Updating Subyard {}", on(place.host)),
+                    format!("Updated Subyard {}", on(place.host)),
+                ),
+                "Update Subyard",
+                "Subyard and its saved settings on this host".into(),
+                NO_WAY_BACK,
+            ),
+            ("migrate", _) => (
+                say(
+                    format!("Finish the update of Subyard {}", on(place.host)),
+                    format!("Finishing the update of Subyard {}", on(place.host)),
+                    format!("Finished the update of Subyard {}", on(place.host)),
+                ),
+                "Finish update",
+                "saved settings of this host".into(),
+                NO_WAY_BACK,
+            ),
+            ("clone", [address, rest @ ..]) => {
+                // Without a name Subyard chooses one, which only its inventory tells.
+                let project = match (rest.first(), GitAddress::parse(address)) {
+                    (Some(name), _) => format!("project {name}"),
+                    (None, Ok(address)) => format!("the project from {}", address.as_str()),
+                    (None, Err(_)) => "a project".into(),
+                };
+                (
+                    say(
+                        format!("Add {project} to {object}"),
+                        format!("Adding {project} to {object}"),
+                        format!("Added {project} to {object}"),
+                    ),
+                    "Add project",
+                    this.into(),
+                    "To go back, remove the project from the yard.",
+                )
+            }
+            ("remove", [name]) => (
+                say(
+                    format!("Remove project {name} from {object}"),
+                    format!("Removing project {name} from {object}"),
+                    format!("Removed project {name} from {object}"),
+                ),
+                "Remove project",
+                this.into(),
+                // A folder that is used in place cannot be added from here.
+                NO_WAY_BACK,
+            ),
+            ("integration", [turn @ ("enable" | "disable"), id]) => {
+                let tool = ToolId::parse(id).map_or("a tool".into(), |tool| tool.name());
+                let on = *turn == "enable";
+                let word = if on { "on" } else { "off" };
+                (
+                    say(
+                        format!("Turn {word} {tool} in {object}"),
+                        format!("Turning {word} {tool} in {object}"),
+                        format!("Turned {word} {tool} in {object}"),
+                    ),
+                    if on { "Turn on" } else { "Turn off" },
+                    this.into(),
+                    if on {
+                        "To go back, turn it off again."
+                    } else {
+                        "To go back, turn it on again."
+                    },
+                )
+            }
+            ("ssh-agent", ["lock"]) => (
+                say(
+                    format!("End the temporary key access to {object}"),
+                    format!("Ending the temporary key access to {object}"),
+                    format!("Ended the temporary key access to {object}"),
+                ),
+                "End key access",
+                this.into(),
+                NO_WAY_BACK,
             ),
             ("provision", [name, ..]) => (
                 say(
@@ -204,11 +321,18 @@ impl Task {
                     format!("Changing {object}"),
                     format!("Changed {object}"),
                 ),
-                "Confirm change",
+                OTHER,
                 this.into(),
                 NO_WAY_BACK,
             ),
         };
+        // A repair can ask for what no control of the window does.
+        let named = Action::of_request(command, arguments);
+        if let Some(action) = named.as_ref().filter(|_| confirm == OTHER) {
+            title = format!("{}: {object}", action.button());
+            doing = title.clone();
+            done = title.clone();
+        }
         let preset = match (command, &words[..]) {
             ("init", ["--profile", name, ..]) => Some((*name).to_owned()),
             _ => None,
@@ -217,10 +341,14 @@ impl Task {
             title,
             doing,
             done,
-            confirm,
+            confirm: named
+                .filter(|_| confirm == OTHER || command == "integration")
+                .map_or_else(|| confirm.to_owned(), |action| action.button()),
             changes,
             preset,
+            first: (command == "stop" || ends(command, &words)).then_some(DISCONNECT),
             way_back,
+            adds: command == "clone",
             host: place.host.into(),
         }
     }
@@ -240,6 +368,10 @@ impl Task {
             "init" => format!("Create {object} or apply its settings"),
             "provision" => format!("Set up an environment in {object}"),
             "config" => format!("A change of the settings of {object}"),
+            "clone" => format!("Add a project to {object}"),
+            "remove" => format!("Remove a project from {object}"),
+            "integration" => format!("Turn a coding tool on or off in {object}"),
+            "cleanup" => format!("Clean up or rebuild {object}"),
             _ => return task,
         };
         task
@@ -252,10 +384,10 @@ impl Task {
         let undo = match recovery {
             Some(PlanRecovery::NotNeeded) => return ("There is nothing to undo.".into(), None),
             Some(PlanRecovery::Reversible) => "Yes.",
+            // Nothing is lost with what is only added.
+            Some(PlanRecovery::Recreatable) if self.adds => "Yes.",
             Some(PlanRecovery::Recreatable) => "Not itself, but what is lost can be made again.",
-            Some(PlanRecovery::Irreversible) => {
-                return ("No.".into(), Some("This cannot be undone."))
-            }
+            Some(PlanRecovery::Irreversible) => return ("No.".into(), Some(LASTING)),
             Some(PlanRecovery::Unknown(_)) | None => {
                 return (
                     "Subyard does not say.".into(),
@@ -273,6 +405,33 @@ fn object(place: Place<'_>) -> String {
         None if place.host == crate::wording::names::LOCAL => "this computer".into(),
         None => place.host.to_owned(),
     }
+}
+
+/// The yard does not run any more after it.
+fn ends(command: &str, words: &[&str]) -> bool {
+    command == "teardown" || (command == "cleanup" && words == ["--hard"])
+}
+
+fn removal(object: &str, host: &str, words: &[&str]) -> Words {
+    let (what, changes) = match words {
+        ["--full"] => (
+            format!("{object} and Subyard itself"),
+            "this yard and Subyard on this host",
+        ),
+        ["--keep-data"] => (format!("{object} and keep its data"), "this yard"),
+        _ => (object.to_owned(), "this yard"),
+    };
+    let done = match words {
+        ["--full"] => format!("Removed {object}, and Subyard {}", on(host)),
+        ["--keep-data"] => format!("Removed {object} and kept its data"),
+        _ => format!("Removed {object}"),
+    };
+    (
+        (format!("Remove {what}"), format!("Removing {what}"), done),
+        "Remove yard",
+        changes.into(),
+        NO_WAY_BACK,
+    )
 }
 
 type Words = ((String, String, String), &'static str, String, &'static str);
@@ -405,6 +564,111 @@ mod tests {
                 "Share the secrets of atlas now",
                 "Sync now",
             ),
+            (
+                "clone",
+                &["https://example.org/team/shop.git"],
+                yard,
+                false,
+                "Add the project from https://example.org/team/shop.git to yard web on atlas",
+                "Add project",
+            ),
+            (
+                "clone",
+                &["git@example.org:team/shop.git", "store"],
+                yard,
+                false,
+                "Add project store to yard web on atlas",
+                "Add project",
+            ),
+            (
+                "remove",
+                &["shop"],
+                yard,
+                false,
+                "Remove project shop from yard web on atlas",
+                "Remove project",
+            ),
+            (
+                "integration",
+                &["enable", "claude"],
+                yard,
+                false,
+                "Turn on Claude Code in yard web on atlas",
+                "Turn on Claude Code",
+            ),
+            (
+                "integration",
+                &["disable", "codex"],
+                yard,
+                false,
+                "Turn off Codex in yard web on atlas",
+                "Turn off Codex",
+            ),
+            (
+                "update",
+                &[],
+                None,
+                false,
+                "Update Subyard on atlas",
+                "Update Subyard",
+            ),
+            (
+                "migrate",
+                &[],
+                None,
+                false,
+                "Finish the update of Subyard on atlas",
+                "Finish update",
+            ),
+            (
+                "cleanup",
+                &["--soft"],
+                yard,
+                false,
+                "Clean up yard web on atlas",
+                "Clean up",
+            ),
+            (
+                "teardown",
+                &[],
+                yard,
+                false,
+                "Remove yard web on atlas",
+                "Remove yard",
+            ),
+            (
+                "ssh-agent",
+                &["lock"],
+                yard,
+                false,
+                "End the temporary key access to yard web on atlas",
+                "End key access",
+            ),
+            (
+                "config",
+                &["sync", "pull", "--set-aside"],
+                None,
+                false,
+                "Take the shared version on atlas",
+                "Take the shared version",
+            ),
+            // A repair that no control of the window asks for.
+            (
+                "herdr",
+                &["restart"],
+                yard,
+                false,
+                "Restart Herdr: yard web on atlas",
+                "Restart Herdr",
+            ),
+            (
+                "herdr",
+                &["later"],
+                yard,
+                false,
+                "Change yard web on atlas",
+                "Confirm change",
+            ),
             // The saved note of an operation has the command only.
             (
                 "config",
@@ -416,7 +680,7 @@ mod tests {
             ),
         ] {
             let task = task(command, arguments, yard, new);
-            assert_eq!((&*task.title, task.confirm), (title, confirm));
+            assert_eq!((&*task.title, &*task.confirm), (title, confirm));
         }
         let local = Task::new(
             "stop",
@@ -442,6 +706,11 @@ mod tests {
         let nothing = "There is nothing to undo.";
         assert_eq!(undo(Some("not-needed")), (nothing.into(), None));
         assert!(undo(Some("recreatable")).0.starts_with("Not itself, but"));
+        // Nothing is lost with a project that was only added.
+        let add = task("clone", &["https://example.org/a.git"], Some("web"), false);
+        let added = add.undo(Some(&PlanRecovery::from("recreatable".to_owned())));
+        let back = "Yes. To go back, remove the project from the yard.";
+        assert_eq!(added, (back.into(), None));
         assert_eq!(
             undo(Some("irreversible")),
             ("No.".into(), Some("This cannot be undone."))
@@ -449,6 +718,22 @@ mod tests {
         for unknown in [None, Some("later")] {
             let worst = "Subyard does not say whether this can be undone.";
             assert_eq!(undo(unknown), ("Subyard does not say.".into(), Some(worst)));
+        }
+    }
+
+    #[test]
+    fn what_ends_a_yard_says_first_that_nothing_may_be_connected_to_it() {
+        for (command, arguments, said) in [
+            ("stop", &[][..], true),
+            ("teardown", &[], true),
+            ("teardown", &["--full"], true),
+            ("cleanup", &["--hard"], true),
+            ("cleanup", &["--soft"], false),
+            ("start", &[], false),
+        ] {
+            let first = task(command, arguments, Some("web"), false).first;
+            assert_eq!(first.is_some(), said, "{command}");
+            assert!(first.is_none_or(|first| first.contains("Herdr")));
         }
     }
 
@@ -471,5 +756,11 @@ mod tests {
         );
         assert_eq!(title("config", None), "A change of the settings of atlas");
         assert_eq!(title("keys", None), "Share the secrets of atlas now");
+        assert_eq!(
+            title("cleanup", yard),
+            "Clean up or rebuild yard web on atlas"
+        );
+        assert_eq!(title("clone", yard), "Add a project to yard web on atlas");
+        assert_eq!(title("teardown", yard), "Remove yard web on atlas");
     }
 }

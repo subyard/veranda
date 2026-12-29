@@ -23,6 +23,13 @@ fn unavailable<T>(function: Function) -> Part<T> {
     let old = Subyard::new("0.42.1", CONTRACT_REVISION - 1, vec![]);
     Part::Unavailable(old.offers(function).unwrap_err())
 }
+/// Offers what a repair needs.
+fn complete() -> Subyard {
+    let functions = [Function::Changes, Function::YardChecks];
+    let needs = functions.iter().flat_map(|function| function.needs());
+    let needs = needs.map(|need| need.as_str().to_owned()).collect();
+    Subyard::new("0.43.0", CONTRACT_REVISION, needs)
+}
 fn yard(readiness: Option<Value>) -> LocalYard {
     let mut yard = fleet(None).owner.yards.remove(0);
     yard.readiness = readiness.map(|value| serde_json::from_value(value).unwrap());
@@ -46,6 +53,7 @@ fn problems_of(yard: &LocalYard, readiness: Option<&Part<Readiness>>) -> Vec<Che
     problems(&YardFacts {
         fresh: true,
         host: "atlas",
+        subyard: &complete(),
         yard,
         yards: 1,
         readiness: now(readiness),
@@ -389,6 +397,7 @@ fn the_examples_of_the_contract_are_told_as_they_are() {
     let checks = yard_checks(&YardFacts {
         fresh: true,
         host: "atlas",
+        subyard: &complete(),
         yard: &yard,
         yards: 2,
         readiness: now(Some(&readiness)),
@@ -414,6 +423,7 @@ fn the_examples_of_the_contract_are_told_as_they_are() {
         local: true,
         subyard: &subyard,
         yards: &[yard.clone(), yard.clone()],
+        release: now(None),
         sync: now(Some(&sync)),
         network: now(Some(&network)),
     });
@@ -472,6 +482,7 @@ fn a_host_lists_the_network_from_two_yards_on_and_names_a_newer_subyard() {
             local: false,
             subyard: &subyard,
             yards,
+            release: now(None),
             sync: now(None),
             network: now(Some(&network)),
         })
@@ -503,6 +514,7 @@ fn what_is_on_its_way_keeps_its_place_and_concludes_nothing() {
         yard_checks(&YardFacts {
             fresh,
             host: "atlas",
+            subyard: &complete(),
             yard: &old,
             yards: 2,
             readiness: part(there.then_some(&readiness), current),
@@ -533,4 +545,141 @@ fn what_is_on_its_way_keeps_its_place_and_concludes_nothing() {
             "the row keeps its height"
         );
     }
+}
+
+#[test]
+fn a_problem_has_the_button_that_the_host_offers_only_while_it_is_current() {
+    let repair = |command: &str, arguments: &[&str]| json!({"command": command, "arguments": arguments, "yard": "default"});
+    let readiness = |freshness: &str| {
+        let mut answer = fixture("yard-readiness");
+        answer["freshness"] = freshness.into();
+        answer["records"] = json!([
+            {"kind": "security", "state": "drift", "findings": [
+                {"id": "a", "reason": "r"},
+                {"id": "b", "reason": "r", "repair": repair("init", &[])}]},
+            {"kind": "resource", "profile": "herdr", "name": "herdr", "state": "drift", "findings": [
+                {"id": "core-stopped", "reason": "r", "repair": repair("herdr", &["up"])},
+                {"id": "later", "reason": "r", "repair": repair("teardown", &[])}]}
+        ]);
+        read::<Readiness>(answer)
+    };
+    let mut yard = yard(None);
+    yard.name = "default".into();
+    let offers = |checks: Vec<Check>| -> Vec<_> {
+        let offers = checks.into_iter().map(|check| check.offer);
+        let button = |offer: Box<Offer>| offer.action().button();
+        offers.map(|offer| offer.map(button)).collect()
+    };
+    let current = readiness("current");
+    let shown = problems_of(&yard, Some(&current));
+    let set_up = Some("Set up and start Herdr".to_owned());
+    let apply = Some("Apply settings".to_owned());
+    assert_eq!(offers(shown), [None, apply, set_up, None]);
+    let old = readiness("stale");
+    assert!(offers(problems_of(&yard, Some(&old)))
+        .iter()
+        .all(Option::is_none));
+    // The answer is about what was before the last change.
+    let earlier = yard_checks(&YardFacts {
+        fresh: true,
+        host: "atlas",
+        subyard: &complete(),
+        yard: &yard,
+        yards: 1,
+        readiness: Known {
+            part: Some(&current),
+            current: false,
+            asked: true,
+        },
+        settings: now(None),
+        profiles: now(None),
+        network: now(None),
+    });
+    assert!(offers(earlier).iter().all(Option::is_none));
+    // Without this function the repair can belong to another host.
+    let silent = Subyard::new("0.43.0", CONTRACT_REVISION, vec![]);
+    let Part::Read(readiness) = &current else {
+        unreachable!()
+    };
+    let found = Found::in_records(readiness, Some((&silent, "default")));
+    assert!(offers(found.problems).iter().all(Option::is_none));
+}
+
+#[test]
+fn an_unfinished_update_is_said_and_has_its_way_out() {
+    let changes = |revision| {
+        let needs = Function::Changes.needs().iter();
+        let needs = needs.map(|need| need.as_str().to_owned()).collect();
+        Subyard::new("0.43.0", revision, needs)
+    };
+    let row = |subyard: &Subyard, release: Known<Release>| {
+        let checks = host_checks(&HostFacts {
+            look: None,
+            fresh: true,
+            local: true,
+            subyard,
+            yards: &[],
+            release,
+            sync: now(None),
+            network: now(None),
+        });
+        checks[1].clone()
+    };
+    let current = changes(CONTRACT_REVISION);
+    let state = |status: &str| {
+        let release = read(json!({"status": status, "next": "yard migrate"}));
+        row(&current, now(Some(&release)))
+    };
+    // What an older Subyard cannot tell is said, with the way to it.
+    let old = changes(CONTRACT_REVISION - 1);
+    let answer = unavailable(Function::ReleaseState);
+    let unknown = row(&old, now(Some(&answer)));
+    assert_eq!(unknown.state, CheckState::Ok);
+    let detail = unknown.detail.unwrap();
+    assert!(
+        detail.contains("cannot be read") && detail.contains("Needs Subyard"),
+        "{detail}"
+    );
+    for (status, shown, text) in [
+        ("ready", CheckState::Ok, "works with this Veranda"),
+        (
+            "recovering",
+            CheckState::Problem,
+            "its update is not finished",
+        ),
+        (
+            "migration-required",
+            CheckState::Problem,
+            "its update is not finished",
+        ),
+        (
+            "operator-action-required",
+            CheckState::Problem,
+            "needs care",
+        ),
+        ("unknown", CheckState::Unknown, "its state is unknown"),
+        ("a-later-word", CheckState::Unknown, "its state is unknown"),
+    ] {
+        let check = state(status);
+        let sentence = format!("Subyard 0.43.0: {text}");
+        assert_eq!((check.state, check.sentence), (shown, sentence), "{status}");
+        assert_eq!(check.offer.is_some(), shown == CheckState::Problem);
+        let detail = check.detail.unwrap_or_default();
+        assert!(!detail.contains("migrate"), "only advanced details name it");
+        assert_eq!(check.raw.is_some(), status != "ready");
+    }
+    let button = |check: Check| check.offer.unwrap().action().button();
+    assert_eq!(button(state("recovering")), "Finish update");
+    // An older Subyard cannot be asked for that alone.
+    let release = read(json!({"status": "migration-required"}));
+    let old = row(&changes(CONTRACT_REVISION - 1), now(Some(&release)));
+    assert_eq!(button(old), "Update Subyard");
+    // Nothing is concluded without an answer.
+    let waits = Known {
+        asked: true,
+        ..now(None)
+    };
+    assert_eq!(row(&current, waits).state, CheckState::Checking);
+    let failed = Part::Failed(NativeError::new("rpc_timeout", "No answer."));
+    assert_eq!(row(&current, now(Some(&failed))).state, CheckState::Unknown);
 }

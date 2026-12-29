@@ -11,6 +11,8 @@
 .tabs viewswitcher button > stack > box.wide { padding-left: 2px; padding-right: 2px; }
 viewswitcherbar viewswitcher button > stack > box.narrow label { padding-left: 0; padding-right: 0; }
 viewswitcherbar actionbar > revealer > box { border-spacing: 0; }
+/* With large text the title leaves room for all buttons of a narrow window. */
+headerbar windowtitle .title { padding-left: 3px; padding-right: 3px; }
 .operation { padding: 8px 12px; }
 
 .badge {

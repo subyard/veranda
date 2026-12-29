@@ -36,11 +36,13 @@ struct Row {
     /// The name for users.
     name: &'static str,
     needs: &'static [Capability],
+    /// The contract revision whose engines do it right, if no capability tells it.
+    revision: u32,
 }
 
 /// One row makes the variant and all that is known about it, so none can be left out.
 macro_rules! functions {
-    ($($(#[$note:meta])* $function:ident: $key:literal, $name:literal, [$($need:ident),+ $(,)?];)+) => {
+    ($($(#[$note:meta])* $function:ident: $key:literal, $name:literal, $(since $revision:literal,)? [$($need:ident),+ $(,)?];)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Function {
             $($(#[$note])* $function,)+
@@ -53,6 +55,7 @@ macro_rules! functions {
                         key: $key,
                         name: $name,
                         needs: &[$(Capability::$need),+],
+                        revision: 0 $(+ $revision)?,
                     },)+
                 }
             }
@@ -74,11 +77,56 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    /// Also the only session whose repairs may be used.
     YardChecks: "yardChecks", "Problems of a yard", [YardReadinessDetailV1];
     Network: "network", "Network", [NetworkStatusV1];
     SettingsHistory: "settingsHistory", "History of the settings", [HostSyncHistoryV1];
     KnownHosts: "knownHosts", "Servers a host knows", [HostListV1];
+    ReleaseState: "releaseState", "State of Subyard", [ReleaseReadinessV1];
     SettingsReview: "settingsReview", "Check of the settings", [SettingsReviewV1];
+    AddProject: "addProject", "New projects from Git", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    RemoveProject: "removeProject", "Removing projects", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    CodingTools: "codingTools", "Coding tools", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    UpdateSubyard: "updateSubyard", "Updates of Subyard", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    /// Before revision 7 its output breaks the session, which no capability tells.
+    FinishMigration: "finishMigration", "Finishing an update", since 7, [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    RebuildYard: "rebuildYard", "Cleaning up and rebuilding yards", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    RemoveYard: "removeYard", "Removing yards", [
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
     /// Of a running operation or request. Closing a session needs nothing: the end of input
     /// cancels what it runs.
     Cancellation: "cancellation", "Cancellation", [Cancellation];
@@ -152,10 +200,42 @@ impl Function {
     pub fn needs(self) -> &'static [Capability] {
         self.row().needs
     }
+    /// The lowest contract revision that offers it, or 0 if its capabilities say all.
+    pub fn revision(self) -> u32 {
+        self.row().revision
+    }
+    /// Every function that a request for `operation.plan` needs.
+    pub(crate) fn of_request(command: &str, arguments: &[impl AsRef<str>]) -> Vec<Self> {
+        let mut functions = vec![Self::of_command(command)];
+        let (first, last) = (arguments.first(), arguments.last());
+        // They act on what the synchronization status shows. Elsewhere the word is a name.
+        if matches!(command, "config" | "keys") && first.map(AsRef::as_ref) == Some("sync") {
+            functions.push(Self::Synchronization);
+        }
+        // Always the last argument here, so a value with these words is not taken for one.
+        match (command, last.map(AsRef::as_ref)) {
+            ("config", Some("--pull")) => functions.push(Self::ReceiveAndSave),
+            ("config", Some("--set-aside")) => functions.push(Self::TakeShared),
+            _ => {}
+        }
+        functions
+    }
+    fn of_command(command: &str) -> Self {
+        match command {
+            "clone" => Self::AddProject,
+            "remove" => Self::RemoveProject,
+            "integration" => Self::CodingTools,
+            "update" => Self::UpdateSubyard,
+            "migrate" => Self::FinishMigration,
+            "cleanup" => Self::RebuildYard,
+            "teardown" => Self::RemoveYard,
+            _ => Self::Changes,
+        }
+    }
     /// The first Subyard release with everything that the function needs.
     pub fn first_release(self) -> &'static str {
         let since = self.needs().iter().map(|need| need.since()).max();
-        first_release(since.unwrap_or(0))
+        first_release(since.unwrap_or(0).max(self.revision()))
     }
 }
 
@@ -253,7 +333,9 @@ impl Subyard {
     /// Whether this host offers the function, or which side needs an update for it.
     pub fn offers(&self, function: Function) -> Result<(), Unavailable> {
         let missing = self.missing(function);
-        let Some(since) = missing.iter().map(|need| need.since()).max() else {
+        let early = Some(function.revision()).filter(|since| *since > self.revision);
+        let since = missing.iter().map(|need| need.since()).chain(early);
+        let Some(since) = since.max() else {
             return Ok(());
         };
         Err(self.say(match self.revision.cmp(&CONTRACT_REVISION) {

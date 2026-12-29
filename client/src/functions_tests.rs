@@ -45,8 +45,12 @@ fn each_function_is_offered_or_names_the_side_to_update() {
             here.set_local();
             assert_eq!(here.offers(function).unwrap_err().text, text);
         }
-        // The revision alone refuses nothing.
-        for revision in [0, CONTRACT_REVISION, CONTRACT_REVISION + 1] {
+        // The revision alone refuses nothing, except where the table names one.
+        for revision in [
+            function.revision(),
+            CONTRACT_REVISION,
+            CONTRACT_REVISION + 1,
+        ] {
             let all = Capability::ALL.iter().map(|has| has.as_str().into());
             let subyard = Subyard::new("0.42.1", revision, all.collect());
             assert_eq!(subyard.offers(function), Ok(()));
@@ -74,6 +78,21 @@ fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
     for (revision, release) in [(3, "0.34.0"), (4, "0.37.0"), (6, "0.39.0"), (7, "0.43.0")] {
         assert_eq!(first_release(revision), release);
     }
+}
+
+/// The previous release has every capability for it, but its answer breaks the session.
+#[test]
+fn finishing_an_update_is_not_offered_before_the_release_that_fixed_it() {
+    let all = || Capability::ALL.iter().map(|has| has.as_str().into());
+    let previous = Subyard::new("0.42.1", 6, all().collect());
+    let answer = previous.offers(Function::FinishMigration).unwrap_err();
+    assert_eq!(answer.reason, Reason::UpdateSubyard);
+    assert_eq!(
+        answer.text,
+        "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+    );
+    assert_eq!(Function::FinishMigration.first_release(), "0.43.0");
+    assert_eq!(previous.offers(Function::UpdateSubyard), Ok(()));
 }
 
 fn sources(directory: &Path, found: &mut Vec<PathBuf>) {

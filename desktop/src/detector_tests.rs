@@ -5,10 +5,11 @@
 /// Words of the sentences of Veranda after "yard". Any other one is taken for a command, so a new
 /// sentence is looked at once by whoever adds it.
 const AFTER_YARD: &[&str] = &[
-    "and", "any", "by", "can", "cannot", "changed", "checks", "did", "do", "for", "gets", "has",
-    "hides", "identity", "if", "in", "installs", "is", "itself", "keeps", "kind", "may", "need",
-    "network", "of", "on", "or", "reaches", "returns", "running", "runs", "should", "state",
-    "that", "to", "until", "uses", "what", "when", "with", "yet",
+    "and", "any", "by", "can", "cannot", "changed", "checks", "did", "do", "ends", "first", "for",
+    "from", "gets", "has", "hides", "identity", "if", "in", "instead", "installs", "is", "itself",
+    "keep", "keeps", "kind", "may", "need", "needs", "network", "of", "on", "or", "reaches",
+    "returns", "running", "runs", "should", "state", "that", "to", "until", "uses", "what", "when",
+    "with", "yet",
 ];
 /// Whole names that tests give to hosts, yards, projects and environments, names of packages and
 /// ordinary words.
@@ -35,7 +36,10 @@ const NAMES: &[&str] = &[
     "read-only",
     "resource-only",
     "set-aside",
+    "shop-2",
+    "shop-3",
     "sign-in",
+    "sign-ins",
     "web",
     "web-one",
     "web-two",

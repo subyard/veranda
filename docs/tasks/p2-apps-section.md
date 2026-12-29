@@ -22,12 +22,14 @@ its switches remain.
    checks in fixed order: this computer, yard, route, app. Rows and actions come from the data, so
    another app needs no new screen.
 3. [ ] Detect Herdr Desktop, Orca Desktop, VS Code and its Remote - SSH extension on this computer.
-4. [ ] Coding tool switches in the same section; Herdr and Orca leave the profile list.
+4. [ ] Coding tool switches in the same section; Herdr and Orca leave the profile list. The checked
+   action (`Action` in `client/src/actions.rs`), the texts of its plan and its review exist for turning a
+   coding tool on and off; the switches are missing.
 5. [ ] Offer the apps found on this computer when a yard is created.
 
 ## Acceptance
 - For every state a test shows the sentence and the button; a check that cannot be made is never
   shown as passed.
 - The confirmation for turning an app off names the sessions that end.
-- Is a section of the [window](design/window.md). For the repair buttons it depends on
-  [p2-no-terminal-actions.md](p2-no-terminal-actions.md).
+- Is a section of the [window](design/window.md). Its repair buttons are those of
+  [`checks.rs`](../../desktop/src/checks.rs).

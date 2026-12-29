@@ -530,10 +530,9 @@ fn told(outcome: Outcome, given: bool) -> Told {
 fn the_end_of_a_stream_says_whether_something_changed() {
     let refused = |code: &str| {
         let data = json!({"schemaVersion":1,"refusals":[{"source":"host","code":code,"text":"t","next":"run it"}]});
-        NativeError {
-            refusals: veranda_lib::refusals::parse(&data).ok(),
-            ..NativeError::new("owner_request_failed", "Fixed text.")
-        }
+        let mut error = NativeError::new("owner_request_failed", "Fixed text.");
+        error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+        error
     };
     for (outcome, start, end) in [
         (
@@ -633,9 +632,10 @@ fn the_restart_notice_agrees_with_what_the_plan_asks() {
 fn a_used_password_is_not_asked_for_again_at_once() {
     let data = json!({"schemaVersion":1,"refusals":[
         {"source":"host","code":"root-authorization-unavailable","text":"t"}]});
-    let refused = || NativeError {
-        refusals: veranda_lib::refusals::parse(&data).ok(),
-        ..NativeError::new("owner_request_failed", "Fixed text.")
+    let refused = || {
+        let mut error = NativeError::new("owner_request_failed", "Fixed text.");
+        error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+        error
     };
     let used = told(Outcome::Unknown(refused()), true);
     assert!(used.text.starts_with("The password was used"));

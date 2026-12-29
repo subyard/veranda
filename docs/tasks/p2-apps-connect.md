@@ -35,7 +35,10 @@ remains, after p2-no-terminal-actions and p2-apps-section.
 3. [ ] Connect for Orca without showing the link. Without Tailscale, say that it cannot be done yet.
 4. [ ] Remaining checks: key accepted, address reachable, yard known to the app, projects visible, old
    entry after the yard was recreated. Each has one repair button.
-5. [ ] Disconnect this computer; connect a phone or another computer.
+5. [ ] Connect a phone or another computer.
+6. [ ] `Disconnect this computer`: ends the use of a yard from Herdr on this computer. The button is on the
+   Apps page and beside the refusal of an operation because the yard is in use. Until then that refusal
+   names the yard and says what to close.
 
 ## Acceptance
 - From an installed Subyard and an empty Herdr, the yard and its projects appear in Herdr using only

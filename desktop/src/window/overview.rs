@@ -5,21 +5,29 @@ use super::*;
 use subyard_veranda::checks::{
     host_checks, problem_count, yard_checks, Check, CheckState, HostFacts, Known, When, YardFacts,
 };
+use subyard_veranda::follow_ups::Left;
+use subyard_veranda::sections::Gate;
 use subyard_veranda::status::{
     failure, hides_yards, host_state, said, shown, yard_state, Icon, Power as Can,
 };
 use subyard_veranda::wording::{self, plural};
+use veranda_lib::actions::Place;
 use veranda_lib::client::Part;
 use veranda_lib::local_fleet::YardKey;
 
 /// Opens the plan that creates a yard which Subyard only knows by its settings.
 const CREATE: &str = "Create…";
+const CREATE_YARD: &str = "Create yard…";
+const ADD_PROJECT: &str = "Add project…";
 
 struct CheckRow {
     root: gtk::Widget,
     row: adw::ActionRow,
     icon: gtk::Image,
     next: gtk::Image,
+    /// The way out that the host offers.
+    repair: gtk::Button,
+    offer: Rc<RefCell<Option<Action>>>,
     target: Rc<Cell<Option<Section>>>,
 }
 impl Row for CheckRow {
@@ -33,7 +41,17 @@ impl CheckRow {
         let icon = image(Icon::Info);
         let next = next();
         row.add_prefix(&icon);
+        let repair = gtk::Button::builder().valign(gtk::Align::Center).build();
+        row.add_suffix(&repair);
         row.add_suffix(&next);
+        let offer = Rc::new(RefCell::new(None::<Action>));
+        let (send, offered) = (sender.clone(), offer.clone());
+        repair.connect_clicked(move |_| {
+            let action = offered.borrow().clone();
+            if let Some(action) = action {
+                send.send(action);
+            }
+        });
         let target = Rc::new(Cell::new(None::<Section>));
         let (sender, opens) = (sender.clone(), target.clone());
         row.connect_activated(move |_| {
@@ -46,10 +64,21 @@ impl CheckRow {
             row,
             icon,
             next,
+            repair,
+            offer,
             target,
         }
     }
-    fn set(&self, check: &Check, advanced: bool) {
+    /// `changes` is whether a plan can be asked for now.
+    fn set(&self, check: &Check, connection: &Option<String>, changes: &Gate, advanced: bool) {
+        let request = check.offer.as_ref().map(|offer| {
+            let label = format!("{}…", offer.action().button());
+            name_button(&self.repair, &label);
+            Action::request(connection.clone(), offer.request())
+        });
+        self.repair.set_visible(request.is_some());
+        allow(&self.repair, changes, true);
+        *self.offer.borrow_mut() = request;
         let checked = check.time.as_ref().map(|(said, time)| {
             let time = match time {
                 When::Text(time) => moment(time),
@@ -108,7 +137,7 @@ impl Power {
             });
         }
     }
-    fn set(&self, can: Can, gate: &subyard_veranda::sections::Gate) {
+    fn set(&self, can: Can, gate: &Gate) {
         for (button, shown) in [
             (&self.start, can.start),
             (&self.stop, can.stop),
@@ -167,6 +196,7 @@ struct ProjectLine {
     row: adw::ActionRow,
     code: gtk::Button,
     terminal: gtk::Button,
+    remove: gtk::Button,
 }
 impl Row for ProjectLine {
     fn root(&self) -> &gtk::Widget {
@@ -188,13 +218,62 @@ impl ProjectLine {
         };
         let code = button("veranda-code-symbolic", "vscode");
         let terminal = button("veranda-terminal-symbolic", "shell");
+        let remove = icon_button("veranda-remove-symbolic", "");
+        let (send, id) = (sender.clone(), id.to_owned());
+        remove.connect_clicked(move |_| send.send(Action::RemoveProject(id.clone())));
+        row.add_suffix(&remove);
         Self {
             root: row.clone().upcast(),
             row,
             code,
             terminal,
+            remove,
         }
     }
+}
+
+/// What an operation left to do on the host.
+struct LeftLine {
+    root: gtk::Widget,
+    row: adw::ActionRow,
+    icon: gtk::Image,
+    done: gtk::Button,
+}
+impl Row for LeftLine {
+    fn root(&self) -> &gtk::Widget {
+        &self.root
+    }
+}
+impl LeftLine {
+    fn new(left: &Left, sender: &Sender) -> Self {
+        let row = row();
+        let icon = image(Icon::Info);
+        row.add_prefix(&icon);
+        let done = gtk::Button::with_label("Done");
+        done.set_valign(gtk::Align::Center);
+        let (sender, left) = (sender.clone(), left.clone());
+        done.connect_clicked(move |_| sender.send(Action::Done(left.clone())));
+        row.add_suffix(&done);
+        Self {
+            root: row.clone().upcast(),
+            row,
+            icon,
+            done,
+        }
+    }
+}
+
+/// A row at the end of a list that adds to it.
+fn adding(title: &str, sender: &Sender, action: Action) -> adw::ActionRow {
+    let line = row();
+    line.set_title(title);
+    let plus = gtk::Image::from_icon_name("veranda-add-symbolic");
+    plus.set_accessible_role(gtk::AccessibleRole::Presentation);
+    line.add_prefix(&plus);
+    line.set_activatable(true);
+    let send = sender.clone();
+    line.connect_activated(move |_| send.send(action.clone()));
+    line
 }
 
 pub struct Overview {
@@ -210,6 +289,8 @@ pub struct Overview {
     yards: Group<YardKey, YardLine>,
     create: adw::ActionRow,
     projects: Group<String, ProjectLine>,
+    add: adw::ActionRow,
+    left: Group<Left, LeftLine>,
     no_projects: gtk::Label,
     details: Facts,
     support: Facts,
@@ -256,24 +337,23 @@ impl Overview {
 
         let checks = Group::new("Checks");
         let yards = Group::new("Yards");
-        let create = row();
-        create.set_title("Create yard…");
-        let plus = gtk::Image::from_icon_name("veranda-add-symbolic");
-        plus.set_accessible_role(gtk::AccessibleRole::Presentation);
-        create.add_prefix(&plus);
-        create.set_activatable(true);
-        let send = sender.clone();
-        create.connect_activated(move |_| send.send(Action::Create));
+        let create = adding(CREATE_YARD, &sender, Action::Create);
         yards.list.append(&create);
         let projects = Group::new("Projects");
         let no_projects = text("dim-label");
         no_projects.set_text("No projects in this yard yet.");
-        projects.root.append(&no_projects);
+        projects
+            .root
+            .insert_child_after(&no_projects, Some(&projects.head));
+        let add = adding(ADD_PROJECT, &sender, Action::AddProject);
+        projects.list.append(&add);
+        let left = Group::new("Still to do");
         let details = Facts::new("Details");
         let support = Facts::new("Details for support");
 
         let page = gtk::Box::new(Orientation::Vertical, 24);
         page.append(&head);
+        page.append(&left.root);
         page.append(&checks.root);
         page.append(&yards.root);
         page.append(&projects.root);
@@ -291,6 +371,8 @@ impl Overview {
             yards,
             create,
             projects,
+            add,
+            left,
             no_projects,
             details,
             support,
@@ -305,13 +387,42 @@ impl Overview {
         point.add_setter(&self.line, "orientation", Some(&vertical));
     }
 
-    fn set_checks(&self, checks: &[Check], advanced: bool) {
+    /// `host` is the open one, as sentences name it.
+    fn set_left(&self, left: &[Left], host: Place<'_>, writable: bool) {
+        self.left
+            .update(left.to_vec(), |left| LeftLine::new(left, &self.sender));
+        for ((_, line), left) in self.left.rows.borrow().iter().zip(left) {
+            let text = left.text(host);
+            let asks = left.asks_user(host);
+            let ends = if asks {
+                ""
+            } else {
+                "This line goes away when it is done."
+            };
+            set_row(&line.row, &text, ends);
+            let user = left.needs_user(host);
+            set_icon(&line.icon, if user { Icon::Attention } else { Icon::Info });
+            set_name(&line.done, &format!("Done: {text}"));
+            line.done.set_visible(asks);
+            line.done.set_sensitive(writable);
+        }
+        self.left.set_count(left.len());
+        self.left.root.set_visible(!left.is_empty());
+    }
+
+    fn set_checks(
+        &self,
+        checks: &[Check],
+        connection: &Option<String>,
+        changes: &Gate,
+        advanced: bool,
+    ) {
         self.checks.update(
             checks.iter().map(|check| check.id.clone()).collect(),
             |_| CheckRow::new(&self.sender),
         );
         for ((_, row), check) in self.checks.rows.borrow().iter().zip(checks) {
-            row.set(check, advanced);
+            row.set(check, connection, changes, advanced);
         }
         self.checks.root.set_visible(!checks.is_empty());
     }
@@ -408,9 +519,22 @@ impl Window {
                 );
                 allow(&line.code, sessions, true);
                 allow(&line.terminal, sessions, true);
+                set_name(&line.remove, &format!("Remove {}", project.name));
+                allow(&line.remove, &gates.removing, true);
             }
             page.projects.set_count(yard.projects.len());
-            page.projects.list.set_visible(!yard.projects.is_empty());
+            let adding = &gates.adding;
+            set_row(
+                &page.add,
+                ADD_PROJECT,
+                adding.reason.as_deref().unwrap_or_default(),
+            );
+            page.add.set_sensitive(adding.open);
+            page.add.set_visible(!failed);
+            // An empty list would be a line.
+            page.projects
+                .list
+                .set_visible(!yard.projects.is_empty() || !failed);
             page.no_projects.set_visible(yard.projects.is_empty());
             let mut facts = vec![("Type".into(), wording::kind(yard).into())];
             if let Some(role) = &yard.role {
@@ -434,6 +558,7 @@ impl Window {
                 fresh,
                 host: &host.label,
                 yard,
+                subyard: &snapshot.subyard,
                 yards: snapshot.owner.yards.len(),
                 readiness: part(
                     slow.and_then(|parts| parts.readiness.as_ref()),
@@ -495,7 +620,7 @@ impl Window {
             let creation = &gates.creation;
             set_row(
                 &page.create,
-                "Create yard…",
+                CREATE_YARD,
                 creation.reason.as_deref().unwrap_or_default(),
             );
             page.create.set_sensitive(creation.open);
@@ -518,6 +643,11 @@ impl Window {
                     local,
                     subyard: &snapshot.subyard,
                     yards,
+                    release: part(
+                        slow.and_then(|parts| parts.release.as_ref()),
+                        slow_current,
+                        asked,
+                    ),
                     sync: part(known.map(|details| details.sync()), current, asked),
                     look: look.and_then(|(current, part)| part.value().ok().filter(|_| current)),
                     network: part(slow.map(|parts| &parts.network), slow_current, asked),
@@ -537,7 +667,22 @@ impl Window {
             .root
             .set_visible(!yard && host.snapshot.is_some() && !hidden);
         page.projects.root.set_visible(yard);
-        page.set_checks(&checks, advanced);
+        page.set_checks(&checks, &scope.connection, changes, advanced);
+        let place = match &host.connection {
+            None => Place::Here,
+            Some(_) => Place::Server(&host.label),
+        };
+        let left: Vec<_> = {
+            let state = self.state.borrow();
+            let left = state.follow_ups.iter();
+            let key = model.state_key_for(&host.connection, None);
+            left.filter(|left| Some(&left.scope) == key.as_ref())
+                .cloned()
+                .collect()
+        };
+        page.set_left(&left, place, self.state_writable.get());
+        let left = left.iter().filter(|left| left.needs_user(place));
+        let left: Vec<_> = left.map(|left| left.text(place)).collect();
         for section in Section::ALL {
             let of = |check: &&Check| check.target.unwrap_or(Section::Overview) == section;
             // The dot of this page stays as it is until the new answer is there.
@@ -553,7 +698,9 @@ impl Window {
             let needs = checks.iter().filter(of);
             let needs = needs
                 .filter(|check| matches!(check.state, CheckState::Attention | CheckState::Problem));
-            let needs: Vec<_> = needs.map(|check| check.sentence.as_str()).collect();
+            let needs = needs.map(|check| check.sentence.as_str());
+            let own = left.iter().filter(|_| section == Section::Overview);
+            let needs: Vec<_> = own.map(String::as_str).chain(needs).collect();
             self.mark(section, &needs);
         }
     }

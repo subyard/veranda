@@ -1,5 +1,6 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
+mod add_project;
 mod bottom;
 mod connect;
 mod create;
@@ -23,6 +24,7 @@ mod settings;
 mod shared_page;
 mod sharing;
 use action::{Action, Callback};
+use add_project::AddProjectDialog;
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
 use connect::ConnectPage;
@@ -53,6 +55,7 @@ use std::time::Duration;
 use subyard_veranda::checks::Known;
 use subyard_veranda::failure as failures;
 use subyard_veranda::fleet;
+use subyard_veranda::follow_ups::Marks;
 use subyard_veranda::model::{Basis, Model, ReadAction, Standing};
 use subyard_veranda::navigator::{self as navigation, Folded, NavKey};
 use subyard_veranda::operation::{Button, Operation, Phase as OperationPhase, BUSY_EXECUTE};
@@ -70,11 +73,12 @@ use subyard_veranda::state::{
 use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
-use subyard_veranda::worker::{Details, OwnerCommand, Planning, Update, Worker};
+use subyard_veranda::worker::{Details, OwnerCommand, Planning, Remainder, Update, Worker};
+use veranda_lib::actions::{Action as Planned, Extent};
 use veranda_lib::client::{product_version, Part, Setting, SlowParts};
 use veranda_lib::functions::Function;
 use veranda_lib::history::History;
-use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
+use veranda_lib::local_fleet::{LocalProject, LocalYard, NativeError, YardKey};
 use veranda_lib::protocol::ReadinessFreshness;
 use veranda_lib::shared::state::HostKey;
 use veranda_lib::words::visible;
@@ -163,6 +167,7 @@ struct Window {
     stack: adw::ViewStack,
     overview: Overview,
     creation: Rc<CreateDialog>,
+    adding: Rc<AddProjectDialog>,
     connect: ConnectPage,
     workspace_content: gtk::Box,
     flow: RefCell<Option<Flow>>,
@@ -199,6 +204,12 @@ struct Menu {
     changes: Option<String>,
     sessions: Option<String>,
     details: bool,
+    /// The entries for a yard that is there, and for one with something to clean up.
+    exists: bool,
+    clean: bool,
+    /// Why a host that takes other changes cannot be updated or cannot finish an update.
+    update: Option<String>,
+    finish: Option<String>,
 }
 impl Menu {
     fn model(&self) -> gio::Menu {
@@ -216,8 +227,20 @@ impl Menu {
                 self.changes.as_deref(),
                 &section(&[("_Apply settings…", "apply")]),
             );
+            if self.clean {
+                menu.append_section(None, &section(&[("_Clean up…", "clean")]));
+            }
+            if self.exists {
+                menu.append_section(None, &section(&[("_Remove yard…", "remove-yard")]));
+            }
             section(&[("Open a _terminal…", "terminal")])
         } else {
+            for (reason, title, action) in [
+                (&self.update, "_Update Subyard…", "update"),
+                (&self.finish, "_Finish update…", "finish"),
+            ] {
+                menu.append_section(reason.as_deref(), &section(&[(title, action)]));
+            }
             if self.remote {
                 menu.append_section(
                     None,
@@ -316,9 +339,10 @@ impl Window {
     }
 
     /// The dialogs that belong to the open object.
-    fn dialogs(&self) -> [&Popup; 4] {
+    fn dialogs(&self) -> [&Popup; 5] {
         [
             &self.shared_page.removal.dialog,
+            &self.adding.dialog,
             &self.creation.dialog,
             &self.settings.dialog.dialog,
             &self.repository.dialog.dialog,
@@ -528,6 +552,10 @@ impl Window {
             };
             self.environments
                 .render(&object, profiles, settings.part, callback.clone());
+            // It needs the list of projects and not the details.
+            let from_list = self.callback(model.basis());
+            self.adding
+                .render(&object, &gates.adding, model.yard(), from_list);
         }
         if scope.yard.is_none() {
             self.render_host_pages(&model, &object, &gates, answer, (current, asked), callback);
@@ -828,7 +856,21 @@ impl Window {
                 .map(|answer| answer.text)
         };
         let gates = self.gates(model);
+        let missing = |action: Planned| {
+            let read = host.snapshot.as_ref()?;
+            action
+                .offered(&read.subyard)
+                .err()
+                .map(|answer| answer.text)
+        };
+        let exists = model
+            .yard()
+            .is_some_and(|yard| yard_state(yard, None) != YardState::NotCreated);
         let menu = Menu {
+            exists,
+            clean: exists && self.cleanable(model),
+            update: missing(Planned::UPDATE_SUBYARD),
+            finish: missing(Planned::FINISH_MIGRATION),
             yard: model.yard().is_some(),
             remote: host.connection.is_some(),
             changes: reason(Function::Changes),
@@ -837,6 +879,10 @@ impl Window {
         };
         let (sessions, changes) = (gates.sessions.open, gates.changes.open);
         self.enable("apply", changes && menu.yard);
+        self.enable("clean", changes && menu.clean);
+        self.enable("remove-yard", changes && menu.exists);
+        self.enable("update", changes && !menu.yard && menu.update.is_none());
+        self.enable("finish", changes && !menu.yard && menu.finish.is_none());
         self.enable("terminal", sessions);
         self.enable("copy", sessions);
         self.enable("monitor", sessions && !menu.yard);
@@ -847,6 +893,26 @@ impl Window {
             self.more.set_menu_model(Some(&menu.model()));
             *self.menu.borrow_mut() = Some(menu);
         }
+    }
+
+    /// Whether an environment of the open yard can name something to clean up. Subyard says only in
+    /// the plan whether it does.
+    fn cleanable(&self, model: &Model) -> bool {
+        let details = self.details.borrow();
+        let known = known(model, &details).and_then(|(_, details)| details.as_ref().ok());
+        let Some(Details::Yard(details)) = known else {
+            return false;
+        };
+        details.profiles().value().is_ok_and(|profiles| {
+            let mut profiles = profiles.profiles.iter();
+            profiles.any(|profile| profile.effective() && profile.provisionable())
+        })
+    }
+
+    /// Asks for the plan of an entry of the menu.
+    fn ask(&self, action: &Planned) {
+        let scope = self.scope();
+        self.act(Action::of(scope.connection, action, scope.yard));
     }
 
     fn enable(&self, action: &str, enabled: bool) {
@@ -1216,11 +1282,82 @@ impl Window {
         }
     }
 
+    /// Everything that an operation left to do goes through here, whoever carried it out.
+    fn keep_follow_ups(&self, left: &[Remainder]) {
+        for left in left {
+            self.state.borrow_mut().keep(left, &Marks::read());
+        }
+        if !left.is_empty() {
+            self.save_state();
+            self.render();
+        }
+    }
+
+    /// A host answered: what only needed a new connection there is done.
+    fn answered(&self) {
+        let model = self.model.borrow();
+        let mut state = self.state.borrow_mut();
+        let settled = model.hosts.iter().filter(|host| {
+            let began = host.snapshot.as_ref().and_then(|read| read.session_began);
+            let key = model.state_key_for(&host.connection, None);
+            began
+                .zip(key)
+                .is_some_and(|(began, key)| state.answered(&key, began))
+        });
+        let settled = settled.count();
+        drop((model, state));
+        if settled > 0 {
+            self.save_state();
+        }
+    }
+
+    /// What the window knows after its operation succeeded, before anything is read again.
+    fn completed(&self) {
+        let (key, name, action) = {
+            let operation = self.operation.borrow();
+            let Some(operation) = operation.as_ref() else {
+                return;
+            };
+            let action = Planned::of_request(&operation.command, &operation.arguments);
+            (operation.key.clone(), operation.scope.yard.clone(), action)
+        };
+        let Some(action) = action else {
+            return;
+        };
+        if action.adds_project() {
+            self.adding.clear();
+        }
+        if !action.removes_yard() {
+            return;
+        }
+        // The yard is gone because the user wanted that, so its page gives way to the host.
+        let open = {
+            let model = self.model.borrow();
+            let here = model.selection.connection_id == key.connection;
+            let shown =
+                model.selection.yard_name.is_some() && model.selection.yard_key() == key.yard;
+            here && (shown || (name.is_some() && model.gone == name))
+        };
+        if !open {
+            return;
+        }
+        if self.front.get() != Front::Object || self.flow.borrow().is_some() {
+            self.model.borrow_mut().select(key.connection, None);
+            let selection = self.model.borrow().selection.clone();
+            self.worker.borrow().save(selection);
+        } else {
+            self.choose(key.connection, None);
+        }
+    }
+
     fn events(&self) {
         if !self.model.borrow().initialized {
             return;
         }
-        for heard in self.worker.borrow().take_operations() {
+        let worker = self.worker.borrow();
+        let ended = worker.take_operations(|left| self.keep_follow_ups(&left));
+        drop(worker);
+        for heard in ended {
             let event = heard.event;
             if let Some(id) = &event.operation_id {
                 let changed = self
@@ -1239,6 +1376,13 @@ impl Window {
                         }
                         operation.explain(event.error.as_ref(), obstacle);
                         ran = operation.ran();
+                        if ran {
+                            operation.follow_ups.clone_from(&event.follow_ups);
+                        }
+                    }
+                    if event.state == "completed" {
+                        self.completed();
+                        self.verify();
                     }
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.shared_ended(match event.state == "completed" {
@@ -1303,11 +1447,15 @@ impl Window {
                     return;
                 }
                 match state {
-                    Ok(state) => {
+                    Ok(mut state) => {
                         self.wear(state.appearance);
                         self.detail(state.advanced);
+                        let settled = state.settle_follow_ups(&Marks::read());
                         *self.state.borrow_mut() = state;
                         self.state_writable.set(true);
+                        if settled {
+                            self.save_state();
+                        }
                     }
                     Err(error) => {
                         self.report(&error);
@@ -1320,6 +1468,7 @@ impl Window {
                 }
                 model.initialize(selection.map(|selection| *selection));
                 *self.model.borrow_mut() = model;
+                self.answered();
                 self.events();
                 let missing = self.model.borrow_mut().load_missing();
                 self.worker.borrow().load(missing);
@@ -1350,6 +1499,7 @@ impl Window {
                         .read_complete(generation, &connection, current, result);
                 match action {
                     ReadAction::Applied => {
+                        self.answered();
                         self.render();
                         self.probe.read_finished(&connection, request, || {
                             success
@@ -1376,6 +1526,7 @@ impl Window {
                     .borrow_mut()
                     .loaded(&load, (session, current), result)
                 {
+                    self.answered();
                     self.render();
                 }
             }
@@ -1389,6 +1540,10 @@ impl Window {
             Update::Details { basis, result } => {
                 if self.model.borrow().standing(&basis) != Standing::Current {
                     return;
+                }
+                // Not for a page that was left: it would take the place of what is wanted now.
+                if result.is_ok() {
+                    self.worker.borrow().slow_parts(basis.clone());
                 }
                 let details = result.as_ref().ok();
                 let notice = details.and_then(|details| self.settle_drafts(details));
@@ -1445,6 +1600,7 @@ impl Window {
             Update::Password(event) => self.password_event(event),
             Update::StreamLost(id) => self.stream_lost(&id),
             Update::Planned { .. }
+            | Update::Verified { .. }
             | Update::Executed { .. }
             | Update::Discarded { .. }
             | Update::OperationCancelled { .. }
@@ -1486,12 +1642,13 @@ fn narrow_tabs(stack: &adw::ViewStack) -> adw::ViewSwitcherBar {
     bar
 }
 
-/// Lets a name of several words take two lines where it would be cut.
+/// Lets a name of several words take two lines where it would be cut. With large text it is cut like
+/// the other names, so that none of them is pushed out of the window.
 fn wrap_labels(widget: &gtk::Widget) {
     let label = widget.downcast_ref::<gtk::Label>();
     if let Some(label) = label.filter(|label| label.text().contains(' ')) {
-        label.set_ellipsize(gtk::pango::EllipsizeMode::None);
         label.set_wrap(true);
+        label.set_lines(2);
         label.set_justify(gtk::Justification::Center);
     }
     let mut child = widget.first_child();
@@ -1671,7 +1828,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .max_sidebar_width(264.0)
         .build();
     window.set_content(Some(&split));
-    for (width, folds) in [(900, false), (640, true)] {
+    // Two sides beside each other leave no room for three buttons beside the text of the bar.
+    for (width, folds) in [(900, false), (720, false), (640, true)] {
         let condition = adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             f64::from(width),
@@ -1687,10 +1845,13 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         fleet.fold_filters(&point);
         environments.fold(&point);
         shared_page.fold(&point);
-        operations.fold(&point);
+        if width <= 720 {
+            operations.fold(&point);
+        }
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
             overview.fold(&point);
+            repository.fold(&point);
             settings.fold(&point);
             fleet.fold(&point);
         }
@@ -1757,6 +1918,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         stack,
         overview,
         creation: CreateDialog::new(),
+        adding: AddProjectDialog::new(),
         connect,
         workspace_content,
         flow: RefCell::new(None),
@@ -1833,7 +1995,8 @@ impl Window {
             view.asked_from_here();
         });
         let weak = self.weak.borrow().clone();
-        for dialog in self.dialogs() {
+        let details = [&self.about_operation.dialog];
+        for dialog in self.dialogs().into_iter().chain(details) {
             let weak = weak.clone();
             dialog.connect_closed(move |_| {
                 if let Some(view) = weak.upgrade() {
@@ -1867,6 +2030,12 @@ impl Window {
             let scope = view.scope();
             view.act(Action::Plan(scope, "init".into(), vec![]));
         });
+        act("clean", |view| view.ask(&Planned::CLEAN_UP));
+        act("remove-yard", |view| {
+            view.ask(&Planned::remove_yard(Extent::Yard));
+        });
+        act("update", |view| view.ask(&Planned::UPDATE_SUBYARD));
+        act("finish", |view| view.ask(&Planned::FINISH_MIGRATION));
         act("terminal", |view| view.session("shell", false));
         act("copy", |view| view.session("shell", true));
         act("monitor", |view| view.session("resources", false));

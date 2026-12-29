@@ -7,6 +7,7 @@ use crate::sections::Section;
 use crate::settings::{belongs, changed};
 use crate::status::Icon;
 use crate::wording::{list, plural, problem, trouble};
+use veranda_lib::actions::Action;
 use veranda_lib::client::{HostSyncStatus, Part, Profiles, Setting, SyncPeer};
 use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
@@ -14,6 +15,8 @@ use veranda_lib::local_fleet::{LocalYard, YardReadiness};
 use veranda_lib::network::Network;
 use veranda_lib::protocol::{ReadinessFreshness, RecordKind, RecordState};
 use veranda_lib::readiness::Readiness;
+use veranda_lib::release::{Release, ReleaseState};
+use veranda_lib::repair::Offer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
@@ -73,6 +76,8 @@ pub struct Check {
     pub target: Option<Section>,
     /// It belongs to the check above it.
     pub nested: bool,
+    /// The way out that the host offers for a problem.
+    pub offer: Option<Box<Offer>>,
 }
 impl Check {
     fn new(id: &str, state: CheckState, sentence: impl Into<String>) -> Self {
@@ -85,6 +90,7 @@ impl Check {
             time: None,
             target: None,
             nested: false,
+            offer: None,
         }
     }
     fn detail(mut self, text: impl Into<String>) -> Self {
@@ -106,6 +112,7 @@ impl Check {
     /// What the check knows is old, or changed since. Its row stays, and so does its text below,
     /// but it concludes nothing until the new answer is there.
     fn pending(mut self) -> Self {
+        self.offer = None;
         self.state = CheckState::Checking;
         if !self.nested {
             let title = self.sentence.split(": ").next().unwrap_or_default();
@@ -119,23 +126,25 @@ impl Check {
     }
 }
 
-/// The value of a part, or the check that stands in its place: which side to update, or that the
+/// The check of a part, or the one that stands in its place: which side to update, or that the
 /// host did not answer this time.
-fn answer<'a, T>(part: &'a Part<T>, id: &str, title: &str) -> Result<&'a T, Box<Check>> {
+fn answer<'a, T>(
+    part: &'a Part<T>,
+    (id, title): (&str, &str),
+    say: impl FnOnce(&'a T) -> Check,
+) -> Check {
     match part {
-        Part::Read(value) => Ok(value),
+        Part::Read(value) => say(value),
         Part::Unavailable(answer) => {
-            let check = Check::new(id, CheckState::Info, format!("{title}: not available"));
-            Err(check.detail(&answer.text).into())
+            Check::new(id, CheckState::Info, format!("{title}: not available")).detail(&answer.text)
         }
-        Part::Failed(error) => Err(Check::new(
+        Part::Failed(error) => Check::new(
             id,
             CheckState::Unknown,
             format!("{title}: could not be read"),
         )
         .detail(error.plain())
-        .raw(format!("Error code: {}", error.code))
-        .into()),
+        .raw(format!("Error code: {}", error.code)),
     }
 }
 
@@ -190,7 +199,7 @@ impl<'a, T> Known<'a, T> {
         let Some(part) = self.part else {
             return self.asked.then(|| checking(id, title));
         };
-        let check = answer(part, id, title).map_or_else(|missing| *missing, say);
+        let check = answer(part, (id, title), say);
         Some(if self.current { check } else { check.pending() })
     }
 }
@@ -202,6 +211,7 @@ pub struct HostFacts<'a> {
     pub local: bool,
     pub subyard: &'a Subyard,
     pub yards: &'a [LocalYard],
+    pub release: Known<'a, Release>,
     pub sync: Known<'a, HostSyncStatus>,
     /// What the Git server said when the user asked for it, as long as nothing changed since.
     pub look: Option<&'a History>,
@@ -220,21 +230,7 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
         )
         .detail("Its key is checked at every connection")
     };
-    let version = facts.subyard.version();
-    let subyard = if facts.subyard.newer() {
-        Check::new(
-            "subyard",
-            CheckState::Attention,
-            format!("Subyard {version}: newer than this Veranda"),
-        )
-        .detail("What this Veranda does not know stays read-only until you update it")
-    } else {
-        Check::new(
-            "subyard",
-            CheckState::Ok,
-            format!("Subyard {version}: works with this Veranda"),
-        )
-    };
+    let subyard = installed(facts);
     let mut checks = vec![connection, subyard];
     let settings = ("shared-settings", "Shared settings");
     let say = |sync| shared_settings(sync, facts.look);
@@ -253,6 +249,66 @@ pub fn host_checks(facts: &HostFacts) -> Vec<Check> {
         checks = checks.into_iter().map(Check::pending).collect();
     }
     checks
+}
+
+/// Whether the Subyard of the host works with this Veranda, and whether an update of it is finished.
+fn installed(facts: &HostFacts) -> Check {
+    let title = format!("Subyard {}", facts.subyard.version());
+    let check = |state, text: &str| Check::new("subyard", state, format!("{title}: {text}"));
+    let works = || {
+        if facts.subyard.newer() {
+            check(CheckState::Attention, "newer than this Veranda")
+                .detail("What this Veranda does not know stays read-only until you update it")
+        } else {
+            check(CheckState::Ok, "works with this Veranda")
+        }
+    };
+    // An older Subyard finishes it as a part of the next update.
+    let finish = || {
+        [Action::FINISH_MIGRATION, Action::UPDATE_SUBYARD]
+            .into_iter()
+            .find_map(|action| Offer::of_host(action, facts.subyard))
+            .map(Box::new)
+    };
+    let say = |release: &Release| {
+        let mut check = match release.state() {
+            ReleaseState::Ready => return works(),
+            ReleaseState::Unfinished => {
+                let mut check = check(CheckState::Problem, "its update is not finished");
+                check.offer = finish();
+                check.detail("Finish it before you change anything else on this host")
+            }
+            ReleaseState::NeedsCare => {
+                let mut check = check(CheckState::Problem, "needs care");
+                check.offer = finish();
+                let look = "Whoever looks after the host has to put its Subyard in order there";
+                let detail = match &check.offer {
+                    Some(offer) => format!(
+                        "{} can help. {look} if it does not",
+                        offer.action().button()
+                    ),
+                    None => look.into(),
+                };
+                check.detail(detail)
+            }
+            ReleaseState::Unknown => check(CheckState::Unknown, "its state is unknown")
+                .detail("The host cannot tell whether its last update is finished"),
+        };
+        check = check.raw(release.advanced().join("\n"));
+        check
+    };
+    match facts.release.part {
+        // The Subyard is known to work; only what it lacks to be asked is not a fault of it.
+        Some(Part::Unavailable(answer)) if !facts.subyard.newer() => works().detail(format!(
+            "Whether its last update is finished cannot be read. {}",
+            answer.text
+        )),
+        Some(Part::Unavailable(_)) => works(),
+        _ => facts
+            .release
+            .check(("subyard", &title), say)
+            .unwrap_or_else(works),
+    }
 }
 
 fn shared_settings(sync: &HostSyncStatus, look: Option<&History>) -> Check {
@@ -394,6 +450,7 @@ pub struct YardFacts<'a> {
     /// The label of its host.
     pub host: &'a str,
     pub yard: &'a LocalYard,
+    pub subyard: &'a Subyard,
     /// All yards of the host.
     pub yards: usize,
     pub readiness: Known<'a, Readiness>,
@@ -447,9 +504,13 @@ struct Found {
     count: usize,
     unknown: usize,
     security: bool,
+    /// What the host offers for a failed security check.
+    secured: Option<Box<Offer>>,
 }
 impl Found {
-    fn in_records(readiness: &Readiness) -> Self {
+    /// `asked` is the yard that was checked and the Subyard that answered. Without it no problem
+    /// gets a button.
+    fn in_records(readiness: &Readiness, asked: Option<(&Subyard, &str)>) -> Self {
         let mut found = Self::default();
         for record in &readiness.records {
             let profile = record.profile.as_deref();
@@ -458,22 +519,37 @@ impl Found {
                 profile.unwrap_or_default(),
                 record.name.as_deref().unwrap_or_default()
             );
-            let mut add = |id: &str, sentence: String, meaning: &str, raw: String| {
-                let check = Check::new(
+            let mut add = |id: &str, sentence: String, meaning: &str, raw: String, offer| {
+                let mut check = Check::new(
                     &format!("problem:{place}/{id}"),
                     CheckState::Attention,
                     sentence,
                 );
+                check.offer = offer;
                 found.problems.push(check.detail(meaning).raw(raw).nested());
+            };
+            let offer = |finding| {
+                let (subyard, yard) = asked?;
+                record.offer(finding, subyard, yard).map(Box::new)
             };
             match (&record.kind, &record.state) {
                 // What is not installed has nothing to check.
                 (_, RecordState::Ready | RecordState::Absent) => {}
-                (RecordKind::Security, RecordState::Drift) => found.security = true,
+                (RecordKind::Security, RecordState::Drift) => {
+                    found.security = true;
+                    let offer = record.findings.iter().find_map(offer);
+                    found.secured = found.secured.take().or(offer);
+                }
                 (_, RecordState::Drift) if record.findings.is_empty() => {
                     let name = record.name.as_deref().or(profile).unwrap_or("A part");
                     let sentence = format!("{name} is not as it should be");
-                    add("", sentence, "The host sent no details", place.clone());
+                    add(
+                        "",
+                        sentence,
+                        "The host sent no details",
+                        place.clone(),
+                        None,
+                    );
                 }
                 (_, RecordState::Drift) => {
                     for finding in &record.findings {
@@ -482,7 +558,7 @@ impl Found {
                             "{place} · {} · the yard says: “{}”",
                             finding.id, finding.reason
                         );
-                        add(&finding.id, sentence, meaning, raw);
+                        add(&finding.id, sentence, meaning, raw, offer(finding));
                     }
                 }
                 _ => found.unknown += 1,
@@ -499,7 +575,7 @@ pub fn count_problems(yard: &mut LocalYard, readiness: &Readiness) {
     if yard.readiness.is_none() {
         return;
     }
-    let found = Found::in_records(readiness);
+    let found = Found::in_records(readiness, None);
     let count = |count| u32::try_from(count).unwrap_or(u32::MAX);
     yard.readiness = Some(YardReadiness {
         freshness: readiness.freshness.clone(),
@@ -520,7 +596,7 @@ fn problems(facts: &YardFacts) -> Vec<Check> {
         (Some(readiness), _) => (
             &readiness.freshness,
             readiness.observed_at.as_ref(),
-            Found::in_records(readiness),
+            Found::in_records(readiness, Some((facts.subyard, &facts.yard.name))),
         ),
         // The numbers alone, until the problems arrive or if they do not.
         (None, Some(counted))
@@ -562,19 +638,18 @@ fn found_rows(facts: &YardFacts, found: Found) -> Vec<Check> {
     let listed = !rows.is_empty();
     let (count, unknown, security) = (found.count, found.unknown, found.security);
     if security {
-        rows.insert(
-            0,
-            Check::new(
-                "problem:security",
-                CheckState::Problem,
-                "A security check of this yard did not pass",
-            )
-            .detail(format!(
-                "{} keeps the details and does not send them.",
-                facts.host
-            ))
-            .nested(),
-        );
+        let mut row = Check::new(
+            "problem:security",
+            CheckState::Problem,
+            "A security check of this yard did not pass",
+        )
+        .detail(format!(
+            "{} keeps the details and does not send them.",
+            facts.host
+        ))
+        .nested();
+        row.offer = found.secured;
+        rows.insert(0, row);
     }
     let total = count + usize::from(security);
     let mut first = match (total, unknown) {

@@ -671,6 +671,7 @@ pub(crate) mod tests {
             connection_id: connection,
             subyard: Default::default(),
             veranda_version: None,
+            session_began: None,
         }
     }
     fn remote() -> ConnectionSummary {
@@ -1086,10 +1087,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn owner_refusals_and_next_steps_reach_the_host_status() {
+    fn owner_refusals_reach_the_host_status_without_a_command() {
         let mut model = Model::new(vec![remote()]);
         let mut error = NativeError::new("owner_repair_required", "Repair the host.");
-        error.refusals = Some(veranda_lib::refusals::Refusals {
+        error.refusals = Some(Box::new(veranda_lib::refusals::Refusals {
             items: vec![veranda_lib::refusals::Refusal {
                 source: "release-gate".into(),
                 code: "precondition-blocked".into(),
@@ -1097,16 +1098,17 @@ pub(crate) mod tests {
                 text: "yard default has a pending configuration change".into(),
                 next: None,
                 command: Some("yard migrate".into()),
+                names: vec![],
                 repair: None,
             }],
             omitted: 0,
             incomplete: false,
-        });
+        }));
         model.update(&Some("remote".into()), Err(error));
-        let status = model.hosts[1].error().unwrap().summary();
+        let status = model.hosts[1].error().unwrap().plain();
         assert_eq!(
             status,
-            "owner_repair_required: Repair the host.\n• yard default has a pending configuration change\n  Next: run yard migrate"
+            "Repair the host.\nSomething on this host must be done before Subyard accepts changes."
         );
     }
 

@@ -9,7 +9,8 @@ How it is built is in [window-architecture.md](window-architecture.md).
 - Host: Overview, Settings, Repository, Keys and secrets, Network. The last three stay hidden while there
   is nothing in them.
 - Yard: Overview, Apps, Settings, Environments. Overview holds the projects.
-- The only actions in a list row are Start and Stop. A project row has VS Code first, the terminal second.
+- The only actions in a list row are Start and Stop. A project row has VS Code
+  first, the terminal second and Remove last.
 - Rows survive a refresh: selection, focus and scroll position stay.
 - An unreachable host shows its yards as last seen in this session, without actions. There is no
   inventory cache on disk.
@@ -36,7 +37,8 @@ One row per check: state, sentence, detail, and the section it opens.
   needed ("may be asked" when the plan does not say).
 - The host says whether it can be undone. Veranda's own way back is a second sentence. A missing or
   unknown answer is a warning: "Subyard does not say whether this can be undone". A plan that needs no
-  confirmation and has no assessment, such as a start, has neither the fact nor a warning.
+  confirmation and has no assessment, such as a start, has neither the fact nor a warning. What deletes
+  something says no, whatever the host says.
 - Consequences come from the host. A skipped step promises nothing, and a plan without changes says so.
   Steps, target, confirmation policy, classes and digest are under Details.
 - The button names the action. Destructive style and focus on the safe button for what cannot be undone,

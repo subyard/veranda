@@ -194,6 +194,8 @@ mod tests {
             state: state.into(),
             message: message.map(Into::into),
             error: None,
+            follow_ups: vec![],
+            answer: None,
             snapshot: None,
         };
         let unknown = || {

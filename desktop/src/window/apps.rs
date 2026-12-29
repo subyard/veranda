@@ -13,9 +13,12 @@ enum Read {
     Services(Basis),
     Readiness(Basis),
     Result(u64),
+    Creation(Basis),
 }
 type Reply = Result<YardApps, NativeError>;
 struct Chain {
+    waiting: apps::Tries,
+    since: Instant,
     request: u64,
     key: StateKey,
     profiles: Vec<String>,
@@ -44,6 +47,10 @@ pub(super) struct Apps {
     timer: RefCell<Option<(Again, Read, glib::SourceId)>>,
     checking: RefCell<Option<(u64, Option<Basis>)>>,
     chain: RefCell<Option<Chain>>,
+    skipped: Rc<RefCell<Vec<(StateKey, String)>>>,
+    showing: Rc<RefCell<Option<StateKey>>>,
+    notice: gtk::Box,
+    missing: gtk::Label,
 }
 impl Apps {
     pub fn new() -> Self {
@@ -52,6 +59,25 @@ impl Apps {
             .set_text("Apps that open this yard: agent workspaces and editors on your computer.");
         let content = gtk::Box::new(Orientation::Vertical, 16);
         let message = quiet_text("");
+        let notice = gtk::Box::new(Orientation::Vertical, 6);
+        let missing = quiet_text("");
+        notice.append(&missing);
+        let dismiss = gtk::Button::with_label("Dismiss notice");
+        dismiss.set_halign(gtk::Align::Start);
+        notice.append(&dismiss);
+        notice.set_visible(false);
+        page.append(&notice);
+        let skipped = Rc::new(RefCell::new(Vec::<(StateKey, String)>::new()));
+        let showing = Rc::new(RefCell::new(None));
+        let (items, key, panel) = (skipped.clone(), showing.clone(), notice.downgrade());
+        dismiss.connect_clicked(move |_| {
+            items
+                .borrow_mut()
+                .retain(|(yard, _)| Some(yard) != key.borrow().as_ref());
+            if let Some(panel) = panel.upgrade() {
+                panel.set_visible(false);
+            }
+        });
         page.append(&message);
         page.append(&content);
         let title = heading("title-3");
@@ -119,7 +145,44 @@ impl Apps {
             timer: RefCell::default(),
             checking: RefCell::default(),
             chain: RefCell::default(),
+            skipped,
+            showing,
+            notice,
+            missing,
         }
+    }
+    fn skip(&self, key: &StateKey, profiles: impl IntoIterator<Item = String>) {
+        let mut items = self.skipped.borrow_mut();
+        for profile in profiles {
+            let item = (key.clone(), profile);
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+    }
+    fn show_notice(&self, key: Option<StateKey>) {
+        let skipped = self.skipped.borrow();
+        let names = skipped
+            .iter()
+            .filter(|(k, _)| Some(k) == key.as_ref())
+            .map(|(_, profile)| match profile.as_str() {
+                "herdr" => "Herdr",
+                "orca" => "Orca",
+                other => other,
+            })
+            .collect::<Vec<_>>();
+        self.showing.replace(key);
+        self.notice.set_visible(!names.is_empty());
+        rows::set_text(&self.missing, &format!("Not set up: {}.", names.join(", ")));
+    }
+    fn failed(&self, op: &mut Operation) {
+        self.skip(
+            &op.key,
+            op.chosen_app
+                .take()
+                .into_iter()
+                .chain(std::mem::take(&mut op.next_apps)),
+        );
     }
     pub fn reset(&self) {
         self.invalidate();
@@ -127,12 +190,10 @@ impl Apps {
         self.clear();
     }
     fn cancel_timer(&self) {
-        if !self
-            .timer
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, read, _)| matches!(read, Read::Result(_)))
-        {
+        if !self.timer.borrow().as_ref().is_some_and(|(_, read, _)| {
+            matches!(read, Read::Result(_))
+                || matches!(read, Read::Creation(_)) && self.chain.borrow().is_some()
+        }) {
             self.stop_timer();
         }
     }
@@ -227,6 +288,7 @@ impl Window {
         let (Some(yard), Some(snapshot)) = (model.yard(), model.host().snapshot.as_ref()) else {
             return;
         };
+        view.show_notice(model.state_key());
         if view.installed.get().is_none() {
             self.detect_apps();
         }
@@ -258,6 +320,20 @@ impl Window {
                 return;
             }
         };
+        if basis.as_ref() == Some(b) && !view.pending.get() && !checking {
+            if let Ok(list) = apps.resources.value() {
+                view.skipped.borrow_mut().retain(|(key, profile)| {
+                    apps.host != key.host
+                        || apps.connection != key.connection
+                        || apps.yard != key.yard
+                        || !list
+                            .resources
+                            .iter()
+                            .any(|r| r.profile == *profile && apps::position(r) == Some(true))
+                });
+                view.show_notice(model.state_key());
+            }
+        }
         let slow = self.slow.borrow();
         let parts = known(model, &slow)
             .filter(|(current, _)| *current)
@@ -348,6 +424,24 @@ impl Window {
     }
 
     pub(super) fn schedule_app_result(&self) {
+        use subyard_veranda::operation::Outcome;
+        if let Some(op) = self.operation.borrow_mut().as_mut().filter(|op| {
+            op.command != "init"
+                && (op.chosen_app.is_some() || !op.next_apps.is_empty())
+                && matches!(
+                    op.outcome,
+                    Some(
+                        Outcome::Failed(_)
+                            | Outcome::Unknown
+                            | Outcome::NotPlanned(_)
+                            | Outcome::ReviewEnded
+                            | Outcome::NotSubmitted(_)
+                    )
+                )
+        }) {
+            self.apps.failed(op);
+            self.apps.show_notice(self.model.borrow().state_key());
+        }
         let next = self
             .operation
             .borrow()
@@ -374,8 +468,11 @@ impl Window {
             .as_ref()
             .is_some_and(|(waiting, target, _)| {
                 (*waiting == again && *target == read)
+                    || matches!(target, Read::Creation(_))
+                        && !matches!(read, Read::Creation(_))
+                        && self.apps.chain.borrow().is_some()
                     || matches!(target, Read::Result(_))
-                        && !matches!(read, Read::Result(_))
+                        && !matches!(read, Read::Result(_) | Read::Creation(_))
                         && self
                             .operation
                             .borrow()
@@ -390,8 +487,12 @@ impl Window {
         let target = read.clone();
         let pause = again.pause;
         #[cfg(test)]
-        let pause = if matches!(read, Read::Result(_)) {
-            std::time::Duration::from_millis(100)
+        let pause = if matches!(read, Read::Result(_) | Read::Creation(_)) {
+            std::time::Duration::from_millis(if std::env::var_os("VERANDA_SLOW_RETRY").is_some() {
+                1800
+            } else {
+                100
+            })
         } else {
             pause
         };
@@ -402,6 +503,20 @@ impl Window {
                 return;
             }
             let (basis, list) = match target {
+                Read::Creation(basis) => {
+                    let mut chain = view.apps.chain.borrow_mut();
+                    if let Some(chain) = chain
+                        .as_mut()
+                        .filter(|_| view.model.borrow().standing(&basis) == Standing::Current)
+                    {
+                        chain.waiting.begin(&again);
+                    } else {
+                        return;
+                    }
+                    drop(chain);
+                    view.read(true);
+                    return;
+                }
                 Read::Services(basis) => (basis, true),
                 Read::Readiness(basis) => (basis, false),
                 Read::Result(request) => {
@@ -455,16 +570,19 @@ impl Window {
         }
         if op.app_retry.is_none() {
             if op.finding == Some(Finding::Denied) {
-                op.next_apps.clear();
+                self.apps.failed(op);
                 self.apps.chain.take();
             } else if !op.next_apps.is_empty() && op.from == self.model.borrow().opened() {
                 self.apps.chain.replace(Some(Chain {
+                    waiting: Default::default(),
+                    since: Instant::now(),
                     request: op.request,
                     key: op.key.clone(),
                     profiles: std::mem::take(&mut op.next_apps),
                     opened: op.from.clone(),
                 }));
             }
+            op.chosen_app = None;
         }
         true
     }
@@ -487,7 +605,7 @@ impl Window {
                 .is_ok_and(|apps| self.observe_apps(op, apps));
             if !accepted && op.finding.is_none() {
                 op.finding = Some(Finding::Unread);
-                op.next_apps.clear();
+                self.apps.failed(op);
             }
             if let Some(b) = basis.filter(|b| {
                 accepted && self.apps_open() && self.model.borrow().standing(b) == Standing::Current
@@ -551,6 +669,7 @@ impl Window {
             false,
         )?;
         if let Some(op) = self.operation.borrow_mut().as_mut() {
+            op.chosen_app = None;
             op.next_apps.clear();
             op.app_change = plan.app_change;
             op.ends = plan.ends().map(Into::into);
@@ -560,12 +679,18 @@ impl Window {
     pub(super) fn leave_chain(&self) {
         self.apps.chain.take();
         if let Some(op) = self.operation.borrow_mut().as_mut() {
+            op.chosen_app = None;
             op.next_apps.clear();
         }
     }
     // Carry choices forward only from a completed operation verified on the same host.
     pub(super) fn verified_apps(&self, op: &mut Operation, verified: Option<&Verified>) {
         let profiles = std::mem::take(&mut op.next_apps);
+        if op.command == "start" && op.finding != Some(Finding::Confirmed) {
+            self.apps.skip(&op.key, profiles);
+            self.apps.show_notice(self.model.borrow().state_key());
+            return;
+        }
         let Some(now) = verified else {
             return;
         };
@@ -584,11 +709,19 @@ impl Window {
             return;
         }
         let mut key = op.key.clone();
-        if op.command != "init" || op.finding != Some(Finding::Confirmed) {
+        if op.command == "start" && op.key.yard != Some(yard.key()) {
+            self.apps.skip(&op.key, profiles);
+            return;
+        }
+        if !matches!(op.command.as_str(), "init" | "start")
+            || op.finding != Some(Finding::Confirmed)
+        {
             return;
         }
         key.yard = Some(yard.key());
         self.apps.chain.replace(Some(Chain {
+            waiting: Default::default(),
+            since: Instant::now(),
             request: op.request,
             key,
             profiles,
@@ -643,6 +776,8 @@ impl Window {
                 });
                 if waiting && model.host().error().is_none() {
                     self.apps.chain.replace(Some(chain));
+                } else {
+                    self.skip_chain(chain);
                 }
                 return;
             }
@@ -658,6 +793,8 @@ impl Window {
         let Some(basis) = self.model.borrow().basis() else {
             if failure(self.model.borrow().host()).is_none() {
                 self.apps.chain.replace(Some(chain));
+            } else {
+                self.skip_chain(chain);
             }
             return;
         };
@@ -666,7 +803,11 @@ impl Window {
             self.apps.chain.replace(Some(chain));
             return;
         };
-        let Ok(apps) = result else { return };
+        let Ok(apps) = result else {
+            drop(answer);
+            self.skip_chain(chain);
+            return;
+        };
         if self.apps.pending.get() || self.checking_here(&self.model.borrow()) {
             self.apps.chain.replace(Some(chain));
             return;
@@ -675,6 +816,7 @@ impl Window {
             || apps.yard != chain.key.yard
             || apps.connection != chain.key.connection
         {
+            self.skip_chain(chain);
             return;
         }
         if self
@@ -688,19 +830,75 @@ impl Window {
             return;
         }
         let Ok(list) = apps.resources.value() else {
+            drop(answer);
+            self.skip_chain(chain);
             return;
         };
-        if !list.running {
+        use subyard_veranda::status::{yard_state, YardState};
+        let state = self.model.borrow().yard().map(|y| yard_state(y, None));
+        let started = self
+            .operation
+            .borrow()
+            .as_ref()
+            .is_some_and(|op| op.command == "start");
+        if state == Some(YardState::Stopped) && !list.running && !started {
+            drop(answer);
+            if self
+                .request_plan(
+                    Some(&basis),
+                    self.scope(),
+                    ("start".into(), vec![], None),
+                    false,
+                )
+                .is_ok()
+            {
+                self.operation.borrow_mut().as_mut().unwrap().next_apps = chain.profiles;
+            } else {
+                self.skip_chain(chain);
+            }
+            return;
+        }
+        if !list.running || state != Some(YardState::Running) {
+            drop(answer);
+            if let Some(again) = chain.waiting.after_change(chain.since) {
+                self.apps.chain.replace(Some(chain));
+                self.again(again, Read::Creation(basis));
+            } else {
+                self.skip_chain(chain);
+            }
             return;
         }
         let mut profiles = chain.profiles.into_iter();
-        let plan = profiles.find_map(|profile| apps::start(apps, &profile));
+        let plan = profiles.find_map(|profile| {
+            if let Some(plan) = apps::start(apps, &profile) {
+                return Some((profile, plan));
+            }
+            if !list
+                .resources
+                .iter()
+                .any(|r| r.profile == profile && apps::position(r) == Some(true))
+            {
+                self.apps.skip(&chain.key, [profile]);
+            }
+            None
+        });
         drop(answer);
-        if let Some(plan) = plan {
+        if let Some((profile, plan)) = plan {
             if self.app_plan(Some(&basis), &plan).is_ok() {
-                self.operation.borrow_mut().as_mut().unwrap().next_apps = profiles.collect();
+                let mut operations = self.operation.borrow_mut();
+                let op = operations.as_mut().unwrap();
+                op.chosen_app = Some(profile);
+                op.next_apps = profiles.collect();
+            } else {
+                self.apps
+                    .skip(&chain.key, std::iter::once(profile).chain(profiles));
             }
         }
+        self.apps.show_notice(self.model.borrow().state_key());
+    }
+    fn skip_chain(&self, chain: Chain) {
+        self.apps.skip(&chain.key, chain.profiles);
+        self.apps.show_notice(self.model.borrow().state_key());
     }
 }
 

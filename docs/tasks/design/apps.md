@@ -7,7 +7,9 @@ this yard: agent workspaces and editors on your computer."
 
 Name and switch; one sentence with at most one main button; a line that opens the checks. The switch is the
 service in the yard. VS Code has none, because nothing runs in the yard for it. The sentence is the first
-thing that is wrong, or the success.
+thing that is wrong, or the success. While a change is being checked, keep previously known
+switch positions visible and disable the switches. Clean readiness can predate a service stopping.
+Only a finding from the host explains an unexpected stop.
 
 | State | Sentence | Button |
 | --- | --- | --- |
@@ -15,7 +17,6 @@ thing that is wrong, or the success.
 | Yard stopped | Start the yard to see its apps. | Start yard |
 | Off (not `selected`) | Not set up in this yard. | the switch |
 | Being set up | Setting up Herdr in this yard… | Details |
-| Selected, `down`, current clean readiness | Turned off. | the switch |
 | Selected, `down`, cause unknown | Not running in this yard. | the switch |
 | The host reports an unexpected stop | Herdr stopped by itself. | Start Herdr |
 | A finding | the text of the first finding | Repair, when it has a `repair` |
@@ -47,8 +48,9 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 ## Create yard
 
 Show the apps found here that the host offers, switched on by default. Explain that the yard is
-created first and each app then gets its own confirmation. Skip unsupported choices and show
-the reason on Apps. Keep an unchecked choice across a temporary loss of the profile list and
+created first. If it is stopped, offer a separate Start yard review. Wait for a running yard,
+then ask for confirmation of each available app. List skipped choices above the rows on Apps
+and explain the reason in each row. Clear the notice when dismissed or when the apps run. Keep an unchecked choice across a temporary loss of the profile list and
 carry the selection into a renewed review for the same creation. Never resume after leaving, discarding a review or a failed operation.
 
 ## Turning on and off

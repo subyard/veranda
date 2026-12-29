@@ -221,6 +221,18 @@ for check in \
   apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt \
   apps_of_a_yard_stop_showing_a_read_after_the_host_fails \
   apps_of_a_yard_wait_for_the_last_unknown_result_before_the_next_review \
+  apps_of_a_yard_start_before_one_app \
+  apps_of_a_yard_start_before_two_apps \
+  apps_of_a_yard_stop_when_start_is_discarded \
+  apps_of_a_yard_wait_for_running_resources \
+  apps_of_a_yard_name_skipped_apps \
+  apps_of_a_yard_explain_unreadable_apps \
+  apps_of_a_yard_end_on_connect \
+  apps_of_a_yard_skip_an_app_without_a_plan \
+  apps_of_a_yard_limit_the_wait_for_a_running_yard \
+  apps_of_a_yard_explain_a_failed_start \
+  apps_of_a_yard_renew_between_on_and_off \
+  apps_of_a_yard_resume_checks_after_dismiss \
   apps_of_a_yard_verify_a_switch_once_after_leaving \
   apps_of_a_yard_follow_the_service_and_review_the_loss \
   apps_of_a_yard_are_reviewed_separately_after_creation \

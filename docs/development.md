@@ -31,7 +31,10 @@ read and labels earlier results.
 
 The creation plan sends one preset. App choices stay in memory. Only after a completed creation
 and a matching host, name and new yard ID can Veranda ask for an app plan. The new yard's
-resource list determines which choices can run. Every plan needs its own review. Navigation,
+resource list determines which choices can run. A stopped yard gets a Start yard review first.
+Wait for confirmation and a running yard before offering an app. Each plan needs its own review.
+The page names skipped apps above the list until they run, the notice is dismissed or the window
+closes. The notice belongs to that yard identity and connection. Navigation,
 discard, failure or a contradicted result ends the sequence. A confirmed result allows the next
 review, as does a state still unknown after the final check. See the [Apps design](tasks/design/apps.md).
 
@@ -456,8 +459,11 @@ an update is unfinished (`migration-required`, `recovering`); the page of the ho
 update`, or `Update Subyard` where that is not offered. The saved note of an update has its release, so a
 finished update settles the unknown outcome of the same one and of no other.
 
-A session plans with the settings that it opened with. After a change of settings or coding tools the client
-therefore opens the sessions of that host again, as after an update.
+A session plans with the settings that it opened with. The client opens new sessions
+after settings, integration and resource commands, yard initialization, provisioning, teardown,
+updates and migrations. Even a failed or uncertain operation can have written settings. An
+execution refused with `plan_stale` also retires the sessions. The user must ask for another
+plan and confirm it before anything runs again.
 
 The host needs seconds for `profile.list` with a turned-on environment and for `release.readiness`, so both have a
 limit of 15 seconds (`LOOKUP_TIMEOUT`) and are asked once more after it.

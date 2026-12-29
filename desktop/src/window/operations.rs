@@ -643,7 +643,7 @@ impl Window {
                     self.state.borrow_mut().dismiss(&id);
                     self.save_state();
                 }
-                self.render_operation();
+                self.render();
                 self.refresh.grab_focus();
             }
         }

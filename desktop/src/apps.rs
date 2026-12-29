@@ -352,7 +352,7 @@ impl Tries {
         let pause = Duration::from_secs(*PAUSES.get(self.made(cause))?);
         Some(Again { cause, pause })
     }
-    pub(crate) fn after_change(&self, ended: Instant) -> Option<Again> {
+    pub fn after_change(&self, ended: Instant) -> Option<Again> {
         self.next(Cause::Ended(ended))
     }
     fn given_up(&self, cause: Option<Cause>) -> bool {
@@ -672,7 +672,7 @@ fn service(facts: &Facts, resource: &Resource) -> Row {
     }
     let power = power(facts);
     if not_running(facts, power, &mut row) {
-        row.switch = blocked_app(power, resource);
+        row.switch = blocked_app(facts, power, resource);
         return row;
     }
     if let Some(verb) = facts.operation.and_then(|plan| match plan.arguments {
@@ -720,7 +720,7 @@ fn service(facts: &Facts, resource: &Resource) -> Row {
 }
 
 /// What the list says of the service now: None if it does not know.
-fn position(resource: &Resource) -> Option<bool> {
+pub fn position(resource: &Resource) -> Option<bool> {
     match resource.state {
         _ if !resource.selected => Some(false),
         Some(ResourceState::Up) => Some(true),
@@ -733,12 +733,8 @@ fn position(resource: &Resource) -> Option<bool> {
 fn off(facts: &Facts, resource: &Resource, here: &Here, mut row: Row) -> Row {
     let name = row.name.clone();
     let findings = findings(facts, resource, &name);
-    let sentence = if resource.selected
-        && resource.state == Some(ResourceState::Down)
-        && findings.as_ref().is_ok_and(|f| f.findings.is_empty())
-    {
-        "Turned off."
-    } else if resource.selected {
+    // Clean readiness can predate a crash even when the host labels it current.
+    let sentence = if resource.selected {
         "Not running in this yard."
     } else {
         "Not set up in this yard."
@@ -812,7 +808,7 @@ fn unsupported(facts: &Facts, resource: &Resource, row: &mut Row) {
         return;
     }
     row.switch = Plan::change(facts, resource, &resource.shutdown).map(|plan| {
-        let blocked = blocked_app(power(facts), resource);
+        let blocked = blocked_app(facts, power(facts), resource);
         let changing = || Switch::blocked(position, CHANGING);
         let blocked = blocked.or_else(|| facts.operation.map(|_| changing()));
         blocked.unwrap_or(Switch {
@@ -824,13 +820,21 @@ fn unsupported(facts: &Facts, resource: &Resource, row: &mut Row) {
 
 /// The switch of an app while the yard does not run. One that is `selected` can be off all the
 /// same, and nothing tells that before the yard runs.
-fn blocked_app(power: Power, resource: &Resource) -> Option<Switch> {
+fn blocked_app(facts: &Facts, power: Power, resource: &Resource) -> Option<Switch> {
     let reason = match power {
         Power::Stopped => STOPPED,
         _ => power.blocks()?,
     };
-    let known = !matches!(power, Power::Outdated | Power::Old);
-    let on = (known && !resource.selected).then_some(false);
+    let on = match power {
+        Power::Outdated
+            if !facts.holds(facts.apps.read)
+                && facts.apps.resources.value().is_ok_and(|list| list.running) =>
+        {
+            position(resource)
+        }
+        Power::Outdated | Power::Old => None,
+        _ => (!resource.selected).then_some(false),
+    };
     Some(Switch::blocked(on, reason))
 }
 
@@ -1333,10 +1337,11 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
                     .map_err(|_| UNKNOWN_TOOL.to_owned()),
             },
             |reason| {
-                Switch::blocked(
-                    (sentence != UNKNOWN_TOOL && power == Power::Running).then_some(on),
-                    reason,
-                )
+                let visible = (power == Power::Running && sentence != UNKNOWN_TOOL)
+                    || (power == Power::Outdated
+                        && !facts.holds(facts.apps.read)
+                        && (on || !requested));
+                Switch::blocked(visible.then_some(on), reason)
             },
         ),
     }

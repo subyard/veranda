@@ -145,6 +145,7 @@ pub struct Operation<P = OperationPlan> {
     app_latest: Option<veranda_lib::read_start::ReadStart>,
     app_tries: crate::apps::Tries,
     pub app_retry: Option<crate::apps::Again>,
+    pub chosen_app: Option<String>,
     pub next_apps: Vec<String>,
     pub ends: Option<String>,
     pub task: Task,
@@ -287,6 +288,7 @@ impl<P> Operation<P> {
             app_latest: None,
             app_tries: Default::default(),
             app_retry: None,
+            chosen_app: None,
             next_apps: vec![],
             ends: None,
             task,
@@ -632,6 +634,7 @@ impl<P> Operation<P> {
             && previous.arguments == self.arguments
         {
             self.ends.clone_from(&previous.ends);
+            self.chosen_app.clone_from(&previous.chosen_app);
             self.next_apps.clone_from(&previous.next_apps);
             self.app_change = previous.app_change;
         }

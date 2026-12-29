@@ -280,7 +280,7 @@ fn each_state_of_herdr_has_its_sentence_and_button() {
         ),
         (
             |yard| yard.resources[0]["state"] = json!("down"),
-            "Turned off.",
+            "Not running in this yard.",
             Info,
             None,
         ),
@@ -1146,8 +1146,6 @@ fn the_switch_is_the_live_state_of_the_list_and_nothing_else() {
                 let failed = row.checks.iter().any(|check| check.answer == Failed);
                 let (sentence, state) = if stopped {
                     ("Herdr stopped by itself.", Attention)
-                } else if at == 0 && state == "down" {
-                    ("Turned off.", Info)
                 } else {
                     ("Not running in this yard.", Info)
                 };
@@ -1188,18 +1186,20 @@ fn asks(
 }
 
 #[test]
-fn turning_an_app_off_never_shows_it_on_again() {
+fn turning_an_app_off_keeps_the_disabled_switch_until_the_new_read() {
     let mut yard = Yard::new(&[machine()]);
     assert_eq!(yard.row().switch.unwrap().on, Some(true));
     yard.runs("herdr", &["down"]);
     assert_eq!(yard.row().sentence, "Turning Herdr off in this yard…");
     assert!(yard.row().switch.unwrap().change.is_err());
-    // It has ended; what was read before says nothing.
+    // The last position remains visible but cannot be changed until the list arrives.
     yard.operation = None;
     yard.ended = Some(2);
     let page = yard.page();
     assert_eq!(page.apps[0].sentence, "Checking this yard…");
-    assert_eq!(page.apps[0].switch.as_ref().unwrap().on, None);
+    let switch = page.apps[0].switch.as_ref().unwrap();
+    assert_eq!(switch.on, Some(true));
+    assert!(switch.change.is_err());
     assert!(page.outdated.is_some() && page.unchecked.is_some());
     // The next answers: the list is of now, the check is an old one.
     yard.times.drain(..3);
@@ -1217,7 +1217,7 @@ fn turning_an_app_off_never_shows_it_on_again() {
     off(&page.apps[0], "Not running in this yard.");
     assert!(page.outdated.is_none() && page.unchecked.is_some());
     yard.readiness = Yard::new(&[]).readiness;
-    off(&yard.row(), "Turned off.");
+    off(&yard.row(), "Not running in this yard.");
     assert!(yard.page().unchecked.is_none());
 }
 
@@ -1261,13 +1261,14 @@ fn a_read_that_fails_is_asked_for_only_a_few_times() {
     let made = asks(&mut yard, |page| page.unchecked, |asked| &mut asked.yard);
     assert_eq!(made, PAUSES.len());
     assert_eq!(yard.row().sentence, "Checking this yard…");
-    // The operation can have set up an app that the old list calls not selected.
+    // The old position is visible only while waiting for a fresh list.
     yard.resources[0]["selected"] = json!(false);
-    assert_eq!(yard.row().switch.unwrap().on, None);
+    assert_eq!(yard.row().switch.unwrap().on, Some(false));
     let made = asks(&mut yard, |page| page.outdated, |asked| &mut asked.apps);
     assert_eq!(made, PAUSES.len());
     let old = "The last known state is old. Choose “Check again”.";
     assert_eq!((&*yard.row().sentence, yard.row().state), (old, Unknown));
+    assert_eq!(yard.row().switch.unwrap().on, None);
     assert!(yard.row().switch.unwrap().change.is_err());
     assert_eq!(yard.page().tools.unwrap()[0].sentence, old);
     // The end of another operation is another cause.
@@ -1442,4 +1443,18 @@ fn disabling_a_needed_tool_checks_the_choice() {
         .unwrap()
         .iter()
         .any(|tool| tool.name == "lathe" && tool.sentence.contains("another tool")));
+}
+
+#[test]
+fn checking_after_a_change_preserves_only_known_tool_positions() {
+    let mut yard = Yard::new(&[]);
+    yard.ended = Some(2);
+    yard.settings = json!([setting("chisel")]);
+    let tools = yard.page().tools.unwrap();
+    for tool in &tools {
+        assert_eq!(tool.switch.on, Some(tool.name != "chisel"));
+        assert!(tool.switch.change.is_err());
+    }
+    yard.tools["selection"]["effective"] = json!([]);
+    assert_eq!(yard.page().tools.unwrap()[1].switch.on, None);
 }

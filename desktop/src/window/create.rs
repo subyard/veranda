@@ -270,7 +270,7 @@ impl CreateDialog {
         }
         self.apps.append(&list);
         self.apps.append(&quiet_text(
-            "The yard is created first, then each app is shown for confirmation.",
+            "After creation, you confirm starting the yard if needed, then each app is shown for confirmation.",
         ));
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {

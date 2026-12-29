@@ -1345,3 +1345,85 @@ fn a_reading_of_the_shared_settings_confirms_only_what_ended_well() {
         );
     }
 }
+
+#[test]
+fn renewed_creation_and_password_plans_keep_the_choices_only_for_the_same_request() {
+    let mut previous = operation::<()>();
+    previous.command = "init".into();
+    previous.arguments = vec!["--profile".into(), "small".into()];
+    previous.next_apps = vec!["orca".into()];
+    for enter in [false, true] {
+        let fresh = || {
+            let mut next = operation::<()>();
+            next.enter = enter;
+            next.command = "init".into();
+            next.arguments = vec!["--profile".into(), "small".into()];
+            next
+        };
+        let mut next = fresh();
+        next.renew_apps(&previous);
+        assert_eq!(next.next_apps, ["orca"]);
+        let mut other = fresh();
+        other.key.host = "elsewhere".into();
+        other.renew_apps(&previous);
+        assert!(other.next_apps.is_empty());
+        other = fresh();
+        other.arguments.pop();
+        other.renew_apps(&previous);
+        assert!(other.next_apps.is_empty());
+    }
+    let mut next = operation::<()>();
+    previous.discard_requested = true;
+    next.command.clone_from(&previous.command);
+    next.arguments.clone_from(&previous.arguments);
+    next.renew_apps(&previous);
+    assert!(next.next_apps.is_empty());
+}
+
+#[test]
+fn only_a_new_read_of_the_same_service_or_tool_settles_a_completed_change() {
+    use veranda_lib::client::{Part, YardApps};
+    use veranda_lib::read_start::ReadStart;
+    let mut op = operation::<()>();
+    op.app_change = true;
+    op.outcome = Some(Outcome::Completed);
+    op.command = "herdr".into();
+    op.arguments = vec!["down".into()];
+    let ended = Instant::now();
+    while Instant::now() == ended {}
+    let mut apps=YardApps {
+        host:key().host,connection:None,yard:key().yard,
+        subyard:Subyard::new("0.43.0",7,vec![]),
+        read:ReadStart::before(||()).0,
+        resources:Part::Read(serde_json::from_value(json!({"schemaVersion":1,"yardName":"web","running":true,"resources":[{"profile":"herdr","name":"herdr","command":"herdr","title":"Herdr","selected":true,"state":"down","bringUp":"up","shutdown":"down","plannable":["up","down"]}]})).unwrap()),
+        tools:Part::Read(serde_json::from_value(json!({"yard":"web","selection":{"requested":["lathe"],"effective":["lathe"],"allows_coding_tools":true,"suppressed":false}})).unwrap()),
+        access:Part::Failed(NativeError::new("missing","No answer.")),
+    };
+    let seen = |op: &mut Operation<()>, apps: &YardApps, end| {
+        op.finding = Some(Finding::Silent);
+        op.apps_read(end, apps);
+        op.finding.clone().unwrap()
+    };
+    assert_eq!(seen(&mut op, &apps, Instant::now()), Finding::Silent);
+    apps.host = "foreign".into();
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Silent);
+    apps.host = key().host;
+    apps.yard = None;
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Silent);
+    apps.yard = key().yard;
+    apps.connection = Some("remote".into());
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Silent);
+    apps.connection = None;
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Confirmed);
+    op.arguments = vec!["up".into()];
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Denied);
+    if let Part::Read(list) = &mut apps.resources {
+        list.resources[0].state = None;
+    }
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Silent);
+    op.command = "integration".into();
+    op.arguments = vec!["enable".into(), "lathe".into()];
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Confirmed);
+    op.arguments[0] = "disable".into();
+    assert_eq!(seen(&mut op, &apps, ended), Finding::Denied);
+}

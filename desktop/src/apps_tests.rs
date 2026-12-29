@@ -137,6 +137,7 @@ impl Yard {
     }
     fn apps(&self) -> YardApps {
         YardApps {
+            host: "atlas".into(),
             subyard: Subyard::new(
                 "0.43.0",
                 CONTRACT_REVISION,
@@ -735,10 +736,11 @@ fn turning_an_app_off_names_the_sessions_that_end() {
     );
     let mut later = machine();
     later["profile"] = json!("later");
+    later["name"] = json!("later");
     later["title"] = json!("Later app");
     assert_eq!(
         ends(later),
-        "This ends all sessions inside Later app in yard web."
+        "This ends all sessions of this app in yard web. Subyard says: “Later app”"
     );
 }
 
@@ -777,7 +779,7 @@ fn an_app_of_another_profile_needs_no_new_code_and_other_services_are_no_apps() 
     assert_eq!(
         rows,
         [
-            ("later/core", "Later app"),
+            ("later/core", "Subyard says: “Later app”"),
             ("herdr/herdr", "Herdr"),
             ("orca", "Orca"),
             ("vscode", "VS Code")
@@ -917,10 +919,13 @@ fn a_new_yard_starts_with_the_apps_that_were_found_here() {
     let offered = ["default", "herdr", "orca"];
     let container = YardKind::Container;
     let all = Yard::new(&[]).installed;
-    assert_eq!(for_new_yard(&offered, &container, &all), ["herdr", "orca"]);
-    assert_eq!(for_new_yard(&offered, &YardKind::Vm, &all), ["orca"]);
     assert_eq!(
-        for_new_yard(&["default", "orca"], &container, &all),
+        candidates(&offered, Some(&container), &all),
+        ["herdr", "orca"]
+    );
+    assert_eq!(candidates(&offered, Some(&YardKind::Vm), &all), ["orca"]);
+    assert_eq!(
+        candidates(&["default", "orca"], Some(&container), &all),
         ["orca"]
     );
     let mut some = all;
@@ -928,7 +933,7 @@ fn a_new_yard_starts_with_the_apps_that_were_found_here() {
     // The command hc is there, but that is not the app.
     for herdr in [Presence::Unknown, Presence::NotFound] {
         some.herdr = herdr;
-        assert!(for_new_yard(&offered, &container, &some).is_empty());
+        assert!(candidates(&offered, Some(&container), &some).is_empty());
     }
 }
 
@@ -1362,7 +1367,7 @@ fn an_app_that_cannot_run_here_has_a_switch_only_to_turn_it_off() {
         assert!(!in_environments("herdr", &new, Some(&list)));
         let row = yard.row();
         assert_eq!(row.sentence, "Herdr cannot run in this yard.");
-        assert_eq!(row.detail.as_deref(), Some("Not here."));
+        assert_eq!(row.detail.as_deref(), Some("Subyard says: “Not here.”"));
         row
     };
     let switch = row(|_| {}).switch.unwrap();

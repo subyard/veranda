@@ -1658,6 +1658,7 @@ impl Client {
             )
         });
         Ok(YardApps {
+            host: session.host_id.clone(),
             subyard: session.rpc.subyard.clone(),
             connection: session.key.connection.clone(),
             yard: session.yard_key.clone(),
@@ -3347,6 +3348,7 @@ pub struct Profiles {
     pub selection: Selection,
 }
 pub struct YardApps {
+    pub host: String,
     pub subyard: Subyard,
     /// Whose answer this is; the user may have selected another yard since the request.
     pub connection: Option<String>,

@@ -441,16 +441,6 @@ pub fn in_environments(
     }
 }
 
-/// The profiles that a new yard starts with because their app was found on this computer. Without
-/// them the yard would not appear in the app. `offered` are the profiles of the host.
-pub fn for_new_yard<'a>(
-    offered: &[&'a str],
-    kind: &YardKind,
-    installed: &Installed,
-) -> Vec<&'a str> {
-    candidates(offered, Some(kind), installed)
-}
-
 /// Presets do not disclose the kind until the host creates the yard.
 pub fn candidates<'a>(
     offered: &[&'a str],
@@ -646,21 +636,20 @@ fn service_name(resource: &Resource) -> String {
     if known(&resource.profile) {
         app(Some(&resource.profile))
     } else if resource.title.trim().is_empty() {
-        resource.name.clone()
+        veranda_lib::words::said(&resource.name)
     } else {
-        resource.title.clone()
+        veranda_lib::words::said(&resource.title)
     }
 }
 
 /// The sessions that stop with the service.
 fn ends(resource: &Resource, yard: &str) -> String {
-    let name = service_name(resource);
     match resource.profile.as_str() {
         HERDR => format!(
             "This ends all terminal sessions in Herdr in yard {yard}, with the agents that run in them."
         ),
         ORCA => format!("This ends all agents and terminals that Orca runs in yard {yard}."),
-        _ => format!("This ends all sessions inside {name} in yard {yard}."),
+        _ => format!("This ends all sessions of this app in yard {yard}. {}",service_name(resource)),
     }
 }
 
@@ -759,7 +748,7 @@ fn off(facts: &Facts, resource: &Resource, here: &Here, mut row: Row) -> Row {
             .map(|plan| Button::new(format!("Start {name}"), Action::Plan(plan)));
         let cause = format!("{name} stopped by itself.");
         row.says(CheckState::Attention, &cause, start.clone());
-        let title = format!("{name} is running");
+        let title = format!("{name} service");
         let service = AppCheck::new("service", Group::Yard, title, Answer::Failed);
         let mut checks = std::mem::take(&mut row.checks);
         checks.push(service.cause(cause).button(start));
@@ -798,7 +787,12 @@ fn unsupported(facts: &Facts, resource: &Resource, row: &mut Row) {
         format!("{name} cannot run in this yard.")
     };
     if !kind || facts.yard.kind != YardKind::Vm || resource.unsupported.len() > 1 {
-        let texts: Vec<_> = resource.unsupported.iter().map(|one| &*one.text).collect();
+        let texts: Vec<_> = resource
+            .unsupported
+            .iter()
+            .filter(|one| !one.text.trim().is_empty())
+            .map(|one| veranda_lib::words::said(&one.text))
+            .collect();
         row.detail = Some(texts.join(" ")).filter(|text| !text.trim().is_empty());
     }
     row.says(CheckState::Info, sentence, None);
@@ -852,7 +846,7 @@ fn menu(resource: &Resource, here: &Here) -> Vec<Button> {
 }
 
 fn installed(name: &str, here: &Here) -> AppCheck {
-    let title = format!("{name} was found on this computer");
+    let title = format!("{name} on this computer");
     let check = |answer| AppCheck::new("installed", Group::ThisComputer, title, answer);
     let only = here
         .only
@@ -873,7 +867,7 @@ fn installed(name: &str, here: &Here) -> AppCheck {
 
 /// Whether the yard accepts a key of this computer.
 fn key(facts: &Facts) -> AppCheck {
-    let title = "The key of this computer is accepted";
+    let title = "Key of this computer";
     let check = |answer| AppCheck::new("key", Group::Route, title, answer);
     let unknown = |cause: &str| check(Answer::Unknown).cause(cause);
     let access = match facts.apps.access.value() {
@@ -999,17 +993,16 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
     checks.push(AppCheck::new(
         "running",
         Group::Yard,
-        "The yard is running",
+        "Yard state",
         Answer::Passed,
     ));
     checks.push(AppCheck::new(
         "selected",
         Group::Yard,
-        format!("{name} is set up in this yard"),
+        format!("{name} setup"),
         Answer::Passed,
     ));
-    let service =
-        |answer| AppCheck::new("service", Group::Yard, format!("{name} is running"), answer);
+    let service = |answer| AppCheck::new("service", Group::Yard, format!("{name} service"), answer);
     let up = position(resource) == Some(true);
     checks.push(if up {
         service(Answer::Passed)
@@ -1036,7 +1029,7 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
         these
     };
     let mut of_the_yard: Vec<AppCheck> = take(Group::Yard);
-    let health = format!("{name} stays running and is up to date");
+    let health = format!("{name} uptime and version");
     let health = |answer| AppCheck::new("health", Group::Yard, health, answer);
     match &findings {
         Err(cause) => of_the_yard.push(health(Answer::Unknown).cause(cause)),
@@ -1062,7 +1055,7 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
         let ready = up && reachable && here.presence != Presence::NotFound;
         checks.push(link(name, here, machine, ready));
         let connected = ready && matches!(here.link, Link::Connected(_));
-        let title = format!("Projects are visible in {name}");
+        let title = format!("Projects in {name}");
         let projects = |answer| AppCheck::new("projects", Group::InTheApp, title, answer);
         match &findings {
             Ok(_) if healthy && connected => checks.push(projects(Answer::Passed)),
@@ -1082,7 +1075,7 @@ fn tailscale(facts: &Facts, resource: &Resource, name: &str, up: bool) -> [AppCh
         .client
         .as_ref()
         .and_then(|client| client.endpoint.as_ref());
-    let title = "The server has a Tailscale address";
+    let title = "Tailscale address of the server";
     let address = |answer| AppCheck::new("tailscale", Group::Route, title, answer);
     let address = match endpoint.map(|endpoint| &endpoint.route) {
         Some(AppRoute::Tailscale) => address(Answer::Passed),
@@ -1091,7 +1084,7 @@ fn tailscale(facts: &Facts, resource: &Resource, name: &str, up: bool) -> [AppCh
             "Veranda cannot tell at which address {name} answers."
         )),
     };
-    let title = format!("This computer reaches {name}");
+    let title = format!("Connection to {name}");
     let port = |answer| AppCheck::new("port", Group::Route, title, answer);
     let port = match (facts.connections.orca_port, endpoint) {
         _ if !up || address.answer == Answer::Failed => port(Answer::Waiting),
@@ -1109,9 +1102,9 @@ fn tailscale(facts: &Facts, resource: &Resource, name: &str, up: bool) -> [AppCh
 
 fn link(name: &str, here: &Here, machine: bool, ready: bool) -> AppCheck {
     let title = if machine {
-        format!("{name} on this computer lists this yard")
+        format!("Yard listing in {name}")
     } else {
-        format!("{name} on this computer is paired with this yard")
+        format!("Pairing with {name}")
     };
     let check = |answer| AppCheck::new("link", Group::InTheApp, title, answer);
     match here.link {
@@ -1199,7 +1192,7 @@ fn vscode(facts: &Facts) -> Row {
         page: Some("https://code.visualstudio.com/download"),
         link: &Link::Unknown,
     };
-    let title = "The Remote - SSH extension is installed";
+    let title = "Remote - SSH extension";
     let extension = |answer| AppCheck::new("extension", Group::ThisComputer, title, answer);
     let extension = match (here.presence, facts.installed.remote_ssh) {
         (Presence::NotFound | Presence::Unknown, _) => extension(Answer::Waiting),
@@ -1210,12 +1203,7 @@ fn vscode(facts: &Facts) -> Row {
         (_, Presence::Unknown) => extension(Answer::Unknown)
             .cause("Veranda cannot tell whether VS Code has its Remote - SSH extension."),
     };
-    let running = AppCheck::new(
-        "running",
-        Group::Yard,
-        "The yard is running",
-        Answer::Passed,
-    );
+    let running = AppCheck::new("running", Group::Yard, "Yard state", Answer::Passed);
     let mut checks = vec![installed(VSCODE, &here), extension, running];
     if facts.connection.is_some() {
         checks.push(key(facts));
@@ -1340,6 +1328,33 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
                 )
             },
         ),
+    }
+}
+
+/// Only an unambiguous reading can settle a completed switch operation.
+pub fn matches_change(apps: &YardApps, command: &str, arguments: &[String]) -> Option<bool> {
+    match arguments {
+        [verb, name] if command == INTEGRATION && matches!(verb.as_str(), "enable" | "disable") => {
+            let tools = apps.tools.value().ok()?;
+            let on = tools.effective().contains(name);
+            if !tools.allowed() || (!on && tools.requested().contains(name)) {
+                return None;
+            }
+            Some(on == (verb == "enable"))
+        }
+        [verb] => {
+            let list = apps.resources.value().ok()?;
+            let mut matching = list
+                .resources
+                .iter()
+                .filter(|r| r.command == command && (r.shutdown == *verb || r.bring_up == *verb));
+            let resource = matching.next()?;
+            if !list.running || matching.next().is_some() {
+                return None;
+            }
+            Some(position(resource)? == (resource.bring_up == *verb))
+        }
+        _ => None,
     }
 }
 

@@ -140,6 +140,7 @@ pub struct Operation<P = OperationPlan> {
     pub place: Asked,
     pub take: bool,
     pub basis: Option<Box<HostRead>>,
+    pub app_change: bool,
     pub next_apps: Vec<String>,
     pub ends: Option<String>,
     pub task: Task,
@@ -277,6 +278,7 @@ impl<P> Operation<P> {
             take: ask.take,
             basis: ask.basis,
             unsent: None,
+            app_change: false,
             next_apps: vec![],
             ends: None,
             task,
@@ -613,6 +615,36 @@ impl<P> Operation<P> {
         }
         waits
     }
+    /// Both password requests and expired plans renew the same review.
+    pub fn renew_apps(&mut self, previous: &Self) {
+        if !previous.discard_requested
+            && previous.key == self.key
+            && previous.command == self.command
+            && previous.arguments == self.arguments
+        {
+            self.ends.clone_from(&previous.ends);
+            self.next_apps.clone_from(&previous.next_apps);
+            self.app_change = previous.app_change;
+        }
+    }
+
+    pub fn apps_read(&mut self, ended: Instant, apps: &veranda_lib::client::YardApps) {
+        if self.app_change
+            && self.outcome == Some(Outcome::Completed)
+            && self.finding == Some(Finding::Silent)
+            && apps.host == self.key.host
+            && apps.connection == self.key.connection
+            && apps.yard == self.key.yard
+            && apps.read.since(ended)
+        {
+            match crate::apps::matches_change(apps, &self.command, &self.arguments) {
+                Some(true) => self.confirmed_by_reading(),
+                Some(false) => self.finding = Some(Finding::Denied),
+                None => {}
+            }
+        }
+    }
+
     /// Another reading of its host, from after the end, shows the result.
     pub fn confirmed_by_reading(&mut self) {
         if self.outcome == Some(Outcome::Completed) {

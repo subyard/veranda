@@ -4316,7 +4316,7 @@ fn this_computer_asks_over_whatever_is_shown_until_an_answer_is_right() {
     fixture.unset("hold-questions");
     let label = "Administrator password of this computer";
     fixture.asked(label);
-    assert!(fixture.shows("To stop yard default on this computer, Subyard will:"));
+    assert!(fixture.shows("To stop yard default on this computer, Subyard needs administrator rights. With them it does this:"));
     assert!(fixture.shows(sentence));
     assert!(fixture.shows("Waits for the administrator password."));
     assert_eq!(fixture.page(), "This computer / web");
@@ -4445,7 +4445,7 @@ fn a_server_gets_its_password_once_after_the_confirmation() {
     let asks = "Needed. Veranda asks for it after you confirm and sends it to user@owner.test once";
     assert!(fixture.shows(asks));
     confirm();
-    assert!(fixture.shows("To stop yard default on user@owner.test, Subyard will:"));
+    assert!(fixture.shows("To stop yard default on user@owner.test, Subyard needs administrator rights. With them it does this:"));
     assert!(
         fixture.stored("desktop").contains("unknown"),
         "saved before"

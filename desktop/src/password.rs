@@ -387,7 +387,9 @@ impl Dialog {
         let intro = match (purposes.is_empty(), steps.is_empty()) {
             (true, _) => format!("Subyard needs administrator rights on {place}."),
             (_, true) => format!("To {purposes}, Subyard needs administrator rights on {place}."),
-            _ => format!("To {purposes}, Subyard will:"),
+            _ => format!(
+                "To {purposes}, Subyard needs administrator rights. With them it does this:"
+            ),
         };
         Self {
             title: "Administrator password needed",

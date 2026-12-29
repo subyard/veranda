@@ -261,7 +261,7 @@ fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
     let dialog = Dialog::local(&question(&["one"], Asks::Password, false), &works);
     assert_eq!(
         dialog.intro,
-        "To create yard web on this computer, Subyard will:"
+        "To create yard web on this computer, Subyard needs administrator rights. With them it does this:"
     );
     assert_eq!(dialog.steps, ["set up the network", "add storage"]);
     assert_eq!(dialog.label, "Administrator password of this computer");
@@ -269,7 +269,7 @@ fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
     let shared = Dialog::local(&question(&["one", "two"], Asks::Password, false), &works);
     assert_eq!(
         shared.intro,
-        "To create yard web on this computer and to start yard api on this computer, Subyard will:"
+        "To create yard web on this computer and to start yard api on this computer, Subyard needs administrator rights. With them it does this:"
     );
     assert_eq!(shared.steps.len(), 2, "each once");
     assert_eq!(shared.operations, ["one", "two"]);
@@ -353,7 +353,7 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     );
     assert_eq!(
         server.intro,
-        "To create yard web on atlas.example, Subyard will:"
+        "To create yard web on atlas.example, Subyard needs administrator rights. With them it does this:"
     );
     assert_eq!(server.label, "Administrator password of atlas.example");
     assert_eq!(server.error, None);

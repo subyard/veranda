@@ -37,13 +37,19 @@ goes when Veranda sees that it is done. Only where nothing tells that, as for th
 ## Owner pages and operation review
 
 The sections of a host are Overview, Settings, Repository, Keys and secrets, and Network; those of a yard
-are Overview, Settings and Environments. Network is there while the host has several yards or something
+are Overview, Apps, Settings and Environments. Network is there while the host has several yards or something
 to say about their network. Overview has the checks, the yards with Start and Stop, the projects
 with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
 settings, a terminal, its command with advanced details, and the monitor of the host. They use native typed session
 descriptors; a missing htop returns an error of the host, and its terminal remains available.
 Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
 Creation targets a connected host; selecting an unknown yard never creates it.
+
+Apps shows the first problem and the available action for each app, with checks below.
+Only services in the yard have a switch. VS Code opens from a project on Overview.
+A repair uses the same checked action as Overview. Coding tools have their own switches.
+Check again refreshes the yard and local detection. Save report writes the visible checks to a file.
+Connecting this computer to Herdr or Orca is still pending.
 
 Settings lists the changed values first and finds the others by name, description or value. A row opens a
 dialog with the levels that the value comes from, the winning one on top, and an editor that fits its type.

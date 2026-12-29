@@ -15,15 +15,18 @@ thing that is wrong, or the success.
 | Yard stopped | Start the yard to see its apps. | Start yard |
 | Off (not `selected`) | Not set up in this yard. | the switch |
 | Being set up | Setting up Herdr in this yard… | Details |
-| Turned on, `down` | Herdr is turned on but not running. | Start Herdr |
+| Selected, `down`, current clean readiness | Turned off. | the switch |
+| Selected, `down`, cause unknown | Not running in this yard. | the switch |
+| The host reports an unexpected stop | Herdr stopped by itself. | Start Herdr |
 | A finding | the text of the first finding | Repair, when it has a `repair` |
 | `up`, app not on this computer | Ready in this yard. Herdr is not installed on this computer. | Get Herdr |
 | `up`, not connected | Ready in this yard. Not connected to Herdr on this computer yet. | Connect |
 | Connected | Connected as "NAME" · 3 projects. | Open Herdr |
 | `unknown`, or a kind Veranda does not know | Veranda cannot tell the state of this app. | none |
 
-Row menu: connect a phone or another computer, disconnect this computer, remove from this yard. Page: "Check
-again" re-reads everything; "Save report".
+Check again refreshes the page. Save report writes the checks to a file.
+Connect, Open, pairing a second device and disconnecting this computer belong to the
+[connection task](../p2-apps-connect.md). Hide those actions until available.
 
 ## Checks
 
@@ -31,13 +34,19 @@ Fixed order for every app. A passed check of the yard is not listed; a check tha
 
 | Group | Check | Fix | Source |
 | --- | --- | --- | --- |
-| This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda: `hc` in `~/.local/bin` or on `PATH`, Orca Desktop, `code` |
+| This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda checks for each desktop app separately from its command line tools |
 | Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
 | Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list` |
 | Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
 | In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
+
+## Create yard
+
+Show the apps found here that the host offers, switched on by default. Explain that the yard is
+created first and each app then gets its own confirmation. Skip unsupported choices and show
+the reason on Apps. Never resume after leaving, discarding a review or a failed operation.
 
 ## Turning on and off
 

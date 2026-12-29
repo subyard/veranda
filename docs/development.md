@@ -13,6 +13,19 @@ Connect/trust, typed sessions, owner exact-plan review and nonsecret persistent 
 Its implementation notes describe the precise scope and remaining checks; native
 UI delivery and acceptance remain incomplete.
 
+## Apps of the open yard
+
+The worker reads `resource.list`, `integration.status` and `access.list` for the open Apps page.
+The page shares the yard's settings and readiness reads. Local app detection is independent of
+the host. Keep unknown answers separate from absence, including when a reader times out.
+A read begun before an operation ended cannot confirm its result. For stale answers the page
+allows five more reads with pauses of 0, 5, 15, 30 and 60 seconds. Check again resets that limit.
+
+The creation plan sends one preset. App choices stay in memory. Only after a completed creation
+and a matching host, name and new yard ID can Veranda ask for an app plan. The new yard's
+resource list determines which choices can run. Every plan needs its own review. Navigation,
+discard or failure ends the sequence. See the [Apps design](tasks/design/apps.md).
+
 ## Native client checks
 
 Host-free checks require Python 3 and stable Rust with Clippy/rustfmt (selected by

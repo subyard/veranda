@@ -35,12 +35,17 @@ nothing either.
 | Object | Sections |
 | --- | --- |
 | Host | Overview, Settings, Repository, Keys and secrets, Network |
-| Yard | Overview, Settings, Environments |
+| Yard | Overview, Apps, Settings, Environments |
 
 - **Overview** turns the facts of the host into checks: one line each, with its problems and the time of the
   check. It holds the yards of a host, or the projects of a yard. A project opens in VS Code or in a
   terminal, comes from a Git address and can be removed. What an operation left to do, such as a restart,
   stands on top until it is done; the user is asked only where nothing tells it. A check is shown as passed only when the host said so. There is no health score.
+- **Apps** shows Herdr, Orca and VS Code. Open a row's checks to see what Veranda could
+  check on this computer, in the yard, on the route and in the app. A service switch or a
+  coding tool switch opens a plan for review. Turning a service off ends its sessions.
+  When creating a yard, leave the apps you want selected. After creation you can review each
+  change separately. Leaving or discarding a review stops the sequence.
 - **Settings** shows the values in force, where each comes from and what the user wrote but did not save.
   Secrets, projects and observed facts are not settings and are never listed there.
 - **Environments** turns the toolchains of a yard on and off together, and sets one up. "On" is what the

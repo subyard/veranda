@@ -28,7 +28,7 @@ on "Show advanced details". The notes under the window explain the scene.
 | [Window](window.md) (built) | `hosts` `large` `host` `yard` `search` `settings` `setting-edit` `host-settings` `envs` `repo` `repo-connect` `trust` `trust-revoke` `subyard-add` `network` `yard-invalid` `add-project` `op-fail` `op-plan` `op-run` `op-unknown` `connect` `connect-key` `connect-done` `err-key` `err-unreachable` `err-missing` |
 | [Wording](window.md#wording) (built) | `setting-file` `no-subyard`; any scene with `x=0` and `x=1` |
 | [Administrator password](../../development.md#administrator-password) (built) | `op-password` `op-password-wrong` `fr-password` `fr-server-password` |
-| [p2-apps-section](../p2-apps-section.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
+| [Apps](apps.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
 | [p2-apps-connect](../p2-apps-connect.md) | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
 | [p3-first-run](../p3-first-run.md) | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
 | [p3-secrets-and-github](../p3-secrets-and-github.md) | `secret` `github` `trust` |

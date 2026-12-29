@@ -195,7 +195,7 @@ they are built only there.
   not count as a failed try. A helper that outlives its operations is told that nobody answers: a later
   operation asks with a helper of its own. A closed dialog is no try.
 - An answer counts when it is sent, and only then: after three, and for an operation that has ended, the
-  helper is told that nobody answers. Every end of an execution wakes the broker, which closes its dialog.
+  helper is told that nobody answers. One look at the session, `Operations::running()`, decides both. Every end of an execution wakes the broker, which closes its dialog.
 - A helper of another version gets no answer. `Client::password_problem` then says that Veranda was
   updated while it was open, so ask it again when an operation is refused.
 - Each start removes the sockets and directories of windows that were killed.
@@ -215,8 +215,10 @@ because the contract has no code for it. `Dialog` is the content of the password
 in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
 
 The steps are the sentences of the plan (`wording::consequence()`), each once. The review marks those that it
-shows anyway and lists only the others. `folded()` keeps the first three of a long list open. A question other
-than the one for the password is a quotation made by `words::asked()`: `This computer asks: “…”`.
+shows anyway and lists only the others. `Notice::mark()` compares the IDs of the steps, because steps with the
+same sentence can differ in what they need. `folded()` keeps the first three of a long list open. A question other
+than the one for the password is a quotation on one line made by `words::asked()`: `This computer asks: “…”`. It
+can be long, so it scrolls with the steps, and the field stays beside the buttons.
 
 [`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
 field is new for every question. GTK hands the text of a hidden field, and every change of it, to accessibility

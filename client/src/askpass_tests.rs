@@ -26,6 +26,7 @@ fn only_the_question_of_the_tool_itself_is_for_the_password() {
             "Code \u{202e}\u{200b}now\u{7}",
             "Code \u{202e}\u{200b}now\u{7}",
         ),
+        ("Code\r\n\tnow\n", "Code   now"),
         ("", ""),
     ] {
         assert_eq!(Asks::from_prompt(prompt), Asks::Other(shown.into()));
@@ -741,6 +742,46 @@ pub(super) mod linux {
     }
 
     #[test]
+    fn an_answer_is_decided_by_one_look_at_the_operations() {
+        // The first operation ends and the next one starts before the look, or right after it.
+        for (before, sent) in [(true, vec![0]), (false, answered(VALUE.as_bytes()))] {
+            let window = Window::new("manager-cancel");
+            let first = window.execute("operation-1");
+            let mut helper = window.helper(PROMPT);
+            let asked = window.asked();
+            let (reached, looks) = mpsc::channel();
+            let (go_on, waits) = mpsc::channel::<()>();
+            *window.broker.looks.lock().unwrap() = Some(Box::new(move || {
+                let _ = reached.send(());
+                let _ = waits.recv_timeout(Duration::from_secs(5));
+            }));
+            let answers = thread::spawn(move || asked.reply.send(secret(VALUE)).is_ok());
+            let look = || looks.recv_timeout(Duration::from_secs(5)).unwrap();
+            look();
+            if !before {
+                go_on.send(()).unwrap();
+                look();
+            }
+            window.rpc.cancel("operation-1").unwrap();
+            let _ = window.rpc.wait(first, Duration::from_secs(5));
+            let _next = window.execute("operation-2");
+            // Without the other end it stops no more.
+            drop(go_on);
+            assert!(answers.join().unwrap());
+            window.broker.looks.lock().unwrap().take();
+            assert_eq!(helper.rest(), sent, "{before}");
+            for _ in 0..3 {
+                let mut own = window.helper(PROMPT);
+                let asked = window.asked();
+                assert_eq!(asked.operations, ["operation-2"]);
+                assert!(asked.reply.send(secret(VALUE)).is_ok());
+                assert_eq!(own.rest(), answered(VALUE.as_bytes()), "{before}");
+            }
+            assert_eq!(window.helper(PROMPT).rest(), [0], "the count works");
+        }
+    }
+
+    #[test]
     fn a_closed_dialog_ends_only_the_operations_that_it_named() {
         let window = Window::new("manager-cancel");
         let named = window.execute("operation-1");
@@ -755,7 +796,10 @@ pub(super) mod linux {
         // Its helper is left over. The other operation asks with one of its own.
         assert_eq!(helper.rest(), [0]);
         window.silent();
-        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
+        assert_eq!(
+            window.rpc.operations().running().operations,
+            ["operation-later"]
+        );
         let mut own = window.helper(PROMPT);
         let again = window.asked();
         assert_ne!(again.id, first);
@@ -780,7 +824,10 @@ pub(super) mod linux {
         drop(asked);
         assert_eq!(helper.rest(), [0]);
         window.silent();
-        assert_eq!(window.rpc.operations().running(), ["operation-later"]);
+        assert_eq!(
+            window.rpc.operations().running().operations,
+            ["operation-later"]
+        );
     }
 
     #[test]

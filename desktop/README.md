@@ -209,6 +209,7 @@ for check in \
   a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note \
   the_hidden_field_shows_as_many_characters_as_are_sent \
   both_messages_of_the_bar_are_complete_or_scroll \
+  a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen \
   the_password_dialog_fits_the_narrowest_window; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \

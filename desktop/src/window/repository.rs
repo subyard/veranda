@@ -391,8 +391,6 @@ impl ConnectDialog {
         self.address.set_text(draft);
         self.writing.set(false);
         self.check();
-        self.dialog.set_focus(Some(&self.address));
-        self.dialog.present(parent);
-        self.address.grab_focus();
+        self.dialog.present_on(parent, &self.address);
     }
 }

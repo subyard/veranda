@@ -4,6 +4,8 @@
 //! A dialog that was closed in between comes back without its window knowing of it, and closing
 //! it once more ends the program. A first presentation just forgets that it was to be closed. So
 //! a dialog stays until it is really open, whoever wants to close it, and is closed then.
+//! The opening itself can also move the focus on to the next control, such as from a field to
+//! the button in it or to `Cancel`, so the first focus is held until then.
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -30,6 +32,8 @@ pub struct Popup<D = adw::Dialog> {
     state: Rc<Cell<State>>,
     /// Takes the focus when the dialog is closed; before that no key press gets out of it.
     next: Rc<glib::WeakRef<gtk::Widget>>,
+    /// Has the focus when the dialog is open.
+    first: Rc<glib::WeakRef<gtk::Widget>>,
 }
 
 impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
@@ -54,11 +58,19 @@ impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
         let state = Rc::new(Cell::new(State::Gone));
         let tick = Rc::new(RefCell::new(None::<gtk::TickCallbackId>));
         let mapped = state.clone();
+        let first = Rc::new(glib::WeakRef::<gtk::Widget>::new());
+        let held = first.clone();
         dialog.connect_map(move |dialog| {
             mapped.set(State::Opening { leave: false });
-            let (state, frames) = (mapped.clone(), Cell::new(0));
+            let (state, first, frames) = (mapped.clone(), held.clone(), Cell::new(0));
             let id = dialog.add_tick_callback(move |dialog, _| {
                 frames.set(frames.get() + 1);
+                let stays = matches!(state.get(), State::Opening { leave: false });
+                if let Some(first) = first.upgrade().filter(|_| stays) {
+                    if dialog.root().and_then(|root| root.focus()).as_ref() != Some(&first) {
+                        first.grab_focus();
+                    }
+                }
                 if frames.get() < FRAMES {
                     return glib::ControlFlow::Continue;
                 }
@@ -90,7 +102,19 @@ impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
             dialog,
             state,
             next,
+            first,
         }
+    }
+    /// Shows it with the focus on `first`.
+    pub fn present_on(&self, parent: &impl IsA<gtk::Widget>, first: &impl IsA<gtk::Widget>) {
+        let first = first.upcast_ref::<gtk::Widget>();
+        self.dialog.set_focus(Some(first));
+        self.present(parent);
+        first.grab_focus();
+        // A row gives it to the text in it.
+        let focus = first.root().and_then(|root| root.focus());
+        let focus = focus.filter(|focus| focus.is_ancestor(first));
+        self.first.set(Some(focus.as_ref().unwrap_or(first)));
     }
     /// Shows it, also if it is leaving the screen or was about to.
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
@@ -106,6 +130,7 @@ impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
     pub fn closer(&self) -> impl Fn() + 'static {
         let dialog = self.dialog.downgrade();
         let (state, next) = (self.state.clone(), self.next.clone());
+        let first = self.first.clone();
         move || {
             if let Some(dialog) = dialog.upgrade() {
                 let (state, next) = (state.clone(), next.clone());
@@ -113,6 +138,7 @@ impl<D: IsA<adw::Dialog> + IsA<gtk::Widget>> Popup<D> {
                     dialog,
                     state,
                     next,
+                    first: first.clone(),
                 };
                 popup.close();
             }
@@ -170,7 +196,11 @@ mod tests {
         let next = gtk::Button::new();
         window.set_content(Some(&next));
         window.present();
-        let popup = Popup::new(adw::Dialog::builder().child(&gtk::Button::new()).build());
+        let (field, other) = (adw::PasswordEntryRow::new(), gtk::Button::new());
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&field);
+        content.append(&other);
+        let popup = Popup::new(adw::Dialog::builder().child(&content).build());
         let closed = Rc::new(Cell::new(0));
         let count = closed.clone();
         popup.connect_closed(move |_| count.set(count.get() + 1));
@@ -231,5 +261,34 @@ mod tests {
         popup.leave_for(&next);
         wait(|| popup.parent().is_none());
         assert!(next.is_focus());
+        // The focus is where it belongs when the dialog is open, whatever moved it meanwhile.
+        fn button(inside: &gtk::Widget) -> Option<gtk::Widget> {
+            let mut children =
+                std::iter::successors(inside.first_child(), |one| one.next_sibling());
+            children.find_map(|one| match one.is::<gtk::Button>() && one.is_visible() {
+                true => Some(one),
+                false => button(&one),
+            })
+        }
+        let shows = button(field.upcast_ref()).expect("the field has a button");
+        let moves = [other.upcast(), shows];
+        for (frame, other) in (1..FRAMES).flat_map(|frame| moves.iter().map(move |to| (frame, to)))
+        {
+            popup.present_on(&window, &field);
+            let (other, left) = (other.clone(), Cell::new(frame));
+            popup.add_tick_callback(move |_, _| {
+                left.set(left.get() - 1);
+                if left.get() > 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                assert!(other.grab_focus());
+                glib::ControlFlow::Break
+            });
+            wait(|| popup.state.get() == State::Open);
+            let focus = RootExt::focus(&window).unwrap();
+            assert_eq!(field.delegate().and_upcast(), Some(focus), "frame {frame}");
+            popup.close();
+            wait(|| popup.parent().is_none());
+        }
     }
 }

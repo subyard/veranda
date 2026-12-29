@@ -123,20 +123,33 @@ impl Ended {
     }
 }
 
+/// The state of a session at one moment.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(crate) struct Running {
+    /// The operations that the owner has not answered.
+    pub operations: Vec<String>,
+    /// Changes with every operation that starts.
+    pub run: u64,
+}
+
 /// What a local session runs, without keeping its process.
 #[cfg(target_os = "linux")]
 pub(crate) struct Operations(Weak<Engine>);
 #[cfg(target_os = "linux")]
 impl Operations {
-    /// The operations that the owner has not answered.
-    pub(crate) fn running(&self) -> Vec<String> {
-        self.0.upgrade().map_or_else(Vec::new, |engine| {
-            let running = engine.shared.executing.lock();
-            let mut running: Vec<_> =
-                running.map_or_else(|_| vec![], |running| running.values().cloned().collect());
-            running.sort();
-            running
-        })
+    /// What runs now. An execution starts and ends under the same lock.
+    pub(crate) fn running(&self) -> Running {
+        let Some(engine) = self.0.upgrade() else {
+            return Running::default();
+        };
+        let Ok(executing) = engine.shared.executing.lock() else {
+            return Running::default();
+        };
+        let mut operations: Vec<_> = executing.values().cloned().collect();
+        operations.sort();
+        let run = engine.shared.runs.load(Ordering::Acquire);
+        Running { operations, run }
     }
     /// Tells each time that one of them has ended. It must not wait or ask for them itself.
     pub(crate) fn on_answer(&self, told: impl Fn() + Send + 'static) {
@@ -145,11 +158,6 @@ impl Operations {
                 *slot = Some(Box::new(told));
             }
         }
-    }
-    /// Changes with every operation that starts.
-    pub(crate) fn run(&self) -> u64 {
-        let engine = self.0.upgrade();
-        engine.map_or(0, |engine| engine.shared.runs.load(Ordering::Acquire))
     }
     /// This client closes the session, which cancels everything that it runs.
     pub(crate) fn ending(&self) -> bool {

@@ -37,10 +37,13 @@ impl PasswordDialog {
         let title = heading("title-2");
         let intro = text("body");
         let (steps, fields) = (boxed(), boxed());
+        // As long as the computer makes it: it scrolls, and the keyboard reaches it.
         let question = text("heading");
+        question.set_selectable(true);
         let explained = text("dim-label");
         for part in [
             title.upcast_ref::<gtk::Widget>(),
+            question.upcast_ref(),
             intro.upcast_ref(),
             steps.upcast_ref(),
             explained.upcast_ref(),
@@ -53,7 +56,6 @@ impl PasswordDialog {
         let bottom = bottom.expect("the note is above the buttons");
         bottom.set_spacing(8);
         bottom.prepend(&fields);
-        bottom.prepend(&question);
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let go_on = gtk::Button::with_mnemonic("C_ontinue");
         go_on.add_css_class("suggested-action");
@@ -103,9 +105,9 @@ impl PasswordDialog {
         if self.showing.borrow_mut().show(count) {
             *self.key.borrow_mut() = Some(key.clone());
             let field = self.set(dialog, questions.limit());
-            self.dialog.set_focus(Some(&field));
-            self.dialog.present(parent);
-            field.grab_focus();
+            self.dialog.present_on(parent, &field);
+            // The question had the focus for a moment, which selects it.
+            self.question.select_region(0, 0);
         }
     }
     fn set(&self, dialog: &Dialog, limit: usize) -> adw::PasswordEntryRow {

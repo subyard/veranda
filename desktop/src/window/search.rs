@@ -142,9 +142,7 @@ impl SearchDialog {
     pub fn present(&self, parent: &impl IsA<gtk::Widget>, hits: Vec<Hit>) {
         self.entry.set_text("");
         self.show(hits);
-        self.popup.set_focus(Some(&self.entry));
-        self.popup.present(parent);
-        self.entry.grab_focus();
+        self.popup.present_on(parent, &self.entry);
     }
 
     /// What was found can change while the dialog is open. The chosen place stays chosen.

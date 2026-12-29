@@ -424,7 +424,12 @@ impl Fixture {
         let context = glib::MainContext::default();
         let end = Instant::now() + Duration::from_secs(8);
         while !done() {
-            assert!(Instant::now() < end, "no {what}; shown: {}", self.text());
+            assert!(
+                Instant::now() < end,
+                "no {what}; focus: {:?}; shown: {}",
+                self.focus().map(|focus| (focus.type_(), focus.css_name())),
+                self.text()
+            );
             while context.pending() {
                 context.iteration(false);
             }
@@ -4184,7 +4189,13 @@ impl Fixture {
             let field = widgets.find_map(|one| one.downcast::<adw::PasswordEntryRow>().ok());
             field.is_some_and(|field| {
                 let focus = self.focus();
-                field.title() == label && focus.is_some_and(|focus| focus.is_ancestor(&field))
+                // On its text, not on the button beside that.
+                let text = field.delegate().and_upcast::<gtk::Widget>();
+                // Nobody answers in the few frames before the dialog is open.
+                let dialog = field.ancestor(adw::Dialog::static_type());
+                let dialog = dialog.and_downcast::<adw::Dialog>();
+                let open = dialog.is_some_and(|dialog| dialog.can_close());
+                open && field.title() == label && focus.is_some() && focus == text
             })
         });
         assert_eq!(self.field().text(), "");
@@ -4418,7 +4429,9 @@ fn an_operation_ends_with_its_password_dialog_and_says_why() {
     }
     fixture.leave();
     fixture.nowhere(&wrong);
-    assert!(!fixture.stored("desktop").contains("unknown"));
+    fixture.wait("the saved end", || {
+        !fixture.stored("desktop").contains("unknown")
+    });
 }
 
 #[test]
@@ -4759,6 +4772,72 @@ fn both_messages_of_the_bar_are_complete_or_scroll() {
         assert!(inside.y() + inside.height() <= window.height() as f32 + 1.0);
     }
     assert!(wrapped);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen() {
+    let fixture = Fixture::open(&["default"]);
+    // Both have the 255 bytes that a question can have at most.
+    let signs = format!("Code{}?", "\u{7}".repeat(250));
+    let lines = format!("Code{}?", "\n".repeat(250));
+    fixture.asks(NEEDED, &[(&signs, "214365"), (&lines, "563412")]);
+    fixture.plan("Stop…");
+    fixture.click("Stop yard");
+    let window = fixture.window();
+    for (answer, signs) in [("214365", 250), ("563412", 0)] {
+        let question = || {
+            let labels = fixture.labels().into_iter();
+            let mut asked = labels.filter(|label| {
+                let text = label.text();
+                text.starts_with("This computer asks: “Code")
+                    && text.matches("‹U+0007›").count() == signs
+                    && label.is_mapped()
+            });
+            asked.next()
+        };
+        fixture.wait("the question", || question().is_some());
+        fixture.asked("Answer for this computer");
+        window.set_default_size(360, 640);
+        fixture.pump(Duration::from_millis(500));
+        let question = question().unwrap();
+        assert_eq!(question.selection_bounds(), None);
+        assert!(!question.text().contains('\n'));
+        let inside = |part: &gtk::Widget| {
+            let place = part.compute_bounds(&window).unwrap();
+            part.is_mapped()
+                && place.height() > 0.0
+                && place.x() >= 0.0
+                && place.y() >= 0.0
+                && place.x() + place.width() <= window.width() as f32
+                && place.y() + place.height() <= window.height() as f32
+        };
+        assert!(inside(fixture.field().upcast_ref()), "the field");
+        for name in ["Cancel", "Continue"] {
+            let widgets = fixture.widgets().into_iter();
+            let mut buttons = widgets.filter_map(|one| one.downcast::<gtk::Button>().ok());
+            let button = buttons.find(|one| {
+                let label = one.label().unwrap_or_default().replace('_', "");
+                label == name && one.ancestor(adw::Dialog::static_type()).is_some()
+            });
+            assert!(inside(button.unwrap().upcast_ref()), "{name}");
+        }
+        // The rest of the question is reached by scrolling, also with the keyboard.
+        let area = question.ancestor(gtk::ScrolledWindow::static_type());
+        let area = area.and_downcast::<gtk::ScrolledWindow>().unwrap();
+        let all = area.vadjustment();
+        assert!(all.upper() >= f64::from(question.height()));
+        assert!(question.is_focusable());
+        if signs > 0 {
+            assert!(question.height() > area.height(), "it is a long one");
+        }
+        fixture.answer(answer);
+    }
+    window.set_default_size(1100, 780);
+    fixture.wait("the running operation", || {
+        fixture.dialogs() == 0 && fixture.shows("the host reports when it finishes")
+    });
+    fixture.finish();
 }
 
 #[test]

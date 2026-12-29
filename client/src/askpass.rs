@@ -27,12 +27,12 @@ pub enum Asks {
     Other(String),
 }
 impl Asks {
-    /// The words stay as they are. The window draws their hidden characters as signs.
+    /// The words stay as they are, on one line. The window draws their hidden characters as signs.
     pub fn from_prompt(prompt: &str) -> Self {
         if prompt.starts_with(PASSWORD_QUESTION) {
             return Self::Password;
         }
-        Self::Other(crate::words::trim(prompt).into())
+        Self::Other(crate::words::trim(prompt).replace(['\n', '\r', '\t'], " "))
     }
 }
 

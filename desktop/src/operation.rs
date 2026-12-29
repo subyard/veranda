@@ -5,7 +5,7 @@ use crate::status::Icon;
 use crate::task::Task;
 use crate::wording::{self, plural};
 use std::time::Instant;
-use veranda_lib::client::{retryable_not_submitted, OperationPlan, Planned};
+use veranda_lib::client::{retryable_not_submitted, OperationPlan, Planned, Step as PlanStep};
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment};
 use veranda_lib::protected;
@@ -129,7 +129,7 @@ pub struct Step {
     said: Option<String>,
 }
 impl Step {
-    fn new(step: &veranda_lib::client::Step, rights: bool) -> Self {
+    fn new(step: &PlanStep, rights: bool) -> Self {
         let title = what(step);
         let (title, text) = match step.decision() {
             // Its other fields promise nothing.
@@ -553,8 +553,14 @@ impl Operation<OperationPlan> {
                 ),
             ],
             warnings: warnings.chain(restart).collect(),
-            rights: notice.map_or_else(Vec::new, |notice| notice.marked(&judgement.consequences)),
-            consequences: judgement.consequences,
+            consequences: judgement
+                .consequences
+                .into_iter()
+                .map(|told| {
+                    let mark = notice.map_or("", |notice| notice.mark(&told));
+                    (told.text, mark)
+                })
+                .collect(),
             said: judgement.said,
             confirm: self.task.confirm,
             guarded: judgement.guarded,
@@ -568,6 +574,17 @@ impl Operation<OperationPlan> {
             again: expired,
         })
     }
+}
+
+/// A sentence about what a plan does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consequence {
+    pub text: String,
+    /// The IDs of the steps that it stands for. A skipped one is not among them.
+    pub steps: Vec<String>,
+    /// It was made from these steps. Otherwise the host told it for the whole plan, and they only
+    /// have the same sentence.
+    pub of_steps: bool,
 }
 
 /// What the host says about a plan.
@@ -586,7 +603,7 @@ struct Judgement {
     undo: Option<String>,
     changes: String,
     warnings: Vec<&'static str>,
-    consequences: Vec<String>,
+    consequences: Vec<Consequence>,
     said: Vec<(String, String)>,
     guarded: bool,
 }
@@ -607,7 +624,12 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         .assessment
         .is_some_and(|assessment| assessment.effect == "destruction");
     let nothing = changes_nothing(told);
-    let mut consequences: Vec<String> = vec![];
+    let carried: Vec<_> = told
+        .steps
+        .iter()
+        .filter(|step| step.decision() != "skip")
+        .collect();
+    let mut consequences: Vec<Consequence> = vec![];
     let mut words: Vec<&str> = vec![];
     let places = [
         Some(told.consequences),
@@ -619,22 +641,42 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     for text in places.into_iter().flatten().flatten() {
         if !trim(text).is_empty() && !words.contains(&text.as_str()) {
             words.push(text);
-            consequences.push(wording::consequence(text));
+            let text = wording::consequence(text);
+            let same = |step: &&&PlanStep| {
+                step.consequence().map(wording::consequence).as_ref() == Some(&text)
+            };
+            let steps = carried.iter().filter(same).map(|step| step.id().into());
+            consequences.push(Consequence {
+                steps: steps.collect(),
+                of_steps: false,
+                text,
+            });
         }
     }
     if consequences.is_empty() {
         let mut seen = vec![];
-        for step in told.steps.iter().filter(|step| step.decision() != "skip") {
-            let same = (step.consequence(), step.decision());
-            if !seen.contains(&same) {
-                seen.push(same);
-                consequences.extend(step.consequence().map(|_| whether(step)));
+        for step in carried.iter().filter(|step| step.consequence().is_some()) {
+            let (words, id) = ((step.consequence(), step.decision()), step.id().into());
+            if let Some(place) = seen.iter().position(|one| *one == words) {
+                consequences[place].steps.push(id);
+                continue;
             }
+            seen.push(words);
+            consequences.push(Consequence {
+                text: whether(step),
+                steps: vec![id],
+                of_steps: true,
+            });
         }
     }
     if nothing {
         let same = "Nothing changes: everything is already as this plan wants it.";
-        consequences.insert(0, same.into());
+        let same = Consequence {
+            text: same.into(),
+            steps: vec![],
+            of_steps: false,
+        };
+        consequences.insert(0, same);
     }
     let mut said = vec![(
         "Confirmation".to_owned(),
@@ -674,19 +716,19 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
 }
 
 /// What a step does, in words for the user.
-fn what(step: &veranda_lib::client::Step) -> String {
+fn what(step: &PlanStep) -> String {
     let said = step.consequence().map(wording::consequence);
     said.unwrap_or_else(|| "A step that Subyard does not describe".into())
 }
 /// The same for a step that is not skipped, where nothing stands beside it.
-pub(crate) fn whether(step: &veranda_lib::client::Step) -> String {
+pub(crate) fn whether(step: &PlanStep) -> String {
     match step.decision() {
         "conditional" => format!("{IF_NEEDED}{}", what(step)),
         _ => what(step),
     }
 }
 /// Before what may turn out to be unnecessary.
-pub(crate) const IF_NEEDED: &str = "Only if it is needed: ";
+const IF_NEEDED: &str = "Only if it is needed: ";
 
 /// Whether the plan leaves everything as it is. A step that is carried out goes before a word.
 fn changes_nothing(told: &Told) -> bool {
@@ -713,10 +755,9 @@ pub struct Review {
     /// A fact without a text is not shown.
     pub facts: [(&'static str, Option<String>); 4],
     pub warnings: Vec<String>,
-    /// In words for the user, or marked as those of Subyard.
-    pub consequences: Vec<String>,
-    /// Those of them that need administrator rights.
-    pub rights: Vec<String>,
+    /// In words for the user, or marked as those of Subyard. Beside each stands whether it needs
+    /// administrator rights.
+    pub consequences: Vec<(String, &'static str)>,
     /// What else the host says about the plan, for the details.
     pub said: Vec<(String, String)>,
     pub confirm: &'static str,

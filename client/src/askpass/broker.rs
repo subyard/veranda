@@ -5,7 +5,7 @@
 use super::wire::{self, Question as Wire, Unread, ANSWERED, DECLINED, SESSION, SOCKET, WAIT};
 use super::{Ask, Asks, Event, Problem, Question, Reply, MAX_ANSWER};
 use crate::protected::Secret;
-use crate::transport::{Operations, RpcClient};
+use crate::transport::{Operations, RpcClient, Running};
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind, Read, Write};
@@ -244,6 +244,9 @@ pub(super) struct Broker {
     ask: Ask,
     wake: UnixStream,
     inner: Mutex<Inner>,
+    /// Called on both sides of the look at the operations that decides about an answer.
+    #[cfg(test)]
+    pub(super) looks: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 #[derive(Default)]
@@ -277,20 +280,14 @@ struct Asked {
 
 impl Served {
     /// What was asked with this prompt since the last start of an operation.
-    fn asked(&mut self, prompt: &str) -> &mut Asked {
-        let run = self.operations.run();
-        if self.run != run {
-            self.run = run;
+    fn asked(&mut self, prompt: &str, now: &Running) -> &mut Asked {
+        if self.run != now.run {
+            self.run = now.run;
             for asked in self.asked.values_mut() {
                 asked.times = 0;
             }
         }
         self.asked.entry(prompt.to_owned()).or_default()
-    }
-    /// Whether an answer to this helper still belongs to an operation that it named.
-    fn runs(&self, waiting: &Waiting) -> bool {
-        let running = self.operations.running();
-        waiting.operations.iter().any(|one| running.contains(one))
     }
 }
 
@@ -307,6 +304,14 @@ struct Waiting {
     /// Its dialog is open. Otherwise its operations are being cancelled, and the engine ends
     /// the helper, which the computer does not count as a failed try.
     shown: bool,
+}
+impl Waiting {
+    /// Whether an answer still belongs to an operation that the dialog named.
+    fn runs(&self, now: &Running) -> bool {
+        self.operations
+            .iter()
+            .any(|one| now.operations.contains(one))
+    }
 }
 
 /// A helper that has not said yet what it asks.
@@ -342,6 +347,8 @@ impl Broker {
             ask,
             wake,
             inner: Mutex::default(),
+            #[cfg(test)]
+            looks: Mutex::default(),
         });
         let served = broker.clone();
         let thread = thread::Builder::new()
@@ -426,10 +433,18 @@ impl Broker {
                 let waiting = waiting.remove(place);
                 // Both can have changed since the question was shown: the operation can have
                 // ended, and the same question of another helper can have used the last try.
-                let asked = session
-                    .filter(|session| session.runs(&waiting))
-                    .map(|session| session.asked(&waiting.prompt))
-                    .filter(|asked| asked.times < TRIES);
+                // One look decides both. If the operation ends after it, only the write to its
+                // own helper is left, and the answer counts for no later operation.
+                let asked = session.and_then(|session| {
+                    #[cfg(test)]
+                    self.look();
+                    let now = session.operations.running();
+                    #[cfg(test)]
+                    self.look();
+                    let runs = waiting.runs(&now);
+                    runs.then(|| session.asked(&waiting.prompt, &now))
+                        .filter(|asked| asked.times < TRIES)
+                });
                 let Some(asked) = asked else {
                     return send(&waiting.stream, None);
                 };
@@ -441,7 +456,7 @@ impl Broker {
                 let named = &mut waiting[place].operations;
                 let running = session
                     .as_ref()
-                    .map_or_else(Vec::new, |session| session.operations.running());
+                    .map_or_else(Vec::new, |session| session.operations.running().operations);
                 named.retain(|operation| running.contains(operation));
                 // The engine ends the helper before the operation. The thread ends one that is left.
                 let asked = session.is_some_and(|session| session.operations.cancel(named));
@@ -454,6 +469,13 @@ impl Broker {
         }
         drop(inner);
         self.wake();
+    }
+
+    #[cfg(test)]
+    fn look(&self) {
+        if let Some(looks) = &mut *lock(&self.looks) {
+            looks();
+        }
     }
 
     fn serve(self: &Arc<Self>, listener: &UnixListener, woken: &UnixStream) {
@@ -586,9 +608,10 @@ impl Broker {
         } = &mut *inner;
         let useless = |one: &&Waiting| {
             sessions.get_mut(&one.token).is_some_and(|session| {
+                let now = session.operations.running();
                 !session.operations.ending()
-                    && (!session.runs(one)
-                        || one.shown && session.asked(&one.prompt).times >= TRIES)
+                    && (!one.runs(&now)
+                        || one.shown && session.asked(&one.prompt, &now).times >= TRIES)
             })
         };
         let useless: Vec<_> = waiting.iter().filter(useless).map(|one| one.id).collect();
@@ -617,19 +640,22 @@ fn judge(inner: &mut Inner, question: &Wire) -> Verdict {
     let Some(session) = inner.sessions.get_mut(&question.token) else {
         return Verdict::Refuse;
     };
-    let operations = session.operations.running();
-    if operations.is_empty() {
+    let now = session.operations.running();
+    if now.operations.is_empty() {
         return Verdict::Refuse;
     }
     if inner.quiet || session.operations.ending() {
         return Verdict::Hold;
     }
-    let asked = session.asked(&question.prompt);
+    let asked = session.asked(&question.prompt, &now);
     if asked.times >= TRIES {
         return Verdict::Refuse;
     }
-    let repeated = operations.iter().any(|one| asked.answered.contains(one));
-    Verdict::Show(operations, repeated)
+    let repeated = now
+        .operations
+        .iter()
+        .any(|one| asked.answered.contains(one));
+    Verdict::Show(now.operations, repeated)
 }
 
 impl Inner {

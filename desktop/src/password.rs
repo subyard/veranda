@@ -1,6 +1,6 @@
 //! Everything the window says about the administrator password: in the review, in the dialog and
 //! after a refusal. The widgets only show it.
-use crate::operation::{whether, IF_NEEDED};
+use crate::operation::{whether, Consequence};
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
@@ -81,13 +81,20 @@ impl Obstacle {
 pub struct Notice {
     pub text: String,
     /// What the password is asked for, in words for the user.
-    pub asked_for: Vec<String>,
+    pub asked_for: Vec<Carried>,
     /// The IDs of the steps to mark.
     pub steps: Vec<String>,
     /// The operation can stop for a restart of the host.
     pub restart: Option<String>,
     /// Why the plan cannot be confirmed: it needs rights that it cannot get.
     pub obstacle: Option<String>,
+}
+
+/// A sentence and the IDs of the administrator steps that it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    pub text: String,
+    pub ids: Vec<String>,
 }
 
 /// How the password would reach the host of a plan.
@@ -132,11 +139,16 @@ impl Notice {
 
     /// The line of the review. A sentence that the plan has already is marked there and not
     /// repeated.
-    pub fn fact(&self, consequences: &[String]) -> String {
+    pub fn fact(&self, consequences: &[Consequence]) -> String {
         let mut text = self.text.clone();
-        let marked = self.marked(consequences);
-        let new = |step: &&String| !marked.iter().any(|known| same(step, known));
-        let rest: Vec<String> = self.asked_for.iter().filter(new).cloned().collect();
+        let marked: Vec<_> = consequences
+            .iter()
+            .filter(|told| !self.mark(told).is_empty())
+            .flat_map(|told| &told.steps)
+            .collect();
+        let new = |step: &&Carried| !step.ids.iter().all(|id| marked.contains(&id));
+        let rest = self.asked_for.iter().filter(new);
+        let rest: Vec<_> = rest.map(|step| step.text.clone()).collect();
         if !marked.is_empty() {
             text.push_str(" What needs it is marked below.");
         }
@@ -155,10 +167,19 @@ impl Notice {
         }
         text
     }
-    /// Which of these sentences need the rights that the password gives.
-    pub fn marked(&self, consequences: &[String]) -> Vec<String> {
-        let needs = |text: &&String| self.asked_for.iter().any(|step| same(step, text));
-        consequences.iter().filter(needs).cloned().collect()
+    /// Whether a sentence of the plan needs the rights that the password gives, or nothing. One
+    /// that is not told for its steps alone gets no mark that is wrong for some of them: the line
+    /// above names the others.
+    pub fn mark(&self, told: &Consequence) -> &'static str {
+        let needs = |id: &&String| self.asked_for.iter().any(|step| step.ids.contains(id));
+        let count = told.steps.iter().filter(needs).count();
+        match count {
+            0 => "",
+            _ if count == told.steps.len() => "Needs administrator rights.",
+            _ if !told.of_steps => "",
+            1 => "One of these steps needs administrator rights.",
+            _ => "Some of these steps need administrator rights.",
+        }
     }
 
     fn new(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
@@ -188,12 +209,6 @@ impl Notice {
             obstacle,
         }
     }
-}
-
-/// The two have the same sentence, wherever only one tells that it may be unnecessary.
-fn same(one: &str, other: &str) -> bool {
-    let plain = |text| str::strip_prefix(text, IF_NEEDED).unwrap_or(text);
-    plain(one) == plain(other)
 }
 
 /// The line of the review, why the plan cannot be confirmed, and whether the user is asked. What a
@@ -299,19 +314,27 @@ impl Work {
         Self {
             operation: plan.operation_id.clone(),
             purpose: purpose.into(),
-            steps: administrator_steps(plan.privilege(), plan.steps()),
+            steps: administrator_steps(plan.privilege(), plan.steps())
+                .into_iter()
+                .map(|step| step.text)
+                .collect(),
         }
     }
 }
-fn administrator_steps(privilege: Option<&Privilege>, steps: &[Step]) -> Vec<String> {
+fn administrator_steps(privilege: Option<&Privilege>, steps: &[Step]) -> Vec<Carried> {
     let named = privilege.map_or(&[][..], |privilege| &privilege.steps);
     let carried = steps
         .iter()
         .filter(|step| step.decision() != "skip" && named.iter().any(|id| id == step.id()));
-    let mut told: Vec<String> = vec![];
-    for text in carried.map(whether) {
-        if !told.contains(&text) {
-            told.push(text);
+    let mut told: Vec<Carried> = vec![];
+    for step in carried {
+        let (text, id) = (whether(step), step.id().to_owned());
+        match told.iter_mut().find(|one| one.text == text) {
+            Some(one) => one.ids.push(id),
+            None => told.push(Carried {
+                text,
+                ids: vec![id],
+            }),
         }
     }
     told

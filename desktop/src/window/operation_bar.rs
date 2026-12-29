@@ -324,12 +324,8 @@ impl PlanDialog {
             }
             set_text(&self.warning, &review.warnings.join("\n"));
             self.warning.set_visible(!review.warnings.is_empty());
-            let consequences = review.consequences.iter().map(|text| {
-                let rights = review.rights.contains(text);
-                let mark = rights.then_some("Needs administrator rights.");
-                (text.clone(), mark.unwrap_or_default().to_owned())
-            });
-            fill(&self.consequences, consequences);
+            let line = |(text, mark): &(String, &str)| (text.clone(), (*mark).to_owned());
+            fill(&self.consequences, review.consequences.iter().map(line));
             for old in self.inside.take() {
                 self.details.remove(&old);
             }
@@ -369,9 +365,7 @@ impl PlanDialog {
             return;
         }
         let first = self.first(guarded);
-        self.dialog.set_focus(Some(&first));
-        self.dialog.present(parent);
-        first.grab_focus();
+        self.dialog.present_on(parent, &first);
     }
     fn first(&self, guarded: bool) -> gtk::Widget {
         if guarded {
@@ -525,8 +519,6 @@ impl DetailsDialog {
         self.present(parent);
     }
     fn present(&self, parent: &impl IsA<gtk::Widget>) {
-        self.dialog.set_focus(Some(&self.close));
-        self.dialog.present(parent);
-        self.close.grab_focus();
+        self.dialog.present_on(parent, &self.close);
     }
 }

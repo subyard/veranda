@@ -733,9 +733,7 @@ impl SettingDialog {
             Some(Editor::Choice(_)) => self.choice.clone().upcast(),
             None => self.origin.clone().upcast(),
         };
-        self.dialog.set_focus(Some(&first));
-        self.dialog.present(parent);
-        first.grab_focus();
+        self.dialog.present_on(parent, &first);
         if let Some(line) = first.downcast_ref::<adw::EntryRow>() {
             let line = line.clone();
             // The whole old value is replaced by the first key.

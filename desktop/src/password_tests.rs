@@ -119,21 +119,22 @@ fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
         "• Starts “step-2” in the project “x” of Incus.\n• 3 more, marked in the details"
     ));
     assert_eq!(long.steps.len(), 6);
-    // What the plan says already is marked there, also where only the step tells that it may be
-    // unnecessary.
-    let known = &long.asked_for[..5];
-    let other = "Stops the yard.".to_owned();
-    let shown: Vec<_> = known.iter().cloned().chain([other]).collect();
-    assert_eq!(long.marked(&shown), known);
-    let line = long.fact(&shown);
-    assert!(line.ends_with("What needs it is marked below. It is also for:\n• Starts “step-5” in the project “x” of Incus."));
-    let line = long.fact(&long.asked_for);
-    assert!(line.ends_with("while the operation runs. What needs it is marked below."));
-    let plain = Notice {
-        asked_for: vec![format!("{IF_NEEDED}Stops the yard.")],
-        ..long
+    // What the plan says already is marked there and not repeated.
+    let told = |numbers: &[usize]| -> Vec<_> {
+        let of_step = |number: &usize| Consequence {
+            text: format!("Sentence {number}"),
+            steps: vec![format!("step-{number}")],
+            of_steps: true,
+        };
+        numbers.iter().map(of_step).collect()
     };
-    assert_eq!(plain.marked(&shown), ["Stops the yard."]);
+    let line = long.fact(&told(&[0, 1, 2, 3, 4, 9]));
+    assert!(line.ends_with("What needs it is marked below. It is also for:\n• Starts “step-5” in the project “x” of Incus."));
+    let line = long.fact(&told(&[0, 1, 2, 3, 4, 5]));
+    assert!(line.ends_with("while the operation runs. What needs it is marked below."));
+    let marks = told(&[5, 9]);
+    assert_eq!(long.mark(&marks[0]), "Needs administrator rights.");
+    assert_eq!(long.mark(&marks[1]), "");
 }
 
 #[test]
@@ -307,7 +308,9 @@ fn the_steps_have_the_sentences_of_the_plan_each_once_and_a_long_list_is_folded(
     ];
     let privilege = json!({"root":"required","steps":["a","b","c","d","e","f"]});
     let privilege: Privilege = serde_json::from_value(privilege).unwrap();
-    let told = administrator_steps(Some(&privilege), &steps);
+    let carried = administrator_steps(Some(&privilege), &steps);
+    assert_eq!(carried[0].ids, ["a", "b"]);
+    let told: Vec<_> = carried.into_iter().map(|step| step.text).collect();
     assert_eq!(
         told,
         [

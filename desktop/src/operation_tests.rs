@@ -1,4 +1,5 @@
 use super::*;
+use crate::password::Carried;
 use crate::task::Place;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
@@ -213,6 +214,11 @@ fn judged_with(confirmation: &str, plan: Value, advanced: bool) -> Judgement {
     )
 }
 
+fn texts(shown: &Judgement) -> Vec<&str> {
+    let texts = shown.consequences.iter();
+    texts.map(|told| told.text.as_str()).collect()
+}
+
 #[test]
 fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
     let nothing = "Nothing changes: everything is already as this plan wants it.";
@@ -223,7 +229,7 @@ fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
         json!({"steps": skipped}),
     ] {
         let shown = judged("never", plan);
-        assert_eq!(shown.consequences, [nothing]);
+        assert_eq!(texts(&shown), [nothing]);
         assert_eq!(shown.changes, "nothing");
         assert!(shown.said.contains(&(
             "Confirmation".into(),
@@ -242,7 +248,7 @@ fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
             json!({"steps": mixed, "assessment": assessment(changed)}),
         );
         assert_eq!(
-            shown.consequences,
+            texts(&shown),
             [
                 "Only if it is needed: Subyard says: “A link is made.”",
                 "Subyard says: “A file is written.”"
@@ -265,7 +271,7 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
     });
     let shown = judged("prompt-default-yes", plan.clone());
     assert_eq!(
-        shown.consequences,
+        texts(&shown),
         words(&[
             "Stops it.",
             "Work that runs there ends.",
@@ -340,8 +346,76 @@ fn two_things_that_read_alike_stay_two() {
     let steps = [text(1000), text(1001), text(1000)].map(|text| step("apply", &text));
     let shown = judged("prompt", json!({"steps": steps}));
     assert_eq!(shown.consequences.len(), 2);
-    assert!(shown.consequences[0].contains("The account with number 1000"));
-    assert!(shown.consequences[1].contains("The account with number 1001"));
+    assert!(shown.consequences[0]
+        .text
+        .contains("The account with number 1000"));
+    assert!(shown.consequences[1]
+        .text
+        .contains("The account with number 1001"));
+}
+
+#[test]
+fn a_sentence_is_marked_only_for_the_steps_that_need_administrator_rights() {
+    let start = "start yard instance";
+    let step = |id: &str, decision: &str| {
+        json!({"id": id, "target": "yard", "observed": "a", "desired": "b", "decision": decision,
+            "consequence": start, "verify": "read it"})
+    };
+    // The administrator steps are those with an ID that starts with "root".
+    let marks = |steps: &[Value], consequences: &[&str]| {
+        let plan = json!({"steps": steps, "consequences": consequences});
+        let shown = judged("prompt-default-yes", plan);
+        let ids = steps.iter().filter_map(|step| step["id"].as_str());
+        let ids = ids.filter(|id| id.starts_with("root")).map(str::to_owned);
+        let notice = Notice {
+            text: "Needed.".into(),
+            asked_for: vec![Carried {
+                text: "Only if it is needed: Starts the yard.".into(),
+                ids: ids.collect(),
+            }],
+            steps: vec![],
+            restart: None,
+            obstacle: None,
+        };
+        let rows = shown.consequences.iter();
+        let rows: Vec<_> = rows
+            .map(|told| (told.text.clone(), notice.mark(told)))
+            .collect();
+        (rows, notice.fact(&shown.consequences))
+    };
+    let row = |text: &str, mark: &'static str| (text.to_owned(), mark);
+    let (plain, unsure) = ("Starts the yard.", "Only if it is needed: Starts the yard.");
+    let needs = "Needs administrator rights.";
+    let below = "Needed. What needs it is marked below.";
+
+    let differ = [step("a", "apply"), step("root-b", "conditional")];
+    let (rows, fact) = marks(&differ, &[]);
+    assert_eq!(rows, [row(plain, ""), row(unsure, needs)]);
+    assert_eq!(fact, below);
+    // The host told the sentence for the whole plan, so only the list can tell which step.
+    let (rows, fact) = marks(&differ, &[start]);
+    assert_eq!(rows, [row(plain, "")]);
+    assert_eq!(fact, format!("Needed. It is for:\n• {unsure}"));
+    // A skipped step needs nothing, and the others all need the rights.
+    let all = [
+        step("root-a", "apply"),
+        step("root-b", "conditional"),
+        step("c", "skip"),
+    ];
+    let (rows, fact) = marks(&all, &[start]);
+    assert_eq!(rows, [row(plain, needs)]);
+    assert_eq!(fact, below);
+    // One row for several steps says that it is not all of them.
+    let mut alike = vec![step("a", "apply"), step("root-b", "apply")];
+    let (rows, fact) = marks(&alike, &[]);
+    let one = "One of these steps needs administrator rights.";
+    assert_eq!(rows, [row(plain, one)]);
+    assert_eq!(fact, below);
+    alike.push(step("root-c", "apply"));
+    let some = "Some of these steps need administrator rights.";
+    assert_eq!(marks(&alike, &[]).0, [row(plain, some)]);
+    // A sentence of no step promises nothing.
+    assert_eq!(marks(&differ, &["other"]).0[0].1, "");
 }
 
 #[test]
@@ -358,7 +432,7 @@ fn a_plan_that_needs_no_confirmation_gets_no_warning() {
     let shown = judged("never", plan);
     assert_eq!(shown.undo, None);
     assert!(shown.warnings.is_empty() && !shown.guarded);
-    assert_eq!(shown.consequences, words(&consequences));
+    assert_eq!(texts(&shown), words(&consequences));
     assert_eq!(shown.changes, "this yard");
 }
 

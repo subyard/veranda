@@ -273,14 +273,14 @@ impl Window {
     pub(super) fn replan(&self) {
         self.replan_with(false);
     }
-    fn replan_with(&self, password: bool) {
+    fn replan_with(&self, asks: bool) {
         let again = self.operation.borrow().as_ref().and_then(|operation| {
             (!operation.busy()).then(|| {
                 (
                     operation.key.clone(),
                     operation.command.clone(),
                     operation.arguments.clone(),
-                    operation.enter || password,
+                    operation.enter || asks,
                 )
             })
         });

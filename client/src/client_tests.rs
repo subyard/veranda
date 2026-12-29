@@ -3702,12 +3702,12 @@ fn root_plan(manager: &ManagerFixture) -> OperationPlan {
 fn a_plan_tells_about_root_only_for_an_owner_that_offers_the_notice() {
     let script = json!({"privilege":{"root":"required","authorization":"prompt","steps":[]}});
     let notice = "root-authorization-v1";
-    let password = "root-password-input-v1";
+    let input = "root-password-input-v1";
     for (registered, capabilities, told, possible) in [
         (false, &[notice][..], true, true),
-        (false, &[password], false, false),
+        (false, &[input], false, false),
         (true, &[notice], true, false),
-        (true, &[notice, password], true, true),
+        (true, &[notice, input], true, true),
     ] {
         let plan = root_plan(&root_owner(registered, capabilities, script.clone()));
         assert_eq!(plan.privilege().is_some(), told, "{capabilities:?}");

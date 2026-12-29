@@ -1,4 +1,5 @@
 use super::*;
+use crate::password::Carried;
 use crate::task::Place;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
@@ -34,6 +35,7 @@ fn operation<P>() -> Operation<P> {
         from: (1, Some(key())),
         command: "stop".into(),
         arguments: vec![],
+        enter: false,
     };
     Operation::planning(ask, task)
 }
@@ -212,6 +214,11 @@ fn judged_with(confirmation: &str, plan: Value, advanced: bool) -> Judgement {
     )
 }
 
+fn texts(shown: &Judgement) -> Vec<&str> {
+    let texts = shown.consequences.iter();
+    texts.map(|told| told.text.as_str()).collect()
+}
+
 #[test]
 fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
     let nothing = "Nothing changes: everything is already as this plan wants it.";
@@ -222,7 +229,7 @@ fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
         json!({"steps": skipped}),
     ] {
         let shown = judged("never", plan);
-        assert_eq!(shown.consequences, [nothing]);
+        assert_eq!(texts(&shown), [nothing]);
         assert_eq!(shown.changes, "nothing");
         assert!(shown.said.contains(&(
             "Confirmation".into(),
@@ -241,7 +248,7 @@ fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
             json!({"steps": mixed, "assessment": assessment(changed)}),
         );
         assert_eq!(
-            shown.consequences,
+            texts(&shown),
             [
                 "Only if it is needed: Subyard says: “A link is made.”",
                 "Subyard says: “A file is written.”"
@@ -264,7 +271,7 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
     });
     let shown = judged("prompt-default-yes", plan.clone());
     assert_eq!(
-        shown.consequences,
+        texts(&shown),
         words(&[
             "Stops it.",
             "Work that runs there ends.",
@@ -339,8 +346,76 @@ fn two_things_that_read_alike_stay_two() {
     let steps = [text(1000), text(1001), text(1000)].map(|text| step("apply", &text));
     let shown = judged("prompt", json!({"steps": steps}));
     assert_eq!(shown.consequences.len(), 2);
-    assert!(shown.consequences[0].contains("The account with number 1000"));
-    assert!(shown.consequences[1].contains("The account with number 1001"));
+    assert!(shown.consequences[0]
+        .text
+        .contains("The account with number 1000"));
+    assert!(shown.consequences[1]
+        .text
+        .contains("The account with number 1001"));
+}
+
+#[test]
+fn a_sentence_is_marked_only_for_the_steps_that_need_administrator_rights() {
+    let start = "start yard instance";
+    let step = |id: &str, decision: &str| {
+        json!({"id": id, "target": "yard", "observed": "a", "desired": "b", "decision": decision,
+            "consequence": start, "verify": "read it"})
+    };
+    // The administrator steps are those with an ID that starts with "root".
+    let marks = |steps: &[Value], consequences: &[&str]| {
+        let plan = json!({"steps": steps, "consequences": consequences});
+        let shown = judged("prompt-default-yes", plan);
+        let ids = steps.iter().filter_map(|step| step["id"].as_str());
+        let ids = ids.filter(|id| id.starts_with("root")).map(str::to_owned);
+        let notice = Notice {
+            text: "Needed.".into(),
+            asked_for: vec![Carried {
+                text: "Only if it is needed: Starts the yard.".into(),
+                ids: ids.collect(),
+            }],
+            steps: vec![],
+            restart: None,
+            obstacle: None,
+        };
+        let rows = shown.consequences.iter();
+        let rows: Vec<_> = rows
+            .map(|told| (told.text.clone(), notice.mark(told)))
+            .collect();
+        (rows, notice.fact(&shown.consequences))
+    };
+    let row = |text: &str, mark: &'static str| (text.to_owned(), mark);
+    let (plain, unsure) = ("Starts the yard.", "Only if it is needed: Starts the yard.");
+    let needs = "Needs administrator rights.";
+    let below = "Needed. What needs it is marked below.";
+
+    let differ = [step("a", "apply"), step("root-b", "conditional")];
+    let (rows, fact) = marks(&differ, &[]);
+    assert_eq!(rows, [row(plain, ""), row(unsure, needs)]);
+    assert_eq!(fact, below);
+    // The host told the sentence for the whole plan, so only the list can tell which step.
+    let (rows, fact) = marks(&differ, &[start]);
+    assert_eq!(rows, [row(plain, "")]);
+    assert_eq!(fact, format!("Needed. It is for:\n• {unsure}"));
+    // A skipped step needs nothing, and the others all need the rights.
+    let all = [
+        step("root-a", "apply"),
+        step("root-b", "conditional"),
+        step("c", "skip"),
+    ];
+    let (rows, fact) = marks(&all, &[start]);
+    assert_eq!(rows, [row(plain, needs)]);
+    assert_eq!(fact, below);
+    // One row for several steps says that it is not all of them.
+    let mut alike = vec![step("a", "apply"), step("root-b", "apply")];
+    let (rows, fact) = marks(&alike, &[]);
+    let one = "One of these steps needs administrator rights.";
+    assert_eq!(rows, [row(plain, one)]);
+    assert_eq!(fact, below);
+    alike.push(step("root-c", "apply"));
+    let some = "Some of these steps need administrator rights.";
+    assert_eq!(marks(&alike, &[]).0, [row(plain, some)]);
+    // A sentence of no step promises nothing.
+    assert_eq!(marks(&differ, &["other"]).0[0].1, "");
 }
 
 #[test]
@@ -357,7 +432,7 @@ fn a_plan_that_needs_no_confirmation_gets_no_warning() {
     let shown = judged("never", plan);
     assert_eq!(shown.undo, None);
     assert!(shown.warnings.is_empty() && !shown.guarded);
-    assert_eq!(shown.consequences, words(&consequences));
+    assert_eq!(texts(&shown), words(&consequences));
     assert_eq!(shown.changes, "this yard");
 }
 
@@ -547,7 +622,7 @@ fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
     );
     assert_eq!(
         shown.missing,
-        Some("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+        Some("This needs administrator rights on the host, and it did not get them.")
     );
     let shown = with(json!({"source": "config", "code": "x", "text": "t"}));
     assert_eq!((shown.rows[0].1.as_ref(), shown.missing), (None, None));
@@ -558,7 +633,7 @@ fn steps_are_told_in_words_and_with_advanced_details_as_subyard_has_them() {
     let step = |decision: &str, id: &str, consequence: &str| {
         let step = json!({"id": id, "target": "yard web", "observed": "fingerprint:1", "desired": "b",
             "decision": decision, "verify": "read it", "consequence": consequence});
-        Step::new(&serde_json::from_value(step).unwrap())
+        Step::new(&serde_json::from_value(step).unwrap(), false)
     };
     let plan = [
         step("apply", "init.host-id", "record owner HostID atlas"),
@@ -614,34 +689,6 @@ fn unknown_outcomes_have_one_line_of_their_own() {
 }
 
 #[test]
-fn the_password_is_promised_only_as_far_as_the_plan_says() {
-    let privilege = |root: &str, authorization: Option<&str>| Privilege {
-        root: root.into(),
-        authorization: authorization.map(RootAuthorization::from),
-    };
-    for (plan, text) in [
-        (None, "may be asked"),
-        (Some(privilege("none", None)), "not needed"),
-        (Some(privilege("required", Some("prompt"))), "needed"),
-        (
-            Some(privilege("conditional", Some("prompt"))),
-            "may be asked",
-        ),
-        (Some(privilege("later", None)), "may be asked"),
-        (
-            Some(privilege("required", Some("ready"))),
-            "not asked: atlas gives administrator rights without one",
-        ),
-        (
-            Some(privilege("required", Some("unavailable"))),
-            "needed, but atlas has no way to ask for it",
-        ),
-    ] {
-        assert_eq!(password(plan.as_ref(), "atlas"), text);
-    }
-}
-
-#[test]
 fn a_planning_that_takes_long_says_so_and_can_be_cancelled_the_whole_time() {
     let mut op = reviewing();
     op.phase = Phase::Planning;
@@ -662,4 +709,174 @@ fn a_planning_that_takes_long_says_so_and_can_be_cancelled_the_whole_time() {
     let mut op = reviewing();
     let bar = op.bar(false);
     assert!(!op.takes_long(op.request) && op.bar(false) == bar);
+}
+
+/// An operation of a server or of this computer that waits for its password.
+fn asking(streamed: bool) -> Operation<&'static str> {
+    let mut op = reviewing();
+    if streamed {
+        op.key.connection = Some("server".into());
+    }
+    confirm(&mut op);
+    op.execution_started("operation-1".into());
+    op.root.streamed = streamed;
+    op.root.asking = true;
+    op
+}
+fn root_refusal(code: &str) -> NativeError {
+    let data = json!({"schemaVersion":1,"refusals":[{"source":"host","code":code,"text":"t"}]});
+    NativeError {
+        refusals: veranda_lib::refusals::parse(&data).ok(),
+        ..NativeError::new("owner_request_failed", "Fixed text.")
+    }
+}
+
+#[test]
+fn a_blocked_plan_cannot_be_confirmed_whoever_presses_the_button() {
+    let mut op = reviewing();
+    let notice = |obstacle: Option<&str>| {
+        Some(Notice {
+            text: "Needed.".into(),
+            asked_for: vec![],
+            steps: vec![],
+            restart: None,
+            obstacle: obstacle.map(str::to_owned),
+        })
+    };
+    op.root.notice = notice(Some("Reinstall Veranda."));
+    assert_eq!(confirm(&mut op), None);
+    assert_eq!(op.phase, Phase::Review);
+    op.root.notice = notice(None);
+    assert_eq!(confirm(&mut op), Some("plan-1"));
+}
+
+#[test]
+fn a_closed_password_dialog_is_told_as_a_cancellation() {
+    // The host may answer with the refusal instead, if there was nothing left to cancel.
+    let failed = root_refusal("root-authorization-failed");
+    for (state, error) in [("cancelled", None), ("failed", Some(&failed))] {
+        let mut op = asking(false);
+        assert!(op
+            .bar(false)
+            .unwrap()
+            .detail
+            .contains("Waits for the admin"));
+        op.declined();
+        let bar = op.bar(false).unwrap();
+        assert!(bar.title.starts_with("Cancelling: "), "until it answers");
+        assert!(op.terminal("operation-1", state, error));
+        op.explain(error, Obstacle::default());
+        let bar = op.bar(false).unwrap();
+        assert_eq!(bar.title, "Cancelled: Stop yard web on atlas");
+        assert!(bar.detail.starts_with("You cancelled the password"));
+        assert_eq!(buttons(&op), [Button::ReviewAgain, Button::Dismiss]);
+    }
+    let mut op = asking(true);
+    op.not_sent(password::dialog_cancelled(false), true);
+    let bar = op.bar(false).unwrap();
+    assert!(bar.title.starts_with("Cancelled: "));
+    assert!(bar.detail.ends_with("Nothing was changed."));
+    assert!(!op.busy() && !op.root.asking);
+}
+
+#[test]
+fn the_end_of_an_operation_says_what_the_password_had_to_do_with_it() {
+    let end = |streamed, given, state: &str, code: &str| {
+        let mut op = asking(streamed);
+        op.root.asking = false;
+        op.root.given = given;
+        let error = root_refusal(code);
+        assert!(op.terminal("operation-1", state, Some(&error)));
+        op.explain(Some(&error), Obstacle::default());
+        op
+    };
+    let details = [Button::Details, Button::ReviewAgain, Button::Dismiss];
+    let op = end(false, true, "failed", "root-authorization-timed-out");
+    let bar = op.bar(false).unwrap();
+    assert!(bar.title.starts_with("Failed: ") && bar.detail.contains("two minutes"));
+    assert_eq!(buttons(&op), details);
+    let op = end(true, true, "failed", "root-authorization-failed");
+    assert!(op
+        .bar(false)
+        .unwrap()
+        .detail
+        .starts_with("The password is wrong"));
+    assert_eq!(buttons(&op), details);
+    // The plan of a session did not say that it needs the password.
+    let mut op = asking(false);
+    op.key.connection = Some("server".into());
+    let error = root_refusal("root-authorization-unavailable");
+    assert!(op.terminal("operation-1", "failed", Some(&error)));
+    op.explain(Some(&error), Obstacle::default());
+    assert_eq!(buttons(&op), [Button::EnterPassword, Button::Dismiss]);
+    let op = end(true, true, "unknown", "root-authorization-unavailable");
+    let bar = op.bar(false).unwrap();
+    assert!(bar.title.starts_with("Outcome unknown: ") && op.tells_unknown());
+    assert_eq!(buttons(&op), [Button::Refresh, Button::Dismiss]);
+    // Another cause has the words of the host and no line about a password.
+    let op = end(false, true, "failed", "disk-full");
+    assert_eq!(op.root.told, None);
+    let mut op = asking(true);
+    assert!(op.terminal("operation-1", "completed", None));
+    op.explain(None, Obstacle::default());
+    assert_eq!((op.root.told, op.outcome), (None, Some(Outcome::Completed)));
+}
+
+#[test]
+fn an_answered_server_is_silent_until_the_end() {
+    let mut op = asking(true);
+    op.root.asking = false;
+    op.root.given = true;
+    assert_eq!(op.bar(false).unwrap().detail, password::SERVER_RUNS);
+    assert_eq!(op.cancel_target(), Some("operation-1"));
+}
+
+#[test]
+fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
+    let end = |streamed: bool, state: &str, restart: bool, error: NativeError| {
+        let mut op = asking(streamed);
+        op.root.asking = false;
+        op.root.notice = Some(Notice {
+            text: "Needed.".into(),
+            asked_for: vec![],
+            steps: vec![],
+            restart: restart.then(String::new),
+            obstacle: None,
+        });
+        assert!(op.terminal("operation-1", state, Some(&error)));
+        op.explain(Some(&error), Obstacle::default());
+        op.bar(false).unwrap()
+    };
+    let plain = || NativeError::new("owner_request_failed", "Fixed text.");
+    let says = |bar: &Bar| {
+        bar.detail
+            .contains("was not restarted since the setup began, restart it")
+    };
+    let pressed = |bar: &Bar| bar.buttons.iter().map(|(one, _)| *one).collect::<Vec<_>>();
+    let bar = end(false, "failed", true, plain());
+    assert!(says(&bar) && bar.detail.contains("If this computer was"));
+    assert!(pressed(&bar).contains(&Button::ReviewAgain));
+    // A server is read first, because nobody knows how far it came.
+    let bar = end(true, "unknown", true, plain());
+    assert!(says(&bar) && pressed(&bar).contains(&Button::Refresh));
+    // With a reason, or without the notice, that is told.
+    let refused = root_refusal("root-authorization-failed");
+    assert!(!says(&end(false, "failed", true, refused)));
+    assert!(!says(&end(false, "failed", false, plain())));
+    let other = NativeError::new("deadline_exceeded", "Fixed text.");
+    assert!(!says(&end(false, "failed", true, other)));
+}
+
+#[test]
+fn a_closing_window_knows_which_operation_was_never_sent() {
+    let id = Some("operation-1".to_owned());
+    assert_eq!(asking(true).leave_unsent(), id);
+    // The server has the password, this computer runs the operation, or it ended.
+    let mut answered = asking(true);
+    answered.root.asking = false;
+    assert_eq!(answered.leave_unsent(), None);
+    assert_eq!(asking(false).leave_unsent(), None);
+    let mut ended = asking(true);
+    ended.not_sent(password::dialog_cancelled(false), true);
+    assert_eq!(ended.leave_unsent(), None);
 }

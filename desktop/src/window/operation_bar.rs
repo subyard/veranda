@@ -1,4 +1,5 @@
 //! What an operation looks like: the bar at the bottom, the plan under review and the details.
+use super::bottom::{self, bottom};
 use super::note::Note;
 use super::popup::Popup;
 use super::rows::*;
@@ -20,6 +21,7 @@ struct Line {
     icon: gtk::Image,
     title: gtk::Label,
     detail: gtk::Label,
+    fold: bottom::Buttons,
     buttons: Vec<(Button, gtk::Button)>,
 }
 impl Line {
@@ -42,12 +44,14 @@ impl Line {
         let said = gtk::Box::new(Orientation::Horizontal, 12);
         said.append(&icon);
         said.append(&texts);
-        let actions = gtk::Box::new(Orientation::Horizontal, 8);
+        let (actions, fold) = bottom::buttons(8, false);
         actions.set_valign(gtk::Align::Center);
-        actions.set_halign(gtk::Align::End);
         let buttons = Button::ALL.map(|kind| {
             let button = gtk::Button::with_label(kind.label());
-            if matches!(kind, Button::Review | Button::Refresh) {
+            if matches!(
+                kind,
+                Button::Review | Button::EnterPassword | Button::Refresh
+            ) {
                 button.add_css_class("suggested-action");
             }
             let press = press.clone();
@@ -65,6 +69,7 @@ impl Line {
             icon,
             title,
             detail,
+            fold,
             buttons: buttons.into(),
         }
     }
@@ -81,8 +86,13 @@ impl Line {
                         reason: reason.clone().filter(|reason| !reason.is_empty()),
                     };
                     // These lead to another object, which a server that is being added hides.
-                    let leads =
-                        matches!(kind, Button::Review | Button::ReviewAgain | Button::Refresh);
+                    let leads = matches!(
+                        kind,
+                        Button::Review
+                            | Button::ReviewAgain
+                            | Button::EnterPassword
+                            | Button::Refresh
+                    );
                     allow(button, &gate, free || !leads);
                 }
                 button.set_visible(shown.is_some());
@@ -108,6 +118,7 @@ impl OperationBar {
             }
         }
         let root = gtk::Box::new(Orientation::Vertical, 0);
+        root.set_visible(false);
         root.append(&unknown.root);
         root.append(&current.root);
         Self {
@@ -116,16 +127,24 @@ impl OperationBar {
             current,
         }
     }
-    /// A narrow window has the buttons below the text.
+    /// Without room for three buttons beside the text they are below it.
     pub fn fold(&self, point: &adw::Breakpoint) {
         for line in [&self.unknown, &self.current] {
             let vertical = Orientation::Vertical.to_value();
             point.add_setter(&line.root, "orientation", Some(&vertical));
+            point.add_setter(&line.fold, "folds", Some(&true.to_value()));
         }
     }
     pub fn set(&self, unknown: Option<&Bar>, current: Option<&Bar>, free: bool) {
+        self.root
+            .set_visible(unknown.is_some() || current.is_some());
         self.unknown.set(unknown, free);
         self.current.set(current, free);
+    }
+    /// Gives the keyboard to the first button of the operation.
+    pub fn focus(&self) {
+        let mut buttons = self.current.buttons.iter();
+        buttons.any(|(_, button)| button.is_visible() && button.grab_focus());
     }
 }
 
@@ -145,7 +164,7 @@ pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
     let buttons = gtk::Box::new(Orientation::Horizontal, 12);
     buttons.set_halign(gtk::Align::End);
     buttons.add_css_class("operation");
-    page.add_bottom_bar(&buttons);
+    page.add_bottom_bar(&bottom(&buttons));
     page.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
     let dialog = adw::Dialog::builder()
         .title(title)
@@ -179,17 +198,16 @@ pub fn dialog(title: &str, content: &gtk::Box) -> (Popup, gtk::Box) {
 }
 /// The same with a note above the buttons, which keep their line whatever is in the way.
 pub fn noted(title: &str, content: &gtk::Box, class: &str) -> (Popup, Note, gtk::Box) {
-    let (dialog, bottom) = dialog(title, content);
-    bottom.set_halign(gtk::Align::Fill);
-    bottom.set_orientation(Orientation::Vertical);
+    let (dialog, below) = dialog(title, content);
+    below.set_halign(gtk::Align::Fill);
+    below.set_orientation(Orientation::Vertical);
     let note = Note::new(class);
-    let buttons = gtk::Box::new(Orientation::Horizontal, 12);
-    buttons.set_halign(gtk::Align::End);
-    bottom.append(&note.root);
-    bottom.append(&buttons);
+    let (buttons, _) = bottom::buttons(12, true);
+    below.append(&note.root);
+    below.append(&buttons);
     (dialog, note, buttons)
 }
-fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
+pub fn fill(list: &gtk::ListBox, rows: impl Iterator<Item = (String, String)>) {
     while let Some(old) = list.first_child() {
         list.remove(&old);
     }
@@ -306,11 +324,8 @@ impl PlanDialog {
             }
             set_text(&self.warning, &review.warnings.join("\n"));
             self.warning.set_visible(!review.warnings.is_empty());
-            let consequences = review.consequences.iter();
-            fill(
-                &self.consequences,
-                consequences.map(|text| (text.clone(), String::new())),
-            );
+            let line = |(text, mark): &(String, &str)| (text.clone(), (*mark).to_owned());
+            fill(&self.consequences, review.consequences.iter().map(line));
             for old in self.inside.take() {
                 self.details.remove(&old);
             }
@@ -350,9 +365,7 @@ impl PlanDialog {
             return;
         }
         let first = self.first(guarded);
-        self.dialog.set_focus(Some(&first));
-        self.dialog.present(parent);
-        first.grab_focus();
+        self.dialog.present_on(parent, &first);
     }
     fn first(&self, guarded: bool) -> gtk::Widget {
         if guarded {
@@ -506,8 +519,6 @@ impl DetailsDialog {
         self.present(parent);
     }
     fn present(&self, parent: &impl IsA<gtk::Widget>) {
-        self.dialog.set_focus(Some(&self.close));
-        self.dialog.present(parent);
-        self.close.grab_focus();
+        self.dialog.present_on(parent, &self.close);
     }
 }

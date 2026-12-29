@@ -146,8 +146,15 @@ pub fn trim(text: &str) -> &str {
 /// The words of Subyard, marked as such and otherwise as they are. An inner quotation mark is
 /// replaced, so that no text can end the quotation and go on as one of Veranda.
 pub fn said(text: &str) -> String {
+    quoted("Subyard says", text)
+}
+/// The same for a question of this computer, which is not one of Subyard.
+pub fn asked(text: &str) -> String {
+    quoted("This computer asks", text)
+}
+fn quoted(who: &str, text: &str) -> String {
     let text = trim(text).replace(['“', '”', '„', '‟', '«', '»'], "\"");
-    format!("Subyard says: “{text}”")
+    format!("{who}: “{text}”")
 }
 
 #[cfg(test)]

@@ -923,7 +923,7 @@
     if (o === 'sudo') {
       const d = planDef();
       return dlg('Administrator password needed', '',
-        `<p>To ${d.rootFor || 'do this'} on ${placeOf(d.host)}, Subyard will:</p>
+        `<p>To ${d.rootFor || 'do this'} on ${placeOf(d.host)}, Subyard needs administrator rights. With them it does this:</p>
         <div class="blist"><ul class="cons">${(d.rootSteps || ['apply the yard’s settings with administrator rights']).map(x => `<li>${x}</li>`).join('')}</ul></div>
         ${pwField('pw', 'Administrator password of ' + placeOf(d.host))}
         ${S.pwErr ? `<p class="errline" role="alert">${st('error', { bare: true })}${S.pwErr === 'bad' ? (d.host.id === 'local' ? 'That password was not accepted.' : 'The server did not accept it. The password is wrong, or the server asks for more than a password, which Veranda cannot answer.') : 'Type the password to continue.'}</p>` : ''}

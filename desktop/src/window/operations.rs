@@ -1,8 +1,11 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
 use std::time::Instant;
-use subyard_veranda::operation::{causes, steps, unknown_bar, Ask, Button, Closed, Refused};
+use subyard_veranda::operation::{
+    causes, steps, unknown_bar, Ask, Button, Causes, Closed, Refused,
+};
 use subyard_veranda::repository::ADDRESS;
+use veranda_lib::client::Planned;
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
 pub(super) const NOT_SAVED: &str =
@@ -148,20 +151,23 @@ impl Window {
                 }
             }
             Action::Plan(scope, command, arguments) => {
-                if let Err(reason) = self.request_plan(made_from, scope, command, arguments) {
+                if let Err(reason) =
+                    self.request_plan(made_from, scope, (command, arguments), false)
+                {
                     self.notice(&reason);
                 }
             }
         }
     }
 
-    /// Asks for a plan, or says why not.
+    /// Asks for a plan, or says why not. With `enter` the user has an administrator password for the
+    /// server.
     fn request_plan(
         &self,
         made_from: Option<&Basis>,
         scope: Scope,
-        command: String,
-        arguments: Vec<String>,
+        (command, arguments): (String, Vec<String>),
+        enter: bool,
     ) -> Result<(), String> {
         if let Some(reason) = self.refusal(made_from, Function::Changes) {
             return Err(reason);
@@ -188,12 +194,13 @@ impl Window {
             .checked_add(1)
             .expect("operation request exhausted");
         self.next_request.set(request);
-        let cancel = Arc::new(PlanCancel::default());
+        let cancel = Arc::new(Planning::default());
         if !self.worker.borrow().owner(OwnerCommand::Plan {
             request,
             scope: scope.clone(),
             command: command.clone(),
             arguments: arguments.clone(),
+            enter,
             cancel: cancel.clone(),
         }) {
             return Err(BUSY.into());
@@ -218,6 +225,7 @@ impl Window {
                 from,
                 command,
                 arguments,
+                enter,
             };
             Operation::planning(ask, task)
         };
@@ -233,6 +241,12 @@ impl Window {
         self.wait_for_plan(request);
         self.leave_dialogs();
         self.render_operation();
+        // The button that asked for it once more is gone. The next one ends the planning.
+        let asked = self.plan_focus.upgrade();
+        if asked.is_some_and(|button| button.is_ancestor(&self.bar.root) && !button.is_mapped()) {
+            self.bar.focus();
+            self.plan_focus.set(self.focus().as_ref());
+        }
         Ok(())
     }
 
@@ -257,17 +271,21 @@ impl Window {
     /// Asks for the same plan once more, for the same object. That is decided now and never later:
     /// if its host has to be read first, the user asks again after that.
     pub(super) fn replan(&self) {
+        self.replan_with(false);
+    }
+    fn replan_with(&self, asks: bool) {
         let again = self.operation.borrow().as_ref().and_then(|operation| {
             (!operation.busy()).then(|| {
                 (
                     operation.key.clone(),
                     operation.command.clone(),
                     operation.arguments.clone(),
+                    operation.enter || asks,
                 )
             })
         });
         // Without an operation there is no button either.
-        let Some((key, command, arguments)) = again else {
+        let Some((key, command, arguments, enter)) = again else {
             return;
         };
         if self.flow.borrow().is_some() {
@@ -296,7 +314,9 @@ impl Window {
             Some(scope) => {
                 self.go_to(&key);
                 let now = self.model.borrow().basis();
-                if let Err(reason) = self.request_plan(now.as_ref(), scope, command, arguments) {
+                if let Err(reason) =
+                    self.request_plan(now.as_ref(), scope, (command, arguments), enter)
+                {
                     self.say(&reason);
                 }
             }
@@ -354,12 +374,24 @@ impl Window {
         match button {
             Button::Review => self.open_review(),
             Button::ReviewAgain => self.replan(),
+            Button::EnterPassword => self.replan_with(true),
             Button::Discard => self.discard_operation(),
             Button::Details => self.show_operation(),
             Button::Cancel => self.cancel_operation(),
-            Button::Refresh => self.refresh_unknown(),
+            Button::Refresh => {
+                let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
+                if let Some(key) = key {
+                    self.read_again(&key);
+                }
+            }
             Button::Dismiss => {
-                self.operation.borrow_mut().take();
+                let ended = self.operation.borrow_mut().take();
+                // It stood for the saved note too.
+                let unknown = ended.filter(Operation::tells_unknown);
+                if let Some(id) = unknown.and_then(|operation| operation.operation_id) {
+                    self.state.borrow_mut().dismiss(&id);
+                    self.save_state();
+                }
                 self.render_operation();
                 self.refresh.grab_focus();
             }
@@ -443,7 +475,13 @@ impl Window {
         let task = &operation.task;
         self.watching.set(operation.submitted());
         if let Some(error) = operation.failure() {
-            let causes = causes(error);
+            let causes = match &operation.root.told {
+                Some(told) => Causes {
+                    rows: vec![(told.text.clone(), None)],
+                    missing: None,
+                },
+                None => causes(error),
+            };
             let rows = causes
                 .rows
                 .into_iter()
@@ -488,11 +526,14 @@ impl Window {
     pub(super) fn refresh_unknown(&self) {
         // The line says why, where none of them can be looked up.
         let last = self.unresolved().into_iter().rfind(|note| note.known);
-        let Some(note) = last else {
-            return;
-        };
+        if let Some(note) = last {
+            self.read_again(&note.key);
+        }
+    }
+
+    fn read_again(&self, key: &StateKey) {
         let generation = self.model.borrow().generation;
-        if !self.go_to(&note.key) {
+        if !self.go_to(key) {
             return;
         }
         if self.about_operation.open() {
@@ -588,12 +629,12 @@ impl Window {
     }
 
     /// Unknown outcomes stay until the user dismisses them. The outcome of a submitted operation
-    /// is still awaited, not unknown.
+    /// is still awaited, not unknown, and one with its own line is not told twice.
     fn unresolved(&self) -> Vec<Unresolved> {
         let operation = self.operation.borrow();
         let awaited = operation
             .as_ref()
-            .filter(|operation| operation.submitted())
+            .filter(|operation| operation.submitted() || operation.tells_unknown())
             .and_then(|operation| operation.operation_id.as_deref());
         let model = self.model.borrow();
         let state = self.state.borrow();
@@ -681,6 +722,8 @@ impl Window {
         if self.closing.get() {
             return;
         }
+        // The stream of a server tells nobody that it ended.
+        self.settle_operation();
         let mut operations = self.operation.borrow_mut();
         let Some(operation) = operations.as_mut() else {
             return;
@@ -706,11 +749,21 @@ impl Window {
         }
         // The operation keeps its plan until it is submitted, so that a retryable nonstart comes
         // back to the same review.
-        if self.worker.borrow().owner(OwnerCommand::Execute {
-            request: operation.request,
-            plan: Box::new(plan),
-            state: state.clone(),
-        }) {
+        let request = operation.request;
+        let command = if operation.root.streamed {
+            OwnerCommand::Intend {
+                request,
+                operation_id: plan.operation_id,
+                state: state.clone(),
+            }
+        } else {
+            OwnerCommand::Execute {
+                request,
+                plan: Box::new(plan),
+                state: state.clone(),
+            }
+        };
+        if self.worker.borrow().owner(command) {
             operation.admitted(rows::clock(Duration::ZERO));
             *self.state.borrow_mut() = state;
         } else {
@@ -725,7 +778,9 @@ impl Window {
         let Some(operation) = operations.as_mut() else {
             return;
         };
-        if operation.phase == OperationPhase::Expired {
+        // Dropping the stream of a plan leaves the server as it is.
+        let unsent = operation.root.streamed && operation.phase == OperationPhase::Review;
+        if unsent || operation.phase == OperationPhase::Expired {
             operations.take();
             drop(operations);
             self.render_operation();
@@ -746,6 +801,10 @@ impl Window {
     }
 
     pub(super) fn cancel_operation(&self) {
+        if self.cancel_stream() {
+            self.render_operation();
+            return;
+        }
         let mut operations = self.operation.borrow_mut();
         let Some(operation) = operations.as_mut() else {
             return;
@@ -783,6 +842,8 @@ impl Window {
     pub(super) fn operation_update(&self, update: Update) {
         match update {
             Update::Planned { request, result } => {
+                // The button that has it can be gone below.
+                let focus = self.focus();
                 let mut operations = self.operation.borrow_mut();
                 let given_up = operations.as_ref().is_some_and(|operation| {
                     operation.awaits(request, OperationPhase::Planning)
@@ -797,9 +858,13 @@ impl Window {
                 {
                     match result {
                         Ok(plan) => {
-                            let deadline = plan.deadline();
+                            let deadline = match &plan {
+                                Planned::Session(plan) => plan.deadline(),
+                                Planned::Stream(plan) => plan.expires(),
+                            };
                             let time = deadline.saturating_duration_since(Instant::now());
-                            operation.reviewed(request, *plan, rows::clock(time));
+                            let obstacle = self.worker.borrow().password_obstacle();
+                            operation.reviewed(request, plan, rows::clock(time), obstacle);
                             self.expire_later(request, deadline);
                         }
                         Err(error) => operation.not_planned(error),
@@ -817,7 +882,6 @@ impl Window {
                     op.awaits(request, OperationPhase::Review)
                         && op.from == self.model.borrow().opened()
                 });
-                let focus = self.focus();
                 let stayed = focus.as_ref().is_none_or(|focus| {
                     let from = self.plan_from.upgrade();
                     self.plan_focus.upgrade().as_ref() == Some(focus)
@@ -828,6 +892,7 @@ impl Window {
                 }
             }
             Update::Executed { request, result } => {
+                let mut started = None;
                 let mut operations = self.operation.borrow_mut();
                 if let Some(operation) = operations
                     .as_mut()
@@ -835,6 +900,7 @@ impl Window {
                 {
                     match result {
                         Ok(id) => {
+                            started = operation.root.stream.is_some().then(|| id.clone());
                             operation.execution_started(id);
                         }
                         Err(proof) => {
@@ -847,6 +913,9 @@ impl Window {
                     }
                 }
                 drop(operations);
+                if let Some(id) = started {
+                    self.send_stream(&id);
+                }
                 self.render();
                 self.withdraw_close_question();
             }

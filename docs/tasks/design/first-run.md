@@ -23,7 +23,7 @@ assistant still ends with a working yard.
 
 ## Dialogs
 
-**Administrator password.** "To *create your first yard* on *this computer*, Subyard will:", the administrator
+**Administrator password.** "To *create your first yard* on *this computer*, Subyard needs administrator rights. With them it does this:", the administrator
 steps, one field, Show, Cancel, Continue. No "remember".
 
 - This computer: a wrong password clears the field and can be repeated. Subyard closes an unanswered dialog after

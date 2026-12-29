@@ -1,5 +1,6 @@
 //! Finds what no user should read: names, codes and commands of Subyard. It uses nothing of the
-//! code that writes the texts. What stands as “Subyard says” is a quotation and stays as it is.
+//! code that writes the texts. What stands as “Subyard says” or “This computer asks” is a quotation
+//! and stays as it is.
 
 /// Words of the sentences of Veranda after "yard". Any other one is taken for a command, so a new
 /// sentence is looked at once by whoever adds it.
@@ -9,7 +10,8 @@ const AFTER_YARD: &[&str] = &[
     "network", "of", "on", "or", "reaches", "returns", "running", "runs", "should", "state",
     "that", "to", "until", "uses", "what", "when", "with", "yet",
 ];
-/// Whole names that tests give to hosts, yards, projects and environments, and ordinary words.
+/// Whole names that tests give to hosts, yards, projects and environments, names of packages and
+/// ordinary words.
 const NAMES: &[&str] = &[
     "0-dev",
     "a-yard-with-quite-a-long-name",
@@ -29,11 +31,14 @@ const NAMES: &[&str] = &[
     "lab-one",
     "lab-two",
     "other",
+    "qemu-system-x86",
     "read-only",
     "resource-only",
     "set-aside",
     "sign-in",
     "web",
+    "web-one",
+    "web-two",
     "work",
     "work-one",
     "work-two",
@@ -87,7 +92,13 @@ const PHRASES: &[&str] = &[
 pub fn raw(text: &str, settings: &[String]) -> Option<String> {
     let mut own = String::new();
     let mut rest = text;
-    while let Some((before, quoted)) = rest.split_once("Subyard says: “") {
+    let quotation = |text: &str| {
+        let starts = ["Subyard says: “", "This computer asks: “"];
+        let found = starts.map(|start| Some((text.find(start)?, start.len())));
+        found.into_iter().flatten().min()
+    };
+    while let Some((at, length)) = quotation(rest) {
+        let (before, quoted) = (&rest[..at], &rest[at + length..]);
         own += before;
         // A quotation without an end would hide the rest.
         let Some((_, after)) = quoted.split_once('”') else {

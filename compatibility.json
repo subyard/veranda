@@ -81,6 +81,9 @@
       "operation-exact-plan-v1",
       "operation-steps-v1"
     ],
+    "passwordNotice": [
+      "root-authorization-v1"
+    ],
     "rootPassword": [
       "root-password-input-v1",
       "operation-plan",

@@ -34,6 +34,11 @@ impl Secret {
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
+    /// To fill the bytes in place, so that no other buffer holds them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
 }
 impl Drop for Secret {
     fn drop(&mut self) {
@@ -451,7 +456,7 @@ fn read(
         }
     }
     exchange.end(End::Closed);
-    shared.closed.store(true, Ordering::Release);
+    shared.close();
     // The owner may still unwind an operation; reading on keeps its writes from failing.
     // What it sends now can still be a link.
     let mut rest = Secret::new(vec![0; 4096]);
@@ -468,6 +473,15 @@ impl Plan {
     pub fn max_input(&self) -> Option<usize> {
         let input = self.reviewed().terms.input.as_ref()?;
         Some(input.max_bytes.min(MAX_BYTES))
+    }
+    /// When it can no longer be confirmed.
+    pub fn expires(&self) -> Instant {
+        self.reviewed().expires
+    }
+    /// Tells once, on another thread or at once, that nothing more comes from the owner: it is
+    /// lost, the plan expired, or its execution is over.
+    pub fn on_end(&self, told: impl FnOnce() + Send + 'static) {
+        self.engine.shared.on_end(told);
     }
     /// Whether this plan needs the administrator password.
     pub fn password(&self) -> Password {

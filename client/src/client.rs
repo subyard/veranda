@@ -1,4 +1,6 @@
 //! The native boundary keeps session handles, exact plans, and trust capabilities out of JS.
+#[cfg(target_os = "linux")]
+use crate::askpass;
 use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
@@ -124,6 +126,11 @@ struct InitialSnapshot {
     /// The operations that had ended before it was read.
     outcomes: u64,
     fleet: LocalFleetSnapshot,
+}
+/// A plan to review, and where it can be executed.
+pub enum Planned {
+    Session(Box<OperationPlan>),
+    Stream(Box<protected::Plan>),
 }
 struct HeldPlan {
     session: Arc<Session>,
@@ -267,6 +274,8 @@ pub struct Client {
     launch_count: Arc<AtomicUsize>,
     processes: Processes,
     diagnostics: Arc<DiagnosticLog>,
+    #[cfg(target_os = "linux")]
+    passwords: std::sync::OnceLock<askpass::broker::Passwords>,
 }
 
 /// A single provisional trust connection. Cancellation and registration share
@@ -345,12 +354,27 @@ impl Client {
             stopped: AtomicBool::new(false),
             launch_count: Arc::new(AtomicUsize::new(0)),
             processes: Processes::default(),
+            #[cfg(target_os = "linux")]
+            passwords: std::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&client);
         thread::spawn(move || monitor(weak, receiver));
         client
     }
 
+    /// Lets sessions of this computer ask for the administrator password from now on. Call it
+    /// once, before the first session, with the result of [`askpass::find`].
+    #[cfg(target_os = "linux")]
+    pub fn ask_passwords(&self, helper: Result<PathBuf, askpass::Problem>, ask: askpass::Ask) {
+        let _ = self
+            .passwords
+            .set(askpass::broker::Passwords::new(helper, ask));
+    }
+    /// Why no session of this computer can ask for the password.
+    #[cfg(target_os = "linux")]
+    pub fn password_problem(&self) -> Option<askpass::Problem> {
+        self.passwords.get()?.problem()
+    }
     pub fn connections(&self) -> Result<Vec<ConnectionSummary>, NativeError> {
         self.store.lock().map_err(|_| unavailable())?.list()
     }
@@ -558,7 +582,27 @@ impl Client {
         if pin.is_some() {
             crate::ssh::require_agent()?;
         }
-        self.launch_session(key, pin, command)
+        #[cfg(target_os = "linux")]
+        let mut command = command;
+        #[cfg(target_os = "linux")]
+        let ticket = self.name_helper(key, &mut command);
+        let session = self.launch_session(key, pin, command)?;
+        #[cfg(target_os = "linux")]
+        if let Some(ticket) = ticket {
+            ticket.serve(key.yard.clone(), &session.rpc);
+        }
+        Ok(session)
+    }
+
+    /// Only a session of this computer can ask. A server never hears of the helper.
+    #[cfg(target_os = "linux")]
+    fn name_helper(
+        &self,
+        key: &SessionKey,
+        command: &mut Command,
+    ) -> Option<askpass::broker::Ticket> {
+        let asks = self.passwords.get().filter(|_| key.connection.is_none());
+        asks?.prepare(command)
     }
 
     fn local_command(
@@ -1502,7 +1546,19 @@ impl Client {
                     let cancellation = session.rpc.subyard.offers(Function::Cancellation).err();
                     exact.review(&operation_id, &command, session.rpc.ended(), cancellation)
                 }) {
-                Ok(reviewed) => reviewed,
+                Ok((mut plan, expires)) => {
+                    let subyard = &session.rpc.subyard;
+                    if subyard.offers(Function::PasswordNotice).is_err() {
+                        plan.privilege = None;
+                    }
+                    let asks = if session.key.connection.is_none() {
+                        Function::PasswordNotice
+                    } else {
+                        Function::RootPassword
+                    };
+                    plan.no_password = subyard.offers(asks).err();
+                    (plan, expires)
+                }
                 Err(error) => {
                     let _ = session.rpc.discard(&operation_id);
                     return Err(error);
@@ -1533,6 +1589,52 @@ impl Client {
         );
         let _ = self.wake.try_send(());
         Ok(plan)
+    }
+    /// Plans an operation where its administrator password can be sent: for a server whose session
+    /// lacks the rights on a stream, else in the session. Blocks. The first of the two ends the
+    /// planning in the session, the second the one on the stream and later its execution.
+    pub fn plan_authorized(
+        self: &Arc<Self>,
+        connection: Option<String>,
+        yard: Option<String>,
+        command: String,
+        arguments: Vec<String>,
+        (planning, cancel): (&PlanCancel, &protected::Cancel),
+    ) -> Result<Planned, NativeError> {
+        let request = protected::Request {
+            kind: protected::Kind::RootPassword,
+            connection,
+            yard,
+            command,
+            arguments,
+        };
+        self.plan_or_stream(request, planning, |request| {
+            self.plan_protected(request, cancel)
+        })
+    }
+    fn plan_or_stream(
+        &self,
+        request: protected::Request,
+        planning: &PlanCancel,
+        stream: impl FnOnce(protected::Request) -> Result<protected::Plan, NativeError>,
+    ) -> Result<Planned, NativeError> {
+        let plan = self.plan_until(
+            request.connection.clone(),
+            request.yard.clone(),
+            request.command.clone(),
+            request.arguments.clone(),
+            planning,
+        )?;
+        let lacks_rights = plan.privilege.as_ref().is_some_and(|privilege| {
+            privilege.root != RootUse::None
+                && privilege.authorization != Some(RootAuthorization::Ready)
+        });
+        if request.connection.is_none() || !lacks_rights || plan.no_password.is_some() {
+            return Ok(Planned::Session(Box::new(plan)));
+        }
+        // Only the plan of the stream is reviewed. This one expires if the owner is gone.
+        let _ = self.discard(&plan.plan_id);
+        stream(request).map(|plan| Planned::Stream(Box::new(plan)))
     }
     /// Plans one operation on a protected stream beside the session. The session proves the
     /// owner and its capabilities; the stream runs over the same registration. Blocks.
@@ -1926,6 +2028,10 @@ impl Client {
         self.stopped.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
         self.processes.stop_accepting();
+        #[cfg(target_os = "linux")]
+        if let Some(asks) = self.passwords.get() {
+            asks.quiet();
+        }
         let sessions: Vec<_> = self.sessions.lock().map_or_else(
             |_| Vec::new(),
             |mut sessions| sessions.drain().map(|(_, session)| session).collect(),
@@ -1938,6 +2044,10 @@ impl Client {
         self.processes.shutdown();
         for session in &sessions {
             session.rpc.close();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(asks) = self.passwords.get() {
+            asks.stop();
         }
         // Every transport has ended, so each waiter reports without further waiting.
         if let Ok(waiters) = self.waiters.lock() {
@@ -2976,6 +3086,7 @@ impl ExactPlan {
             confirmation_request: self.plan.confirmation_request,
             session,
             cancellation,
+            no_password: None,
         };
         Ok((plan, expires))
     }
@@ -3004,6 +3115,7 @@ impl ExactPlan {
             || self.plan.steps.is_empty()
             || self.plan.steps.len() > MAX_ARRAY_ITEMS
             || self.plan.consequences.len() > MAX_ARRAY_ITEMS
+            || !self.plan.privilege.as_ref().is_none_or(Privilege::valid)
             || self
                 .plan
                 .consequences
@@ -3072,6 +3184,8 @@ pub struct OperationPlan {
     /// Why the operation cannot be cancelled: another session of the owner can differ.
     #[serde(skip)]
     cancellation: Option<Unavailable>,
+    #[serde(skip)]
+    no_password: Option<Unavailable>,
 }
 /// Returned only before an execute request is admitted to the ordered RPC writer.
 /// Once admitted, an uncertain owner/transport outcome arrives as an Unknown event.
@@ -3594,6 +3708,10 @@ impl OperationPlan {
     /// Why the session that runs this plan cannot cancel it.
     pub fn cancellation(&self) -> Option<&Unavailable> {
         self.cancellation.as_ref()
+    }
+    /// Why no administrator password can reach this host, whatever the plan needs.
+    pub fn no_password(&self) -> Option<&Unavailable> {
+        self.no_password.as_ref()
     }
     pub fn target(&self) -> &str {
         self.target.label()

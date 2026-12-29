@@ -6,6 +6,7 @@ pub mod model;
 pub mod navigator;
 pub mod network;
 pub mod operation;
+pub mod password;
 pub mod probe;
 pub mod profiles;
 pub mod remote;

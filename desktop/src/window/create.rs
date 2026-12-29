@@ -202,8 +202,6 @@ impl CreateDialog {
         self.check();
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
-        self.dialog.set_focus(Some(&self.name));
-        self.dialog.present(parent);
-        self.name.grab_focus();
+        self.dialog.present_on(parent, &self.name);
     }
 }

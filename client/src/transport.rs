@@ -123,11 +123,81 @@ impl Ended {
     }
 }
 
+/// The state of a session at one moment.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(crate) struct Running {
+    /// The operations that the owner has not answered.
+    pub operations: Vec<String>,
+    /// Changes with every operation that starts.
+    pub run: u64,
+}
+
+/// What a local session runs, without keeping its process.
+#[cfg(target_os = "linux")]
+pub(crate) struct Operations(Weak<Engine>);
+#[cfg(target_os = "linux")]
+impl Operations {
+    /// What runs now. An execution starts and ends under the same lock.
+    pub(crate) fn running(&self) -> Running {
+        let Some(engine) = self.0.upgrade() else {
+            return Running::default();
+        };
+        let Ok(executing) = engine.shared.executing.lock() else {
+            return Running::default();
+        };
+        let mut operations: Vec<_> = executing.values().cloned().collect();
+        operations.sort();
+        let run = engine.shared.runs.load(Ordering::Acquire);
+        Running { operations, run }
+    }
+    /// Tells each time that one of them has ended. It must not wait or ask for them itself.
+    pub(crate) fn on_answer(&self, told: impl Fn() + Send + 'static) {
+        if let Some(engine) = self.0.upgrade() {
+            if let Ok(mut slot) = engine.shared.on_answer.lock() {
+                *slot = Some(Box::new(told));
+            }
+        }
+    }
+    /// This client closes the session, which cancels everything that it runs.
+    pub(crate) fn ending(&self) -> bool {
+        let engine = self.0.upgrade();
+        engine.is_none_or(|engine| engine.shared.closing.load(Ordering::Acquire))
+    }
+    /// Asks the owner to cancel these operations. False if it was not asked.
+    pub(crate) fn cancel(&self, operations: &[String]) -> bool {
+        let Some(engine) = self.0.upgrade() else {
+            return false;
+        };
+        if !engine.shared.cancels.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(outgoing) = engine.outgoing.lock() else {
+            return false;
+        };
+        let Some(outgoing) = outgoing.as_ref() else {
+            // Closing the session has cancelled them.
+            return true;
+        };
+        operations.iter().all(|operation| {
+            let frame = cancellation(&engine.request_id(), operation);
+            outgoing.try_send(frame).is_ok()
+        })
+    }
+}
+
 struct Shared {
     pending: Mutex<HashMap<String, Pending>>,
     /// Admitted operation.execute requests the owner has not answered, including
     /// those whose waiter timed out, with their operations.
     executing: Mutex<HashMap<String, String>>,
+    /// Told each time that an execution is answered.
+    #[cfg(target_os = "linux")]
+    on_answer: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Counts the executions.
+    runs: AtomicU64,
+    /// Told once when the session is over.
+    on_end: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The owner's output ended, so it no longer runs anything.
     ended: AtomicBool,
     /// Cancellations the writer sends after every queued request, before end of input.
@@ -144,14 +214,37 @@ struct Shared {
 }
 
 impl Shared {
+    /// The output ended or cannot be read any more.
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let told = self.on_end.lock().ok().and_then(|mut told| told.take());
+        if let Some(told) = told {
+            told();
+        }
+    }
+    /// Tells it once, at once if it has happened.
+    fn on_end(&self, told: impl FnOnce() + Send + 'static) {
+        if let Ok(mut slot) = self.on_end.lock() {
+            if !self.closed.load(Ordering::Acquire) {
+                *slot = Some(Box::new(told));
+                return;
+            }
+        }
+        told();
+    }
     fn executing(&self) -> bool {
         self.executing
             .lock()
             .map_or(true, |requests| !requests.is_empty())
     }
     fn answered(&self, request: &str) {
-        if let Ok(mut executing) = self.executing.lock() {
-            executing.remove(request);
+        let removed = self.executing.lock().ok();
+        let _ended = removed.and_then(|mut executing| executing.remove(request));
+        #[cfg(target_os = "linux")]
+        if let (Some(_), Ok(told)) = (_ended, self.on_answer.lock()) {
+            if let Some(told) = &*told {
+                told();
+            }
         }
     }
     fn record(&self, class: Class, method: &str, code: &str, request: &str) {
@@ -421,6 +514,10 @@ fn spawn(
         shared: Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
             executing: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "linux")]
+            on_answer: Mutex::new(None),
+            runs: AtomicU64::new(0),
+            on_end: Mutex::new(None),
             ended: AtomicBool::new(false),
             farewell: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
@@ -603,7 +700,7 @@ impl RpcClient {
                     _ => break,
                 }
             }
-            reader_shared.closed.store(true, Ordering::Release);
+            reader_shared.close();
             if let Ok(mut pending) = reader_shared.pending.lock() {
                 for (_, waiter) in pending.drain() {
                     let _ = waiter.sender.try_send(Err(disconnected()));
@@ -918,12 +1015,10 @@ impl RpcClient {
         }
         let executes = Method::parse(method) == Some(Method::OperationExecute);
         if executes {
-            self.engine
-                .shared
-                .executing
-                .lock()
-                .map_err(|_| disconnected())?
-                .insert(id.clone(), operation_id.into());
+            let shared = &self.engine.shared;
+            let mut executing = shared.executing.lock().map_err(|_| disconnected())?;
+            shared.runs.fetch_add(1, Ordering::AcqRel);
+            executing.insert(id.clone(), operation_id.into());
         }
         let request = json!({"version":PROTOCOL_VERSION,"type":kind,"id":id,"method":method,"operationId":operation_id,"params":params});
         let result = (|| {
@@ -953,6 +1048,15 @@ impl RpcClient {
     }
     pub(crate) fn ended(&self) -> Ended {
         Ended(self.engine.shared.clone())
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn operations(&self) -> Operations {
+        Operations(Arc::downgrade(&self.engine))
+    }
+    /// Tells when the owner's output ended or cannot be read any more, at once if it has.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn on_end(&self, told: impl FnOnce() + Send + 'static) {
+        self.engine.shared.on_end(told);
     }
     pub fn take_stale(&self) -> bool {
         self.engine.shared.stale.swap(false, Ordering::AcqRel)

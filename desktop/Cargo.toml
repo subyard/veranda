@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Subyard native GTK desktop"
+default-run = "veranda"
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.10.3", features = ["v4_10"], optional = true }
@@ -30,3 +31,9 @@ measurement = ["desktop", "dep:subyard-veranda-measurement"]
 name = "veranda"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+# The askpass helper. It holds a password for a moment, so it stays small and without GTK.
+[[bin]]
+name = "veranda-askpass"
+path = "src/bin/veranda-askpass.rs"
+test = false

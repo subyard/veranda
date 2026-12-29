@@ -176,6 +176,75 @@ thread; `Cancel` closes the owner's input at any time and serves one plan.
 The tests play a scripted owner for every error and loss, and the same order against the locked
 engines that offer the streams.
 
+## Administrator password
+
+[`client/src/askpass.rs`](../client/src/askpass.rs) and its modules carry the password of this
+computer as the [decision](decisions.md#use-without-a-terminal) says. Only Linux has local owners, so
+they are built only there.
+
+- `askpass::find` looks for the helper once, at the start: `../libexec/subyard-veranda/askpass` beside
+  the program's directory, then `veranda-askpass` beside the program, which `cargo build` makes. The file
+  and every directory above it must belong to the user or root and must not be writable for others. A
+  development build made with `umask 002` fails this check.
+- `Client::ask_passwords` takes the result and a receiver of questions. Each local session process then
+  gets the helper, the path of the window's socket and a token of its own in its environment. Sessions
+  over SSH get nothing.
+- The broker answers only a helper of the same user, with the token of an open session that runs an
+  operation, and the same question at most three times after the last start of an operation. Dropping a
+  `Question` cancels the operations that it named; the engine then ends the helper, which the computer does
+  not count as a failed try. A helper that outlives its operations is told that nobody answers: a later
+  operation asks with a helper of its own. A closed dialog is no try.
+- An answer counts when it is sent, and only then: after three, and for an operation that has ended, the
+  helper is told that nobody answers. One look at the session, `Operations::running()`, decides both. Every end of an execution wakes the broker, which closes its dialog.
+- A helper of another version gets no answer. `Client::password_problem` then says that Veranda was
+  updated while it was open, so ask it again when an operation is refused.
+- Each start removes the sockets and directories of windows that were killed.
+- The helper prints the answer or nothing. It never explains itself.
+
+For a server `Client::plan_authorized` plans in the session first. If that plan lacks the administrator
+rights and the server takes a password, it is dropped and the operation is planned again on a `--root-password`
+stream. `askpass::for_stream` turns that plan into the reply of the dialog, so an answer can be sent only once. It
+also tells when the stream is over, so that `Queue::lose` closes the dialog. Its callbacks come from other
+threads, never from within a call of the queue. A plan that says nothing about these rights runs in the session.
+If the server then refuses for want of them, the window offers `Enter password`, which plans on a stream.
+
+[`desktop/src/password.rs`](../desktop/src/password.rs) has every text about the password. `Notice` turns
+the plan's `privilege`, the host and what Veranda knows about its helper into the lines of the review. Unknown
+values refuse nothing. A restart of the host is read from the `desired` text of `init.stage.network`,
+because the contract has no code for it. `Dialog` is the content of the password dialog and `Queue` keeps one of them
+in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
+
+The steps are the sentences of the plan (`wording::consequence()`), each once. The review marks those that it
+shows anyway and lists only the others. `Notice::mark()` compares the IDs of the steps, because steps with the
+same sentence can differ in what they need. `folded()` keeps the first three of a long list open. A question other
+than the one for the password is a quotation on one line made by `words::asked()`: `This computer asks: “…”`. It
+can be long, so it scrolls with the steps, and the field stays beside the buttons.
+
+[`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
+field is new for every question. GTK hands the text of a hidden field, and every change of it, to accessibility
+clients (4.18 for `AdwPasswordEntryRow`, 4.14 also for `GtkText`), so the field holds only dots and what is typed
+goes to `Typed`, which refuses an edit that is longer than the answer may be. Only the button that shows the
+password puts it into the field, without a copy that stays in memory; GTK keeps its own as it does for any field.
+The outcome of a stream arrives as an ordinary operation event. The intent of a server operation is saved at the
+confirmation and removed again when its dialog ends without an answer, because then nothing was sent.
+
+Measured with Subyard 0.43.0 on Ubuntu 24.04:
+
+- A one-time code is a second run of the helper with the text of the computer. A helper that ends without an
+  answer counts as one failed try, a cancelled operation does not.
+- One wrong password on a server counts twice towards locking the account. A server that also asks for a code
+  refuses in the same way as for a wrong password, and it reports nothing between the password and the end.
+- After a cancel Subyard ends the helper a few milliseconds before the operation. A helper kept alive on purpose
+  outlives the operation. An operation confirmed in between then asks with its own helper and has all its tries.
+  Subyard refuses an operation that was planned before or during another one that still runs.
+- Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
+- The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
+  Subyard reports only `operation_failed` for its stage `incus`; `/var/lib/subyard/nm-guard-state` then ends
+  with `unread init`. Whether an operation was cancelled before makes no difference.
+
+`cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
+asks as the real tool does, and the built helper. It searches everything that is written for the password.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.
@@ -207,7 +276,8 @@ whose connection was lost, ends in the window.
 
 A refusal is shown in the owner's words, with its next step. If it also has a command, or if its source is
 `host` and its code is not in `HOST_CODES` (`client/src/refusals.rs`), the block "Veranda cannot do this yet"
-stands beside them.
+stands beside them. `Refusals::root` types refused administrator rights, which `password::refused` explains in
+Veranda's own words.
 
 `wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
 place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,

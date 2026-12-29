@@ -569,7 +569,7 @@ fn shown(kind: &str, value: &str) -> Option<String> {
         }
         .into(),
         "packages" => {
-            let names: Vec<_> = value.split(' ').collect();
+            let names: Vec<_> = value.split(", ").collect();
             if !names.iter().all(|name| PACKAGES.contains(name)) {
                 return None;
             }

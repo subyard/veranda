@@ -13,7 +13,7 @@ const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
 /// Stands with every other step.
 pub const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
 pub const NEEDS_ROOT: &str =
-    "This needs administrator rights on the host, and Veranda cannot ask for the password yet.";
+    "This needs administrator rights on the host, and it did not get them.";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -169,7 +169,34 @@ impl Refusal {
     }
 }
 
+/// Why a host did not give an operation administrator rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootRefusal {
+    /// Its session could ask nobody.
+    Unavailable,
+    Failed,
+    TimedOut,
+    /// The policy of the host asks again within one operation.
+    NotSessionWide,
+}
+
 impl Refusals {
+    /// The refused administrator rights, if they are the whole cause.
+    pub fn root(&self) -> Option<RootRefusal> {
+        let [only] = &self.items[..] else {
+            return None;
+        };
+        if only.source != RefusalSource::Host || self.omitted != 0 || self.incomplete {
+            return None;
+        }
+        match only.code.as_str() {
+            "root-authorization-unavailable" => Some(RootRefusal::Unavailable),
+            "root-authorization-failed" => Some(RootRefusal::Failed),
+            "root-authorization-timed-out" => Some(RootRefusal::TimedOut),
+            "root-authorization-not-session-wide" => Some(RootRefusal::NotSessionWide),
+            _ => None,
+        }
+    }
     /// The refusals for users: the words of Subyard, marked as such. A command is no answer in
     /// Veranda, so a step that needs one is one that Veranda does not offer.
     pub fn plain(&self) -> Vec<String> {

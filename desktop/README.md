@@ -81,6 +81,10 @@ the plan was requested; otherwise the bar at the bottom of the window offers Rev
 
 A plan can take most of a minute. The bar says so, and Cancel ends the wait at once.
 
+The password dialog lists the steps that need administrator rights and has one hidden field. A wrong answer on
+this computer opens it again with an empty field; for a server the password is sent once, and only `Review again`
+starts another try. If rights are needed that nobody can be asked for, the plan cannot be confirmed.
+
 The bar stays while the user moves between objects. It shows one operation and, on a line of its own,
 the outcomes that are unknown. Cancellation waits for the outcome that the host reports. Connection
 loss or interrupted execution remains Unknown, never success. A rejection before admission is typed
@@ -141,6 +145,12 @@ GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" \
   -- --ignored --exact --test-threads=1
 checks="$(cargo test --manifest-path desktop/Cargo.toml --locked --bin veranda --no-run --message-format=json |
   python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+# The helper for the administrator password works only where no other account can change it.
+helper="$(cargo build --manifest-path desktop/Cargo.toml --locked --bin veranda-askpass --message-format=json |
+  python3 -c 'import json, sys; print([v["executable"] for v in map(json.loads, sys.stdin) if v.get("executable")][-1])')"
+install -d -m 0700 "$fixture_root/bin"
+install -m 0755 "$checks" "$helper" "$fixture_root/bin"
+checks="$fixture_root/bin/$(basename "$checks")"
 for check in \
   refreshes_and_selection_keep_rows_buttons_focus_and_scroll \
   a_refresh_without_changes_keeps_every_widget_and_reads_details_once \
@@ -190,7 +200,17 @@ for check in \
   closing_during_an_operation_asks_and_records_the_real_outcome \
   unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
   a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
-  text_of_a_host_is_never_markup; do
+  text_of_a_host_is_never_markup \
+  this_computer_asks_over_whatever_is_shown_until_an_answer_is_right \
+  an_operation_ends_with_its_password_dialog_and_says_why \
+  a_server_gets_its_password_once_after_the_confirmation \
+  a_server_that_did_not_say_it_needs_a_password_can_still_get_one \
+  a_plan_that_cannot_get_the_password_is_not_confirmed \
+  a_window_that_closes_around_a_password_dialog_leaves_no_wrong_note \
+  the_hidden_field_shows_as_many_characters_as_are_sent \
+  both_messages_of_the_bar_are_complete_or_scroll \
+  a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen \
+  the_password_dialog_fits_the_narrowest_window; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
     "$checks" "window_tests::$check" --ignored --exact --test-threads=1
@@ -458,7 +478,8 @@ parents, and actual Cargo dep-info must refer to inventoried public inputs or
 generated outputs inside the selected target cache. Ignored source inputs cannot
 silently escape the provenance inventory.
 
-The DEB contains only the GUI, `org.subyard.Veranda` desktop/icon/AppStream assets,
+The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/askpass`
+(mode 0755, linked to the C runtime only), `org.subyard.Veranda` desktop/icon/AppStream assets,
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport

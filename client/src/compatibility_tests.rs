@@ -190,6 +190,48 @@ fn plan_target_accepts_future_values() {
 }
 
 #[test]
+fn administrator_rights_of_a_plan_are_open_values_within_bounds() {
+    let read = |privilege: Value| {
+        let mut value = fixture("operation-exact");
+        value["plan"]["privilege"] = privilege;
+        let exact = decode::<ExactPlan>(value)?;
+        exact.validate("selection-1", "config")?;
+        Ok::<_, NativeError>(exact.plan.privilege)
+    };
+    assert!(read(Value::Null).unwrap().is_none());
+    let known = read(
+        json!({"root":"required","authorization":"unavailable","reason":"no-sudo",
+        "steps":["config.write","of-no-step"],"future":1}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(known.root, RootUse::Required);
+    assert_eq!(known.authorization, Some(RootAuthorization::Unavailable));
+    assert_eq!(known.reason, Some(NoAuthorization::NoSudo));
+    assert_eq!(known.steps, ["config.write", "of-no-step"]);
+    let newer = read(json!({"root":"later","authorization":"later","steps":[]}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(newer.root, RootUse::Unknown("later".into()));
+    for wrong in [
+        json!({"root":"","steps":[]}),
+        json!({"root":"none","steps":["a\nb"]}),
+        json!({"root":"none","steps":["x".repeat(129)]}),
+        json!({"root":"none","steps":vec!["x"; MAX_ARRAY_ITEMS + 1]}),
+    ] {
+        assert!(read(wrong.clone()).is_err(), "{wrong}");
+    }
+    // A form that is not known says nothing.
+    for unknown in [
+        json!({"steps":[]}),
+        json!({"root":1,"steps":[]}),
+        json!("later"),
+    ] {
+        assert!(read(unknown.clone()).unwrap().is_none(), "{unknown}");
+    }
+}
+
+#[test]
 fn closed_exact_plan_fields_still_refuse_unknown_values() {
     for (pointer, unknown) in [
         ("/schema", json!(2)),

@@ -112,10 +112,19 @@ class PackageBoundaryTest(unittest.TestCase):
             package.write(sdk/'DEBIAN/shlibs',b'libfixture 0 libfixture0 (>= 1.2.0)\n')
             archive=archives/'fixture.deb'
             subprocess.run(['dpkg-deb','--root-owner-group','--build',str(sdk),str(archive)],check=True,stdout=subprocess.DEVNULL)
-            deps,inputs=package.shared_dependencies(binary,root,archives)
+            deps,inputs=package.shared_dependencies([binary],root,archives)
             self.assertIn('libfixture0 (>= 1.2.0)',deps)
             self.assertEqual(inputs,[{'package':'libfixture0','version':'1.2.3','architecture':arch,'archive_sha256':package.sha(archive)}])
             self.assertTrue((root/'sdk-packages/libfixture0/DEBIAN/shlibs').is_file())
+            # The dependencies of both programs count, and only the GUI may link more than the C runtime.
+            helper=root/'debian/subyard-veranda'/package.HELPER;helper.parent.mkdir(parents=True)
+            package.write(root/'helper.c',b'#include <stdio.h>\nint main(void) { return puts("")<0; }\n')
+            subprocess.run(['cc',str(root/'helper.c'),'-o',str(helper)],check=True)
+            (root/'sdk-packages').rename(root/'first-sdk-packages')
+            both,_=package.shared_dependencies([helper,binary],root,archives)
+            self.assertIn('libfixture0 (>= 1.2.0)',both)
+            self.assertEqual(package.helper_metadata(helper),['libc.so.6'])
+            with self.assertRaisesRegex(ValueError,'only the C runtime'):package.helper_metadata(binary)
 
     def test_archive_rejects_escape_wrong_owner_mode_and_links(self):
         for name,mode,owner,kind in [('../escape',0o644,0,tarfile.REGTYPE),('usr/bin/subyard-veranda',0o755,1000,tarfile.REGTYPE),('usr/share/doc/file',0o666,0,tarfile.REGTYPE),('usr/share/doc/link',0o644,0,tarfile.SYMTYPE)]:
@@ -127,6 +136,20 @@ class PackageBoundaryTest(unittest.TestCase):
                 else:
                     member.linkname='/outside';archive.addfile(member)
             with patch.object(checker.subprocess,'check_output',return_value=data.getvalue()):
+                with self.assertRaises(ValueError):checker.checked_archive(Path('fixture.deb'),'fsys')
+
+    def test_both_programs_of_the_archive_are_executable_and_nothing_else(self):
+        def archive(modes):
+            data=io.BytesIO()
+            with tarfile.open(fileobj=data,mode='w') as target:
+                for name,mode in modes.items():
+                    member=tarfile.TarInfo('./'+name);member.mode=mode;member.size=7;target.addfile(member,io.BytesIO(b'fixture'))
+            return patch.object(checker.subprocess,'check_output',return_value=data.getvalue())
+        self.assertEqual((checker.GUI,checker.HELPER),(package.GUI,package.HELPER))
+        good={checker.GUI:0o755,checker.HELPER:0o755,'usr/share/doc/file':0o644}
+        with archive(good):self.assertEqual(set(checker.checked_archive(Path('fixture.deb'),'fsys')),set(good))
+        for name,mode in [(checker.HELPER,0o775),(checker.HELPER,0o4755),(checker.HELPER,0o644),('usr/libexec/subyard-veranda/other',0o755)]:
+            with self.subTest(name=name,mode=oct(mode)),archive({**good,name:mode}):
                 with self.assertRaises(ValueError):checker.checked_archive(Path('fixture.deb'),'fsys')
 
     def test_plain_input_refuses_symlinks_and_hardlinks(self):

@@ -1,7 +1,7 @@
 //! What a plan says about itself beyond its steps. Both parts are optional in the contract, and
 //! their words are open: what this client does not know is no promise.
 use crate::client::{required, text};
-use crate::protocol::{PlanRecovery, RootAuthorization, RootUse, MAX_ARRAY_ITEMS};
+use crate::protocol::{NoAuthorization, PlanRecovery, RootAuthorization, RootUse, MAX_ARRAY_ITEMS};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -20,7 +20,27 @@ where
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Privilege {
     pub root: RootUse,
+    /// How the session that made the plan would get the rights.
     pub authorization: Option<RootAuthorization>,
+    /// Why it cannot get them.
+    #[serde(default)]
+    pub reason: Option<NoAuthorization>,
+    /// The steps that may use the rights. The plan need not have a step for each ID.
+    #[serde(default)]
+    pub steps: Vec<String>,
+}
+impl Privilege {
+    pub(crate) fn valid(&self) -> bool {
+        self.steps.len() <= MAX_ARRAY_ITEMS
+            && self
+                .steps
+                .iter()
+                .map(String::as_str)
+                .chain([self.root.as_str()])
+                .chain(self.authorization.as_ref().map(RootAuthorization::as_str))
+                .chain(self.reason.as_ref().map(NoAuthorization::as_str))
+                .all(|value| required(value, 128))
+    }
 }
 
 /// How the host rates the plan.

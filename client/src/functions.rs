@@ -113,6 +113,8 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    /// Whether a plan says that it needs the password, and whether an engine asks for it at all.
+    PasswordNotice: "passwordNotice", "Administrator password notice", [RootAuthorizationV1];
     RootPassword: "rootPassword", "Administrator password", [
         RootPasswordInputV1,
         OperationPlan,

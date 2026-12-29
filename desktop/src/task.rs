@@ -185,6 +185,13 @@ impl Task {
         }
     }
 
+    /// The title within a sentence, to follow "to".
+    pub fn purpose(&self) -> String {
+        let mut rest = self.title.chars();
+        let first = rest.next().map(|first| first.to_lowercase().to_string());
+        format!("{}{}", first.unwrap_or_default(), rest.as_str())
+    }
+
     /// A saved note has the command alone, so its title says only what is true of every use of it.
     pub fn noted(command: &str, place: Place<'_>) -> Self {
         let mut task = Self::new(command, &[], place);

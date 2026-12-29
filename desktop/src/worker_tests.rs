@@ -152,6 +152,13 @@ fn run_actor(actor: &str, events_during_read: bool) {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn in_session(planned: Result<Planned, NativeError>) -> Box<OperationPlan> {
+    match planned.unwrap() {
+        Planned::Session(plan) => plan,
+        Planned::Stream(_) => panic!("a stream of this computer"),
+    }
+}
+
 // Invoked only by the bounded parent with a disposable PATH and private root.
 #[test]
 #[ignore]
@@ -172,6 +179,7 @@ fn reopen_actor() {
     };
     for index in 0..40 {
         assert!(worker.owner(OwnerCommand::Plan {
+            enter: false,
             cancel: Default::default(),
             request: index,
             scope: scope.clone(),
@@ -180,7 +188,7 @@ fn reopen_actor() {
         }));
         let mut plan = loop {
             if let Update::Planned { result, .. } = updates.recv_blocking().unwrap() {
-                break result.unwrap();
+                break in_session(result);
             }
         };
         let id = plan.operation_id.clone();
@@ -254,6 +262,7 @@ fn reopen_actor() {
         }
     };
     assert!(worker.owner(OwnerCommand::Plan {
+        enter: false,
         cancel: Default::default(),
         request: 1,
         scope: scope.clone(),
@@ -262,7 +271,7 @@ fn reopen_actor() {
     }));
     let plan = loop {
         if let Update::Planned { result, .. } = updates.recv_blocking().unwrap() {
-            break result.unwrap();
+            break in_session(result);
         }
     };
     let operation_id = plan.operation_id.clone();

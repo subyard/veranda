@@ -226,6 +226,7 @@ for check in \
   sharing::many_hosts_and_settings_fit_and_stay_quick \
   sharing::a_save_for_all_with_a_password_is_compared_before_and_read_after \
   sharing::a_shared_change_goes_on_with_a_password_that_nobody_announced \
+  sharing::a_save_that_is_compared_before_the_next_frame_opens_its_review \
   sharing::this_computer_asks_during_a_save_for_all_and_is_read_after_it \
   text_of_a_host_is_never_markup \
   this_computer_asks_over_whatever_is_shown_until_an_answer_is_right \

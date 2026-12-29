@@ -937,6 +937,33 @@ fn a_shared_change_goes_on_with_a_password_that_nobody_announced() {
 /// This computer asks while its save for all runs.
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_save_that_is_compared_before_the_next_frame_opens_its_review() {
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(0);
+    fixture.wait("the object", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    let everywhere = "On all hosts that share these settings";
+    fixture.edit(TITLE);
+    fixture.wait("the choice", || fixture.check(everywhere).is_sensitive());
+    fixture.check(everywhere).set_active(true);
+    fixture.find::<adw::EntryRow>().set_text("ask");
+    fixture.set("asked", "[]");
+    fixture.click("Review change");
+    // The button that was pressed is off, and GTK looks for another one in its next frame.
+    fixture.wait("the request", || {
+        let asked = !fixture.planned().is_empty();
+        if !asked {
+            GtkWindowExt::set_focus(&fixture.window(), None::<&gtk::Widget>);
+        }
+        asked
+    });
+    fixture.confirm("Save for all hosts");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn this_computer_asks_during_a_save_for_all_and_is_read_after_it() {
     let right = invented();
     let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});

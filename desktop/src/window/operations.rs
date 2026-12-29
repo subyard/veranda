@@ -233,12 +233,13 @@ impl Window {
         };
         let operation = Operation::planning(ask, task);
         self.plan_focus.set(self.focus().as_ref());
-        let focus = self.focus();
-        self.plan_from.set(
-            focus
-                .and_then(|focus| focus.ancestor(adw::Dialog::static_type()))
-                .as_ref(),
-        );
+        // While hosts are compared its button cannot be pressed, and for a frame nothing has the
+        // focus.
+        let from = match self.focus() {
+            Some(focus) => focus.ancestor(adw::Dialog::static_type()),
+            None => self.window.visible_dialog().and_upcast(),
+        };
+        self.plan_from.set(from.as_ref());
         *self.operation.borrow_mut() = Some(operation);
         self.wait_for_plan(request);
         self.leave_dialogs();

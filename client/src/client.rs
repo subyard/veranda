@@ -311,7 +311,7 @@ pub struct Client {
     trust_epoch: AtomicU64,
     plans: Mutex<HashMap<String, HeldPlan>>,
     running: Mutex<HashMap<String, Running>>,
-    /// Execution waiters that have not reported their outcome yet.
+    /// Execution waiters, of sessions and of streams, that have not reported their outcome yet.
     waiters: Mutex<usize>,
     /// Counts ended operations: an inventory read before the last one is not used again.
     outcomes: AtomicU64,
@@ -2063,6 +2063,26 @@ impl Client {
         }
         Ok(plan)
     }
+    /// Carries out a plan of a protected stream on a thread of its own, see [`protected::Plan::confirm`].
+    /// [`Client::shutdown`] waits until its end was told, as for an operation of a session.
+    pub fn confirm(
+        self: &Arc<Self>,
+        plan: Box<protected::Plan>,
+        value: Option<protected::Secret>,
+        told: impl FnOnce(protected::Told) + Send + 'static,
+    ) {
+        let waiter = self.waiter();
+        thread::spawn(move || {
+            plan.confirm(value, told);
+            drop(waiter);
+        });
+    }
+    fn waiter(self: &Arc<Self>) -> Waiter {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            *waiters += 1;
+        }
+        Waiter(self.clone())
+    }
     /// Drops the plans that can no longer be executed. Returns when the next one expires.
     fn expire_plans(&self) -> Option<Instant> {
         let mut dropped = vec![];
@@ -2184,9 +2204,7 @@ impl Client {
             call
         };
         let client = self.clone();
-        if let Ok(mut waiters) = self.waiters.lock() {
-            *waiters += 1;
-        }
+        let waiter = self.waiter();
         thread::spawn(move || {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
             let answered = Instant::now();
@@ -2244,10 +2262,7 @@ impl Client {
             // It may have changed anything of its owner, and this session can be out of the
             // cache by now, so this does not depend on another read of it.
             (client.emit)(state_event(&held.session, "stale", None));
-            if let Ok(mut waiters) = client.waiters.lock() {
-                *waiters -= 1;
-            }
-            client.reported.notify_all();
+            drop(waiter);
             held.session.dirty.store(true, Ordering::Release);
             drop(held.session);
             let _ = client.wake.try_send(());
@@ -2412,6 +2427,16 @@ impl Client {
         if let Ok(mut plans) = self.plans.lock() {
             plans.clear();
         }
+    }
+}
+/// Counted from before its operation is sent until everybody has heard of the end.
+struct Waiter(Arc<Client>);
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        if let Ok(mut waiters) = self.0.waiters.lock() {
+            *waiters -= 1;
+        }
+        self.0.reported.notify_all();
     }
 }
 impl Drop for Client {

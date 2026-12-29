@@ -154,8 +154,9 @@ with a released engine and a real `sshd`.
 [decision](decisions.md#protected-streams) says. `Client::plan_protected` checks the
 [function](#functions-and-versions) of the stream in the ordinary session and starts
 `yard rpc --protected-input` or `--root-password` over the same registration. `Plan::confirm` executes
-the plan once, passes the bytes and returns an `Outcome`. Both calls block, so they run off the UI
-thread; `Cancel` closes the owner's input at any time and serves one plan.
+the plan once, passes the bytes and tells its `Outcome`. Both calls block, so they run off the UI
+thread: `Client::confirm` starts one, and `Client::shutdown` waits for it as for an execution of a
+session, until its end was told. `Cancel` closes the owner's input at any time and serves one plan.
 
 - [`exchange.rs`](../client/src/transport/exchange.rs) holds the phase of a stream behind one lock.
   The reader, every write, cancel, a limit, expiry and shutdown go through it. After the input is

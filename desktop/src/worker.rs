@@ -1579,10 +1579,10 @@ impl Worker {
                 asked(end);
             }
         };
-        match askpass::for_stream(plan, lost, answered) {
+        match askpass::for_stream(&self.client, plan, lost, answered) {
             Ok(reply) => Some(reply),
             Err(plan) => {
-                thread::spawn(move || plan.confirm(None, ended));
+                self.client.confirm(plan, None, ended);
                 None
             }
         }

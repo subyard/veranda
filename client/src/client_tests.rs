@@ -4412,6 +4412,59 @@ fn end_process(process: i32) {
         .unwrap();
 }
 
+/// The host has answered, and the window is still being told when it closes.
+#[test]
+fn a_shutdown_waits_until_the_end_of_a_stream_was_told() {
+    use crate::askpass::for_stream;
+    use protected::{Outcome, Secret};
+    for password in [true, false] {
+        let manager = root_owner(true, BOTH, told_to_ask());
+        let owner = root_stream(if password {
+            &["ready", "take", "ok"]
+        } else {
+            &["ok"]
+        });
+        let owner = if password {
+            owner
+        } else {
+            owner.with("terms", json!({}))
+        };
+        let Planned::Stream(plan) = planned(&manager, &owner) else {
+            panic!("no stream");
+        };
+        let (telling, told) = mpsc::channel();
+        let (closing, closed) = mpsc::channel();
+        let (saying, said) = mpsc::channel();
+        let hears = move |outcome: Outcome| {
+            assert!(matches!(outcome, Outcome::Done(None)));
+            telling.send(()).unwrap();
+            // Held for as long as a shutdown that does not wait for it needs, and longer.
+            let early = closed.recv_timeout(QUERY_TIMEOUT / 2);
+            saying.send(early).unwrap();
+        };
+        if password {
+            let reply = for_stream(
+                &manager.client,
+                plan,
+                || {},
+                move |end| hears(end.unwrap().outcome),
+            );
+            let reply = reply.unwrap_or_else(|_| panic!("the plan takes no password"));
+            let value = Secret::new(b"INVENTED-password-32".to_vec());
+            assert!(reply.send(value).is_ok());
+        } else {
+            manager
+                .client
+                .confirm(plan, None, move |end| hears(end.outcome));
+        }
+        told.recv_timeout(Duration::from_secs(10)).unwrap();
+        manager.client.shutdown();
+        let said = said.try_recv();
+        let _ = closing.send(());
+        assert_eq!(said, Ok(Err(mpsc::RecvTimeoutError::Timeout)), "{password}");
+    }
+}
+
 #[test]
 fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
     use crate::askpass::for_stream;
@@ -4427,7 +4480,7 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
         let (sender, ended) = mpsc::channel();
         let (losing, lost) = mpsc::channel();
         let losing = move || losing.send(()).unwrap();
-        let reply = for_stream(plan, losing, move |end| {
+        let reply = for_stream(&manager.client, plan, losing, move |end| {
             let told = end.map(|end| match end.outcome {
                 Outcome::Done(_) => "done".to_string(),
                 Outcome::Unchanged(error) => format!("unchanged {}", error.code),
@@ -4491,6 +4544,12 @@ fn a_password_for_a_server_is_sent_once_and_only_after_an_answer() {
     let Planned::Stream(plan) = planned(&manager, &owner) else {
         panic!("no stream");
     };
-    let plan = for_stream(plan, || {}, |_| panic!("nothing was asked")).err();
+    let plan = for_stream(
+        &manager.client,
+        plan,
+        || {},
+        |_| panic!("nothing was asked"),
+    )
+    .err();
     assert!(matches!(plan.unwrap().outcome(None), Outcome::Done(None)));
 }

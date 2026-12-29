@@ -781,7 +781,7 @@ fn many_hosts_and_settings_fit_and_stay_quick() {
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_save_for_all_with_a_password_is_compared_before_and_read_after() {
-    let right = invented();
+    let (right, wrong) = (invented(), invented());
     let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
     let fixture = Fixture::sharing(hosts, &[FAR]);
     fixture.select(2);
@@ -816,6 +816,25 @@ fn a_save_for_all_with_a_password_is_compared_before_and_read_after() {
     fixture.pump(Duration::from_millis(500));
     assert!(!fixture.shows("was saved on") && fixture.shows("Cancelled: Save a setting"));
     assert_eq!(sent(), 0);
+
+    // The server refuses a wrong password before it starts anything, so this is not its result
+    // either.
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("prompt")}));
+    fixture.press_bar("Review again");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(&label);
+    fixture.shares(json!({"here": follows("prompt"), "far": unsent(follows("ask"), Some("ask"))}));
+    fixture.set("requests", "");
+    fixture.answer(&wrong);
+    fixture.wait("the refusal", || fixture.shows("Failed: Save a setting"));
+    fixture.wait("the host is read again", || {
+        fixture.requested("host.sync.status") > 0
+    });
+    fixture.pump(Duration::from_millis(500));
+    assert!(!fixture.shows("was saved on") && fixture.shows("Failed: Save a setting"));
+    assert!(fixture.shows("The password is wrong, or the server asks for more than a password"));
+    assert!(fixture.is_open("Review again") && fixture.shows("not saved yet"));
+    assert_eq!(sent(), 1);
 
     // The next review is compared with what the dialog showed.
     fixture.shares(json!({"here": follows("prompt"), "far": follows("no")}));

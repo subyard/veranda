@@ -107,7 +107,7 @@ pub struct Root {
     pub given: bool,
     /// The user closed the dialog.
     declined: bool,
-    /// It was confirmed, and the host never got it.
+    /// It was confirmed, and the host never got it or says that it started nothing.
     kept: bool,
     /// How it ended, if that has to do with the password.
     pub told: Option<password::Told>,
@@ -454,6 +454,10 @@ impl<P> Operation<P> {
             Outcome::ReviewEnded
         });
         self.root.told = Some(told);
+        self.nothing_started();
+    }
+    /// The host has not done anything of it, and that is proven.
+    pub fn nothing_started(&mut self) {
         self.root.kept = true;
     }
     /// The host may have done something of it.
@@ -485,8 +489,8 @@ impl<P> Operation<P> {
                 self.outcome = Some(Outcome::Cancelled);
                 Some(password::dialog_cancelled(true))
             }
-            (Some(outcome), Some(error)) if self.root.streamed => {
-                let unchanged = *outcome != Outcome::Unknown;
+            (Some(_), Some(error)) if self.root.streamed => {
+                let unchanged = self.root.kept;
                 let (host, root) = (&self.task.host, &self.root);
                 let given = root.given;
                 let mut told = password::ended(error, unchanged, host, &root.known, given);

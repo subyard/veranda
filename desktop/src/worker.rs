@@ -201,19 +201,38 @@ pub enum OwnerCommand {
     },
 }
 
-fn record_operation(events: &mut HashMap<String, VerandaEvent>, id: String, event: VerandaEvent) {
+/// What an owner says of an operation.
+pub struct Heard {
+    pub event: VerandaEvent,
+    /// It proves that nothing was started. Only a stream does: a session says the same words of a
+    /// step in the middle.
+    pub unchanged: bool,
+}
+impl From<VerandaEvent> for Heard {
+    fn from(event: VerandaEvent) -> Self {
+        Self {
+            event,
+            unchanged: false,
+        }
+    }
+}
+
+fn record_operation(events: &mut HashMap<String, Heard>, id: String, heard: Heard) {
     let terminal = |state: &str| matches!(state, "completed" | "failed" | "cancelled" | "unknown");
-    if events.get(&id).is_some_and(|old| terminal(&old.state)) {
+    if events
+        .get(&id)
+        .is_some_and(|old| terminal(&old.event.state))
+    {
         return;
     }
     if events.len() == 32 && !events.contains_key(&id) {
-        if !terminal(&event.state) {
+        if !terminal(&heard.event.state) {
             return;
         }
         // Authoritative completion must survive a storm of progress hints.
         if let Some(old) = events
             .iter()
-            .find(|(_, old)| !terminal(&old.state))
+            .find(|(_, old)| !terminal(&old.event.state))
             .map(|(id, _)| id.clone())
         {
             events.remove(&old);
@@ -221,7 +240,7 @@ fn record_operation(events: &mut HashMap<String, VerandaEvent>, id: String, even
             return;
         }
     }
-    events.insert(id, event);
+    events.insert(id, heard);
 }
 
 /// Outcomes that arrived while the window was closing. Any other operation stays
@@ -229,12 +248,12 @@ fn record_operation(events: &mut HashMap<String, VerandaEvent>, id: String, even
 fn save_outcomes(
     native: &Client,
     mut baseline: Result<Vec<u8>, NativeError>,
-    events: HashMap<String, VerandaEvent>,
+    events: HashMap<String, Heard>,
 ) -> Result<(), NativeError> {
     let bytes = baseline.as_ref().map_err(Clone::clone)?;
     let mut state = AppState::decode(bytes)?;
-    for (id, event) in &events {
-        state.outcome(id, &event.state);
+    for (id, heard) in &events {
+        state.outcome(id, &heard.event.state);
     }
     if state.encode()? == *bytes {
         return Ok(());
@@ -763,13 +782,13 @@ impl ReviewedToken {
 
 fn receive_event(
     events: &Mutex<Invalidations>,
-    operations: &Mutex<HashMap<String, VerandaEvent>>,
+    operations: &Mutex<HashMap<String, Heard>>,
     probe: &Probe,
     event: VerandaEvent,
 ) {
     if let Some(id) = &event.operation_id {
         if let Ok(mut operations) = operations.lock() {
-            record_operation(&mut operations, id.clone(), event);
+            record_operation(&mut operations, id.clone(), event.into());
         }
     } else if let Ok(mut pending) = events.lock() {
         if event.state == EVICTED {
@@ -812,7 +831,7 @@ pub struct Worker {
     /// It asks Git servers as well, so it holds up no inventory.
     shared: Arc<Loader<Question>>,
     cancellation: Option<JoinHandle<()>>,
-    operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
+    operation_events: Arc<Mutex<HashMap<String, Heard>>>,
     probe: Probe,
 }
 
@@ -822,7 +841,7 @@ impl Worker {
         let events = Arc::new(Mutex::new(Invalidations::default()));
         let event_map = events.clone();
         let notifications = updates.clone();
-        let operation_events = Arc::new(Mutex::new(HashMap::<String, VerandaEvent>::new()));
+        let operation_events = Arc::new(Mutex::new(HashMap::<String, Heard>::new()));
         let operations = operation_events.clone();
         let events_probe = probe.clone();
         let emit = Arc::new(move |event| {
@@ -1395,12 +1414,12 @@ impl Worker {
         wake.notify_one();
         true
     }
-    pub fn take_operations(&self) -> Vec<VerandaEvent> {
+    pub fn take_operations(&self) -> Vec<Heard> {
         self.operation_events
             .lock()
             .unwrap()
             .drain()
-            .map(|(_, event)| event)
+            .map(|(_, heard)| heard)
             .collect()
     }
     pub fn save(&self, selection: NavigationSelection) {
@@ -1442,8 +1461,8 @@ impl Worker {
         let (operations, updates) = (self.operation_events.clone(), self.updates.clone());
         let ended_id = id.clone();
         let ended = move |outcome| {
-            let event = stream_event(&ended_id, outcome);
-            record_operation(&mut operations.lock().unwrap(), ended_id, event);
+            let heard = stream_event(&ended_id, outcome);
+            record_operation(&mut operations.lock().unwrap(), ended_id, heard);
             let _ = updates.try_send(Update::Events);
         };
         let updates = self.updates.clone();
@@ -1539,14 +1558,15 @@ fn plan(
 }
 
 /// The outcome of a stream in the form of the event that ends an operation of a session.
-fn stream_event(id: &str, outcome: Outcome) -> VerandaEvent {
+fn stream_event(id: &str, outcome: Outcome) -> Heard {
+    let unchanged = matches!(outcome, Outcome::Unchanged(_));
     let (state, error) = match outcome {
         Outcome::Done(_) => ("completed", None),
         Outcome::Unchanged(error) if error.code == "cancelled" => ("cancelled", Some(error)),
         Outcome::Unchanged(error) => ("failed", Some(error)),
         Outcome::Unknown(error) => ("unknown", Some(error)),
     };
-    VerandaEvent {
+    let event = VerandaEvent {
         connection_id: None,
         yard: None,
         operation_id: Some(id.into()),
@@ -1554,7 +1574,8 @@ fn stream_event(id: &str, outcome: Outcome) -> VerandaEvent {
         message: None,
         error,
         snapshot: None,
-    }
+    };
+    Heard { event, unchanged }
 }
 
 fn closed() -> NativeError {
@@ -1858,12 +1879,34 @@ mod tests {
         };
         for index in 0..32 {
             let id = format!("operation-{index}");
-            super::record_operation(&mut events, id.clone(), event(&id, "running"));
+            super::record_operation(&mut events, id.clone(), event(&id, "running").into());
         }
-        super::record_operation(&mut events, "active".into(), event("active", "unknown"));
+        super::record_operation(
+            &mut events,
+            "active".into(),
+            event("active", "unknown").into(),
+        );
         assert_eq!(events.len(), 32);
-        super::record_operation(&mut events, "active".into(), event("active", "running"));
-        assert_eq!(events["active"].state, "unknown");
+        super::record_operation(
+            &mut events,
+            "active".into(),
+            event("active", "running").into(),
+        );
+        assert_eq!(events["active"].event.state, "unknown");
+    }
+
+    #[test]
+    fn a_stream_tells_whether_something_was_started() {
+        let error = |code: &str| NativeError::new(code, "Fixed text.");
+        for (outcome, state, unchanged) in [
+            (Outcome::Done(None), "completed", false),
+            (Outcome::Unchanged(error("cancelled")), "cancelled", true),
+            (Outcome::Unchanged(error("refused")), "failed", true),
+            (Outcome::Unknown(error("refused")), "unknown", false),
+        ] {
+            let heard = stream_event("operation-1", outcome);
+            assert_eq!((&*heard.event.state, heard.unchanged), (state, unchanged));
+        }
     }
 
     #[test]

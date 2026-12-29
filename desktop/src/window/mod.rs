@@ -1220,7 +1220,8 @@ impl Window {
         if !self.model.borrow().initialized {
             return;
         }
-        for event in self.worker.borrow().take_operations() {
+        for heard in self.worker.borrow().take_operations() {
+            let event = heard.event;
             if let Some(id) = &event.operation_id {
                 let changed = self
                     .operation
@@ -1231,13 +1232,19 @@ impl Window {
                     });
                 if changed {
                     let obstacle = self.worker.borrow().password_obstacle();
+                    let mut ran = true;
                     if let Some(operation) = self.operation.borrow_mut().as_mut() {
+                        if heard.unchanged {
+                            operation.nothing_started();
+                        }
                         operation.explain(event.error.as_ref(), obstacle);
+                        ran = operation.ran();
                     }
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.shared_ended(match event.state == "completed" {
                         true => End::Done,
-                        false => End::NotDone,
+                        false if ran => End::NotDone,
+                        false => End::NotStarted,
                     });
                     self.recheck.set(RECHECKS);
                     self.save_state();

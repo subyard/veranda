@@ -71,7 +71,7 @@ pub enum End {
     Done,
     /// It failed, was cancelled, or nobody knows.
     NotDone,
-    /// The host never got it.
+    /// The host never got it, or says that it started nothing.
     NotStarted,
 }
 /// What to tell after an operation if its host has something unsent.

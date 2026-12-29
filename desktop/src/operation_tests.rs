@@ -790,6 +790,9 @@ fn the_end_of_an_operation_says_what_the_password_had_to_do_with_it() {
         op.root.given = given;
         let error = root_refusal(code);
         assert!(op.terminal("operation-1", state, Some(&error)));
+        if streamed && state == "failed" {
+            op.nothing_started();
+        }
         op.explain(Some(&error), Obstacle::default());
         op
     };
@@ -948,6 +951,22 @@ fn a_password_hides_nothing_that_waits_on_the_host() {
     let bar = op.bar(false).unwrap();
     assert!(bar.title.starts_with("Not sent") && !op.tells_unknown());
 
+    // Only the owner of a stream proves that it started nothing. The same refusal of this computer
+    // can come from a step after others.
+    for proven in [true, false] {
+        let mut op = asking(proven);
+        op.root.asking = false;
+        op.root.given = true;
+        let error = root_refusal("root-authorization-failed");
+        assert!(op.terminal("operation-1", "failed", Some(&error)));
+        if proven {
+            op.nothing_started();
+        }
+        op.explain(Some(&error), Obstacle::default());
+        assert_eq!(op.ran(), !proven);
+        let detail = op.bar(false).unwrap().detail;
+        assert_eq!(detail.ends_with("Nothing was changed."), proven, "{detail}");
+    }
     for by_user in [true, false] {
         let mut op = asking(true);
         assert!(!op.ran());

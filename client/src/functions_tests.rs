@@ -80,19 +80,21 @@ fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
     }
 }
 
-/// The previous release has every capability for it, but its answer breaks the session.
+/// The revision floor records where Subyard fixed the migration response.
 #[test]
 fn finishing_an_update_is_not_offered_before_the_release_that_fixed_it() {
     let all = || Capability::ALL.iter().map(|has| has.as_str().into());
-    let previous = Subyard::new("0.42.1", 6, all().collect());
-    let answer = previous.offers(Function::FinishMigration).unwrap_err();
+    let refused = Subyard::new("0.42.1", 6, all().collect());
+    let answer = refused.offers(Function::FinishMigration).unwrap_err();
     assert_eq!(answer.reason, Reason::UpdateSubyard);
     assert_eq!(
         answer.text,
         "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
     );
     assert_eq!(Function::FinishMigration.first_release(), "0.43.0");
-    assert_eq!(previous.offers(Function::UpdateSubyard), Ok(()));
+    let supported = Subyard::new("0.43.0", CONTRACT_REVISION, all().collect());
+    assert_eq!(supported.offers(Function::FinishMigration), Ok(()));
+    assert_eq!(supported.offers(Function::UpdateSubyard), Ok(()));
 }
 
 fn sources(directory: &Path, found: &mut Vec<PathBuf>) {

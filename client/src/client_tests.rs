@@ -2763,18 +2763,10 @@ fn a_failed_operation_keeps_its_refusals_and_their_repair() {
 }
 
 #[test]
-fn an_unfixed_migration_is_not_even_planned() {
-    let old = ManagerFixture::new("manager-revision-6-complete");
-    let plan = |command: &str| {
-        let refused = old.client.plan(None, None, command.into(), vec![]);
-        refused.err().map(|error| error.message)
-    };
-    let refused = plan("migrate").unwrap();
-    assert!(refused.contains("Needs Subyard 0.43.0"), "{refused}");
-    assert_eq!(old.stats()["discards"], 0);
-    // Only the migration is held back.
-    let update = plan("update");
-    assert!(!update.is_some_and(|text| text.contains("Needs Subyard")));
+fn an_admitted_owner_can_plan_to_finish_an_update() {
+    let owner = ManagerFixture::new("manager-revision-7-complete");
+    let plan = owner.client.plan(None, None, "migrate".into(), vec![]);
+    assert!(plan.is_ok(), "{:?}", plan.err());
 }
 
 #[test]
@@ -4232,37 +4224,26 @@ fn the_end_of_a_stream_is_told_before_a_new_connection_with_what_is_left_to_do()
 
 #[test]
 fn a_stream_plans_nothing_that_a_session_of_the_same_host_must_not() {
-    // Everything but the revision is there: no capability tells that `migrate` breaks it.
-    let previous = root_owner(true, BOTH, json!({"revision": CONTRACT_REVISION - 1}));
-    let connection = previous.session.key.connection.clone();
-    for (command, words) in [
-        ("migrate", vec![]),
-        (
-            "config",
-            vec![
-                "set".to_string(),
-                "SSH_PORT".into(),
-                "2223".into(),
-                "--pull".into(),
-            ],
-        ),
-    ] {
-        let session = previous
-            .client
-            .plan(connection.clone(), None, command.into(), words.clone());
-        let request = protected::Request {
-            command: command.into(),
-            arguments: words,
-            ..protected_request(&previous, protected::Kind::RootPassword)
-        };
-        let stream = previous.client.plan_protected(request, &Default::default());
-        let (session, stream) = (session.err().unwrap(), stream.err().unwrap());
-        assert_eq!(session.code, "capability_missing", "{command}");
-        assert_eq!(
-            (stream.code, stream.message),
-            (session.code, session.message)
-        );
-    }
+    let owner = root_owner(true, BOTH, json!({}));
+    let arguments = ["set", "SSH_PORT", "2223", "--pull"].map(String::from);
+    let session = owner.client.plan(
+        owner.session.key.connection.clone(),
+        None,
+        "config".into(),
+        arguments.to_vec(),
+    );
+    let request = protected::Request {
+        command: "config".into(),
+        arguments: arguments.into(),
+        ..protected_request(&owner, protected::Kind::RootPassword)
+    };
+    let stream = owner.client.plan_protected(request, &Default::default());
+    let (session, stream) = (session.err().unwrap(), stream.err().unwrap());
+    assert_eq!(session.code, "capability_missing");
+    assert_eq!(
+        (stream.code, stream.message),
+        (session.code, session.message)
+    );
 }
 
 #[test]

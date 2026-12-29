@@ -368,7 +368,7 @@ answers for one name and a plan that is irreversible all the same mean that they
 confirmation policy of a plan is no evidence. Where something is deleted, "Can be undone" says no, also if
 the host calls the plan reversible: that is about its own records.
 
-Subyard 0.42.1 and 0.43.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
+Subyard 0.43.0 and 0.44.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
 start with `-`, and take `Demo` and `demo` for the same name. The contract allows any text of 8192 characters,
 so the inventory is read with every such name; what cannot be shown is replaced, and such a project is
 not removed from Veranda. A form always sends the name: one that Subyard chose itself would be known only
@@ -381,8 +381,8 @@ that there is nothing to clean up, not that Subyard is old. With a cause it is s
 An open connection to a yard, from any computer, makes `stop`, `teardown` and `cleanup --hard` fail. Veranda
 says so before the plan and in it.
 
-Subyard of contract revision 6 cannot take the administrator password from Veranda. A plan that needs it
-cannot be confirmed there; the review says who has to do the step.
+If the owner lacks the function for taking an administrator password from Veranda, a plan that needs it
+cannot be confirmed there. The review says who has to do the step.
 
 Follow-ups of an operation ([`desktop/src/follow_ups.rs`](../desktop/src/follow_ups.rs)) are saved by their
 kind, without any text of the host. They arrive with the end of an operation, also of a

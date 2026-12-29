@@ -131,6 +131,8 @@ remove the Herdr proxy and SSH drop-in and stop all Herdr terminals, including a
 # Updates and migrations
 activate and verify release 0.43.0-0123456789ab	Switches to Subyard 0.43.0 and checks it.
 publish immutable release 0.43.0-0123456789ab	Puts Subyard 0.43.0 on the host.
+activate and verify release 0.44.0-a3393ca5ae45	Switches to Subyard 0.44.0 and checks it.
+publish immutable release 0.44.0-a3393ca5ae45	Puts Subyard 0.44.0 on the host.
 switch the active release	Switches to the new Subyard.
 apply the exact typed migration and release activation plan	Brings the saved settings up to date and switches to the new Subyard.
 canonicalize activation runtime activation.host-power to converged	Brings the start of the yards with the host up to date.

@@ -5614,18 +5614,19 @@ fn the_menus_offer_what_the_host_can_plan() {
         assert!(fixture.shows(said));
         fixture.discard();
     }
-    // An old Subyard says what it lacks. This computer asks for the password by the helper of Veranda.
-    fixture.install("0.42.1 6 host-list-v1");
-    fixture.wait("the old one", || {
-        fixture.connected() && menu().contains("Needs Subyard 0.43.0 or newer.")
+    // The previous release asks for the password by the helper of Veranda.
+    fixture.install("0.43.0 7");
+    fixture.wait("the previous release", || {
+        fixture.connected() && fixture.shows("Subyard 0.43.0: works with this Veranda")
     });
     fixture.set(
         "privilege",
         r#"{"root": "required", "authorization": "prompt"}"#,
     );
     fixture.act("update");
-    fixture.wait("the plan", || fixture.button("Update Subyard").is_some());
-    assert!(fixture.shows("Needed. Veranda asks for it while the operation runs."));
+    fixture.wait("the plan that needs a password", || {
+        fixture.shows("Needed. Veranda asks for it while the operation runs.")
+    });
     assert!(fixture.is_open("Update Subyard"));
     fixture.fits_folded("a plan that needs a password");
     fixture.discard();
@@ -5712,18 +5713,18 @@ fn an_update_says_the_version_that_is_there_afterwards() {
     fixture.wait("the host", || {
         fixture.page() == "This computer" && fixture.connected()
     });
-    fixture.install("0.42.1 6");
-    fixture.wait("the old one", || {
-        fixture.connected() && fixture.shows("Subyard 0.42.1: works with this Veranda")
+    fixture.install("0.43.0 7");
+    fixture.wait("the previous release", || {
+        fixture.connected() && fixture.shows("Subyard 0.43.0: works with this Veranda")
     });
     // Subyard only puts itself in order first.
-    fixture.set("activates", "0.42.1");
+    fixture.set("activates", "0.43.0");
     fixture.act("update");
     fixture.reviews("Update Subyard");
     fixture.set("finish", "");
     fixture.click("Update Subyard");
     fixture.wait("the repair", || {
-        fixture.shows("Repaired Subyard 0.42.1 on this computer")
+        fixture.shows("Repaired Subyard 0.43.0 on this computer")
     });
     fixture.unset("finish");
     assert!(fixture.shows("The update can be started now.") && !fixture.shows("Updated Subyard"));

@@ -88,6 +88,17 @@ open_enum!(RecordState {
 open_enum!(NetworkConvergence {
     Converged => "converged", Drifted => "drifted", Undetermined => "unknown"
 });
+open_enum!(ResourceState {
+    Up => "up", Down => "down", Absent => "absent", Undetermined => "unknown"
+});
+open_enum!(UnsupportedCode {
+    YardKind => "yard-kind", ExclusiveRole => "exclusive-role",
+    DedicatedRoleRequired => "dedicated-role-required", LifecycleOnly => "lifecycle-only",
+    PolicyDisabled => "policy-disabled"
+});
+open_enum!(AppKind { SshMachine => "ssh-machine", PairingLink => "pairing-link" });
+open_enum!(AppRoute { Tailscale => "tailscale", Loopback => "loopback" });
+open_enum!(AccessStatus { Active => "active", Stale => "stale", Changed => "changed" });
 open_enum!(ProjectMode { Copied => "sync", Cloned => "clone", Bound => "bind" });
 open_enum!(SettingKind { Scalar => "scalar", File => "file" });
 open_enum!(SettingType {

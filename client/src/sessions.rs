@@ -267,7 +267,7 @@ fn from_arguments(arguments: &[String]) -> Result<Command, NativeError> {
     command.args(arguments);
     Ok(command)
 }
-fn code_program() -> &'static str {
+pub(crate) fn code_program() -> &'static str {
     if cfg!(windows) {
         "code.cmd"
     } else {
@@ -283,13 +283,7 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
             "Veranda could not find VS Code with its command-line tool on this computer. Install both, then try again.",
         )
     })?;
-    let installed = std::str::from_utf8(&extensions).is_ok_and(|output| {
-        output.lines().any(|line| {
-            line.trim()
-                .eq_ignore_ascii_case("ms-vscode-remote.remote-ssh")
-        })
-    });
-    if installed {
+    if lists_remote_ssh(&extensions) {
         Ok(())
     } else {
         Err(NativeError::new(
@@ -297,6 +291,14 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
             "Install the Remote - SSH extension in VS Code, then open the project again.",
         ))
     }
+}
+pub(crate) fn lists_remote_ssh(extensions: &[u8]) -> bool {
+    std::str::from_utf8(extensions).is_ok_and(|output| {
+        output.lines().any(|line| {
+            line.trim()
+                .eq_ignore_ascii_case("ms-vscode-remote.remote-ssh")
+        })
+    })
 }
 /// The command that opens a terminal, and the file that it needs until it ends.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]

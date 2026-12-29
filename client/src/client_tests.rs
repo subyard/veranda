@@ -1471,7 +1471,11 @@ fn opening_across_trust_change_is_rejected(change: TrustChange) {
                 .registered_ssh_command(key.connection.as_deref().unwrap())?;
             let rpc = RpcClient::open(command, product_version(), Arc::new(|_| {}))?;
             let inventory: OwnerInventory = query_for_test(&rpc, "owner.inventory");
-            let snapshot = inventory.into_snapshot(product_version().into(), "default".into())?;
+            let snapshot = inventory.into_snapshot(
+                product_version().into(),
+                "default".into(),
+                crate::read_start::ReadStart::before(|| ()).0,
+            )?;
             let session = Arc::new(Session {
                 rpc,
                 _pin: Some(pin),
@@ -1660,7 +1664,11 @@ fn initial_inventory_is_used_once_and_invalidated_by_an_event_gap() {
     let manager = ManagerFixture::new("manager");
     let mut initial = decode::<OwnerInventory>(fixture("owner-inventory"))
         .unwrap()
-        .into_snapshot(product_version().into(), "default".into())
+        .into_snapshot(
+            product_version().into(),
+            "default".into(),
+            crate::read_start::ReadStart::before(|| ()).0,
+        )
         .unwrap();
     initial.observed_at = "initial-captured-snapshot".into();
     keep_initial(&manager.session, &initial);
@@ -3573,13 +3581,16 @@ fn failure<T>(part: &Part<T>) -> Option<&NativeError> {
 }
 /// The parts of a yard page and of a host page in reading order: empty if read, or the text shown,
 /// with the code of an error.
-fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 12] {
+fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 15] {
     fn shown<T>(part: &Part<T>) -> String {
         failure(part)
             .map_or_else(|| part.value().err(), |error| Some(error.summary()))
             .unwrap_or_default()
     }
     let yard = client.yard(None, "default".into()).unwrap();
+    let apps = client.apps(None, "default".into()).unwrap();
+    let default = YardKey::Name("default".into());
+    assert_eq!((&apps.connection, &apps.yard), (&None, &Some(default)));
     let host = client.host(None).unwrap();
     let yard_slow = client.slow_parts(None, Some("default".into())).unwrap();
     let host_slow = client.slow_parts(None, None).unwrap();
@@ -3589,6 +3600,9 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 12] {
         ("yard status", shown(&yard.diagnostics)),
         ("yard problems", shown(&yard_slow.readiness.unwrap())),
         ("yard network", shown(&yard_slow.network)),
+        ("yard apps", shown(&apps.resources)),
+        ("yard tools", shown(&apps.tools)),
+        ("yard access", shown(&apps.access)),
         ("host settings", shown(&host.settings)),
         ("host sync", shown(&host.sync)),
         ("host presets", shown(&host.profiles)),
@@ -3614,6 +3628,8 @@ fn a_missing_capability_explains_the_gap_and_leaves_the_other_parts() {
             ("yard-status", &["yard status"]),
             ("host-sync-status-v1", &["host sync"]),
             ("yard-readiness-detail-v1", &["yard problems"]),
+            ("resource-list-v1", &["yard apps"]),
+            ("yard-access-v1", &["yard access"]),
             ("network-status-v1", &["yard network", "host network"]),
             ("host-list-v1", &["host servers"]),
             ("host-sync-history-v1", &["host history"]),
@@ -3631,12 +3647,15 @@ fn a_missing_capability_explains_the_gap_and_leaves_the_other_parts() {
 }
 
 /// Reads whose answer names the yard or host that it is about.
-const NAMED: [&str; 5] = [
+const NAMED: [&str; 8] = [
     "profile.list",
     "settings.list",
     "yard.status",
     "host.sync.status",
     "host.list",
+    "resource.list",
+    "integration.status",
+    "access.list",
 ];
 
 #[test]
@@ -3647,6 +3666,9 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
         ("yard.status", &["yard status"]),
         ("host.sync.status", &["host sync"]),
         ("yard.readiness", &["yard problems"]),
+        ("resource.list", &["yard apps"]),
+        ("integration.status", &["yard tools"]),
+        ("access.list", &["yard access"]),
         ("network.status", &["yard network", "host network"]),
         ("host.list", &["host servers"]),
         ("host.sync.history", &["host history"]),
@@ -3675,6 +3697,9 @@ fn a_failed_read_stays_in_its_part_unless_the_session_ended() {
                 }
                 "yard.readiness" | "network.status" => {
                     manager.client.slow_parts(None, yard()).err()
+                }
+                "resource.list" | "integration.status" | "access.list" => {
+                    manager.client.apps(None, "default".into()).err()
                 }
                 _ => manager.client.yard(None, "default".into()).err(),
             };
@@ -3746,13 +3771,18 @@ fn only_an_answer_in_another_form_of_a_newer_owner_asks_to_update_veranda() {
         ("yard.status", &["yard status"]),
         ("host.sync.status", &["host sync"]),
         ("yard.readiness", &["yard problems"]),
+        ("resource.list", &["yard apps"]),
+        ("integration.status", &["yard tools"]),
+        ("access.list", &["yard access"]),
         ("network.status", &["yard network", "host network"]),
         ("host.list", &["host servers"]),
         ("host.sync.history", &["host history"]),
         ("release.readiness", &["host release"]),
     ] {
         for (answer, unreadable) in [("schema", true), ("shape", true), ("value", false)] {
-            if answer == "schema" && ["yard.status", "release.readiness"].contains(&method) {
+            if answer == "schema"
+                && ["yard.status", "release.readiness", "integration.status"].contains(&method)
+            {
                 continue; // It has no schema version.
             }
             for newer in [true, false] {

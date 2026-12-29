@@ -80,6 +80,9 @@ functions! {
     /// Also the only session whose repairs may be used.
     YardChecks: "yardChecks", "Problems of a yard", [YardReadinessDetailV1];
     Network: "network", "Network", [NetworkStatusV1];
+    Apps: "apps", "Apps", [ResourceListV1];
+    ToolStatus: "toolStatus", "Coding tools", [Context];
+    Access: "access", "Computers with access", [YardAccessV1];
     SettingsHistory: "settingsHistory", "History of the settings", [HostSyncHistoryV1];
     KnownHosts: "knownHosts", "Servers a host knows", [HostListV1];
     ReleaseState: "releaseState", "State of Subyard", [ReleaseReadinessV1];

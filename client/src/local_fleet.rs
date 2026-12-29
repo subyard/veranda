@@ -119,6 +119,8 @@ impl LocalOwnerHost {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalFleetSnapshot {
+    #[serde(skip)]
+    pub read: crate::read_start::ReadStart,
     pub engine_version: String,
     pub observed_at: String,
     pub current_yard_name: String,
@@ -415,9 +417,11 @@ fn exchange(
         return Err(invalid_response("Subyard sent an invalid current yard."));
     }
 
-    send(&request("inventory", "owner.inventory"))?;
+    let (read, sent) =
+        crate::read_start::ReadStart::before(|| send(&request("inventory", "owner.inventory")));
+    sent?;
     let inventory: OwnerInventory = response_result(receive()?, "inventory")?;
-    inventory.into_snapshot(negotiation.engine_version, context.yard_name)
+    inventory.into_snapshot(negotiation.engine_version, context.yard_name, read)
 }
 
 #[cfg(test)]
@@ -475,6 +479,7 @@ impl OwnerInventory {
         self,
         engine_version: String,
         current_yard_name: String,
+        read: crate::read_start::ReadStart,
     ) -> Result<LocalFleetSnapshot, NativeError> {
         if self.schema != 1
             || !safe_id(&self.host_id, 128)
@@ -562,6 +567,7 @@ impl OwnerInventory {
         }
 
         Ok(LocalFleetSnapshot {
+            read,
             engine_version,
             observed_at: self.observed_at,
             current_yard_name,
@@ -689,7 +695,11 @@ pub(crate) fn listed(name: &str) -> LocalProject {
     }))
     .unwrap();
     let mut snapshot = inventory
-        .into_snapshot("0".into(), "default".into())
+        .into_snapshot(
+            "0".into(),
+            "default".into(),
+            crate::read_start::ReadStart::before(|| ()).0,
+        )
         .unwrap();
     snapshot.owner.yards[0].projects.remove(0)
 }

@@ -1,4 +1,5 @@
 //! Native presentation and off-main-thread access to the native client.
+pub mod apps;
 pub mod checks;
 pub mod failure;
 pub mod fleet;

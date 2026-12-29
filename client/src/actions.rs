@@ -583,7 +583,7 @@ fn repairs(last: Option<ToolId>, app: Option<ToolId>) -> impl Iterator<Item = Fo
 }
 
 /// The commands of Subyard, which no app can have as its name.
-const COMMANDS: &[&str] = &[
+pub(crate) const COMMANDS: &[&str] = &[
     "access",
     "cleanup",
     "clone",

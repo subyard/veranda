@@ -101,7 +101,7 @@ pub fn details(facts: &[Fact]) -> Vec<(String, String)> {
 }
 
 /// The name of an app from the name of its profile.
-fn app(profile: Option<&str>) -> String {
+pub(crate) fn app(profile: Option<&str>) -> String {
     match profile {
         Some("herdr") => "Herdr".into(),
         Some("orca") => "Orca".into(),

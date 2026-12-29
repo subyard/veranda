@@ -1,4 +1,5 @@
 //! Native presentation clients share RPC, trust storage and fixed session launches.
+pub mod access;
 pub mod actions;
 pub mod askpass;
 mod child;
@@ -13,16 +14,20 @@ pub mod functions;
 pub mod history;
 pub mod hosts;
 pub mod install;
+pub mod installed;
+pub mod integrations;
 pub mod local_fleet;
 pub mod network;
 pub mod plan_facts;
 pub mod protocol;
 mod provenance;
+pub mod read_start;
 pub mod readiness;
 pub mod refusal_texts;
 pub mod refusals;
 pub mod release;
 pub mod repair;
+pub mod resources;
 pub mod sessions;
 pub mod shared;
 pub mod ssh;

@@ -141,6 +141,10 @@ pub struct Operation<P = OperationPlan> {
     pub take: bool,
     pub basis: Option<Box<HostRead>>,
     pub app_change: bool,
+    app_after: Option<Instant>,
+    app_latest: Option<veranda_lib::read_start::ReadStart>,
+    app_tries: crate::apps::Tries,
+    pub app_retry: Option<crate::apps::Again>,
     pub next_apps: Vec<String>,
     pub ends: Option<String>,
     pub task: Task,
@@ -279,6 +283,10 @@ impl<P> Operation<P> {
             basis: ask.basis,
             unsent: None,
             app_change: false,
+            app_after: None,
+            app_latest: None,
+            app_tries: Default::default(),
+            app_retry: None,
             next_apps: vec![],
             ends: None,
             task,
@@ -617,7 +625,8 @@ impl<P> Operation<P> {
     }
     /// Both password requests and expired plans renew the same review.
     pub fn renew_apps(&mut self, previous: &Self) {
-        if !previous.discard_requested
+        if previous.outcome != Some(Outcome::Completed)
+            && !previous.discard_requested
             && previous.key == self.key
             && previous.command == self.command
             && previous.arguments == self.arguments
@@ -628,21 +637,43 @@ impl<P> Operation<P> {
         }
     }
 
-    pub fn apps_read(&mut self, ended: Instant, apps: &veranda_lib::client::YardApps) {
-        if self.app_change
-            && self.outcome == Some(Outcome::Completed)
-            && self.finding == Some(Finding::Silent)
-            && apps.host == self.key.host
-            && apps.connection == self.key.connection
-            && apps.yard == self.key.yard
-            && apps.read.since(ended)
+    /// A manual refresh has its own lower bound. An outstanding older read cannot answer it.
+    pub fn check_apps(&mut self, after: Instant) {
+        self.app_after = Some(after);
+        self.app_retry = None;
+        self.finding = None;
+    }
+    pub fn retry_apps(&mut self, again: crate::apps::Again) {
+        self.app_tries.begin(&again);
+        self.app_retry = None;
+        self.finding = None;
+    }
+    pub fn apps_read(&mut self, ended: Instant, apps: &veranda_lib::client::YardApps) -> bool {
+        if !self.app_change
+            || self.outcome != Some(Outcome::Completed)
+            || apps.host != self.key.host
+            || apps.connection != self.key.connection
+            || apps.yard != self.key.yard
+            || !apps.read.since(ended)
+            || self.app_after.is_some_and(|after| !apps.read.since(after))
+            || self.app_latest.is_some_and(|latest| apps.read <= latest)
         {
-            match crate::apps::matches_change(apps, &self.command, &self.arguments) {
-                Some(true) => self.confirmed_by_reading(),
-                Some(false) => self.finding = Some(Finding::Denied),
-                None => {}
-            }
+            return false;
         }
+        self.app_latest = Some(apps.read);
+        self.finding = Some(
+            match crate::apps::matches_change(apps, &self.command, &self.arguments) {
+                Some(true) => Finding::Confirmed,
+                Some(false) => Finding::Denied,
+                None => Finding::Silent,
+            },
+        );
+        self.app_retry = if self.finding == Some(Finding::Confirmed) {
+            None
+        } else {
+            self.app_tries.after_change(ended)
+        };
+        true
     }
 
     /// Another reading of its host, from after the end, shows the result.
@@ -659,7 +690,8 @@ impl<P> Operation<P> {
     fn result(&self) -> Bar {
         let (task, place) = (&self.task, self.place());
         let again = &[Button::Refresh, Button::Dismiss][..];
-        let (icon, title, detail, buttons) = match &self.finding {
+        let finding = self.finding.as_ref().filter(|_| self.app_retry.is_none());
+        let (icon, title, detail, buttons) = match finding {
             None => (
                 Icon::Busy,
                 format!("Checking the result: {}", task.title),

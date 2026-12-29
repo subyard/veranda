@@ -1,4 +1,4 @@
-//! Apps are read only for the open yard. Local detection is shared by all yards.
+//! Reads belong to the open yard or to the switch being checked. Local detection is shared.
 use super::app_rows::{Service, SwitchLine};
 use super::rows::{boxed, heading, page_head, quiet_text};
 use super::*;
@@ -8,6 +8,12 @@ use subyard_veranda::result::Finding;
 use veranda_lib::client::{Verified, YardApps};
 use veranda_lib::installed::Installed;
 
+#[derive(Clone, PartialEq, Eq)]
+enum Read {
+    Services(Basis),
+    Readiness(Basis),
+    Result(u64),
+}
 type Reply = Result<YardApps, NativeError>;
 struct Chain {
     request: u64,
@@ -35,7 +41,8 @@ pub(super) struct Apps {
     asked: Cell<Asked>,
     request: RefCell<Option<Basis>>,
     pub(super) answer: RefCell<Option<(Basis, Reply)>>,
-    timer: RefCell<Option<(Again, glib::SourceId)>>,
+    timer: RefCell<Option<(Again, Read, glib::SourceId)>>,
+    checking: RefCell<Option<(u64, Option<Basis>)>>,
     chain: RefCell<Option<Chain>>,
 }
 impl Apps {
@@ -110,6 +117,7 @@ impl Apps {
             request: RefCell::default(),
             answer: RefCell::default(),
             timer: RefCell::default(),
+            checking: RefCell::default(),
             chain: RefCell::default(),
         }
     }
@@ -119,7 +127,17 @@ impl Apps {
         self.clear();
     }
     fn cancel_timer(&self) {
-        if let Some((_, timer)) = self.timer.take() {
+        if !self
+            .timer
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, read, _)| matches!(read, Read::Result(_)))
+        {
+            self.stop_timer();
+        }
+    }
+    fn stop_timer(&self) {
+        if let Some((_, _, timer)) = self.timer.take() {
             timer.remove();
         }
     }
@@ -214,7 +232,8 @@ impl Window {
         }
         let basis = model.basis();
         view.sender.set(self.callback(basis.clone()));
-        if let Some(b) = &basis {
+        let checking = self.checking_here(model);
+        if let Some(b) = basis.as_ref().filter(|_| !checking) {
             if view.request.borrow().as_ref() != Some(b) {
                 view.request.replace(Some(b.clone()));
                 view.pending.set(true);
@@ -276,11 +295,13 @@ impl Window {
             view.say("The yard changed. Refresh to check its apps.");
             return;
         };
-        let current = basis.as_ref() == Some(b) && !view.pending.get();
+        let current = basis.as_ref() == Some(b) && !view.pending.get() && !checking;
         if !current {
             page.unread = Some(
                 earlier(
-                    view.pending.get() || model.host().phase != subyard_veranda::model::Phase::Idle,
+                    checking
+                        || view.pending.get()
+                        || model.host().phase != subyard_veranda::model::Phase::Idle,
                 )
                 .into(),
             );
@@ -302,31 +323,101 @@ impl Window {
             return;
         }
         if let Some(again) = again {
-            self.again(b, again, list);
+            self.again(
+                again,
+                if list {
+                    Read::Services(b.clone())
+                } else {
+                    Read::Readiness(b.clone())
+                },
+            );
         } else {
             view.cancel_timer();
         }
     }
-    fn again(&self, basis: &Basis, again: Again, list: bool) {
+    fn checking_here(&self, model: &Model) -> bool {
+        self.apps
+            .checking
+            .borrow()
+            .as_ref()
+            .is_some_and(|(request, _)| {
+                self.operation.borrow().as_ref().is_some_and(|op| {
+                    op.request == *request && Some(&op.key) == model.state_key().as_ref()
+                })
+            })
+    }
+
+    pub(super) fn schedule_app_result(&self) {
+        let next = self
+            .operation
+            .borrow()
+            .as_ref()
+            .and_then(|op| op.app_retry.map(|again| (again, op.request)));
+        if let Some((again, request)) = next {
+            self.again(again, Read::Result(request));
+        } else if self
+            .apps
+            .timer
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, read, _)| matches!(read, Read::Result(_)))
+        {
+            self.apps.stop_timer();
+        }
+    }
+
+    fn again(&self, again: Again, read: Read) {
         if self
             .apps
             .timer
             .borrow()
             .as_ref()
-            .is_some_and(|(waiting, _)| *waiting == again)
+            .is_some_and(|(waiting, target, _)| {
+                (*waiting == again && *target == read)
+                    || matches!(target, Read::Result(_))
+                        && !matches!(read, Read::Result(_))
+                        && self
+                            .operation
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|op| op.app_retry.is_some())
+            })
         {
             return;
         }
-        self.apps.cancel_timer();
+        self.apps.stop_timer();
         let weak = self.weak.borrow().clone();
-        let basis = basis.clone();
-        let timer = glib::timeout_add_local_once(again.pause, move || {
+        let target = read.clone();
+        let pause = again.pause;
+        #[cfg(test)]
+        let pause = if matches!(read, Read::Result(_)) {
+            std::time::Duration::from_millis(100)
+        } else {
+            pause
+        };
+        let timer = glib::timeout_add_local_once(pause, move || {
             let Some(view) = weak.upgrade() else { return };
             view.apps.timer.take();
-            if !view.apps_open()
-                || view.closing.get()
-                || view.model.borrow().standing(&basis) != Standing::Current
-            {
+            if view.closing.get() {
+                return;
+            }
+            let (basis, list) = match target {
+                Read::Services(basis) => (basis, true),
+                Read::Readiness(basis) => (basis, false),
+                Read::Result(request) => {
+                    if let Some(op) = view
+                        .operation
+                        .borrow_mut()
+                        .as_mut()
+                        .filter(|op| op.request == request && op.app_retry == Some(again))
+                    {
+                        op.retry_apps(again);
+                        view.read_app_result(op);
+                    }
+                    return;
+                }
+            };
+            if !view.apps_open() || view.model.borrow().standing(&basis) != Standing::Current {
                 return;
             }
             let mut asked = view.apps.asked.get();
@@ -339,31 +430,89 @@ impl Window {
             }
             view.apps.asked.set(asked);
         });
-        self.apps.timer.replace(Some((again, timer)));
+        self.apps.timer.replace(Some((again, read, timer)));
     }
-    pub(super) fn observe_apps(&self, op: &mut Operation, apps: &YardApps) {
-        if let Some((_, time)) = self
+    // A result read belongs to the operation, so changing tabs cannot cancel it.
+    // Share its answer with the page only if that inventory is still current.
+    pub(super) fn read_app_result(&self, op: &Operation) {
+        let model = self.model.borrow();
+        let basis = model
+            .basis()
+            .filter(|_| self.apps_open() && model.state_key().as_ref() == Some(&op.key));
+        self.apps.checking.replace(Some((op.request, basis)));
+        self.worker
+            .borrow()
+            .verify_apps(op.request, op.scope.clone());
+    }
+
+    fn observe_apps(&self, op: &mut Operation, apps: &YardApps) -> bool {
+        let ended = self.apps.ended.borrow();
+        let Some((_, time)) = ended.as_ref().filter(|(key, _)| key == &op.key) else {
+            return false;
+        };
+        if !op.apps_read(*time, apps) {
+            return false;
+        }
+        if op.app_retry.is_none() {
+            if op.finding == Some(Finding::Denied) {
+                op.next_apps.clear();
+                self.apps.chain.take();
+            } else if !op.next_apps.is_empty() && op.from == self.model.borrow().opened() {
+                self.apps.chain.replace(Some(Chain {
+                    request: op.request,
+                    key: op.key.clone(),
+                    profiles: std::mem::take(&mut op.next_apps),
+                    opened: op.from.clone(),
+                }));
+            }
+        }
+        true
+    }
+
+    pub(super) fn app_result(&self, request: u64, answer: Reply) {
+        if !self
             .apps
-            .ended
+            .checking
             .borrow()
             .as_ref()
-            .filter(|(key, _)| key == &op.key)
+            .is_some_and(|(id, _)| *id == request)
         {
-            op.apps_read(*time, apps);
+            return;
         }
+        let (_, basis) = self.apps.checking.take().unwrap();
+        let mut operations = self.operation.borrow_mut();
+        if let Some(op) = operations.as_mut().filter(|op| op.request == request) {
+            let accepted = answer
+                .as_ref()
+                .is_ok_and(|apps| self.observe_apps(op, apps));
+            if !accepted && op.finding.is_none() {
+                op.finding = Some(Finding::Unread);
+                op.next_apps.clear();
+            }
+            if let Some(b) = basis.filter(|b| {
+                accepted && self.apps_open() && self.model.borrow().standing(b) == Standing::Current
+            }) {
+                self.apps.serial.set(self.apps.serial.get() + 1);
+                self.apps.pending.set(false);
+                self.apps.request.replace(Some(b.clone()));
+                self.apps.answer.replace(Some((b, answer)));
+            }
+        }
+        drop(operations);
+        self.render();
     }
+
     pub(super) fn apps_answer(&self, basis: Basis, serial: u64, answer: Reply) {
         if serial != self.apps.serial.get() || self.apps.request.borrow().as_ref() != Some(&basis) {
             return;
         }
         self.apps.pending.set(false);
-        if self.model.borrow().standing(&basis) != Standing::Current {
-            return;
+        if self.model.borrow().standing(&basis) == Standing::Current {
+            if let (Ok(apps), Some(op)) = (&answer, self.operation.borrow_mut().as_mut()) {
+                self.observe_apps(op, apps);
+            }
+            self.apps.answer.replace(Some((basis, answer)));
         }
-        if let (Ok(apps), Some(op)) = (&answer, self.operation.borrow_mut().as_mut()) {
-            self.observe_apps(op, apps);
-        }
-        self.apps.answer.replace(Some((basis, answer)));
         self.render();
     }
     pub(super) fn app_action(&self, basis: Option<&Basis>, action: apps::Action) {
@@ -403,7 +552,7 @@ impl Window {
         )?;
         if let Some(op) = self.operation.borrow_mut().as_mut() {
             op.next_apps.clear();
-            op.app_change = true;
+            op.app_change = plan.app_change;
             op.ends = plan.ends().map(Into::into);
         }
         Ok(())
@@ -435,14 +584,10 @@ impl Window {
             return;
         }
         let mut key = op.key.clone();
-        if op.command == "init" {
-            if op.finding != Some(Finding::Confirmed) {
-                return;
-            }
-            key.yard = Some(yard.key());
-        } else if key.yard != Some(yard.key()) {
+        if op.command != "init" || op.finding != Some(Finding::Confirmed) {
             return;
         }
+        key.yard = Some(yard.key());
         self.apps.chain.replace(Some(Chain {
             request: op.request,
             key,
@@ -466,6 +611,15 @@ impl Window {
                 .as_ref()
                 .is_some_and(|op| op.request == chain.request)
         {
+            return;
+        }
+        if self
+            .operation
+            .borrow()
+            .as_ref()
+            .is_some_and(|op| op.app_retry.is_some() || op.verifying())
+        {
+            self.apps.chain.replace(Some(chain));
             return;
         }
         if let Some(dialog) = self.window.visible_dialog() {
@@ -513,7 +667,7 @@ impl Window {
             return;
         };
         let Ok(apps) = result else { return };
-        if self.apps.pending.get() {
+        if self.apps.pending.get() || self.checking_here(&self.model.borrow()) {
             self.apps.chain.replace(Some(chain));
             return;
         }

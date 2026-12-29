@@ -18,16 +18,22 @@ UI delivery and acceptance remain incomplete.
 The worker reads `resource.list`, `integration.status` and `access.list` for the open Apps page.
 The page shares the yard's settings and readiness reads. Local app detection is independent of
 the host. Keep unknown answers separate from absence, including when a reader times out.
-After a service or tool change, compare the state with the request only for a read begun
-after completion on the same host, connection and yard. The open page supplies that read.
-Elsewhere the worker asks once. A contradictory state denies the result and an unknown state
-leaves it unconfirmed. Reopening Apps starts a new read and labels earlier results. For stale answers the page
-allows five more reads with pauses of 0, 5, 15, 30 and 60 seconds. Check again resets that limit.
+
+A switch or service start uses the newest reading begun after completion for the same host,
+connection and yard. A repair keeps the normal operation checks even if it uses the start verb.
+Disabling a tool removes the request for it. A dependency can keep the tool effective.
+
+The operation shares its read with the open Apps page and can finish checking after navigation.
+The same timer and retry schedule serve the page and the operation. While a change is unconfirmed,
+allow five further reads after 0, 5, 15, 30 and 60 seconds. A later reading can revise the result
+while it is displayed. Refresh in the result bar waits for a new read. Reopening Apps starts a new
+read and labels earlier results.
 
 The creation plan sends one preset. App choices stay in memory. Only after a completed creation
 and a matching host, name and new yard ID can Veranda ask for an app plan. The new yard's
 resource list determines which choices can run. Every plan needs its own review. Navigation,
-discard or failure ends the sequence. See the [Apps design](tasks/design/apps.md).
+discard, failure or a contradicted result ends the sequence. A confirmed result allows the next
+review, as does a state still unknown after the final check. See the [Apps design](tasks/design/apps.md).
 
 ## Native client checks
 

@@ -1383,7 +1383,6 @@ fn renewed_creation_and_password_plans_keep_the_choices_only_for_the_same_reques
 #[test]
 fn only_a_new_read_of_the_same_service_or_tool_settles_a_completed_change() {
     use veranda_lib::client::{Part, YardApps};
-    use veranda_lib::read_start::ReadStart;
     let mut op = operation::<()>();
     op.app_change = true;
     op.outcome = Some(Outcome::Completed);
@@ -1391,15 +1390,9 @@ fn only_a_new_read_of_the_same_service_or_tool_settles_a_completed_change() {
     op.arguments = vec!["down".into()];
     let ended = Instant::now();
     while Instant::now() == ended {}
-    let mut apps=YardApps {
-        host:key().host,connection:None,yard:key().yard,
-        subyard:Subyard::new("0.43.0",7,vec![]),
-        read:ReadStart::before(||()).0,
-        resources:Part::Read(serde_json::from_value(json!({"schemaVersion":1,"yardName":"web","running":true,"resources":[{"profile":"herdr","name":"herdr","command":"herdr","title":"Herdr","selected":true,"state":"down","bringUp":"up","shutdown":"down","plannable":["up","down"]}]})).unwrap()),
-        tools:Part::Read(serde_json::from_value(json!({"yard":"web","selection":{"requested":["lathe"],"effective":["lathe"],"allows_coding_tools":true,"suppressed":false}})).unwrap()),
-        access:Part::Failed(NativeError::new("missing","No answer.")),
-    };
+    let mut apps = service_read();
     let seen = |op: &mut Operation<()>, apps: &YardApps, end| {
+        op.app_latest = None;
         op.finding = Some(Finding::Silent);
         op.apps_read(end, apps);
         op.finding.clone().unwrap()
@@ -1426,4 +1419,65 @@ fn only_a_new_read_of_the_same_service_or_tool_settles_a_completed_change() {
     assert_eq!(seen(&mut op, &apps, ended), Finding::Confirmed);
     op.arguments[0] = "disable".into();
     assert_eq!(seen(&mut op, &apps, ended), Finding::Denied);
+}
+
+fn service_read() -> veranda_lib::client::YardApps {
+    use veranda_lib::client::{Part, YardApps};
+    use veranda_lib::read_start::ReadStart;
+    YardApps {
+        host:key().host,connection:None,yard:key().yard,
+        subyard:Subyard::new("0.43.0",7,vec![]),
+        read:ReadStart::before(||()).0,
+        resources:Part::Read(serde_json::from_value(json!({"schemaVersion":1,"yardName":"web","running":true,"resources":[{"profile":"herdr","name":"herdr","command":"herdr","title":"Herdr","selected":true,"state":"down","bringUp":"up","shutdown":"down","plannable":["up","down"]}]})).unwrap()),
+        tools:Part::Read(serde_json::from_value(json!({"yard":"web","selection":{"requested":["lathe"],"effective":["lathe"],"allows_coding_tools":true,"suppressed":false}})).unwrap()),
+        access:Part::Failed(NativeError::new("missing","No answer.")),
+    }
+}
+
+#[test]
+fn the_latest_read_can_revise_a_switch_both_ways_but_never_an_older_answer() {
+    use veranda_lib::client::Part;
+    use veranda_lib::protocol::ResourceState;
+    let mut op = operation::<()>();
+    op.command = "herdr".into();
+    op.arguments = vec!["up".into()];
+    op.outcome = Some(Outcome::Completed);
+    op.app_change = true;
+    let ended = Instant::now();
+    let down = service_read();
+    assert!(op.apps_read(ended, &down));
+    assert!(op.result().title.starts_with("Checking the result"));
+    let mut up = service_read();
+    if let Part::Read(list) = &mut up.resources {
+        list.resources[0].state = Some(ResourceState::Up);
+    }
+    assert!(op.apps_read(ended, &up));
+    assert_eq!(op.finding, Some(Finding::Confirmed));
+    assert!(!op.apps_read(ended, &down));
+    assert_eq!(op.finding, Some(Finding::Confirmed));
+    assert!(op.apps_read(ended, &service_read()));
+    assert_eq!(op.finding, Some(Finding::Denied));
+    for seconds in [0, 5, 15, 30, 60] {
+        assert!(op.result().title.starts_with("Checking the result"));
+        let retry = op.app_retry.unwrap();
+        assert_eq!(retry.pause, Duration::from_secs(seconds));
+        op.retry_apps(retry);
+        assert!(op.result().title.starts_with("Checking the result"));
+        assert!(op.apps_read(ended, &service_read()));
+    }
+    assert!(op.result().title.starts_with("Not confirmed"));
+    let stored = service_read();
+    op.check_apps(Instant::now());
+    assert!(!op.apps_read(ended, &stored));
+    assert!(op.finding.is_none());
+    up.read = service_read().read;
+    assert!(op.apps_read(ended, &up));
+    assert_eq!(op.finding, Some(Finding::Confirmed));
+    op.next_apps.push("orca".into());
+    op.ends = Some("sessions".into());
+    let mut fresh = operation::<()>();
+    fresh.command.clone_from(&op.command);
+    fresh.arguments.clone_from(&op.arguments);
+    fresh.renew_apps(&op);
+    assert!(!fresh.app_change && fresh.next_apps.is_empty() && fresh.ends.is_none());
 }

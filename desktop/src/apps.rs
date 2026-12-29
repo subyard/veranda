@@ -50,6 +50,7 @@ pub struct Plan {
     command: String,
     arguments: Vec<String>,
     ends: Option<String>,
+    pub app_change: bool,
 }
 impl Plan {
     /// For what ends no session.
@@ -59,6 +60,7 @@ impl Plan {
             command: command.into(),
             arguments: arguments.iter().map(|word| (*word).into()).collect(),
             ends: None,
+            app_change: false,
         }
     }
     /// None if the host does not accept it.
@@ -70,6 +72,11 @@ impl Plan {
         if verb == resource.shutdown {
             plan.ends = Some(ends(resource, &facts.yard.name));
         }
+        Some(plan)
+    }
+    fn change(facts: &Facts, resource: &Resource, verb: &str) -> Option<Self> {
+        let mut plan = Self::of(facts, resource, verb)?;
+        plan.app_change = true;
         Some(plan)
     }
     /// The yard that it is for, whatever is selected now.
@@ -344,6 +351,9 @@ impl Tries {
     fn next(&self, cause: Cause) -> Option<Again> {
         let pause = Duration::from_secs(*PAUSES.get(self.made(cause))?);
         Some(Again { cause, pause })
+    }
+    pub(crate) fn after_change(&self, ended: Instant) -> Option<Again> {
+        self.next(Cause::Ended(ended))
     }
     fn given_up(&self, cause: Option<Cause>) -> bool {
         cause.is_some_and(|cause| self.next(cause).is_none())
@@ -692,7 +702,7 @@ fn service(facts: &Facts, resource: &Resource) -> Row {
         on: position,
         change: verb
             .ok_or_else(|| UNKNOWN.to_owned())
-            .and_then(|verb| Plan::of(facts, resource, verb).ok_or_else(missing)),
+            .and_then(|verb| Plan::change(facts, resource, verb).ok_or_else(missing)),
     });
     let here = here(facts, &resource.profile);
     if position == Some(false) {
@@ -744,7 +754,7 @@ fn off(facts: &Facts, resource: &Resource, here: &Here, mut row: Row) -> Row {
         row.summary = Some("Checks on this computer".into());
     }
     if resource.selected && findings.is_ok_and(|found| found.findings.iter().any(is_stopped)) {
-        let start = Plan::of(facts, resource, &resource.bring_up)
+        let start = Plan::change(facts, resource, &resource.bring_up)
             .map(|plan| Button::new(format!("Start {name}"), Action::Plan(plan)));
         let cause = format!("{name} stopped by itself.");
         row.says(CheckState::Attention, &cause, start.clone());
@@ -801,7 +811,7 @@ fn unsupported(facts: &Facts, resource: &Resource, row: &mut Row) {
     if position == Some(false) {
         return;
     }
-    row.switch = Plan::of(facts, resource, &resource.shutdown).map(|plan| {
+    row.switch = Plan::change(facts, resource, &resource.shutdown).map(|plan| {
         let blocked = blocked_app(power(facts), resource);
         let changing = || Switch::blocked(position, CHANGING);
         let blocked = blocked.or_else(|| facts.operation.map(|_| changing()));
@@ -1317,6 +1327,7 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
                             command,
                             arguments,
                             ends: None,
+                            app_change: true,
                         }
                     })
                     .map_err(|_| UNKNOWN_TOOL.to_owned()),
@@ -1336,11 +1347,14 @@ pub fn matches_change(apps: &YardApps, command: &str, arguments: &[String]) -> O
     match arguments {
         [verb, name] if command == INTEGRATION && matches!(verb.as_str(), "enable" | "disable") => {
             let tools = apps.tools.value().ok()?;
+            if verb == "disable" {
+                return Some(!tools.requested().contains(name));
+            }
             let on = tools.effective().contains(name);
             if !tools.allowed() || (!on && tools.requested().contains(name)) {
                 return None;
             }
-            Some(on == (verb == "enable"))
+            Some(on)
         }
         [verb] => {
             let list = apps.resources.value().ok()?;
@@ -1374,6 +1388,7 @@ pub fn start(apps: &YardApps, profile: &str) -> Option<Plan> {
         command: resource.command.clone(),
         arguments: vec![resource.bring_up.clone()],
         ends: None,
+        app_change: true,
     })
 }
 

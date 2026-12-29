@@ -216,6 +216,11 @@ for check in \
   apps_of_a_yard_stay_in_environments_without_a_resource_list \
   apps_of_a_yard_keep_focus_checks_and_read_again_on_return \
   apps_of_a_yard_follow_creation_after_enter_password \
+  apps_of_a_yard_stop_the_chain_when_the_first_app_is_denied \
+  apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up \
+  apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt \
+  apps_of_a_yard_stop_showing_a_read_after_the_host_fails \
+  apps_of_a_yard_wait_for_the_last_unknown_result_before_the_next_review \
   apps_of_a_yard_verify_a_switch_once_after_leaving \
   apps_of_a_yard_follow_the_service_and_review_the_loss \
   apps_of_a_yard_are_reviewed_separately_after_creation \

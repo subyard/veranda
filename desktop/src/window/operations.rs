@@ -809,7 +809,11 @@ impl Window {
         };
         if self.model.borrow().knows(&key.connection) {
             if let Some(operation) = self.operation.borrow_mut().as_mut() {
-                operation.finding = None;
+                if operation.app_change {
+                    operation.check_apps(Instant::now());
+                } else {
+                    operation.finding = None;
+                }
             }
             self.verify();
             self.render_operation();
@@ -867,6 +871,10 @@ impl Window {
     pub(super) fn verify(&self) {
         let operation = self.operation.borrow();
         if let Some(operation) = operation.as_ref().filter(|operation| operation.verifying()) {
+            if operation.app_change {
+                self.read_app_result(operation);
+                return;
+            }
             let connection = operation.key.connection.clone();
             let release = operation.command == "migrate";
             let worker = self.worker.borrow();
@@ -881,18 +889,6 @@ impl Window {
         };
         if !operation.verified(request, result.as_deref()) {
             return;
-        }
-        if operation.app_change && operation.finding == Some(Finding::Silent) {
-            if self.apps_open() && self.model.borrow().state_key().as_ref() == Some(&operation.key)
-            {
-                if let Some((_, Ok(apps))) = self.apps.answer.borrow().as_ref() {
-                    self.observe_apps(operation, apps);
-                }
-            } else {
-                self.worker
-                    .borrow()
-                    .verify_apps(request, operation.scope.clone());
-            }
         }
         if !operation.next_apps.is_empty() {
             self.verified_apps(operation, result.as_deref().ok());
@@ -916,6 +912,7 @@ impl Window {
     /// The bar, the plan under review and the unknown outcomes.
     pub(super) fn render_operation(&self) {
         self.settle_operation();
+        self.schedule_app_result();
         let focus = self.focus();
         let unknown = self.render_outcomes();
         let running;

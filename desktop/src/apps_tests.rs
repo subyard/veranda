@@ -1408,3 +1408,38 @@ fn the_next_review_only_starts_an_offered_app_that_is_off() {
     yard.resources[0]["unsupported"] = json!([{"code":"policy-disabled","text":"Unavailable."}]);
     assert!(start(&yard.apps(), "herdr").is_none());
 }
+
+#[test]
+fn a_repair_is_not_a_switch_even_when_both_ask_for_the_same_verb() {
+    let repair = Yard::with(machine(), |y| y.found(&["linger"])).row();
+    let start = Yard::with(machine(), |y| {
+        y.resources[0]["state"] = json!("down");
+        y.found(&["core-stopped"]);
+    })
+    .row();
+    let plan = |row: Row| match row.button.unwrap().action {
+        Action::Plan(p) => p,
+        _ => panic!(),
+    };
+    let (repair, start) = (plan(repair), plan(start));
+    assert_eq!(words(&repair), words(&start));
+    assert!(!repair.app_change && start.app_change);
+}
+
+#[test]
+fn disabling_a_needed_tool_checks_the_choice() {
+    let mut yard = Yard::new(&[]);
+    let args = ["disable".into(), "lathe".into()];
+    assert_eq!(
+        matches_change(&yard.apps(), INTEGRATION, &args),
+        Some(false)
+    );
+    yard.tools["selection"]["requested"] = json!([]);
+    assert_eq!(matches_change(&yard.apps(), INTEGRATION, &args), Some(true));
+    assert!(yard
+        .page()
+        .tools
+        .unwrap()
+        .iter()
+        .any(|tool| tool.name == "lathe" && tool.sentence.contains("another tool")));
+}

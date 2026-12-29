@@ -6304,6 +6304,21 @@ fn apps_of_a_yard_follow_the_service_and_review_the_loss() {
 #[test]
 #[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_are_reviewed_separately_after_creation() {
+    creation_reviews("up");
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_stop_the_chain_when_the_first_app_is_denied() {
+    creation_reviews("down");
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_wait_for_the_last_unknown_result_before_the_next_review() {
+    creation_reviews("unknown");
+}
+fn creation_reviews(state: &str) {
     let f = Fixture::open(&["default"]);
     for file in ["herdr-app", "orca-ide"] {
         f.set(file, "#!/bin/sh\nexit 1\n");
@@ -6355,8 +6370,19 @@ fn apps_of_a_yard_are_reviewed_separately_after_creation() {
     f.set("finish", "");
     f.wait("first app", || f.shows("Set up and start Herdr"));
     assert_eq!(f.requested("operation.execute"), 1);
+    f.services(state);
+    let before = f.requested("resource.list");
     f.click("Set up and start Herdr");
+    if state == "down" {
+        f.wait("denied", || f.shows("Not confirmed"));
+        assert!(!f.shows("Set up and start Orca"));
+        assert_eq!(f.requested("operation.plan"), 3);
+        return;
+    }
     f.wait("second app", || f.shows("Set up and start Orca"));
+    if state == "unknown" {
+        assert!(f.requested("resource.list") >= before + 6);
+    }
     f.click("Discard");
     f.wait("discard", || f.dialogs() == 0);
     f.refresh();
@@ -6514,12 +6540,85 @@ fn apps_of_a_yard_verify_a_switch_once_after_leaving() {
     f.app_switch("Herdr").activate();
     f.click("Turn off");
     f.wait("in progress", || f.shows("Turning Herdr off in this yard"));
-    f.stack().set_visible_child_name("Overview");
+    f.set("hold-apps", "");
     f.set("requests", "");
     f.services("down");
     f.set("finish", "");
+    f.wait("read started", || f.requested("resource.list") == 1);
+    f.stack().set_visible_child_name("Overview");
+    f.unset("hold-apps");
     f.wait("confirmed elsewhere", || {
         f.shows("Turned off Herdr in yard")
     });
     assert_eq!(f.requested("resource.list"), 1);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.set("readiness",r#"[{"kind":"resource","profile":"herdr","name":"herdr","state":"drift","findings":[{"id":"linger","reason":"raw","repair":{"command":"herdr","arguments":["up"],"yard":"default"}}]}]"#);
+    f.stack().set_visible_child_name("Apps");
+    f.refresh();
+    f.click("Repair Herdr");
+    f.click("Set up and start Herdr");
+    f.set("finish", "");
+    f.wait("unresolved repair", || {
+        f.shows("Reported as done") && f.shows("Herdr stops when the last session ends")
+    });
+    assert!(!f.shows("Turned on Herdr in yard"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt() {
+    let f = Fixture::open(&["default"]);
+    f.services("down");
+    f.stack().set_visible_child_name("Apps");
+    f.wait("off", || {
+        f.shows("Checks on this computer") && f.shows("Herdr")
+    });
+    f.app_switch("Herdr").activate();
+    f.click("Set up and start Herdr");
+    f.wait("starting", || f.shows("Setting up Herdr in this yard"));
+    f.stack().set_visible_child_name("Overview");
+    f.set("requests", "");
+    f.set("finish", "");
+    f.wait("checking", || {
+        f.requested("resource.list") >= 2 && f.shows("Checking the result")
+    });
+    f.wait("denied", || f.shows("Not confirmed"));
+    assert_eq!(f.requested("resource.list"), 6);
+    f.services("up");
+    f.set("hold-apps", "");
+    f.click("Refresh state");
+    f.wait("fresh check", || {
+        f.requested("resource.list") == 7 && f.shows("Checking the result")
+    });
+    f.unset("hold-apps");
+    f.wait("confirmed", || f.shows("Turned on Herdr in yard"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_stop_showing_a_read_after_the_host_fails() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.stack().set_visible_child_name("Apps");
+    f.wait("up", || f.shows("Ready in this yard."));
+    f.stack().set_visible_child_name("Overview");
+    f.set("requests", "");
+    f.set("hold-apps", "");
+    f.stack().set_visible_child_name("Apps");
+    f.wait("checking", || {
+        f.shows("Checking again") && f.requested("resource.list") == 1
+    });
+    f.set("unloaded", "");
+    f.button("Refresh").unwrap().emit_clicked();
+    f.wait("failed", || f.shows("This is what was last seen."));
+    f.unset("hold-apps");
+    f.wait("finished", || {
+        f.shows("These are earlier results.") && !f.shows("Checking again")
+    });
 }

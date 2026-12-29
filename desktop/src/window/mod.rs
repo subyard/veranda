@@ -1582,17 +1582,7 @@ impl Window {
                     self.trouble(notice);
                 }
             }
-            Update::AppResult(request, apps) => {
-                if let Some(op) = self
-                    .operation
-                    .borrow_mut()
-                    .as_mut()
-                    .filter(|op| op.request == request)
-                {
-                    self.observe_apps(op, &apps);
-                }
-                self.render_operation();
-            }
+            Update::AppResult(request, answer) => self.app_result(request, *answer),
             Update::Installed(found) => {
                 self.apps.detecting.set(false);
                 self.apps.installed.set(Some(found));

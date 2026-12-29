@@ -10,7 +10,8 @@ const AFTER_YARD: &[&str] = &[
     "network", "of", "on", "or", "reaches", "returns", "running", "runs", "should", "state",
     "that", "to", "until", "uses", "what", "when", "with", "yet",
 ];
-/// Whole names that tests give to hosts, yards, projects and environments, and ordinary words.
+/// Whole names that tests give to hosts, yards, projects and environments, names of packages and
+/// ordinary words.
 const NAMES: &[&str] = &[
     "0-dev",
     "a-yard-with-quite-a-long-name",
@@ -30,6 +31,7 @@ const NAMES: &[&str] = &[
     "lab-one",
     "lab-two",
     "other",
+    "qemu-system-x86",
     "read-only",
     "resource-only",
     "set-aside",

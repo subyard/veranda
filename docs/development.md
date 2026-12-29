@@ -270,6 +270,11 @@ Answers that arrive together are drawn once. When something happens on a host it
 shown about it stays true; Refresh starts anew. The client keeps eight sessions at once, and a new one takes the place
 of the one that was not used for the longest time.
 
+A shared change that needs the [administrator password](#administrator-password) is compared and read again like any
+other. `Enter password` compares the host first and then plans on a stream, also where the refusal of that stream leads
+on to the shared version. A plan that was confirmed and never sent counts as not started (`Operation::ran`), so
+nothing that waits on the host is taken for its result.
+
 The tests write out the order of the six places and go through every combination of values in two yards.
 The locked engines prove the plans that the page relies on, with a repository in a temporary directory.
 

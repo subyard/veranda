@@ -206,6 +206,14 @@ for check in \
   closing_during_an_operation_asks_and_records_the_real_outcome \
   unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
   a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
+  a_hidden_character_of_a_host_is_a_sign_wherever_it_is_drawn \
+  a_draft_is_drawn_with_signs_and_sent_as_it_is_and_the_next_setting_is_looked_at_anew \
+  a_draft_belongs_to_one_object_and_can_be_discarded_without_an_editor \
+  sharing::a_save_for_all_that_is_reviewed_again_is_compared_with_its_dialog \
+  sharing::a_review_again_gives_way_to_another_dialog \
+  sharing::an_unknown_end_of_a_save_says_what_waits_on_its_host \
+  sharing::the_place_to_save_decides_anew_whether_there_is_something_to_save \
+  sharing::a_review_reads_its_own_host_again \
   sharing::hosts_stand_side_by_side_and_a_row_asks_its_own_host \
   sharing::a_host_that_is_off_keeps_its_last_value_and_is_read_when_it_answers \
   sharing::a_setting_is_saved_for_all_hosts_and_a_save_that_was_not_sent_leads_to_its_page \
@@ -216,6 +224,9 @@ for check in \
   sharing::a_row_leads_to_the_setting_on_its_host \
   sharing::a_host_that_is_slow_holds_up_no_other \
   sharing::many_hosts_and_settings_fit_and_stay_quick \
+  sharing::a_save_for_all_with_a_password_is_compared_before_and_read_after \
+  sharing::a_shared_change_goes_on_with_a_password_that_nobody_announced \
+  sharing::this_computer_asks_during_a_save_for_all_and_is_read_after_it \
   text_of_a_host_is_never_markup \
   this_computer_asks_over_whatever_is_shown_until_an_answer_is_right \
   an_operation_ends_with_its_password_dialog_and_says_why \

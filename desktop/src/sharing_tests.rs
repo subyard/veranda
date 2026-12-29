@@ -775,3 +775,208 @@ fn many_hosts_and_settings_fit_and_stay_quick() {
         assert!(longest < Duration::from_secs(5), "{what}: {longest:?}");
     }
 }
+
+/// A save for all of a server that needs the administrator password. A closed dialog sends nothing,
+/// and the comparisons before and after it are those of every save.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_save_for_all_with_a_password_is_compared_before_and_read_after() {
+    let right = invented();
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(2);
+    fixture.wait("the server", || {
+        fixture.page() == FAR && fixture.connected()
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    let everywhere = "On all hosts that share these settings";
+    let label = format!("Administrator password of {FAR}");
+    let asked = format!("set {NAME} ask --scope shared --git --pull");
+    let sent = || fixture.requested("stream operation.execute");
+    fixture.edit(TITLE);
+    fixture.wait("the choice", || fixture.check(everywhere).is_sensitive());
+    fixture.check(everywhere).set_active(true);
+    fixture.find::<adw::EntryRow>().set_text("ask");
+    fixture.click("Review change");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(&label);
+    assert_eq!(fixture.planned(), asked);
+    assert_eq!(fixture.requested("stream operation.plan"), 1);
+
+    // Nothing is sent. The same text that waits on the host by now came from somebody else.
+    fixture.shares(json!({"here": follows("prompt"), "far": unsent(follows("ask"), Some("ask"))}));
+    fixture.set("requests", "");
+    fixture.leave_password();
+    fixture.wait("the end", || {
+        fixture.shows("You cancelled the password dialog. Nothing was changed.")
+    });
+    fixture.wait("the host is read again", || {
+        fixture.requested("host.sync.status") > 0
+    });
+    fixture.pump(Duration::from_millis(500));
+    assert!(!fixture.shows("was saved on") && fixture.shows("Cancelled: Save a setting"));
+    assert_eq!(sent(), 0);
+
+    // The next review is compared with what the dialog showed.
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("no")}));
+    fixture.set("asked", "[]");
+    fixture.press_bar("Review again");
+    fixture.wait("the reason", || {
+        fixture.shows("The setting has changed on this host since this dialog was opened.")
+            && fixture.is_open("Review change")
+    });
+    assert_eq!(fixture.planned(), "", "nothing was planned");
+    fixture.click("Review change");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(&label);
+    // The connection ends while the dialog waits: the host is read again too.
+    fixture.set("requests", "");
+    fixture.set("stream-lost", "");
+    fixture.wait("the end", || {
+        fixture.shows("Not started: Save a setting") && fixture.dialogs() == 0
+    });
+    fixture.wait("the host is read again", || {
+        fixture.requested("host.sync.status") > 0
+    });
+    fixture.unset("stream-lost");
+    // Nothing changed this time.
+    fixture.press_bar("Review again");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(&label);
+    fixture.answer(&right);
+    fixture.wait("the run", || {
+        fixture.shows("It reports nothing before the end.")
+    });
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("ask")}));
+    fixture.unset("looked-here");
+    fixture.set("finish", "");
+    fixture.wait("the end", || fixture.shows("Saved a setting for all hosts"));
+    assert_eq!(sent(), 1);
+    fixture.wait("the look of the other host", || {
+        fixture.root.join("looked-here").exists()
+    });
+    assert!(!fixture.stored("desktop").contains("unknown"));
+    fixture.nowhere(&right);
+}
+
+/// The plan of the server did not say that it needs the password, so the user asks for the dialog.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_shared_change_goes_on_with_a_password_that_nobody_announced() {
+    let right = invented();
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(2);
+    fixture.wait("the server", || {
+        fixture.page() == FAR && fixture.connected()
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    fixture.unset("privilege");
+    let everywhere = "On all hosts that share these settings";
+    let label = format!("Administrator password of {FAR}");
+    fixture.edit(TITLE);
+    fixture.wait("the choice", || fixture.check(everywhere).is_sensitive());
+    fixture.check(everywhere).set_active(true);
+    fixture.find::<adw::EntryRow>().set_text("ask");
+    fixture.click("Review change");
+    fixture.confirm("Save for all hosts");
+    fixture.wait("the refusal", || fixture.is_open("Enter password"));
+    assert_eq!(fixture.requested("stream operation.plan"), 0);
+    // The host is compared first, and then the plan is one of a stream.
+    fixture.set("requests", "");
+    fixture.press_bar("Enter password");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(&label);
+    let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+    let place = |method: &str| requests.lines().position(|line| line == method);
+    assert!(place("host.sync.status").unwrap() < place("stream operation.plan").unwrap());
+    assert_eq!(place("operation.plan"), None);
+    let unknown = format!("Outcome unknown: A change of the settings of {FAR}");
+    // It was saved and not sent, and nobody knows what else was done: both are told.
+    fixture.shares(json!({"here": follows("prompt"), "far": unsent(follows("ask"), Some("ask"))}));
+    fixture.set("late-refusal", "");
+    fixture.answer(&right);
+    fixture.wait("what was not sent", || {
+        fixture.shows("but it did not reach the Git server") && fixture.is_open("Repository")
+    });
+    fixture.says(&unknown);
+    fixture.fits_folded("a save with a password that was not sent");
+    fixture.press_bar("Dismiss");
+    fixture.pump(Duration::from_millis(300));
+    fixture.says(&unknown);
+    assert!(fixture.stored("desktop").contains("unknown"));
+    fixture.unset("late-refusal");
+
+    // A host of two versions refuses the first plan of the stream, which leads to the other one.
+    let stuck = diverged(follows("prompt"));
+    fixture.shares(json!({"here": follows("prompt"), "far": stuck}));
+    fixture.set("stuck", "");
+    fixture.compare();
+    fixture.click("Refresh");
+    fixture.checked();
+    fixture.one(TITLE);
+    fixture.click(&format!("Take the shared version… ({FAR})"));
+    fixture.confirm("Take the shared version");
+    fixture.wait("the refusal", || fixture.is_open("Enter password"));
+    fixture.set("requests", "");
+    fixture.checked();
+    fixture.press_bar("Enter password");
+    fixture.confirm("Take the shared version");
+    fixture.asked(&label);
+    assert_eq!(fixture.planned(), "sync pull --set-aside");
+    assert_eq!(fixture.requested("stream operation.plan"), 2);
+    assert_eq!(fixture.requested("operation.plan"), 0);
+    assert_eq!(fixture.page(), names::SHARED);
+    fixture.answer(&right);
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("prompt")}));
+    fixture.set("finish", "");
+    fixture.wait("the same value", || fixture.shows("prompt on 2 hosts"));
+    fixture.nowhere(&right);
+}
+
+/// This computer asks while its save for all runs.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn this_computer_asks_during_a_save_for_all_and_is_read_after_it() {
+    let right = invented();
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(0);
+    fixture.wait("the object", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    fixture.asks(NEEDED, &[(PROMPT, &right)]);
+    let everywhere = "On all hosts that share these settings";
+    let label = "Administrator password of this computer";
+    fixture.edit(TITLE);
+    fixture.wait("the choice", || fixture.check(everywhere).is_sensitive());
+    fixture.check(everywhere).set_active(true);
+    fixture.find::<adw::EntryRow>().set_text("ask");
+    fixture.click("Review change");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(label);
+    // The host had saved it before it asked: both are told.
+    fixture.shares(json!({"here": unsent(follows("prompt"), None), "far": follows("prompt")}));
+    fixture.leave_password();
+    fixture.wait("the end", || {
+        fixture.shows("You cancelled the password dialog")
+            && fixture.shows("Something saved on this computer is not on the Git server.")
+    });
+    fixture.says("Cancelled: Save a setting");
+    assert!(fixture.is_open("Review again") && fixture.is_open("Repository"));
+    fixture.fits_folded("a cancelled save beside something that waits");
+
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("prompt")}));
+    fixture.press_bar("Review again");
+    fixture.confirm("Save for all hosts");
+    fixture.asked(label);
+    fixture.answer(&right);
+    fixture.shares(json!({"here": follows("ask"), "far": follows("prompt")}));
+    fixture.unset("looked-far");
+    fixture.set("finish", "");
+    fixture.wait("the end", || fixture.shows("Saved a setting for all hosts"));
+    fixture.wait("the look of the other host", || {
+        fixture.root.join("looked-far").exists()
+    });
+    fixture.nowhere(&right);
+}

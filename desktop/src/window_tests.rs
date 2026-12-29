@@ -1,9 +1,15 @@
 //! The real window with a synthetic owner on a private display. Widgets are found the
 //! way a user finds them: by what is shown. Each check runs in its own process.
 use super::*;
+#[path = "detector_tests.rs"]
+mod detector;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
+use subyard_veranda::repository::ADDRESS;
+use subyard_veranda::settings::DRAFT;
+use subyard_veranda::state::CREATE_NAME;
+use veranda_lib::words::{hidden, title, visible};
 
 /// Acts as `yard`, or as `ssh` to a remote owner. Files in its directory steer it.
 const OWNER: &str = r#"#!/usr/bin/env python3
@@ -31,7 +37,22 @@ test = os.getppid()
 def fixture(name):
     with open(os.path.join(fixtures, name + '.frame'), 'rb') as source:
         return json.loads(source.read()[4:])['result']
+# Not free text: names that the contract restricts, words that it lists, times, digests and echoes.
+EXACT = """yardName projectId hostId kind type scope scopes role status decision id command arguments confirmation effect
+recovery operationId digest head createdAt expiresAt observedAt lastFetch time target cachedAt fingerprint key relation
+worktree registration automation fetch fetchFailure change application freshness convergence eligibility provisionScope
+action default root protocol mode accessKind yardKind yardInstanceName devUser initialized desired incusAutostart owner
+requested effective resources aliases merge list aliases security space""".split()
+def turn(value, exact=''):
+    if isinstance(value, str): return value and value[:1] + '\u202e' + value[1:]
+    if isinstance(value, list): return [turn(part, exact) for part in value]
+    if not isinstance(value, dict): return value
+    return {key: part if key in EXACT or key in exact else turn(part, exact) for key, part in value.items()}
 def reply(request, result=None, code=None):
+    if result and request['method'] != 'rpc.negotiate' and os.path.exists(path('turned')):
+        # Elsewhere a name is one that the contract restricts.
+        free = request['method'].startswith(('host.sync', 'network', 'yard.readiness'))
+        result = turn(result, '' if free else 'name')
     value = dict(version=1, type='response', id=request['id'])
     if code: value['error'] = dict(code=code, message='synthetic ' + code)
     else: value['result'] = result
@@ -80,8 +101,15 @@ def history(request):
         result.update(fetch='fresh', ahead=0, behind=3)
     reply(request, result)
 def plan(request):
+    with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
+    if os.path.exists(path('refuse')):
+        with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:
+            error = json.loads(source.read()[4:])['error']
+        return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
     result = fixture('operation-exact')
+    if os.path.exists(path('new-text')):
+        result['plan']['steps'][0]['consequence'] = 'write HOST_LINKS, then run yard keys sync'
     result['plan'].update(operationId=request['operationId'], command=request['params']['command'],
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
@@ -194,7 +222,20 @@ for thread in threads: thread.join()
 
 /// Two of the settings.
 const PORT: &str = "Host port for SSH connections to the yard";
-const LINKS: &str = "Integration data kept on the host when the yard is rebuilt";
+const LINKS: &str = "Data of the coding tool kept on the host when the yard is rebuilt (fixture)";
+
+fn entries_of(menu: &gtk::gio::MenuModel, text: &mut String) {
+    for index in 0..menu.n_items() {
+        let label = menu.item_attribute_value(index, "label", None);
+        text.push_str(label.as_ref().and_then(|label| label.str()).unwrap_or(""));
+        text.push('\n');
+        for link in ["section", "submenu"] {
+            if let Some(link) = menu.item_link(index, link) {
+                entries_of(&link, text);
+            }
+        }
+    }
+}
 
 /// How the bar starts to tell of a yard that was stopped.
 const DONE: &str = "Stopped yard ";
@@ -202,6 +243,8 @@ const DONE: &str = "Stopped yard ";
 struct Fixture {
     root: PathBuf,
     app: Application,
+    /// Whether advanced details are shown.
+    advanced: std::cell::Cell<bool>,
     #[cfg(feature = "measurement")]
     probe: Probe,
 }
@@ -253,6 +296,7 @@ impl Fixture {
         let fixture = Self {
             root,
             app,
+            advanced: false.into(),
             #[cfg(feature = "measurement")]
             probe: probe.clone(),
         };
@@ -302,6 +346,152 @@ impl Fixture {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        self.reads_plain(what);
+    }
+    /// While advanced details are off nothing on the screen is a raw name or a command. Every
+    /// check looks at every state that it waits for.
+    fn reads_plain(&self, what: &str) {
+        for text in self
+            .said()
+            .into_iter()
+            .chain(self.fields().map(|(_, text)| text))
+        {
+            assert!(!text.contains(hidden), "{what}: hidden in {text:?}");
+        }
+        if self.advanced.get() {
+            return;
+        }
+        let names = self.setting_names();
+        for text in self.said().into_iter().chain(self.prefilled()) {
+            let raw = detector::raw(&text, &names);
+            assert!(raw.is_none(), "{what}: {raw:?} in {text:?}");
+        }
+    }
+    /// Every text for a user: on the screen, under the pointer, for a screen reader, in a menu
+    /// or in the hint of a field.
+    fn said(&self) -> Vec<String> {
+        let mut texts = vec![];
+        let mut widgets = self.widgets();
+        // What is folded in is one press away.
+        for index in 0..widgets.len() {
+            let row = widgets[index].clone().downcast::<adw::ExpanderRow>();
+            let mut open: Vec<gtk::Widget> = row.into_iter().map(|row| row.upcast()).collect();
+            while let Some(widget) = open.pop() {
+                let mut child = widget.first_child();
+                while let Some(widget) = child {
+                    child = widget.next_sibling();
+                    open.push(widget);
+                }
+                widgets.push(widget);
+            }
+        }
+        for widget in widgets {
+            texts.extend(widget.tooltip_text().map(String::from));
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                texts.push(label.text().into());
+            } else if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                // The name for a screen reader.
+                texts.push(button.widget_name().into());
+            } else if let Some(more) = widget.downcast_ref::<gtk::MenuButton>() {
+                texts.push(more.widget_name().into());
+                let mut menu = String::new();
+                if let Some(entries) = more.menu_model() {
+                    entries_of(&entries, &mut menu);
+                }
+                // The underscore marks the key of an entry.
+                texts.extend(menu.lines().map(|entry| entry.replacen('_', "", 1)));
+            } else if let Some(entry) = widget.downcast_ref::<gtk::SearchEntry>() {
+                texts.extend(entry.placeholder_text().map(String::from));
+            } else if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+                // The choices, of which only one is on the screen.
+                let items = row.model().unwrap();
+                let items = (0..items.n_items()).filter_map(|index| items.item(index));
+                let items = items.filter_map(|item| item.downcast::<gtk::StringObject>().ok());
+                texts.extend(items.map(|item| item.string().into()));
+            } else if let Some(page) = widget.downcast_ref::<adw::NavigationPage>() {
+                texts.push(page.title().into());
+            }
+        }
+        texts
+    }
+    /// The names of the settings that the host has.
+    fn setting_names(&self) -> Vec<String> {
+        let listed = include_str!("../../contract/yard-rpc/v1/fixtures/settings-list.json");
+        let more = fs::read_to_string(self.root.join("settings")).unwrap_or("[]".into());
+        let listed: serde_json::Value = serde_json::from_str(listed).unwrap();
+        let more: serde_json::Value = serde_json::from_str(&more).unwrap();
+        let all = [&listed["result"]["settings"], &more];
+        let all = all.into_iter().flat_map(|list| list.as_array().unwrap());
+        all.map(|setting| setting["name"].as_str().unwrap().into())
+            .collect()
+    }
+    /// The fields on the screen: the name of the draft that each one has, and its text.
+    fn fields(&self) -> impl Iterator<Item = (String, String)> {
+        let widgets = self.widgets();
+        let titles = widgets.iter().filter_map(|widget| {
+            let title = widget.has_css_class("title-2");
+            let label = widget.downcast_ref::<gtk::Label>().filter(|_| title)?;
+            Some(String::from(label.text()))
+        });
+        let titles: Vec<_> = titles.collect();
+        let names = self.setting_names().into_iter();
+        let setting = names.into_iter().find(|name| {
+            let title = visible(&title(name).0).into_owned();
+            titles.contains(&title)
+        });
+        let setting = setting.map(|name| format!("{DRAFT}{name}"));
+        let fields = widgets.into_iter().filter_map(move |widget| {
+            if let Some(row) = widget.downcast_ref::<adw::EntryRow>() {
+                let draft = match &*row.title() {
+                    "Yard name" => CREATE_NAME.into(),
+                    "Git address of the repository" => ADDRESS.into(),
+                    _ => setting.clone().unwrap_or_default(),
+                };
+                Some((draft, row.text().into()))
+            } else {
+                let buffer = widget.downcast_ref::<gtk::TextView>()?.buffer();
+                let (start, end) = buffer.bounds();
+                let text = buffer.text(&start, &end, false).into();
+                Some((setting.clone().unwrap_or_default(), text))
+            }
+        });
+        fields.collect::<Vec<_>>().into_iter()
+    }
+    /// The owner of the drafts on the screen, as they are saved with it.
+    fn draft_scope(&self) -> serde_json::Value {
+        let open = serde_json::from_str(&self.stored("navigation"));
+        let open: serde_json::Value = open.unwrap_or_default();
+        let page = self.page();
+        // The synthetic owner is named after the account on its server.
+        let host = match page.split(" / ").next().unwrap().split_once('@') {
+            Some((user, _)) => format!("remote-owner{}", user.trim_start_matches("user")),
+            None => "example-owner".into(),
+        };
+        let yard = match (&open["yardId"], &open["yardName"]) {
+            (serde_json::Value::String(id), _) => serde_json::json!({ "id": id }),
+            (_, serde_json::Value::String(name)) => serde_json::json!({ "name": name }),
+            _ => serde_json::Value::Null,
+        };
+        serde_json::json!({"connection": open["connectionId"], "host": host, "yard": yard})
+    }
+    /// What fields were filled with. Only the draft of the same field of the same object is of the
+    /// user.
+    fn prefilled(&self) -> Vec<String> {
+        let state = self.stored("desktop");
+        let state = serde_json::from_str(&state).unwrap_or(serde_json::Value::Null);
+        let drafts = state["drafts"].as_array().cloned().unwrap_or_default();
+        let scope = self.draft_scope();
+        let fields = self.fields().filter(|(field, text)| {
+            let own = |draft: &serde_json::Value| {
+                draft["scope"] == scope && draft["field"] == **field && draft["value"] == **text
+            };
+            !text.is_empty() && !drafts.iter().any(own)
+        });
+        fields.map(|(_, text)| text).collect()
+    }
+    fn show_advanced(&self) {
+        assert!(WidgetExt::activate_action(&self.window(), "window.advanced", None).is_ok());
+        self.advanced.set(!self.advanced.get());
     }
     fn pump(&self, time: Duration) {
         let end = Instant::now() + time;
@@ -374,6 +564,20 @@ impl Fixture {
             let needed = part.measure(gtk::Orientation::Horizontal, -1).0;
             let kind = part.type_();
             assert!(needed <= 360, "{what}: {kind} needs {needed}");
+        }
+        // The names of the sections and of the page to connect stand there whole.
+        for label in self.labels() {
+            let section = label.ancestor(adw::ViewSwitcherBar::static_type());
+            let named = section.is_some() || label.text() == "Connect a server";
+            if named && label.is_mapped() {
+                assert!(
+                    !label.layout().is_ellipsized(),
+                    "{what}: {} has {} of {}",
+                    label.text(),
+                    label.width(),
+                    label.measure(gtk::Orientation::Horizontal, -1).1
+                );
+            }
         }
         // The narrowest one with both sides.
         window.set_default_size(660, 640);
@@ -460,24 +664,12 @@ impl Fixture {
     }
     /// All texts in the menu of the selected object.
     fn menu(&self) -> String {
-        fn collect(menu: &gtk::gio::MenuModel, text: &mut String) {
-            for index in 0..menu.n_items() {
-                let label = menu.item_attribute_value(index, "label", None);
-                text.push_str(label.as_ref().and_then(|label| label.str()).unwrap_or(""));
-                text.push('\n');
-                for link in ["section", "submenu"] {
-                    if let Some(link) = menu.item_link(index, link) {
-                        collect(&link, text);
-                    }
-                }
-            }
-        }
         let mut text = String::new();
         let more = self.widgets().into_iter().find_map(|widget| {
             let more = widget.downcast::<gtk::MenuButton>().ok()?;
             (more.widget_name() == "More actions").then_some(more)
         });
-        collect(&more.unwrap().menu_model().unwrap(), &mut text);
+        entries_of(&more.unwrap().menu_model().unwrap(), &mut text);
         text
     }
     /// Host and yard in the header, or the title of the page that is there instead.
@@ -1451,7 +1643,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     let fixture = Fixture::open(&["default"]);
     fixture.set(
         "settings",
-        r#"[{"name": "CPU", "summary": "Processor cores", "owner": "yard-resources", "type": "string", "value": "6", "provenance": [
+        r#"[{"name": "LIMITS_CPU", "summary": "Processor cores", "owner": "yard-resources", "type": "string", "value": "6", "provenance": [
               {"scope": "default", "role": "shipped", "status": "overridden", "value": "2"},
               {"scope": "yard", "role": "scalar settings", "status": "effective", "value": "6"}]},
             {"name": "NEST", "summary": "Containers inside", "owner": "yard-security", "type": "boolean", "value": "1"},
@@ -1485,9 +1677,10 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
 
     // In a narrow window a value has a line of its own below the title.
     // While the window changes its layout, no row is on the screen for a moment.
+    let nest = "Nest (Subyard says: “NEST”)";
     let place = |text: &str| {
         fixture.shows("Containers inside").then_some(())?;
-        let row = fixture.row("Containers inside");
+        let row = fixture.row(nest);
         let labels = fixture.widgets().into_iter().filter_map(|widget| {
             let label = widget.downcast::<gtk::Label>().ok()?;
             (label.is_ancestor(&row) && label.is_mapped() && label.text() == text).then_some(label)
@@ -1495,7 +1688,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
         let mut places = labels.map(|label| label.compute_bounds(&row).unwrap());
         places.next().map(|place| (place.x(), place.y()))
     };
-    let both = || place("Containers inside").zip(place("yes"));
+    let both = || place(nest).zip(place("yes"));
     let beside = || both().is_some_and(|(title, value)| value.0 > title.0 + 100.0);
     fixture.wait("the wide row", beside);
     fixture.window().set_default_size(400, 780);
@@ -1506,7 +1699,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the wide row", beside);
 
     // Yes and no are words, and another choice is a change.
-    fixture.edit("Containers inside");
+    fixture.edit(nest);
     let choice: adw::ComboRow = fixture.find();
     assert_eq!(choice.selected(), 0);
     choice.set_selected(1);
@@ -1515,7 +1708,7 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.leave();
 
     // A value that is not among the choices leaves them when another one is chosen.
-    fixture.edit("Neither yes nor no");
+    fixture.edit("Odd (Subyard says: “ODD”)");
     fixture.wait("the value", || fixture.shows("maybe (now)"));
     let choice: adw::ComboRow = fixture.find();
     let chosen = choice.model().unwrap().n_items() - 1;
@@ -1523,11 +1716,11 @@ fn settings_are_filtered_searched_reset_and_only_changed_where_veranda_knows_the
     fixture.wait("the draft", changed);
     fixture.leave();
 
-    fixture.edit("Of a later release");
+    fixture.edit("Newer (Subyard says: “NEWER”)");
     assert!(fixture.button("Review change").is_none());
     fixture.leave();
 
-    fixture.edit("Processor cores");
+    fixture.edit("Number of CPUs the yard may use");
     assert!(!fixture.is_open("Review change"), "this is saved already");
     assert!(fixture.shows("Reset goes back to 2 from: Built-in default"));
     fixture.click("Reset");
@@ -1616,7 +1809,9 @@ fn a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_c
     fixture.wait("the history", || {
         fixture.shows(same) && fixture.shows("A change in history")
     });
-    assert!(fixture.shows("YARD_IMAGE: yard build · images:debian/12 → images:debian/13"));
+    assert!(fixture.shows(
+        "Operating system image for a new yard: yard build · images:debian/12 → images:debian/13"
+    ));
     // Nothing is to be saved, and receiving asks the host for a plan.
     assert!(!fixture.is_open("Save to the shared settings"));
     assert!(fixture.is_open("Receive the shared settings"));
@@ -1878,7 +2073,7 @@ fn a_late_press_sends_nothing_from_a_page_that_was_replaced() {
     stack.set_visible_child_name("Overview");
     fixture.set("wrong-yard", "");
     fixture.button("Refresh").unwrap().emit_clicked();
-    let failed = || fixture.shows("returned an unsupported response");
+    let failed = || fixture.shows("does not understand the answer of Subyard");
     fixture.wait("the failure", failed);
     fixture.unset("wrong-yard");
     fixture.set("hold-details", "");
@@ -2320,7 +2515,10 @@ fn unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten() {
         fixture.shows("The key of user@owner.test changed") && fixture.is_open("Review new key…")
     });
     fixture.find::<adw::ExpanderRow>().set_expanded(true);
+    fixture.show_advanced();
     fixture.wait("the code", || fixture.shows("ssh_host_key_changed"));
+    fixture.show_advanced();
+    fixture.wait("the plain text", || !fixture.shows("ssh_host_key_changed"));
     assert!(!fixture.shows("private-marker"));
     // Another machine may answer there, so nothing known of the old one is shown.
     assert_eq!(fixture.rows().len(), 3);
@@ -2355,11 +2553,16 @@ fn a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed
     fixture.wait("the reason", || {
         fixture.shows("This is not the address of a server") && fixture.is_open("Try again")
     });
-    assert!(fixture.shows("Error code: invalid_destination"));
+    assert!(!fixture.shows("Error code"));
+    fixture.show_advanced();
+    fixture.wait("the code", || {
+        fixture.shows("Error code: invalid_destination")
+    });
     fixture.find::<adw::EntryRow>().set_text("user@owner.test");
     fixture.click("Try again");
     fixture.wait("the review", || fixture.is_open("Accept and connect"));
     assert!(!fixture.shows("Error code"));
+    fixture.show_advanced();
     assert!(fixture.shows("This is the first connection to user@owner.test."));
     let focus = fixture.focus().and_downcast::<gtk::Label>();
     assert!(focus.is_some_and(|print| print.text().starts_with("SHA256:")));
@@ -2402,7 +2605,9 @@ fn a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays() 
     assert!(!fixture.is_open("Stop…") && !fixture.shows(reads));
     fixture.select(0);
     fixture.wait("the page", || {
-        fixture.shows(reads) && fixture.shows("The value of SSH_PORT is not valid.")
+        fixture.shows(reads)
+            && fixture
+                .shows("The value of “Host port for SSH connections to the yard” is not valid.")
     });
     assert!(fixture.shows("Its block storage has no size."));
     let sections = || fixture.shows("Checks");
@@ -2550,7 +2755,7 @@ fn the_search_opens_places_and_starts_nothing() {
     });
     // The settings can still be on their way when the search is opened.
     let entry = search("ssh_port");
-    fixture.wait("the result", || fixture.shows("SSH_PORT"));
+    fixture.wait("the result", || fixture.shows(PORT));
     entry.emit_activate();
     fixture.wait("the setting", || {
         fixture.shows("Where the value comes from")
@@ -2584,6 +2789,145 @@ fn chosen_colours_are_kept() {
     // An earlier Veranda does not know the field.
     fixture.wait("the default", || {
         !fixture.stored("desktop").contains("appearance")
+    });
+}
+
+/// `Fixture::wait` reads every text of what it waited for, here and in all the other checks.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
+    for raw_text in [
+        "SSH_PORT · takes effect with the next action of Subyard",
+        "Run yard init first",
+        "Error code: owner_inventory_failed",
+        "1111111111111111111111111111111111111111",
+        "atlas (local-owner)",
+    ] {
+        assert!(detector::raw(raw_text, &[]).is_some(), "{raw_text}");
+    }
+    let fixture = Fixture::open(&["default"]);
+    fixture.yards_with("yards", &[("default", yard_id('d'))]);
+    fixture.set("profiles", PRESETS);
+    fixture.set("sync", IN_ORDER);
+    fixture.environments();
+    // What each page and dialog adds. The words stay as they are.
+    let look = |what: &str, open: &dyn Fn(), close: &dyn Fn(), adds: &[&str]| {
+        open();
+        fixture.wait(what, || true);
+        let plain = fixture.said();
+        for text in adds {
+            assert!(
+                !plain.iter().any(|said| said.contains(text)),
+                "{what}: {text}"
+            );
+        }
+        close();
+        fixture.show_advanced();
+        open();
+        let all = || fixture.said().join("\n");
+        fixture.wait(what, || adds.iter().all(|text| all().contains(text)));
+        close();
+        fixture.show_advanced();
+    };
+    let section = |name: &'static str| {
+        let fixture = &fixture;
+        move || {
+            fixture.stack().set_visible_child_name(name);
+            fixture.pump(Duration::from_millis(300));
+        }
+    };
+    let stay = || {};
+    look(
+        "the overview",
+        &section("Overview"),
+        &stay,
+        &["core-stopped", "Yard ID", "Copy shell command"],
+    );
+    look(
+        "a setting",
+        &|| fixture.edit(PORT),
+        &|| fixture.leave(),
+        &["SSH_PORT", "default (shipped)"],
+    );
+    look(
+        "the settings",
+        &section("Settings"),
+        &stay,
+        &["SSH_PORT · "],
+    );
+    section("Overview")();
+    look(
+        "a plan",
+        &|| {
+            fixture.plan("Stop…");
+            fixture.pump(Duration::from_millis(400));
+        },
+        &|| fixture.discard(),
+        &[
+            "config.write",
+            "save yard profile selection",
+            "local-owner",
+            "aaaaaaaaaaaaaaaa",
+        ],
+    );
+    // A text that Veranda does not know is marked, and a refused plan says what is missing.
+    fixture.set("new-text", "");
+    fixture.plan("Stop…");
+    fixture.wait("the marked text", || {
+        fixture.shows("Subyard says: “write HOST_LINKS, then run yard keys sync”")
+    });
+    fixture.discard();
+    fixture.unset("new-text");
+    fixture.set("refuse", "");
+    fixture.click("Stop…");
+    fixture.wait("the refusal", || fixture.is_open("Details"));
+    fixture.fits_folded("a refused plan");
+    look(
+        "the refusal",
+        &|| {
+            fixture.click("Details");
+            fixture.wait("the missing function", || {
+                fixture.shows("Veranda cannot do this yet")
+                    && fixture.shows("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+                    && fixture.shows("What helps, as Subyard says: “run yard init in an operator terminal on this host”")
+            });
+        },
+        &|| fixture.leave(),
+        &["Error code"],
+    );
+    fixture.unset("refuse");
+    fixture.click("Dismiss");
+    fixture.select(0);
+    fixture.wait("the host", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    look("the host", &section("Overview"), &stay, &["Host ID"]);
+    look(
+        "the repository",
+        &section("Repository"),
+        &stay,
+        &["YARD_IMAGE", "example-build · outgoing"],
+    );
+    section("Overview")();
+    fixture.set("unloaded", "");
+    fixture.click("Refresh");
+    fixture.wait("the failure", || {
+        fixture.state(0) == "Settings do not load" && fixture.is_open("Refresh")
+    });
+    look("a failure", &stay, &stay, &["owner_inventory_failed"]);
+    fixture.unset("unloaded");
+
+    // The choice is kept.
+    fixture.show_advanced();
+    fixture.wait("the saved choice", || {
+        fixture.stored("desktop").contains("\"advanced\":true")
+    });
+    fixture.reopen();
+    let id = || fixture.said().iter().any(|text| text == "Host ID");
+    fixture.wait("the identifier", id);
+    fixture.show_advanced();
+    fixture.wait("the default", || {
+        !id() && !fixture.stored("desktop").contains("advanced")
     });
 }
 
@@ -2699,7 +3043,9 @@ fn a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page() {
         fixture.page() == "This computer / default"
             && stack.visible_child_name().as_deref() == Some("Overview")
     });
-    assert!(fixture.stored("navigation").contains("Overview"));
+    fixture.wait("the saved section", || {
+        fixture.stored("navigation").contains("Overview")
+    });
 }
 
 #[test]
@@ -3405,6 +3751,220 @@ fn a_dialog_has_the_height_that_its_width_and_its_note_need() {
         fixture.wait("the height in a narrow window", fits);
         fixture.leave();
         window.set_default_size(1100, 780);
-        fixture.wait("the wide window", || window.width() > 1000);
+        // The navigator is drawn a moment after the window has its width.
+        fixture.wait("the wide window", || {
+            let mut widgets = fixture.widgets().into_iter();
+            window.width() > 1000 && widgets.any(|widget| widget.has_css_class("navigator"))
+        });
     }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_hidden_character_of_a_host_is_a_sign_wherever_it_is_drawn() {
+    // `Fixture::wait` finds the character itself in every text, choice and field that it sees.
+    const SIGN: &str = "‹U+202E›";
+    let fixture = Fixture::open(&["default"]);
+    fixture.yards_with(
+        "yards",
+        &[
+            ("default", yard_id('d')),
+            ("lab", r#"{"state": "Odd"}"#.into()),
+        ],
+    );
+    fixture.set("profiles", PRESETS);
+    fixture.set("settings", r#"[{"name": "ENVIRONMENT_PROFILES", "type": "name-list", "value": "sample", "application": "yard init"},
+        {"name": "LIMITS_CPU", "summary": "Words", "type": "string", "value": "6"},
+        {"name": "E2E_VM_CPU", "summary": "Words", "type": "string", "value": "one", "enum": ["one", "two"]}]"#);
+    fixture.set("new-text", "");
+    fixture.set("turned", "");
+    fixture.refresh();
+    let signs = |what: &str| {
+        fixture.wait(what, || {
+            fixture.said().iter().any(|text| text.contains(SIGN))
+        });
+        fixture.pump(Duration::from_millis(200));
+        fixture.wait(what, || true);
+    };
+    for advanced in [false, true] {
+        fixture.select(1);
+        fixture.wait("the yard", || {
+            fixture.page() == "This computer / default" && fixture.is_open("Stop…")
+        });
+        for section in ["Overview", "Environments"] {
+            fixture.stack().set_visible_child_name(section);
+            fixture.pump(Duration::from_millis(300));
+            fixture.wait(section, || true);
+        }
+        for title in [
+            "Number of CPUs the yard may use",
+            "Default CPU count of a test VM",
+        ] {
+            fixture.edit(title);
+            signs(title);
+            fixture.leave();
+        }
+        fixture.stack().set_visible_child_name("Settings");
+        signs("the settings");
+        fixture.stack().set_visible_child_name("Overview");
+        fixture.plan("Stop…");
+        signs("the plan");
+        fixture.discard();
+        fixture.select(2);
+        fixture.wait("the other yard", || fixture.page() == "This computer / lab");
+        signs("a state");
+        fixture.select(0);
+        fixture.wait("the host", || {
+            fixture.page() == "This computer" && fixture.connected()
+        });
+        signs("the host");
+        for section in ["Repository", "Keys and secrets", "Network"] {
+            fixture.stack().set_visible_child_name(section);
+            signs(section);
+        }
+        fixture.click("Search");
+        fixture.wait("the hosts", || fixture.shows("Go to"));
+        fixture.pump(Duration::from_millis(200));
+        fixture.wait("the results", || true);
+        let mut entries = fixture.widgets().into_iter();
+        let entry = entries.find_map(|widget| {
+            let entry = widget.downcast::<gtk::SearchEntry>().ok()?;
+            (entry.placeholder_text()? == "Hosts, yards, settings…").then_some(entry)
+        });
+        entry.unwrap().set_text("lab");
+        fixture.wait("the yard in the results", || fixture.shows("Yards"));
+        fixture.pump(Duration::from_millis(300));
+        signs("the results");
+        fixture.leave();
+        fixture.select(-1);
+        fixture.wait("all hosts", || fixture.page() == "Hosts and yards");
+        signs("all hosts");
+        if !advanced {
+            fixture.show_advanced();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_draft_is_drawn_with_signs_and_sent_as_it_is_and_the_next_setting_is_looked_at_anew() {
+    const CPU: &str = "Number of CPUs the yard may use";
+    const MEMORY: &str = "Memory the yard may use";
+    let fixture = Fixture::open(&["default"]);
+    // A value that looks like a name of a setting is told below what it is.
+    fixture.show_advanced();
+    let settings = |cpu: &str| {
+        let text = r#"[{"name": "LIMITS_CPU", "summary": "x", "type": "string", "value": "normal", "enum": CPU},
+            {"name": "LIMITS_MEMORY", "summary": "x", "type": "string", "value": "take SSH_PORT"}]"#;
+        fixture.set("settings", &text.replace("CPU}", &format!("{cpu}}}")));
+        fixture.refresh();
+    };
+    settings(r#"["normal", "a\u202eb"]"#);
+    fixture.edit(CPU);
+    fixture.find::<adw::ComboRow>().set_selected(1);
+    let ready = || fixture.is_open("Review change");
+    fixture.wait("the draft", ready);
+    let sent = || {
+        fixture.click("Review change");
+        fixture.wait("the plan", || fixture.button("Discard").is_some());
+        let asked = fs::read_to_string(fixture.root.join("asked")).unwrap();
+        let asked: Vec<String> = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked[2], "a\u{202e}b");
+        fixture.click("Discard");
+        fixture.wait("the discard", || fixture.dialogs() == 0);
+    };
+    sent();
+    // The choice is gone, and later the setting has no choices at all.
+    settings(r#"["normal"]"#);
+    fixture.edit(CPU);
+    fixture.wait("the choice", || {
+        let gone = "a‹U+202E›b (not offered any more)";
+        fixture.said().iter().any(|text| text == gone)
+    });
+    fixture.leave();
+    settings("[]");
+    fixture.edit(CPU);
+    fixture.wait("the text", ready);
+    let line = fixture.find::<adw::EntryRow>();
+    assert_eq!((&*line.text(), line.is_editable()), ("a‹U+202E›b", false));
+    sent();
+    fixture.edit(CPU);
+    fixture.click("Discard draft");
+    fixture.wait("the value", || {
+        line.text() == "normal" && line.is_editable()
+    });
+
+    // The same text is the draft of one setting and the value of the next one in the same field.
+    line.set_text("take SSH_PORT");
+    fixture.wait("the draft", || {
+        fixture.stored("desktop").contains("take SSH_PORT") && fixture.prefilled().is_empty()
+    });
+    fixture.leave();
+    fixture.edit(MEMORY);
+    let field = fixture.find::<adw::EntryRow>();
+    assert!(field == line, "the dialog keeps its field");
+    assert_eq!(fixture.prefilled(), ["take SSH_PORT"]);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_draft_belongs_to_one_object_and_can_be_discarded_without_an_editor() {
+    const MEMORY: &str = "Memory the yard may use";
+    const CPU: &str = "Number of CPUs the yard may use";
+    let fixture = Fixture::open(&["default", "work"]);
+    fixture.show_advanced();
+    let settings = |memory: &str, cpu: &str| {
+        let text = r#"[{"name": "LIMITS_MEMORY", "summary": "x", "type": "string", "value": "MEMORY"},
+            {"name": "LIMITS_CPU", "summary": "x", "type": "string", "value": "normal", "enum": CPUS}]"#;
+        let text = text.replace("\"MEMORY\"", &format!("\"{memory}\""));
+        fixture.set("settings", &text.replace("CPUS", cpu));
+        fixture.refresh();
+    };
+    let choice = |label: &str| fixture.said().iter().any(|text| text == label);
+    settings("before", r#"["one", "normal"]"#);
+    fixture.edit(MEMORY);
+    fixture.find::<adw::EntryRow>().set_text("take SSH_PORT");
+    fixture.wait("the draft", || {
+        fixture.stored("desktop").contains("take SSH_PORT") && fixture.prefilled().is_empty()
+    });
+    fixture.leave();
+    fixture.edit(CPU);
+    fixture.find::<adw::ComboRow>().set_selected(0);
+    fixture.wait("the choice", || fixture.is_open("Review change"));
+
+    // The first choice goes and comes back while it is the draft.
+    settings("take SSH_PORT", r#"["normal"]"#);
+    fixture.wait("the gone choice", || choice("one (not offered any more)"));
+    settings("take SSH_PORT", r#"["one", "normal"]"#);
+    fixture.wait("the choice again", || {
+        choice("one") && !choice("one (not offered any more)")
+    });
+    fixture.leave();
+
+    // What is a draft of one yard comes from the host in the other one.
+    fixture.select(2);
+    fixture.wait("the other yard", || {
+        fixture.page() == "This computer / work" && fixture.connected()
+    });
+    fixture.wait("the saved place", || {
+        fixture.stored("navigation").contains("\"work\"")
+    });
+    fixture.edit(MEMORY);
+    assert_eq!(fixture.prefilled(), ["take SSH_PORT"]);
+    fixture.leave();
+
+    // A value with a hidden character has no editor, and the draft can still go.
+    fixture.select(1);
+    fixture.wait("the first yard", || {
+        fixture.page() == "This computer / default" && fixture.connected()
+    });
+    settings(r"a\u202eb", r#"["one", "normal"]"#);
+    fixture.edit(MEMORY);
+    fixture.wait("the button", || fixture.is_open("Discard draft"));
+    assert!(fixture.button("Review change").is_none());
+    fixture.click("Discard draft");
+    fixture.wait("the end of the draft", || {
+        fixture.button("Discard draft").is_none()
+            && !fixture.stored("desktop").contains("take SSH_PORT")
+    });
 }

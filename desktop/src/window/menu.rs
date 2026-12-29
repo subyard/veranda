@@ -18,6 +18,9 @@ pub fn main_menu() -> gio::Menu {
         colours.append(Some(title), Some(&action));
     }
     menu.append_section(Some("Appearance"), &colours);
+    let details = gio::Menu::new();
+    details.append(Some("Show _advanced details"), Some("window.advanced"));
+    menu.append_section(None, &details);
     let more = gio::Menu::new();
     more.append(Some("_Keyboard shortcuts"), Some("window.shortcuts"));
     more.append(Some("_About Veranda"), Some("window.about"));

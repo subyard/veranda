@@ -49,7 +49,7 @@ impl CheckRow {
             target,
         }
     }
-    fn set(&self, check: &Check) {
+    fn set(&self, check: &Check, advanced: bool) {
         let checked = check.time.as_ref().map(|(said, time)| {
             let time = match time {
                 When::Text(time) => moment(time),
@@ -58,14 +58,15 @@ impl CheckRow {
             format!("{said} {time}")
         });
         let parts: Vec<_> = check.detail.iter().chain(&checked).cloned().collect();
-        set_row(&self.row, &check.sentence, &parts.join(" · "));
+        let mut lines = vec![parts.join(" · ")];
+        lines.extend(check.raw.clone().filter(|_| advanced));
+        lines.retain(|line| !line.is_empty());
+        set_row(&self.row, &check.sentence, &lines.join("\n"));
         set_icon(&self.icon, check.state.icon());
         // What belongs to the row above is told by its place.
         self.icon.set_opacity(if check.nested { 0.0 } else { 1.0 });
         let state = (check.state != CheckState::Info).then(|| check.state.label());
-        if self.row.tooltip_text().as_deref() != state {
-            self.row.set_tooltip_text(state);
-        }
+        set_tooltip(&self.row, state);
         self.target.set(check.target);
         self.next.set_visible(check.target.is_some());
         self.row.set_activatable(check.target.is_some());
@@ -304,13 +305,13 @@ impl Overview {
         point.add_setter(&self.line, "orientation", Some(&vertical));
     }
 
-    fn set_checks(&self, checks: &[Check]) {
+    fn set_checks(&self, checks: &[Check], advanced: bool) {
         self.checks.update(
             checks.iter().map(|check| check.id.clone()).collect(),
             |_| CheckRow::new(&self.sender),
         );
         for ((_, row), check) in self.checks.rows.borrow().iter().zip(checks) {
-            row.set(check);
+            row.set(check, advanced);
         }
         self.checks.root.set_visible(!checks.is_empty());
     }
@@ -349,6 +350,7 @@ impl Window {
 
     pub(super) fn render_overview(&self) {
         let page = &self.overview;
+        let advanced = self.advanced();
         let model = self.model.borrow();
         let host = model.host();
         let state = host_state(host);
@@ -412,7 +414,7 @@ impl Window {
             page.no_projects.set_visible(yard.projects.is_empty());
             let mut facts = vec![("Type".into(), wording::kind(yard).into())];
             if let Some(role) = &yard.role {
-                facts.push(("Role".into(), role.label().into()));
+                facts.push(("Role".into(), role.label().replace('-', " ")));
             }
             let known = match known {
                 Some(Details::Yard(details)) => Some(details),
@@ -422,6 +424,9 @@ impl Window {
                 Some(Ok(more)) => facts.extend(wording::details(more)),
                 Some(Err(text)) => facts.push(("More".into(), text)),
                 None => {}
+            }
+            if let Some(id) = yard.id.clone().filter(|_| advanced) {
+                facts.push(("Yard ID".into(), id));
             }
             page.details.set(&facts);
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
@@ -498,11 +503,13 @@ impl Window {
             let mut facts = vec![];
             if let Some(snapshot) = snapshot {
                 facts = vec![
-                    ("Host ID".into(), snapshot.owner.id.clone()),
                     ("Subyard".into(), snapshot.engine_version.clone()),
                     ("Veranda".into(), product_version().into()),
                     ("Read".into(), moment(&snapshot.observed_at)),
                 ];
+                if advanced {
+                    facts.push(("Host ID".into(), snapshot.owner.id.clone()));
+                }
                 if let Err(answer) = snapshot.subyard.offers(Function::LiveUpdates) {
                     facts.push(("Live updates".into(), answer.text));
                 }
@@ -520,7 +527,7 @@ impl Window {
         }
         let seen = host.snapshot.as_ref().map(|read| moment(&read.observed_at));
         page.support
-            .set(&subyard_veranda::failure::support(host, seen));
+            .set(&subyard_veranda::failure::support(host, seen, advanced));
         // Nothing is concluded about a host that does not answer.
         if failed {
             checks.clear();
@@ -530,7 +537,7 @@ impl Window {
             .root
             .set_visible(!yard && host.snapshot.is_some() && !hidden);
         page.projects.root.set_visible(yard);
-        page.set_checks(&checks);
+        page.set_checks(&checks, advanced);
         for section in Section::ALL {
             let of = |check: &&Check| check.target.unwrap_or(Section::Overview) == section;
             // The dot of this page stays as it is until the new answer is there.

@@ -3,7 +3,7 @@ use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
 };
-use crate::diagnostics::DiagnosticLog;
+use crate::diagnostics::{Class, DiagnosticLog};
 use crate::functions::{Function, Subyard, Unavailable};
 use crate::history::{self, History};
 use crate::hosts::KnownHosts;
@@ -320,7 +320,7 @@ impl ConnectionAttempt {
 fn connection_cancelled() -> NativeError {
     NativeError::new(
         "cancelled",
-        "The connection was cancelled. No host was registered.",
+        "The connection was cancelled. No server was added.",
     )
 }
 
@@ -546,19 +546,31 @@ impl Client {
             None => {
                 return Err(NativeError::new(
                     "remote_only",
-                    "This platform supports remote owner hosts. Add an SSH connection.",
+                    "Yards cannot run on this computer. Connect a server.",
                 ));
             }
         };
         let command = if let Some(pin) = &pin {
             pin.command(key.yard.as_deref())?
         } else {
-            local_command(key.yard.as_deref(), RpcMode::Session)
+            self.local_command(key.yard.as_deref(), RpcMode::Session, "rpc.negotiate")?
         };
         if pin.is_some() {
             crate::ssh::require_agent()?;
         }
         self.launch_session(key, pin, command)
+    }
+
+    fn local_command(
+        &self,
+        yard: Option<&str>,
+        mode: RpcMode,
+        method: &str,
+    ) -> Result<Command, NativeError> {
+        local_command(yard, mode).inspect_err(|error| {
+            self.diagnostics
+                .record(Class::TransportUnavailable, method, &error.code, "")
+        })
     }
 
     fn launch_session(
@@ -620,7 +632,7 @@ impl Client {
                             }
                             .into(),
                             message: Some(if disconnected {
-                                "Connection lost; an interrupted operation has no confirmed final result.".into()
+                                "The connection ended. The outcome of an operation that was running is not known.".into()
                             } else {
                                 event.event
                             }),
@@ -667,7 +679,7 @@ impl Client {
             if snapshot.owner.id != expected {
                 return Err(NativeError::new(
                     "host_identity_changed",
-                    "The owner HostID changed. Review and repair this connection before continuing.",
+                    "Another Subyard answers at this address. Remove the server and connect it again.",
                 ));
             }
         }
@@ -1558,7 +1570,7 @@ impl Client {
                     .registered_ssh_command_bound(bound)?
                     .rpc_command(session.key.yard.as_deref(), mode)?
             }
-            None => local_command(session.key.yard.as_deref(), mode),
+            None => self.local_command(session.key.yard.as_deref(), mode, "operation.plan")?,
         };
         self.plan_on_stream(session, command, request, target, cancel)
     }
@@ -1673,7 +1685,7 @@ impl Client {
         if !confirmed {
             return Err(NativeError::new(
                 "confirmation_required",
-                "Review and confirm the exact owner plan before execution.",
+                "Review and confirm the plan before it is carried out.",
             ));
         }
         // Validate before consuming the review, so a retryable store failure
@@ -1742,7 +1754,7 @@ impl Client {
             let failure = result.as_ref().err().cloned();
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
-                    Ok(()) => ("completed", "The owner verified the operation.".to_string()),
+                    Ok(()) => ("completed", "The host confirmed the result.".to_string()),
                     Err(error) => ("unknown", error.message),
                 },
                 Err(error) if error.code == "cancelled" => ("cancelled", error.message),
@@ -2094,7 +2106,7 @@ fn editor_profile(session: &Session, kind: &str) -> Result<Option<String>, Nativ
     let yard = session.yard_key.as_ref().ok_or_else(|| {
         NativeError::new(
             "yard_unavailable",
-            "This yard is not in the owner inventory. Refresh and try again.",
+            "The host does not list this yard. Refresh and try again.",
         )
     })?;
     Ok(Some(editor_id(session.key.connection.as_deref(), yard)))
@@ -2148,13 +2160,13 @@ pub(crate) fn review_plan(
         // The end of its input cancels a stream, which no owner can lack.
         .review(operation, command, session, None)
 }
-fn local_command(yard: Option<&str>, mode: RpcMode) -> Command {
-    let mut command = Command::new("yard");
+pub(crate) fn local_command(yard: Option<&str>, mode: RpcMode) -> Result<Command, NativeError> {
+    let mut command = Command::new(crate::engine::local()?);
     if let Some(yard) = yard {
         command.args(["-Y", yard]);
     }
     command.args(["rpc", mode.flag()]);
-    command
+    Ok(command)
 }
 /// Checks what is sent to plan and returns the new yard that an owner session creates.
 /// Command authorization and target assessment remain authoritative on the owner.
@@ -2265,7 +2277,7 @@ fn close_session(session: Arc<Session>) {
 fn unavailable() -> NativeError {
     NativeError::new(
         "native_unavailable",
-        "Veranda could not use its native connection state. Reopen the application and try again.",
+        "Veranda lost track of its connections. Close it and open it again.",
     )
 }
 fn capacity() -> NativeError {
@@ -2277,7 +2289,7 @@ fn capacity() -> NativeError {
 pub(crate) fn expired() -> NativeError {
     NativeError::new(
         "plan_stale",
-        "The reviewed plan is no longer valid. Refresh the owner and prepare a new plan.",
+        "The plan is no longer valid. Refresh, then review a new one.",
     )
 }
 
@@ -2362,7 +2374,7 @@ impl CurrentContext {
         if !safe_name(&self.yard_name) || requested.is_some_and(|yard| yard != self.yard_name) {
             return Err(NativeError::new(
                 "invalid_response",
-                "The owner returned a context for a different or invalid yard.",
+                "The host answered for another yard. Refresh and try again.",
             ));
         }
         Ok(())
@@ -2749,7 +2761,7 @@ impl<T> Part<T> {
         match self {
             Self::Read(value) => Ok(value),
             Self::Unavailable(unavailable) => Err(unavailable.text.clone()),
-            Self::Failed(error) => Err(error.summary()),
+            Self::Failed(error) => Err(error.plain()),
         }
     }
 }

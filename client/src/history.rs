@@ -264,6 +264,10 @@ mod tests {
         let mut answer = fixture();
         answer["commits"][0]["subject"] = json!("ä".repeat(256));
         assert!(read(answer.clone()).is_ok());
+        // What is drawn with more characters is counted as it was received.
+        let long = "a".repeat(254) + "\u{200c}\u{202e}";
+        answer["commits"][0]["subject"] = json!(long);
+        assert_eq!(read(answer).unwrap().commits[0].subject, long);
         for (place, value) in [
             ("/commits/0/subject", json!("a".repeat(257))),
             ("/commits/0/id", json!("")),

@@ -5,6 +5,7 @@ use crate::state::{AppState, Scope, StateKey};
 use crate::wording::{self, plural};
 use veranda_lib::client::{Provenance, Setting};
 use veranda_lib::functions::{Subyard, UNKNOWN};
+use veranda_lib::words::{capital, hidden, trim};
 
 /// The role of the settings that `config set --local` writes. A level also has Git settings,
 /// which are kept in the repository.
@@ -130,7 +131,7 @@ fn shown(setting: &Setting, value: Option<&str>) -> String {
         ("boolean", "0") => return "no".into(),
         _ => {}
     }
-    let mut lines = value.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines = value.lines().map(trim).filter(|line| !line.is_empty());
     match (lines.next(), lines.count()) {
         (None, _) => "empty".into(),
         (Some(line), 0) => line.into(),
@@ -152,7 +153,7 @@ fn now(setting: &Setting) -> String {
 /// When a saved value is used.
 fn effect(setting: &Setting) -> &'static str {
     match setting.application() {
-        "next command" => "takes effect at once",
+        "next command" => "takes effect with the next action of Subyard",
         "yard init" | "config apply" => "takes effect after “Apply settings”",
         _ => "this Veranda does not know when it takes effect",
     }
@@ -173,11 +174,20 @@ pub struct SettingRow {
     text: String,
 }
 
-pub fn title(setting: &Setting) -> &str {
-    let summary = setting.summary().map(str::trim);
-    summary
-        .filter(|line| !line.is_empty())
-        .unwrap_or(setting.name())
+/// What Subyard says about a setting stands with it where its title does not say the same.
+fn with_words(setting: &Setting, text: String) -> String {
+    match wording::described(setting) {
+        Some(said) => format!("{text}\n{said}"),
+        None => text,
+    }
+}
+
+/// Every name of a setting, for the search.
+pub fn words_of(setting: &Setting) -> String {
+    let name = setting.name();
+    let summary = setting.summary().unwrap_or_default();
+    let words = veranda_lib::words::setting(name);
+    format!("{}\n{name}\n{words}\n{summary}", wording::setting(setting))
 }
 
 /// The settings of an object in the order of the page.
@@ -191,22 +201,24 @@ pub fn rows(
     let listed = settings.iter().filter(|setting| belongs(setting, level));
     let mut rows: Vec<_> = listed
         .map(|setting| {
-            let (name, title, value) = (setting.name(), title(setting), now(setting));
+            let (name, value) = (setting.name(), now(setting));
+            let title = wording::setting(setting);
             let field = format!("{DRAFT}{name}");
             let raw = setting.value().unwrap_or_default();
             SettingRow {
                 name: name.into(),
-                title: title.into(),
-                detail: if title == name {
-                    effect(setting).into()
+                detail: if state.advanced {
+                    with_words(setting, format!("{name} · {}", effect(setting)))
                 } else {
-                    format!("{name} · {}", effect(setting))
+                    with_words(setting, capital(effect(setting)))
                 },
                 changed: changed(setting) == Some(true),
                 draft: change(setting, level) == Change::Allowed
                     && state.value(key, &field).is_some(),
                 topic: Topic::of(setting.owner()),
-                text: format!("{name}\n{title}\n{value}\n{raw}").to_lowercase(),
+                // The other names are found although they are not shown.
+                text: format!("{}\n{value}\n{raw}", words_of(setting)).to_lowercase(),
+                title,
                 value,
             }
         })
@@ -274,6 +286,8 @@ pub struct SettingView {
     pub editor: Option<Editor>,
     /// Why there is no editor.
     pub locked: Option<String>,
+    /// It is locked because Veranda has no editor for it.
+    pub missing: Option<String>,
     pub range: Option<String>,
     /// The value in force, as an editor starts with it.
     pub value: String,
@@ -298,13 +312,22 @@ fn place(level: &Provenance, scope: &Scope, host: &str) -> String {
             .as_ref()
             .map_or("This yard".into(), |yard| format!("Yard {yard}")),
         "host" => host.into(),
-        "shared" => "All hosts".into(),
+        "shared" => capital(wording::SHARED),
         _ => return "A level that this Veranda does not know".into(),
     };
     match level.role() {
         LOCAL_ROLE | "file settings" => format!("{who} · saved on this host"),
         role if role.starts_with("Git ") => format!("{who} · shared settings"),
         _ => who,
+    }
+}
+/// The same, and with advanced details how Subyard names it.
+fn source(level: &Provenance, scope: &Scope, host: &str, advanced: bool) -> String {
+    let place = place(level, scope, host);
+    match level.role() {
+        _ if !advanced => place,
+        "" => format!("{place} · {}", level.scope()),
+        role => format!("{place} · {} ({role})", level.scope()),
     }
 }
 
@@ -316,23 +339,41 @@ fn multiline(setting: &Setting) -> bool {
     )
 }
 
-pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> SettingView {
+pub fn view(
+    setting: &Setting,
+    scope: &Scope,
+    host: &str,
+    subyard: &Subyard,
+    advanced: bool,
+) -> SettingView {
     let level = level(scope);
     let allowed = change(setting, level);
     let yes_no = [("1", "yes"), ("0", "no")].map(|(value, text)| (value.into(), text.into()));
-    let editor = (allowed == Change::Allowed).then(|| match setting.choices() {
+    // An editor would not show such a character, and its text would read as another value.
+    let chosen = setting.value_type() == "boolean" || !setting.choices().is_empty();
+    let concealed = !chosen
+        && [setting.value(), own(setting, level)]
+            .into_iter()
+            .flatten()
+            .any(|value| value.contains(hidden));
+    let editor = (allowed == Change::Allowed && !concealed).then(|| match setting.choices() {
         _ if setting.value_type() == "boolean" => Editor::Choice(yes_no.to_vec()),
         [] if multiline(setting) => Editor::Text,
         [] => Editor::Line,
         choices => Editor::Choice(choices.iter().map(|v| (v.clone(), v.clone())).collect()),
     });
+    let file = setting.kind() == "file" || setting.value_type() == "regular-file";
+    let missing = (allowed == Change::Refused && file).then(|| {
+        "This setting is a file, and Subyard does not offer its contents to Veranda.".to_owned()
+    });
     let locked = match allowed {
+        Change::Allowed if concealed => Some(
+            "Its value has invisible characters, so it cannot be changed here. It can be reset where this page saved it.".into(),
+        ),
         Change::Allowed => None,
         Change::Unknown if subyard.newer() => Some(UNKNOWN.into()),
         Change::Unknown => Some("This server describes the setting in a way that this Veranda does not know, so it cannot be changed here.".into()),
-        Change::Refused if setting.kind() == "file" || setting.value_type() == "regular-file" => {
-            Some("Veranda cannot show or change the contents of a file setting yet.".into())
-        }
+        Change::Refused if missing.is_some() => None,
         Change::Refused if setting.editable() && !setting.scopes().contains(&level) => {
             Some(if scope.yard.is_some() {
                 "It holds for the whole host and cannot be set for one yard.".into()
@@ -364,7 +405,7 @@ pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> 
             None => "Without it the setting is not set.".to_owned(),
         });
         Layer {
-            place: place(layer, scope, host),
+            place: source(layer, scope, host, advanced),
             value: shown(setting, layer.value()),
             used: layer.status() == "effective",
             reset,
@@ -377,23 +418,21 @@ pub fn view(setting: &Setting, scope: &Scope, host: &str, subyard: &Subyard) -> 
     let numbers = matches!(setting.value_type(), "integer" | "port");
     let limited = numbers && (setting.minimum(), setting.maximum()) != (0, 0);
     SettingView {
-        title: title(setting).into(),
-        origin: format!("{} · now for {object}: {}", setting.name(), now(setting)),
+        title: wording::setting(setting),
+        origin: if advanced {
+            format!("{} · now for {object}: {}", setting.name(), now(setting))
+        } else {
+            format!("Now for {object}: {}", now(setting))
+        },
         layers: layers.collect(),
-        effect: capital(effect(setting)),
+        effect: with_words(setting, format!("{}.", capital(effect(setting)))),
         editor,
         locked,
+        missing,
         range: limited.then(|| format!("{} to {}", setting.minimum(), setting.maximum())),
         value: setting.value().unwrap_or_default().into(),
         own: own(setting, level).map(str::to_owned),
     }
-}
-fn capital(text: &str) -> String {
-    let mut letters = text.chars();
-    let first = letters.next().map(|letter| letter.to_uppercase().collect());
-    first.map_or_else(String::new, |first: String| {
-        format!("{first}{}.", letters.as_str())
-    })
 }
 
 pub fn set_arguments(name: &str, value: &str, scope: &Scope) -> Vec<String> {

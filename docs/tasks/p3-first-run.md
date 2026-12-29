@@ -2,7 +2,8 @@
 
 **Goal:** a user who installed only Veranda gets a yard that is visible in their app, without a
 terminal.
-**Status:** not started
+**Status:** in progress: the part without the window is written and reviewed, but not merged; the
+dialogs and the first page remain.
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md), scenes in [design/README.md](design/README.md#mockup).

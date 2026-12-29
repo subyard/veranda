@@ -927,11 +927,12 @@ class EvidenceChecks(unittest.TestCase):
                 fields = ['0'] * 22; fields[0] = 'S'; fields[1] = str(parent); fields[19] = str(start)
                 (path / 'stat').write_text(str(pid) + ' (fixture) ' + ' '.join(fields))
                 (path / 'exe').symlink_to(binary)
-                (path / 'cmdline').write_bytes('\0'.join(['ssh', '-o', 'HostKeyAlias=' + alias, '--', '127.0.0.1', 'yard rpc --stdio', '']).encode())
+                (path / 'cmdline').write_bytes('\0'.join(['ssh', '-o', 'HostKeyAlias=' + alias, '--', '127.0.0.1', "exec sh -c '" + helper.ENGINE_LOOKUP + "' yard rpc --stdio", '']).encode())
                 (path / 'fd/3').symlink_to('socket:[42]')
             (proc / 'net/tcp').write_text('header\n 0: 0100007F:ABE0 0100007F:AAFB 01 0:0 00:0 0 1000 0 42\n')
             gui = {'pid': 7, 'start': 10}; clients = helper.owned_ssh(gui, proc)
             self.assertEqual([row['pid'] for row in clients], [9])
+            self.assertEqual(clients[0]['route'], helper.HOST_RPC)
             self.assertEqual(clients[0]['peers'], [['127.0.0.1', 44000, '127.0.0.1', 43771]])
             with self.assertRaises(AssertionError): helper.owned_ssh({'pid': 7, 'start': 99}, proc)
             arm = {'nonce': 'a' * 32, 'gui': gui, 'port': 43771, 'baseline': []}
@@ -958,6 +959,8 @@ class EvidenceChecks(unittest.TestCase):
         for argv in (['yard', '-Y', 'fleet-02', 'rpc', '--stdio'], ['yard', '-Y', '../fleet-01', 'rpc', '--stdio'],
                      ['yard', 'rpc', '--stdio', 'extra'], ['yard', 'shell'], ['sh', '-c', 'yard rpc --stdio']):
             with self.subTest(argv=argv): self.assertFalse(helper.allowed_rpc(argv, yards))
+        for command in ('yard rpc --stdio', "exec sh -c 'exec yard' yard rpc --stdio", ''):
+            with self.subTest(command=command): self.assertFalse(helper.allowed_rpc(helper.owner_argv(command), yards))
         self.assertTrue(helper.cancel_complete(True, True, False))
         for values in ((False, True, False), (True, False, False), (True, True, True)):
             self.assertFalse(helper.cancel_complete(*values))
@@ -994,7 +997,7 @@ class EvidenceChecks(unittest.TestCase):
         with patch.object(owner.subprocess, 'Popen') as launch, patch.object(owner.threading.Thread, 'start'):
             owner.Owner(short.ssh_owner_argv(Path('/owned'), '43771', 'fixture'), env={})
         argv = launch.call_args.args[0]
-        self.assertEqual(shlex.split(' '.join(argv[argv.index('--') + 2:])), ['yard', 'rpc', '--stdio'])
+        self.assertEqual(short.ssh_fixture.owner_argv(' '.join(argv[argv.index('--') + 2:])), ['yard', 'rpc', '--stdio'])
 
     def test_x11_readiness_requires_live_owned_services_and_actual_ewmh_before_gui(self):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')

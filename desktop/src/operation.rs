@@ -2,12 +2,14 @@
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
 use crate::task::Task;
-use crate::wording::plural;
+use crate::wording::{self, plural};
 use std::time::Instant;
 use veranda_lib::client::{retryable_not_submitted, OperationPlan};
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment, Privilege};
 use veranda_lib::protocol::{RootAuthorization, RootUse};
+use veranda_lib::refusals::NEEDS_ROOT;
+use veranda_lib::words::trim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -81,7 +83,7 @@ pub struct Operation<P = OperationPlan> {
     /// The plan can be confirmed before this moment, in whatever phase it passes.
     pub deadline: Option<Instant>,
     /// What was refused last, while the operation stays where it is.
-    pub note: Option<String>,
+    pub note: Option<Refused>,
     pub outcome: Option<Outcome>,
     /// The deadline, and when the user confirmed, on the clock of this computer.
     pub valid_until: String,
@@ -95,6 +97,82 @@ pub struct Operation<P = OperationPlan> {
 pub struct Step {
     pub title: String,
     pub text: String,
+    /// The same as Subyard describes it.
+    pub raw: String,
+    /// What Subyard says that it does, if it is carried out.
+    said: Option<String>,
+}
+impl Step {
+    fn new(step: &veranda_lib::client::Step) -> Self {
+        let said = step.consequence().map(wording::consequence);
+        let title = said.unwrap_or_else(|| "A step that Subyard does not describe".into());
+        let (title, text) = match step.decision() {
+            // Its other fields promise nothing.
+            "skip" => ("A step that is skipped".into(), "It changes nothing."),
+            "conditional" => (title, "Only if it is needed."),
+            _ => (title, ""),
+        };
+        let mut raw = vec![
+            format!("{} · {} · {}", step.id(), step.decision(), step.target()),
+            format!("{} → {}", step.observed(), step.desired()),
+        ];
+        raw.extend(step.consequence().map(str::to_owned));
+        for (label, values) in [
+            ("Before", step.preconditions()),
+            ("After", step.depends_on()),
+        ] {
+            if !values.is_empty() {
+                raw.push(format!("{label}: {}", values.join("; ")));
+            }
+        }
+        raw.push(format!("Verify: {}", step.verify()));
+        let said = step.consequence().filter(|_| step.decision() != "skip");
+        Self {
+            title,
+            text: text.into(),
+            raw: raw.join("\n"),
+            said: said.map(str::to_owned),
+        }
+    }
+}
+/// The steps as rows. Several steps for which Subyard says the same are one for the user.
+pub fn steps(steps: &[Step], advanced: bool) -> Vec<(String, String)> {
+    let mut rows = vec![];
+    let mut seen = vec![];
+    for step in steps {
+        let text = match (advanced, step.text.is_empty()) {
+            (false, _) => step.text.clone(),
+            (true, true) => step.raw.clone(),
+            (true, false) => format!("{}\n{}", step.text, step.raw),
+        };
+        let same = (&step.said, &step.title, &step.text);
+        if advanced || !seen.contains(&same) {
+            rows.push((step.title.clone(), text));
+            seen.push(same);
+        }
+    }
+    rows
+}
+
+/// What was refused, and the code of the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub text: String,
+    pub code: Option<String>,
+}
+impl Refused {
+    pub fn said(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            code: None,
+        }
+    }
+    fn shown(&self, advanced: bool) -> String {
+        match &self.code {
+            Some(code) if advanced => format!("{} ({code})", self.text),
+            _ => self.text.clone(),
+        }
+    }
 }
 
 impl<P> Operation<P> {
@@ -180,10 +258,11 @@ impl<P> Operation<P> {
     pub fn execution_not_submitted(&mut self, error: &NativeError) {
         if retryable_not_submitted(error) && self.plan.is_some() {
             self.phase = Phase::Review;
-            self.note = Some(format!(
-                "Nothing was started: Veranda could not save on this computer. Try again. ({})",
-                error.code
-            ));
+            self.note = Some(Refused {
+                text: "Nothing was started: Veranda could not save on this computer. Try again."
+                    .into(),
+                code: Some(error.code.clone()),
+            });
         } else {
             self.finish(Outcome::NotSubmitted(error.clone()));
         }
@@ -217,7 +296,7 @@ impl<P> Operation<P> {
     /// A refused discard leaves an ordinary review the user can act on again.
     pub fn discard_refused(&mut self) {
         self.discard_requested = false;
-        self.note = Some(BUSY_DISCARD.into());
+        self.note = Some(Refused::said(BUSY_DISCARD));
     }
     pub fn cancel_target(&self) -> Option<&str> {
         if self.phase != Phase::Running {
@@ -233,14 +312,14 @@ impl<P> Operation<P> {
     pub fn cancel_answered(&mut self, result: Result<(), NativeError>) {
         if let Err(error) = result {
             self.phase = Phase::Running;
-            self.note = Some(format!(
-                "It was not cancelled and runs on. ({})",
-                error.code
-            ));
+            self.note = Some(Refused {
+                text: "It was not cancelled and runs on.".into(),
+                code: Some(error.code),
+            });
         }
     }
     pub fn cancel_refused(&mut self) {
-        self.note = Some(BUSY_CANCEL.into());
+        self.note = Some(Refused::said(BUSY_CANCEL));
     }
     /// Handed to the owner without a known outcome yet.
     pub fn submitted(&self) -> bool {
@@ -283,39 +362,15 @@ impl Operation<OperationPlan> {
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.valid_until = valid_until;
         self.deadline = Some(plan.deadline());
-        self.steps = plan
-            .steps()
-            .iter()
-            .map(|step| {
-                let mut text = vec![format!("{} → {}", step.observed(), step.desired())];
-                if step.decision() == "skip" {
-                    // Its other fields promise nothing.
-                    text.insert(0, "Skipped: this step changes nothing.".into());
-                } else {
-                    text.extend(consequence(step));
-                }
-                for (label, values) in [
-                    ("Before", step.preconditions()),
-                    ("After", step.depends_on()),
-                ] {
-                    if !values.is_empty() {
-                        text.push(format!("{label}: {}", values.join("; ")));
-                    }
-                }
-                text.push(format!("Verify: {}", step.verify()));
-                Step {
-                    title: format!("{} · {} · {}", step.id(), step.decision(), step.target()),
-                    text: text.join("\n"),
-                }
-            })
-            .collect();
+        self.steps = plan.steps().iter().map(Step::new).collect();
         self.phase = Phase::Review;
         self.plan = Some(plan);
         true
     }
 
     /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
-    pub fn review(&self, obstacle: Option<&str>) -> Option<Review> {
+    pub fn review(&self, obstacle: Option<&str>, advanced: bool) -> Option<Review> {
+        let note = self.note.as_ref().map(|note| note.shown(advanced));
         let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
         let expired = self.phase == Phase::Expired;
         let judgement = judge(
@@ -329,12 +384,14 @@ impl Operation<OperationPlan> {
                 steps: plan.steps(),
                 digest: &plan.digest,
             },
+            advanced,
         );
         Some(Review {
             heading: format!("{}?", self.task.title),
             origin: format!(
                 "Checked by {} · valid until {}",
-                self.task.host, self.valid_until
+                wording::within(&self.task.host),
+                self.valid_until
             ),
             facts: [
                 // Told from the request: the plan of the host may not name it.
@@ -353,9 +410,9 @@ impl Operation<OperationPlan> {
             guarded: judgement.guarded,
             obstacle: if expired {
                 let over = "This plan is no longer valid. Review a new one.";
-                Some(self.note.clone().unwrap_or_else(|| over.into()))
+                Some(note.unwrap_or_else(|| over.into()))
             } else {
-                obstacle.map(str::to_owned).or_else(|| self.note.clone())
+                obstacle.map(str::to_owned).or(note)
             },
             executable: !expired && obstacle.is_none() && !self.discard_requested,
             again: expired,
@@ -384,7 +441,7 @@ struct Judgement {
     guarded: bool,
 }
 
-fn judge(task: &Task, told: &Told) -> Judgement {
+fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     // The host assesses what a user has to weigh. It asks for no confirmation of the rest, such
     // as the start of a yard, and says nothing about it.
     let harmless = told.assessment.is_none() && told.confirmation == "never";
@@ -401,6 +458,7 @@ fn judge(task: &Task, told: &Told) -> Judgement {
         .is_some_and(|assessment| assessment.effect == "destruction");
     let nothing = changes_nothing(told);
     let mut consequences: Vec<String> = vec![];
+    let mut words: Vec<&str> = vec![];
     let places = [
         Some(told.consequences),
         told.assessment
@@ -409,33 +467,44 @@ fn judge(task: &Task, told: &Told) -> Judgement {
     ];
     // The host may say the same thing in each of these places.
     for text in places.into_iter().flatten().flatten() {
-        if !text.trim().is_empty() && !consequences.contains(text) {
-            consequences.push(text.clone());
+        if !trim(text).is_empty() && !words.contains(&text.as_str()) {
+            words.push(text);
+            consequences.push(wording::consequence(text));
         }
     }
     if consequences.is_empty() {
-        let steps = told.steps.iter().filter(|step| step.decision() != "skip");
-        consequences = steps.filter_map(consequence).collect();
+        let mut seen = vec![];
+        for step in told.steps.iter().filter(|step| step.decision() != "skip") {
+            let same = (step.consequence(), step.decision());
+            if !seen.contains(&same) {
+                seen.push(same);
+                consequences.extend(consequence(step));
+            }
+        }
     }
     if nothing {
         let same = "Nothing changes: everything is already as this plan wants it.";
         consequences.insert(0, same.into());
     }
-    let mut said = vec![
-        (
-            "Target".to_owned(),
-            format!("{} ({})", task.host, told.target),
-        ),
-        ("Confirmation".into(), policy(told.confirmation).into()),
-    ];
-    let question = told.request.map(|request| request.summary.trim());
+    let mut said = vec![(
+        "Confirmation".to_owned(),
+        policy(told.confirmation).to_owned(),
+    )];
+    let question = told.request.map(|request| trim(&request.summary));
     if let Some(question) = question.filter(|question| !question.is_empty()) {
-        said.push(("Question of the host".into(), question.into()));
+        said.push(("Question of the host".into(), wording::said(question)));
     }
-    if let Some(assessment) = told.assessment {
-        said.push(("Classes given by the host".into(), assessment.classes()));
+    if advanced {
+        let target = format!("{} ({})", task.host, told.target);
+        said.push(("Target".into(), target));
+        if let Some(assessment) = told.assessment {
+            said.push(("Classes given by the host".into(), assessment.classes()));
+        }
+        if !words.is_empty() {
+            said.push(("Words of Subyard".into(), words.join("\n")));
+        }
+        said.push(("Plan digest".into(), told.digest.into()));
     }
-    said.push(("Plan digest".into(), told.digest.into()));
     let warnings = [
         lasting,
         deliberate.then_some("The host asks to decide this deliberately."),
@@ -456,10 +525,10 @@ fn judge(task: &Task, told: &Told) -> Judgement {
 
 /// What a step does that is not skipped.
 fn consequence(step: &veranda_lib::client::Step) -> Option<String> {
-    let text = step.consequence()?;
+    let text = wording::consequence(step.consequence()?);
     Some(match step.decision() {
         "conditional" => format!("Only if it is needed: {text}"),
-        _ => text.into(),
+        _ => text,
     })
 }
 
@@ -505,7 +574,7 @@ pub struct Review {
     /// A fact without a text is not shown.
     pub facts: [(&'static str, Option<String>); 4],
     pub warnings: Vec<&'static str>,
-    /// In the words of the host.
+    /// In words for the user, or marked as those of Subyard.
     pub consequences: Vec<String>,
     /// What else the host says about the plan, for the details.
     pub said: Vec<(String, String)>,
@@ -611,11 +680,12 @@ pub struct Bar {
 
 impl<P> Operation<P> {
     /// None where nothing is left to say, and for an unknown outcome, which has its own line.
-    pub fn bar(&self) -> Option<Bar> {
+    pub fn bar(&self, advanced: bool) -> Option<Bar> {
+        let note = self.note.as_ref().map(|note| note.shown(advanced));
         let task = &self.task;
         let free = |buttons: &[Button]| buttons.iter().map(|button| (*button, None)).collect();
         let bar = |icon, title: String, detail: &str, buttons| {
-            let detail = self.note.as_deref().unwrap_or(detail).to_owned();
+            let detail = note.as_deref().unwrap_or(detail).to_owned();
             Some(Bar {
                 icon,
                 title,
@@ -756,31 +826,38 @@ pub fn unknown_bar(titles: &[String], lost: Option<&str>) -> Option<Bar> {
     })
 }
 
-/// The causes that a user reads. A command of the host is not an answer.
-pub fn causes(error: &NativeError) -> Vec<(String, Option<String>)> {
+/// Why something failed, for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Causes {
+    /// Each with what helps, if the host says it.
+    pub rows: Vec<(String, Option<String>)>,
+    /// Something has to be done that Veranda cannot do. A command is no answer.
+    pub missing: Option<&'static str>,
+}
+pub fn causes(error: &NativeError) -> Causes {
     let Some(refusals) = &error.refusals else {
-        return vec![(error.message.clone(), None)];
+        return Causes {
+            rows: vec![(error.plain(), None)],
+            missing: None,
+        };
     };
-    let mut causes: Vec<_> = refusals
-        .items
-        .iter()
-        .map(|refusal| {
-            let own = refusal.source.as_str() != "host";
-            let next = match (&refusal.next, &refusal.command) {
-                (Some(next), _) if own => format!("Next: {next}"),
-                (None, None) => return (refusal.text.clone(), None),
-                _ => "This needs a step that Veranda does not offer yet.".into(),
-            };
-            (refusal.text.clone(), Some(next))
-        })
-        .collect();
+    let mut missing = None;
+    let rows = refusals.items.iter().map(|refusal| {
+        if refusal.needs_root() {
+            missing = Some(NEEDS_ROOT);
+        } else if refusal.asks() {
+            missing = missing.or(Some(
+                "A step on the host is needed that Subyard does not offer to Veranda.",
+            ));
+        }
+        (wording::said(&refusal.text), refusal.help())
+    });
+    let mut rows: Vec<_> = rows.collect();
     if refusals.omitted > 0 || refusals.incomplete {
-        causes.push((
-            "The host has further causes that it did not send.".into(),
-            None,
-        ));
+        let more = "The host has further causes that it did not send.";
+        rows.push((more.into(), None));
     }
-    causes
+    Causes { rows, missing }
 }
 
 #[cfg(test)]

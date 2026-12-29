@@ -644,6 +644,20 @@ fn released_engines_negotiate_with_native_rust_client() {
             fixture.root.join("config").to_str().unwrap(),
             "{version}"
         );
+        // Every setting has a title, and the summaries still say what the titles stand for.
+        let settings = client
+            .call("settings.list", "", json!({}), Duration::from_secs(5))
+            .unwrap();
+        let settings = settings["settings"].as_array().unwrap();
+        assert!(settings.len() > 100, "{version}");
+        for setting in settings {
+            let name = setting["name"].as_str().unwrap();
+            let known = crate::words::title(name).1;
+            assert!(known.is_some(), "{version}: {name}");
+            if let Some(summary) = setting["summary"].as_str() {
+                assert_eq!(known, Some(summary), "{version}: {name}");
+            }
+        }
         client.close();
         assert!(client.engine.child.lock().unwrap().is_none());
     }
@@ -1439,13 +1453,13 @@ fn failures_to_open_a_session_name_their_cause_without_captured_text() {
             "private-marker@example.test: Permission denied (publickey).",
             255,
             "ssh_authentication_failed",
-            "ssh-add",
+            "a key of yours",
         ),
         (
             "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures",
             255,
             "ssh_authentication_failed",
-            "ssh-add",
+            "a key of yours",
         ),
         (
             "ssh: connect to host private-marker port 22: Connection refused",
@@ -1464,20 +1478,26 @@ fn failures_to_open_a_session_name_their_cause_without_captured_text() {
             "Host key verification failed. private-marker banner\nuser@host: Permission denied (publickey).",
             255,
             "ssh_authentication_failed",
-            "ssh-add",
+            "a key of yours",
         ),
         (
-            "bash: line 1: yard: command not found private-marker",
+            "private-marker of a login script\nveranda: yard not found",
             127,
             "yard_not_installed",
-            "Install Subyard",
+            "is not on this server",
         ),
-        ("private-marker", 255, "disconnected", "Reconnect"),
+        (
+            "yard: 1: exec: private-marker: not found",
+            127,
+            "transport_unavailable",
+            "does not start",
+        ),
+        ("private-marker", 255, "disconnected", "ended"),
         (
             "Host key verification failed. private-marker",
             1,
             "disconnected",
-            "Reconnect",
+            "ended",
         ),
     ];
     for (stderr, code, expected, action) in cases {

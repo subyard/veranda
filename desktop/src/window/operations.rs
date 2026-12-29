@@ -1,7 +1,7 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
 use std::time::Instant;
-use subyard_veranda::operation::{causes, unknown_bar, Ask, Button, Closed};
+use subyard_veranda::operation::{causes, steps, unknown_bar, Ask, Button, Closed, Refused};
 use subyard_veranda::repository::ADDRESS;
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
@@ -61,12 +61,10 @@ impl Window {
                 let Some(key) = self.model.borrow().state_key() else {
                     return;
                 };
-                match self.state.borrow_mut().remember(key, field, value) {
-                    Ok(()) => {}
-                    Err(error) => {
-                        self.trouble(&error.summary());
-                        return;
-                    }
+                let kept = self.state.borrow_mut().remember(key, field, value);
+                if let Err(error) = kept {
+                    self.report(&error);
+                    return;
                 }
                 self.save_state();
                 self.render_details();
@@ -308,7 +306,7 @@ impl Window {
     /// Says something at the operation, in the bar and in its dialog.
     fn say(&self, text: &str) {
         if let Some(operation) = self.operation.borrow_mut().as_mut() {
-            operation.note = Some(text.into());
+            operation.note = Some(Refused::said(text));
         }
         self.render_operation();
     }
@@ -379,7 +377,7 @@ impl Window {
         self.render_operation();
         let shown = self.operation.borrow().as_ref().and_then(|operation| {
             let obstacle = self.obstacle(operation);
-            let review = operation.review(obstacle.map(|(text, _)| text))?;
+            let review = operation.review(obstacle.map(|(text, _)| text), self.advanced())?;
             Some((operation.request, review.guarded))
         });
         if let Some((request, guarded)) = shown {
@@ -445,17 +443,28 @@ impl Window {
         let task = &operation.task;
         self.watching.set(operation.submitted());
         if let Some(error) = operation.failure() {
-            let rows = causes(error)
+            let causes = causes(error);
+            let rows = causes
+                .rows
                 .into_iter()
                 .map(|(cause, next)| (cause, next.unwrap_or_default()));
-            let title = operation.bar().map(|bar| bar.title).unwrap_or_default();
+            let title = operation
+                .bar(false)
+                .map(|bar| bar.title)
+                .unwrap_or_default();
             let text = "This is what was reported. Nothing was repeated.";
-            let support = (error.code.as_str(), &*error.detail());
-            self.about_operation
-                .show(&self.window, (&title, text), rows.collect(), Some(support));
+            let support = match self.advanced() {
+                true => wording::raw(error),
+                false => vec![],
+            };
+            self.about_operation.show(
+                &self.window,
+                (&title, text),
+                rows.collect(),
+                causes.missing,
+                support,
+            );
         } else {
-            let steps = operation.steps.iter();
-            let steps = steps.map(|step| (step.title.clone(), step.text.clone()));
             let text = format!(
                 "Confirmed {}. The host reports only when it finishes.",
                 operation.confirmed
@@ -463,8 +472,9 @@ impl Window {
             self.about_operation.show(
                 &self.window,
                 (&format!("{}…", task.doing), &text),
-                steps.collect(),
+                steps(&operation.steps, self.advanced()),
                 None,
+                vec![],
             );
         }
     }
@@ -539,15 +549,21 @@ impl Window {
             self.about_operation.refresh.set_sensitive(free && known);
             self.bar.set(
                 unknown_bar(&titles, (!known).then_some(LOST)).as_ref(),
-                operation.and_then(Operation::bar).as_ref(),
+                operation
+                    .and_then(|operation| operation.bar(self.advanced()))
+                    .as_ref(),
                 free,
             );
             if let Some(operation) = operation {
                 let (obstacle, again) = self.obstacle(operation).unzip();
-                if let Some(review) = operation.review(obstacle) {
+                if let Some(review) = operation.review(obstacle, self.advanced()) {
                     let again = again.unwrap_or_default();
-                    self.plan
-                        .set(operation.request, &review, &operation.steps, again);
+                    self.plan.set(
+                        (operation.request, self.advanced()),
+                        &review,
+                        &operation.steps,
+                        again,
+                    );
                 }
             }
         }
@@ -617,12 +633,15 @@ impl Window {
         });
         for ((id, line), note) in outcomes.rows.borrow().iter().zip(&unknown) {
             let title = &note.title;
-            if note.known {
-                set_row(&line.row, title, id);
-            } else {
-                set_row(&line.row, title, &format!("{LOST}\n{id}"));
+            let mut text = vec![];
+            if !note.known {
+                text.push(LOST);
             }
-            set_name(&line.dismiss, &format!("Dismiss {title} {id}"));
+            if self.advanced() {
+                text.push(id);
+            }
+            set_row(&line.row, title, &text.join("\n"));
+            set_name(&line.dismiss, &format!("Dismiss {title}"));
             line.dismiss.set_sensitive(self.state_writable.get());
         }
         outcomes.set_count(unknown.len());
@@ -682,7 +701,7 @@ impl Window {
         };
         let mut state = self.state.borrow().clone();
         if let Err(error) = state.intent(note) {
-            self.trouble(&error.summary());
+            self.report(&error);
             return;
         }
         // The operation keeps its plan until it is submitted, so that a retryable nonstart comes
@@ -695,7 +714,7 @@ impl Window {
             operation.admitted(rows::clock(Duration::ZERO));
             *self.state.borrow_mut() = state;
         } else {
-            operation.note = Some(BUSY_EXECUTE.into());
+            operation.note = Some(Refused::said(BUSY_EXECUTE));
         }
         drop(operations);
         self.render();
@@ -868,7 +887,7 @@ impl Window {
                             self.notice("Shell command copied.");
                         }
                         Ok(_) => self.notice("Session opened."),
-                        Err(error) => self.trouble(&error.summary()),
+                        Err(error) => self.report(&error),
                     }
                 }
             }

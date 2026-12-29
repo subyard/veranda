@@ -61,20 +61,22 @@ fn a_changed_key_shows_nothing_of_the_host_and_offers_its_review() {
 fn what_is_not_known_keeps_the_text_of_the_client_and_its_code_for_support() {
     let model = failed(code("later_code"), true);
     assert_eq!(page(model.host(), false).unwrap().text, "The fixed text.");
-    let facts = support(model.host(), Some("today".into()));
-    let labels: Vec<_> = facts.iter().map(|(label, _)| &**label).collect();
-    assert_eq!(
-        labels,
-        [
-            "Address",
-            "Error code",
-            "Message",
-            "Last answered",
-            "Subyard",
-            "Veranda"
-        ]
-    );
-    assert_eq!(facts[1].1, "later_code");
+    for advanced in [false, true] {
+        let facts = support(model.host(), Some("today".into()), advanced);
+        let labels: Vec<_> = facts.iter().map(|(label, _)| &**label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Address",
+                "Error code",
+                "Last answered",
+                "Subyard",
+                "Veranda"
+            ]
+        );
+        assert_eq!(facts[1].1 == "later_code", advanced);
+        assert!(advanced || facts[1].1.contains("Show advanced details"));
+    }
 }
 
 #[test]
@@ -120,12 +122,18 @@ fn yards_whose_settings_do_not_load_are_named_with_reasons_of_veranda() {
     );
     assert_eq!(
         shown.reasons[1].1,
-        "The value of SSH_PORT is not valid. A file with its settings has an error. A and B do not fit the other settings. Its block storage has no size."
+        "The value of “Host port for SSH connections to the yard” is not valid. A file with its settings has an error. A (Subyard says: “A”) and B (Subyard says: “B”) do not fit the other settings. Its block storage has no size."
     );
     assert!(!format!("{shown:?}").contains("run a command"));
-    let facts = support(model.host(), None);
-    assert!(facts.iter().any(|(label, _)| label == "Settings of work"));
-    assert!(!format!("{facts:?}").contains("run a command"));
+    for (advanced, text) in [
+        (false, "Subyard says: “said by the host”\n"),
+        (true, "said by the host\n"),
+    ] {
+        let facts = support(model.host(), None, advanced);
+        let work = facts.iter().find(|(label, _)| label == "Settings of work");
+        assert!(work.unwrap().1.starts_with(text), "{work:?}");
+        assert!(!format!("{facts:?}").contains("run a command"));
+    }
 }
 
 #[test]

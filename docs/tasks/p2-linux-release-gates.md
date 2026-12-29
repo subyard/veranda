@@ -42,5 +42,8 @@ Windows and macOS platform acceptance are deferred.
    notices, crash diagnostics; owner and permissions of the password helper; compressed 20/40 MiB and
    installed 40/80 MiB.
 
+10. [ ] Release workflow: a version tag builds the packages for amd64 and arm64, signs their origin and publishes
+   them with what [p2-self-update.md](p2-self-update.md) needs. The operator starts each release.
+
 ## Acceptance
 - Every gate passes on the same release candidate on X11 and Wayland.

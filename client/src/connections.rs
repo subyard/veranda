@@ -74,7 +74,7 @@ impl NavigationSelection {
         {
             return Err(NativeError::new(
                 "invalid_navigation",
-                "The saved view is invalid. Choose an available owner and yard.",
+                "The saved view cannot be used. Choose a host and a yard.",
             ));
         }
         Ok(())
@@ -174,6 +174,23 @@ enum Action {
     Remove(Record),
 }
 
+/// The file with the command of one terminal session. It is gone at the latest with this value,
+/// also if the terminal never starts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct SessionScript(PathBuf);
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+impl SessionScript {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for SessionScript {
+    fn drop(&mut self) {
+        // The script deletes itself when it runs.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub struct ConnectionStore {
     root: PathBuf,
     pending: HashMap<String, Pending>,
@@ -213,7 +230,7 @@ impl ConsentedConnection {
         if bytes != self.public_pin().as_bytes() {
             return Err(NativeError::new(
                 "changed_session_pin",
-                "The SSH session pin changed after acceptance. Review the connection again.",
+                "The connection changed after you accepted it. Review it again.",
             ));
         }
         Ok(())
@@ -322,7 +339,7 @@ impl ConnectionStore {
         if self.desktop_document()? != baseline {
             return Err(NativeError::new(
                 "desktop_state_changed",
-                "Veranda drafts changed in another process. Reopen the application before saving or executing an operation.",
+                "Another Veranda window changed the saved entries. Close this one and open it again.",
             ));
         }
         atomic_private_replace(&self.root.join(DESKTOP_FILE), bytes)
@@ -430,7 +447,7 @@ impl ConnectionStore {
             if record.destination != endpoint.destination {
                 return Err(NativeError::new(
                     "repair_endpoint_mismatch",
-                    "Host-key repair must use the registered endpoint.",
+                    "A new key can only be accepted for the saved address of the server.",
                 ));
             }
             Some(record.clone())
@@ -440,7 +457,7 @@ impl ConnectionStore {
         if existing.is_some_and(|record| record.public_host_key != key.key) && repair.is_none() {
             return Err(NativeError::new(
                 "host_key_changed",
-                "The registered SSH host key changed. Verify the replacement independently, then use Review server key.",
+                "The key of this server changed. Check the new one with somebody who runs the server, then choose “Review server key…”.",
             ));
         }
         let previous_fingerprint = repair
@@ -449,11 +466,19 @@ impl ConnectionStore {
             .map(|record| record.fingerprint.clone());
         let confirmation_required = existing.is_none_or(|record| record.public_host_key != key.key);
         let consequences = if repair.is_some() && confirmation_required {
-            vec!["Replace the pinned SSH host key only after a compatible RPC session confirms the same owner host identity.".into(), "Verify this replacement fingerprint independently before accepting.".into()]
+            vec![
+                "Accept the new key only if the same Subyard answers behind it.".into(),
+                "Compare the new fingerprint with one from somebody who runs the server.".into(),
+            ]
         } else if confirmation_required {
-            vec!["Trust this public SSH host key for this endpoint.".into(), "Register the owner host only after SSH authentication and compatible Yard RPC negotiation succeed.".into(), "Verify the fingerprint independently before accepting.".into()]
+            vec![
+                "Trust this key for this server.".into(),
+                "Add the server only if the sign-in works and its Subyard fits this Veranda."
+                    .into(),
+                "Compare the fingerprint with one from somebody who runs the server.".into(),
+            ]
         } else {
-            vec!["Connect using the previously accepted SSH host key.".into()]
+            vec!["Connect with the key that you accepted before.".into()]
         };
         let token = self.insert_pending(Pending {
             expires: Instant::now() + ASSESSMENT_TTL,
@@ -519,7 +544,7 @@ impl ConnectionStore {
         if confirmation_required && !confirmed {
             return Err(NativeError::new(
                 "consent_declined",
-                "The connection was not accepted. No host was registered.",
+                "The connection was not accepted. No server was added.",
             ));
         }
         if self.read()?.0 != pending.baseline {
@@ -686,7 +711,7 @@ impl ConnectionStore {
         if !safe_id(authoritative_host_id) {
             return Err(NativeError::new(
                 "invalid_owner_identity",
-                "Yard returned an invalid owner host identity.",
+                "Subyard on the server did not say which host it is.",
             ));
         }
         if session
@@ -696,7 +721,7 @@ impl ConnectionStore {
         {
             return Err(NativeError::new(
                 "repair_identity_mismatch",
-                "The replacement SSH key belongs to a different owner host. The registered trust was preserved.",
+                "Another Subyard answers behind the new key. The saved key was kept.",
             ));
         }
         let _lock = StoreLock::acquire(&self.root)?;
@@ -722,7 +747,7 @@ impl ConnectionStore {
             {
                 return Err(NativeError::new(
                     "connection_exists",
-                    "This owner host or endpoint is already registered. Use its existing connection or repair it.",
+                    "This server is connected already. Open it in the list.",
                 ));
             }
         }
@@ -748,7 +773,7 @@ impl ConnectionStore {
             if data.connections.len() >= CONNECTION_LIMIT {
                 return Err(NativeError::new(
                     "connection_limit",
-                    "Remove an unused connection before registering another host.",
+                    "Remove a server that you do not use before you connect another one.",
                 ));
             }
             data.connections.push(record.clone());
@@ -785,7 +810,7 @@ impl ConnectionStore {
             baseline,
             action: Action::Remove(record),
         })?;
-        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Remove this app's connection, its drafts and its pinned SSH host key. The remote host and its yards are unchanged.".into()] })
+        Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Veranda forgets this server, its saved key and changes that you did not apply. The server and its yards stay as they are.".into()] })
     }
 
     pub fn remove(
@@ -875,7 +900,7 @@ impl ConnectionStore {
                 if count >= 128 {
                     return Err(NativeError::new(
                         "editor_profile_limit",
-                        "The native editor profile limit was reached. Reuse an existing owner and yard profile.",
+                        "Veranda keeps no more editor setups. Open a yard that was open in the editor before.",
                     ));
                 }
                 create_private_dir(&target)?;
@@ -884,6 +909,25 @@ impl ConnectionStore {
         }
         ensure_private_root(&target.join("userdata/User"))?;
         Ok(target)
+    }
+
+    /// A new private file with the command of one terminal session.
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    pub(crate) fn write_session_script(&self, text: &str) -> Result<SessionScript, NativeError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        ensure_private_root(&self.root)?;
+        let path = self.root.join(format!(
+            "session-{}-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |time| time.as_secs()),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = create_private_file(&path)?;
+        let script = SessionScript(path);
+        file.write_all(text.as_bytes()).map_err(|_| store_io())?;
+        Ok(script)
     }
 
     /// Only generated public trust/config files are replaced. Existing editor
@@ -1132,7 +1176,7 @@ impl ConnectionStore {
 fn invalid_bundle() -> NativeError {
     NativeError::new(
         "invalid_launch_bundle",
-        "Native launch files must have bounded safe names and contain only non-secret metadata.",
+        "Veranda could not prepare the files for the editor.",
     )
 }
 fn safe_editor_id(id: &str) -> bool {
@@ -1310,37 +1354,37 @@ fn random_id() -> Result<String, NativeError> {
 fn store_io() -> NativeError {
     NativeError::new(
         "connection_store_io",
-        "Could not safely read or update the Veranda connection store. Check app-data access and try again.",
+        "Veranda could not read or save its list of servers. Check the access to its data folder, then try again.",
     )
 }
 fn invalid_store() -> NativeError {
     NativeError::new(
         "invalid_connection_store",
-        "The Veranda connection store is invalid or unsupported. Restore a valid app-data backup.",
+        "The list of servers that Veranda saved is damaged or from a newer version. Restore it from a backup.",
     )
 }
 fn unsafe_store() -> NativeError {
     NativeError::new(
         "unsafe_connection_store",
-        "The Veranda connection store must be private, owned by the current user, and free of symlinks.",
+        "The data folder of Veranda must belong to you, be closed to others and contain no links.",
     )
 }
 fn stale() -> NativeError {
     NativeError::new(
         "stale_assessment",
-        "The connection store changed after review. Review the current connection again.",
+        "The list of servers changed after you reviewed the connection. Review it again.",
     )
 }
 fn invalid_assessment() -> NativeError {
     NativeError::new(
         "invalid_assessment",
-        "This connection review was already used, cancelled, or does not match the requested action.",
+        "This review of a connection is over. Start again.",
     )
 }
 fn expired() -> NativeError {
     NativeError::new(
         "assessment_expired",
-        "The connection review expired. Review the current host key again.",
+        "The time to review the connection is over. Start again.",
     )
 }
 fn changed_registration() -> NativeError {
@@ -1352,7 +1396,7 @@ fn changed_registration() -> NativeError {
 fn not_found() -> NativeError {
     NativeError::new(
         "connection_not_found",
-        "This connection is no longer registered. Refresh the connection list.",
+        "This server is no longer in the list. Refresh and try again.",
     )
 }
 
@@ -1409,7 +1453,7 @@ fn check_private_file(path: &Path) -> Result<(), NativeError> {
 fn open_private_read(path: &Path) -> Result<File, NativeError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            NativeError::new("store_missing", "Connection store is not yet created.")
+            NativeError::new("store_missing", "There is no list of servers yet.")
         } else {
             store_io()
         }

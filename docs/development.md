@@ -109,7 +109,8 @@ screenshots, and the full log `short.log`.
 
 The `remote` lane runs `dev/e2e/veranda-remote.sh ENGINE_VERSION` independently of the GUI build.
 It installs the staged runtime in private fixture state and checks system-agent SSH, typed trust,
-pinned keys, changed-key refusal and owner discovery. It needs OpenSSH server/client and Rust;
+pinned keys, changed-key refusal and owner discovery. A second `sshd` without a forced command checks
+that the engine is found only in `~/.local/bin` of a private home, over SSH and locally. It needs OpenSSH server/client and Rust;
 it makes no system changes. On failure it uploads private fixture logs as `e2e-LANE-VERSION`.
 
 ## Delivery gates
@@ -123,6 +124,29 @@ acceptance. The [UX contract](veranda/README.md) and
 [resource budgets](https://github.com/subyard/subyard/blob/ed92cc1870874049235f28e858c605e7996cfa57/docs/reference/control-plane-architecture.md#veranda-resource-budgets)
 define those requirements. Native client checks establish backend behavior; desktop delivery
 needs its own acceptance.
+
+## Finding the engine
+
+[`client/src/engine.rs`](../client/src/engine.rs) has both lookups of the
+[decision](decisions.md#finding-the-engine). Every start of `yard` uses one of them: sessions, protected
+streams, shells and the local editor.
+
+- `local()` takes the first regular file, or link to one, that the user may execute. Relative `PATH`
+  entries are skipped. Nothing is cached, so Refresh finds a new installation. Only Linux has a local
+  engine; elsewhere the function does not search.
+- `remote(words)` puts `exec sh -c '...'` before the words `yard ...`. The words become arguments of `sh`,
+  so the command text stays fixed. `exec` keeps the input, output and exit code of the engine. A forced
+  command on the owner gets the whole line in `SSH_ORIGINAL_COMMAND`; the words follow the script.
+
+| Error code | Meaning |
+| --- | --- |
+| `yard_not_found` | no engine on this computer |
+| `yard_not_installed` | no engine on the remote owner: exit code 127 and the fixed line of the lookup |
+| `transport_unavailable` | an engine was found but could not be started; remotely exit code 126 or 127 without that line |
+
+An engine that starts and ends before it answers is `disconnected`. The tests start stand-ins from a
+temporary home, here and through each installed login shell. The [`remote` lane](#physical-lanes) does it
+with a released engine and a real `sshd`.
 
 ## Protected streams
 
@@ -181,9 +205,26 @@ the session is a minute old, so an owner that keeps refusing reads is reconnecte
 A held plan is dropped, and no plan or execution is repeated. A review of such a plan, or of one
 whose connection was lost, ends in the window.
 
-A refusal with source `host` shows the owner's next step only for the codes in `HOST_CODES`
-(`client/src/refusals.rs`), whose published text has no command. For every other code Veranda says
-that the step is not offered yet. The owner's description of the refusal is always shown.
+A refusal is shown in the owner's words, with its next step. If it also has a command, or if its source is
+`host` and its code is not in `HOST_CODES` (`client/src/refusals.rs`), the block "Veranda cannot do this yet"
+stands beside them.
+
+`wording::consequence()` has a sentence for each known text of a plan. A text is known only as a whole, and each
+place in braces takes one checked name, path or number. Every other text is a quotation made by `words::said()`,
+which changes nothing but inner quotation marks. The texts that released engines sent are in
+[`subyard-texts.tsv`](../desktop/src/subyard-texts.tsv), each with its sentence or without one if it is shown word
+for word. A new text of an engine is added there first. The titles of settings are in
+[`setting-titles.tsv`](../client/src/setting-titles.tsv); a client test compares them with the released engines.
+
+[`detector_tests.rs`](../desktop/src/detector_tests.rs) finds setting names, codes, identifiers and commands outside
+a quotation. The tests run it over that list, and `Fixture::wait` in
+[`window_tests.rs`](../desktop/src/window_tests.rs) runs it over every text on the screen, under the pointer and in
+the menus, and over what a field starts with, each time a window test waits for a state. A new word after "yard"
+and a new name in a fixture are added to its lists.
+
+The window writes texts through the functions in [`rows.rs`](../desktop/src/window/rows.rs), which call
+`words::visible()` for hidden characters. The client and the library never do. `Fixture::wait` also fails on such a
+character, and one window test gives U+202E to every free text of the synthetic host.
 
 Response enum values are open except frame type/version, exact-plan effect and confirmation,
 confirmation-request default, step decisions, schema/stepSchema and result schemaVersion.

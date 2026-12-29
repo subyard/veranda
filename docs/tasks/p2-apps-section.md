@@ -2,7 +2,8 @@
 
 **Goal:** a yard has one place, Apps, that says for each app whether it works, what is wrong first,
 and offers one button for it.
-**Status:** not started
+**Status:** in progress: the part without the window is written and reviewed, but not merged; the page and
+its switches remain.
 
 ## Facts
 - Design: [design/apps.md](design/apps.md), scenes in [design/README.md](design/README.md#mockup).

@@ -14,6 +14,14 @@ import pwd
 ROOT = Path(__file__).resolve().parents[1]
 
 HOST_RPC = ['yard', 'rpc', '--stdio']
+# The fixed text of client/src/engine.rs; a test there compares the two.
+ENGINE_LOOKUP = """for yard in "$(command -v yard)" "$HOME/.local/bin/yard"; do [ -f "$yard" ] && [ -x "$yard" ] && exec "$yard" "$@"; done; echo "veranda: yard not found" >&2; exit 127"""
+
+
+def owner_argv(command):
+    """The words for yard behind the fixed lookup of the engine; nothing for any other command."""
+    argv = shlex.split(command)
+    return argv[4:] if argv[:4] == ['exec', 'sh', '-c', ENGINE_LOOKUP] else []
 
 
 def allowed_rpc(argv, yards):
@@ -133,7 +141,7 @@ def owned_ssh(gui, proc=Path('/proc')):
                 continue
             argv = (path / 'cmdline').read_bytes().decode().strip('\0').split('\0')
             delimiter = argv.index('--')
-            route = shlex.split(argv[delimiter + 2]) if len(argv) == delimiter + 3 else []
+            route = owner_argv(argv[delimiter + 2]) if len(argv) == delimiter + 3 else []
             aliases = [value.removeprefix('HostKeyAlias=') for value in argv if value.startswith('HostKeyAlias=')]
             if len(aliases) != 1:
                 continue
@@ -205,7 +213,7 @@ def ssh_owner_argv(state, port, account, *, agent_only=False):
             '-p', str(port)]
     if agent_only:
         argv += ['-o', 'IdentityFile=none']
-    return argv + ['--', account + '@127.0.0.1', 'yard']
+    return argv + ['--', account + '@127.0.0.1', "exec sh -c '" + ENGINE_LOOKUP + "' yard"]
 
 
 def start(state, engine, env, remote_env, run, service, probe, *, sshd='/usr/sbin/sshd', log_level='QUIET'):
@@ -228,10 +236,10 @@ def start(state, engine, env, remote_env, run, service, probe, *, sshd='/usr/sbi
     captured_yards = sorted(path.name for path in (Path(remote_env['SUBYARD_CONFIG_HOME']) / 'yards').iterdir() if path.is_dir() and not path.is_symlink())
     assert len(captured_yards) == 20 and all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', name) for name in captured_yards)
     details['captured_rpc_yards'] = captured_yards
-    forced = '#!/usr/bin/python3\nimport importlib.util,os,pathlib,shlex,time\n'
+    forced = '#!/usr/bin/python3\nimport importlib.util,os,pathlib,time\n'
     forced += 'root=pathlib.Path(' + repr(str(state)) + ')\n'
-    forced += 'args=shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND",""))\n'
     forced += 'spec=importlib.util.spec_from_file_location("ssh_fixture",' + repr(str(ROOT / 'desktop/ssh-fixture.py')) + ')\nhelper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)\n'
+    forced += 'args=helper.owner_argv(os.environ.get("SSH_ORIGINAL_COMMAND",""))\n'
     forced += 'assert helper.allowed_rpc(args,' + repr(captured_yards) + ')\n'
     forced += 'if helper.maybe_block(root,args,os.environ.get("SSH_CONNECTION","")):\n time.sleep(60)\n'
     forced += 'engine=' + repr(str(engine.resolve())) + '\nos.execve(engine,[engine]+args[1:],' + repr(remote_env) + ')\n'

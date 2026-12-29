@@ -52,7 +52,7 @@ fn confirm(op: &mut Operation<&'static str>) -> Option<&'static str> {
     Some(plan)
 }
 fn buttons<P>(op: &Operation<P>) -> Vec<Button> {
-    let bar = op.bar().expect("the bar is there");
+    let bar = op.bar(false).expect("the bar is there");
     bar.buttons.iter().map(|(button, _)| *button).collect()
 }
 
@@ -68,7 +68,7 @@ fn late_results_and_interrupted_operations_never_become_success() {
         (op.phase, &op.outcome),
         (Phase::Finished, &Some(Outcome::Unknown))
     );
-    assert_eq!(op.bar(), None, "the saved note has its own line");
+    assert_eq!(op.bar(false), None, "the saved note has its own line");
     assert!(!op.terminal("operation-1", "completed", None));
     assert_eq!(op.outcome, Some(Outcome::Unknown));
     assert!(op.executable(at(1)).is_none());
@@ -179,7 +179,17 @@ fn step(decision: &str, consequence: &str) -> Value {
     json!({"id": decision, "target": "yard web", "observed": "a", "desired": "b",
         "decision": decision, "verify": "read it", "consequence": consequence})
 }
+/// Marked as the words of Subyard.
+fn words(texts: &[&str]) -> Vec<String> {
+    let texts = texts.iter();
+    texts
+        .map(|text| format!("Subyard says: “{text}”"))
+        .collect()
+}
 fn judged(confirmation: &str, plan: Value) -> Judgement {
+    judged_with(confirmation, plan, false)
+}
+fn judged_with(confirmation: &str, plan: Value, advanced: bool) -> Judgement {
     let assessment = serde_json::from_value(plan["assessment"].clone()).unwrap();
     let request = serde_json::from_value(plan["confirmationRequest"].clone()).unwrap();
     let steps: Vec<_> = serde_json::from_value(plan["steps"].clone()).unwrap();
@@ -198,6 +208,7 @@ fn judged(confirmation: &str, plan: Value) -> Judgement {
             steps: &steps,
             digest: "abc",
         },
+        advanced,
     )
 }
 
@@ -232,8 +243,8 @@ fn a_plan_that_changes_nothing_says_so_and_a_skipped_step_promises_nothing() {
         assert_eq!(
             shown.consequences,
             [
-                "Only if it is needed: A link is made.",
-                "A file is written."
+                "Only if it is needed: Subyard says: “A link is made.”",
+                "Subyard says: “A file is written.”"
             ]
         );
         assert_eq!(shown.changes, "this yard");
@@ -254,23 +265,36 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
     let shown = judged("prompt-default-yes", plan.clone());
     assert_eq!(
         shown.consequences,
-        [
+        words(&[
             "Stops it.",
             "Work that runs there ends.",
             "Sessions are closed."
-        ]
+        ])
     );
     let yes = "Yes. To go back, start it again.";
     assert_eq!(shown.undo.as_deref(), Some(yes));
     assert!(!shown.guarded && shown.warnings.is_empty());
     let said: Vec<_> = shown.said.iter().map(|(_, text)| text.as_str()).collect();
+    let plain = [
+        "The host asks for one and suggests: yes.",
+        "Subyard says: “Stop the yard”",
+    ];
+    assert_eq!(said, plain);
+    // Advanced details stand beside that.
+    let advanced = judged_with("prompt-default-yes", plan.clone(), true);
+    assert_eq!(advanced.consequences, shown.consequences);
+    let said: Vec<_> = advanced
+        .said
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(said[..2], plain);
     assert_eq!(
-        said,
+        said[2..],
         [
             "atlas (local-owner)",
-            "The host asks for one and suggests: yes.",
-            "Stop the yard",
             "mutation, reversible, yard-runtime",
+            "Stops it.\nWork that runs there ends.\nSessions are closed.",
             "abc"
         ]
     );
@@ -308,6 +332,18 @@ fn everything_that_the_host_says_about_a_plan_is_shown_once() {
 
 /// Shaped like the plan of a host for the start of a yard: nothing to confirm, no assessment.
 #[test]
+fn two_things_that_read_alike_stay_two() {
+    let text = |id: u32| {
+        format!("Install or upgrade Incus, initialize storage and grant the operator native socket access; storage pool default; operator UID {id}")
+    };
+    let steps = [text(1000), text(1001), text(1000)].map(|text| step("apply", &text));
+    let shown = judged("prompt", json!({"steps": steps}));
+    assert_eq!(shown.consequences.len(), 2);
+    assert!(shown.consequences[0].contains("The account with number 1000"));
+    assert!(shown.consequences[1].contains("The account with number 1001"));
+}
+
+#[test]
 fn a_plan_that_needs_no_confirmation_gets_no_warning() {
     let consequences = [
         "The yard uses memory and processor time",
@@ -321,7 +357,7 @@ fn a_plan_that_needs_no_confirmation_gets_no_warning() {
     let shown = judged("never", plan);
     assert_eq!(shown.undo, None);
     assert!(shown.warnings.is_empty() && !shown.guarded);
-    assert_eq!(shown.consequences, consequences);
+    assert_eq!(shown.consequences, words(&consequences));
     assert_eq!(shown.changes, "this yard");
 }
 
@@ -366,8 +402,9 @@ fn retryable_nonstart_restores_the_same_review_and_admits_only_one_retry() {
             assert_eq!(op.operation_id.as_deref(), Some("operation-1"));
             assert_eq!(op.executable(at(1)), Some(&"plan-1"));
             assert_eq!(op.request_discard(), Some(&"plan-1"));
-            let bar = op.bar().unwrap();
-            assert!(bar.detail.starts_with("Nothing was started") && bar.detail.contains(code));
+            let bar = op.bar(false).unwrap();
+            assert!(bar.detail.starts_with("Nothing was started") && !bar.detail.contains(code));
+            assert!(op.bar(true).unwrap().detail.ends_with(&format!("({code})")));
             assert_eq!(buttons(&op), [Button::Review, Button::Discard]);
             assert_eq!(confirm(&mut op), Some("plan-1"));
             assert!(op.note.is_none() && confirm(&mut op).is_none());
@@ -388,7 +425,10 @@ fn nonretryable_nonstart_finishes_and_drops_the_review() {
         assert_eq!(op.phase, Phase::Finished);
         assert!(op.plan.is_none() && confirm(&mut op).is_none());
         assert_eq!(op.failure().unwrap().code, code);
-        assert_eq!(op.bar().unwrap().detail, "Nothing was sent to the host.");
+        assert_eq!(
+            op.bar(false).unwrap().detail,
+            "Nothing was sent to the host."
+        );
     }
 }
 
@@ -401,12 +441,12 @@ fn refused_deferred_discard_returns_to_an_ordinary_review() {
     assert!(op.pending_discard() && !op.cancel_planning());
     assert_eq!(op.request_discard(), Some(&"plan-1"));
     op.discard_refused();
-    assert_eq!(op.bar().unwrap().detail, BUSY_DISCARD);
+    assert_eq!(op.bar(false).unwrap().detail, BUSY_DISCARD);
     assert!(!op.pending_discard());
     assert_eq!(op.executable(at(1)), Some(&"plan-1"));
     assert_eq!(op.request_discard(), Some(&"plan-1"));
     op.discard_admitted();
-    assert_eq!((op.phase, op.bar()), (Phase::Discarding, None));
+    assert_eq!((op.phase, op.bar(false)), (Phase::Discarding, None));
     assert!(op.plan.is_none() && !op.discard_requested);
     assert!(op.executable(at(1)).is_none());
 }
@@ -420,7 +460,7 @@ fn cancellation_targets_only_a_running_operation_and_reports_refusal() {
     op.phase = Phase::Running;
     op.cancel_refused();
     assert_eq!(
-        (op.phase, op.bar().unwrap().detail.as_str()),
+        (op.phase, op.bar(false).unwrap().detail.as_str()),
         (Phase::Running, BUSY_CANCEL)
     );
     op.cancel_admitted();
@@ -431,15 +471,13 @@ fn cancellation_targets_only_a_running_operation_and_reports_refusal() {
     // A request that was not sent leaves an operation that can be cancelled again.
     op.cancel_answered(Err(NativeError::new("request_capacity", "Retry.")));
     assert_eq!(op.phase, Phase::Running);
-    assert!(op
-        .bar()
-        .unwrap()
-        .detail
-        .contains("runs on. (request_capacity)"));
+    assert!(op.bar(false).unwrap().detail.ends_with("runs on."));
+    let shown = op.bar(true).unwrap().detail;
+    assert!(shown.ends_with("runs on. (request_capacity)"));
     assert_eq!(op.cancel_target(), Some("operation-1"));
     // The session that runs it may not be able to.
     op.cancellation = Some("Needs an update.".into());
-    let bar = op.bar().unwrap();
+    let bar = op.bar(false).unwrap();
     assert_eq!(
         bar.buttons[1],
         (Button::Cancel, Some("Needs an update.".into()))
@@ -454,7 +492,9 @@ fn a_failure_says_what_was_reported_without_a_command() {
     let mut op = reviewing();
     op.phase = Phase::Running;
     let mut error = NativeError::new("precondition-blocked", "Subyard refused it.");
-    assert_eq!(causes(&error), [("Subyard refused it.".to_owned(), None)]);
+    let plain = causes(&error);
+    assert_eq!(plain.rows, [("Subyard refused it.".to_owned(), None)]);
+    assert_eq!(plain.missing, None);
     let refusal: serde_json::Value = serde_json::from_str(include_str!(
         "../../contract/yard-rpc/v1/fixtures/error-gate-refusal.json"
     ))
@@ -467,10 +507,90 @@ fn a_failure_says_what_was_reported_without_a_command() {
     assert!(op.terminal("operation-1", "failed", Some(&error)));
     let shown = causes(op.failure().unwrap());
     assert!(
-        !shown.is_empty() && !format!("{shown:?}").contains("yard -Y"),
+        !shown.rows.is_empty() && !format!("{shown:?}").contains("yard -Y"),
         "{shown:?}"
     );
     assert_eq!(buttons(&op), [Button::Details, Button::Dismiss]);
+}
+
+#[test]
+fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
+    let with = |refusal: Value| {
+        let mut error = NativeError::new("a", "b");
+        let data = json!({"schemaVersion": 1, "refusals": [refusal]});
+        error.refusals = veranda_lib::refusals::parse(&data).ok();
+        causes(&error)
+    };
+    let action = json!({"verb": "migrate", "command": "yard migrate"});
+    let shown = with(
+        json!({"source": "config", "code": "x", "text": "HOST_LINKS is old", "action": action}),
+    );
+    assert_eq!(
+        shown.rows,
+        [("Subyard says: “HOST_LINKS is old”".to_owned(), None)]
+    );
+    assert!(shown.missing.is_some());
+    let shown = with(
+        json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT", "action": action}),
+    );
+    // What the command does is still missing in Veranda.
+    let next = "What helps, as Subyard says: “change SSH_PORT”";
+    assert_eq!(shown.rows[0].1.as_deref(), Some(next));
+    assert!(shown.missing.is_some());
+    let shown =
+        with(json!({"source": "config", "code": "x", "text": "t", "next": "change SSH_PORT"}));
+    assert_eq!(shown.rows[0].1.as_deref(), Some(next));
+    assert_eq!(shown.missing, None);
+    let shown = with(
+        json!({"source": "host", "code": "root-authorization-unavailable",
+        "text": "t", "next": "run yard init"}),
+    );
+    assert_eq!(
+        shown.missing,
+        Some("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+    );
+    let shown = with(json!({"source": "config", "code": "x", "text": "t"}));
+    assert_eq!((shown.rows[0].1.as_ref(), shown.missing), (None, None));
+}
+
+#[test]
+fn steps_are_told_in_words_and_with_advanced_details_as_subyard_has_them() {
+    let step = |decision: &str, id: &str, consequence: &str| {
+        let step = json!({"id": id, "target": "yard web", "observed": "fingerprint:1", "desired": "b",
+            "decision": decision, "verify": "read it", "consequence": consequence});
+        Step::new(&serde_json::from_value(step).unwrap())
+    };
+    let plan = [
+        step("apply", "init.host-id", "record owner HostID atlas"),
+        step(
+            "conditional",
+            "init.runtime.a",
+            "refresh installed profile runtime orca-runtime",
+        ),
+        step(
+            "conditional",
+            "init.runtime.b",
+            "refresh installed profile runtime orca-runtime",
+        ),
+        step("skip", "config.set", "set SSH_PORT"),
+    ];
+    let own = |title: &str, text: &str| (title.to_owned(), text.to_owned());
+    let parts = "Updates the installed part for Orca.";
+    assert_eq!(
+        steps(&plan, false),
+        [
+            own("Gives this host the lasting name atlas.", ""),
+            own(parts, "Only if it is needed."),
+            own("A step that is skipped", "It changes nothing."),
+        ]
+    );
+    let shown = steps(&plan, true);
+    assert_eq!(shown.len(), plan.len());
+    assert_eq!(shown[1].0, parts);
+    assert_eq!(
+        shown[1].1,
+        "Only if it is needed.\ninit.runtime.a · conditional · yard web\nfingerprint:1 → b\nrefresh installed profile runtime orca-runtime\nVerify: read it"
+    );
 }
 
 #[test]
@@ -525,21 +645,21 @@ fn the_password_is_promised_only_as_far_as_the_plan_says() {
 fn a_planning_that_takes_long_says_so_and_can_be_cancelled_the_whole_time() {
     let mut op = reviewing();
     op.phase = Phase::Planning;
-    let first = op.bar().unwrap();
+    let first = op.bar(false).unwrap();
     assert_eq!(first.buttons, [(Button::Cancel, None)]);
     assert!(!op.takes_long(op.request + 1), "another request");
-    assert_eq!(op.bar().unwrap(), first);
+    assert_eq!(op.bar(false).unwrap(), first);
     assert!(op.takes_long(op.request));
-    let long = op.bar().unwrap();
+    let long = op.bar(false).unwrap();
     assert!(long.detail.contains("can take a minute"));
     assert_eq!(long.buttons, first.buttons);
     assert!(op.cancel_planning());
-    let bar = op.bar().unwrap();
+    let bar = op.bar(false).unwrap();
     assert!(bar.title.starts_with("Cancelling: "));
     assert_eq!(bar.buttons, [(Button::Cancel, Some(String::new()))]);
 
     // A timer that comes after the plan changes nothing.
     let mut op = reviewing();
-    let bar = op.bar();
-    assert!(!op.takes_long(op.request) && op.bar() == bar);
+    let bar = op.bar(false);
+    assert!(!op.takes_long(op.request) && op.bar(false) == bar);
 }

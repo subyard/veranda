@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{glib, Orientation};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::checks::Known;
+use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::settings::{
     environments, nothing, rows, set_arguments, unset_arguments, view, Editor, Filter, Layer,
@@ -16,8 +16,9 @@ use subyard_veranda::settings::{
 use subyard_veranda::state::{AppState, Scope, StateKey};
 use subyard_veranda::status::Icon;
 use subyard_veranda::wording;
-use veranda_lib::client::{Part, Setting};
+use veranda_lib::client::Setting;
 use veranda_lib::functions::Subyard;
+use veranda_lib::words::hidden;
 
 /// The open object, for a page and its dialog.
 #[derive(Clone, Copy)]
@@ -102,7 +103,7 @@ impl SettingLine {
         self.value.set_visible(!narrow);
         self.below.set_visible(narrow && !setting.value.is_empty());
         // Only a value that is longer than its place is cut.
-        let chars = (setting.value.chars().count() as i32).min(VALUE_CHARS);
+        let chars = (visible(&setting.value).chars().count() as i32).min(VALUE_CHARS);
         if self.value.width_chars() != chars {
             self.value.set_width_chars(chars);
         }
@@ -135,7 +136,7 @@ impl SettingsPage {
         let page = gtk::Box::new(Orientation::Vertical, 18);
         let about = page_head(&page, "Settings");
         let placeholder = crate::placeholder::Placeholder::new();
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         let content = gtk::Box::new(Orientation::Vertical, 18);
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search by name or value")
@@ -229,18 +230,14 @@ impl SettingsPage {
         let about = match &scope.yard {
             Some(yard) => format!("What applies to yard {yard} {}.", wording::on(object.host)),
             None => format!(
-                "Values of {} and values shared by all hosts.",
-                wording::within(object.host)
+                "Values of {} and values for {}.",
+                wording::within(object.host),
+                wording::SHARED
             ),
         };
         set_text(&self.about, &about);
-        let (settings, missing) = match known.part {
-            Some(Part::Read(settings)) => (Some(settings), None),
-            Some(Part::Unavailable(answer)) => (None, Some(answer.text.clone())),
-            Some(Part::Failed(error)) => (None, Some(error.summary())),
-            None => (None, None),
-        };
-        self.placeholder.show(missing.as_deref());
+        let (settings, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         self.content.set_visible(missing.is_none());
         self.checking.set_visible(!known.current && known.asked);
         for filter in &self.filters {
@@ -385,6 +382,7 @@ pub struct SettingDialog {
     text_box: gtk::Box,
     text_label: gtk::Label,
     locked: gtk::Label,
+    placeholder: crate::placeholder::Placeholder,
     effect: gtk::Label,
     note: Note,
     discard: gtk::Button,
@@ -392,8 +390,10 @@ pub struct SettingDialog {
     /// The setting that is shown, for the object that it was opened on.
     open: RefCell<Option<(u64, Scope, String)>>,
     view: RefCell<Option<SettingView>>,
-    /// The values of the choice.
-    values: RefCell<Vec<String>>,
+    /// The values of the choice, and what the user reads for them.
+    values: RefCell<Vec<(String, String)>>,
+    /// A text that the editor shows with signs and does not let edit.
+    raw: RefCell<Option<String>>,
     /// The program writes into the editors.
     writing: Cell<bool>,
     sender: Sender,
@@ -437,6 +437,8 @@ impl SettingDialog {
         content.append(&editors);
         let locked = quiet_text("");
         content.append(&locked);
+        let placeholder = crate::placeholder::Placeholder::new();
+        content.append(&placeholder.root);
         let effect = quiet_text("");
         content.append(&effect);
         let (dialog, note, buttons) = super::operation_bar::noted("Setting", &content, "dim-label");
@@ -461,6 +463,7 @@ impl SettingDialog {
             text_box,
             text_label,
             locked,
+            placeholder,
             effect,
             note,
             discard,
@@ -468,6 +471,7 @@ impl SettingDialog {
             open: RefCell::default(),
             view: RefCell::default(),
             values: RefCell::default(),
+            raw: RefCell::default(),
             writing: Cell::new(false),
             sender: sender.clone(),
         });
@@ -523,6 +527,9 @@ impl SettingDialog {
     }
     fn written_text(&self) -> Option<String> {
         Some(match self.editor()? {
+            Editor::Line | Editor::Text if self.raw.borrow().is_some() => {
+                self.raw.borrow().clone()?
+            }
             Editor::Line => self.line.text().into(),
             Editor::Text => {
                 let buffer = self.text.buffer();
@@ -531,7 +538,7 @@ impl SettingDialog {
             }
             Editor::Choice(_) => {
                 let chosen = self.choice.selected() as usize;
-                self.values.borrow().get(chosen)?.clone()
+                self.values.borrow().get(chosen)?.0.clone()
             }
         })
     }
@@ -603,7 +610,7 @@ impl SettingDialog {
             self.allow(object, false, false);
             return;
         };
-        let shown = view(setting, &scope, object.host, subyard);
+        let shown = view(setting, &scope, object.host, subyard, object.state.advanced);
         let field = format!("{DRAFT}{name}");
         let draft = object.state.value(key, &field);
         self.show(&shown, draft);
@@ -628,6 +635,8 @@ impl SettingDialog {
         set_text(&self.effect, &shown.effect);
         set_text(&self.locked, shown.locked.as_deref().unwrap_or_default());
         self.locked.set_visible(shown.locked.is_some());
+        let missing = shown.missing.clone().map(Missing::NotYet);
+        self.placeholder.show(missing.as_ref());
         self.editors.set_visible(shown.editor.is_some());
         let label = match &shown.range {
             Some(range) => format!("New value · {range}"),
@@ -643,37 +652,42 @@ impl SettingDialog {
             _ => None,
         };
         self.choice.set_visible(choices.is_some());
+        *self.raw.borrow_mut() =
+            (choices.is_none() && text.contains(hidden)).then(|| text.to_owned());
         match &shown.editor {
             Some(Editor::Line) => {
                 if self.line.title() != label {
                     self.line.set_title(&label);
                 }
-                if self.line.text() != text {
-                    self.line.set_text(text);
-                }
+                fill(&self.line, text);
             }
             Some(Editor::Text) => {
                 set_text(&self.text_label, &label);
                 let buffer = self.text.buffer();
                 let (start, end) = buffer.bounds();
-                if buffer.text(&start, &end, true) != text {
-                    buffer.set_text(text);
+                let drawn = visible(text);
+                if buffer.text(&start, &end, true) != *drawn {
+                    buffer.set_text(&drawn);
                 }
+                self.text.set_editable(drawn == text);
             }
             Some(Editor::Choice(choices)) => {
                 let mut choices = choices.clone();
-                // A value that the host does not offer any more is still the one in force.
+                // A value that the host does not offer any more can still be in force or a draft.
                 if !choices.iter().any(|(value, _)| value == text) {
-                    choices.insert(0, (text.to_owned(), format!("{text} (now)")));
+                    let state = match text == shown.value {
+                        true => "now",
+                        false => "not offered any more",
+                    };
+                    choices.insert(0, (text.to_owned(), format!("{text} ({state})")));
                 }
-                let values: Vec<_> = choices.iter().map(|(value, _)| value.clone()).collect();
-                if *self.values.borrow() != values {
-                    let names: Vec<_> = choices.iter().map(|(_, name)| &**name).collect();
-                    self.choice.set_model(Some(&gtk::StringList::new(&names)));
-                    *self.values.borrow_mut() = values;
+                if *self.values.borrow() != choices {
+                    let names = choices.iter().map(|(_, name)| &**name);
+                    self.choice.set_model(Some(&super::rows::choices(names)));
+                    *self.values.borrow_mut() = choices;
                 }
                 let values = self.values.borrow();
-                let chosen = values.iter().position(|value| value == text);
+                let chosen = values.iter().position(|(value, _)| value == text);
                 self.choice.set_selected(chosen.unwrap_or(0) as u32);
             }
             None => {}
@@ -694,11 +708,17 @@ impl SettingDialog {
         let changes = text.is_some_and(|text| view.changes(&text));
         allow(&self.review, object.changes, current && changes);
         self.discard.set_sensitive(draft && object.writable);
-        for button in [&self.review, &self.discard] {
-            button.set_visible(view.editor.is_some());
-        }
+        self.review.set_visible(view.editor.is_some());
+        self.discard.set_visible(view.editor.is_some() || draft);
         if !current {
             self.note.old(object.reading);
+        } else if draft && view.editor.is_none() {
+            self.note
+                .say("A draft is kept here, but the setting cannot be changed. You can discard the draft.");
+        } else if draft && self.raw.borrow().is_some() {
+            self.note.say(
+                "The text has an invisible character, shown as a sign. Discard the draft to write another one.",
+            );
         } else if draft {
             self.note
                 .say("Your text is kept here until it is saved on the host.");

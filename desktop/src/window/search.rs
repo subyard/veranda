@@ -69,7 +69,7 @@ impl SearchDialog {
             row.set_header(
                 new.map(|group| {
                     gtk::Label::builder()
-                        .label(group)
+                        .label(&*visible(group))
                         .xalign(0.0)
                         .ellipsize(gtk::pango::EllipsizeMode::End)
                         .css_classes(["caption-heading", "dim-label"])
@@ -216,7 +216,7 @@ fn line(hit: &Hit) -> gtk::ListBoxRow {
         (&hit.detail, &["caption", "dim-label"]),
     ] {
         let label = gtk::Label::builder()
-            .label(said)
+            .label(&*visible(said))
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(classes.to_vec())

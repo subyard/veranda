@@ -1,5 +1,5 @@
 //! Typed owner launch descriptors become fixed native invocations, never frontend paths.
-use crate::connections::{ConnectionStore, ConsentedConnection};
+use crate::connections::{ConnectionStore, ConsentedConnection, SessionScript};
 use crate::local_fleet::{safe_id, safe_name, NativeError};
 use crate::protocol::{DesktopAuthentication, SessionKind, SessionScope};
 use crate::{ssh, transport};
@@ -50,7 +50,7 @@ impl Descriptor {
         if matches!(self.kind, SessionKind::Unknown(_))
             || matches!(self.scope, SessionScope::Unknown(_))
         {
-            return Err(NativeError::new("session_unsupported", "The owner returned an unknown session kind or scope. Install a supported Subyard release."));
+            return Err(NativeError::new("session_unsupported", "This Veranda does not know the kind of session that the host offers. Update Veranda."));
         }
         if self.kind.as_str() != kind
             || self.yard_name != yard
@@ -91,7 +91,7 @@ impl Descriptor {
                 target.remote_authentication,
                 DesktopAuthentication::Unknown(_)
             ) {
-                return Err(NativeError::new("session_unsupported", "The owner returned an unknown desktop authentication policy. Install a supported Subyard release."));
+                return Err(NativeError::new("session_unsupported", "This Veranda does not know the way to sign in that the host asks for. Update Veranda."));
             }
             if host_scope
                 || self.local_arguments.as_ref() != Some(&expected)
@@ -171,7 +171,7 @@ pub fn launch(
         count.fetch_sub(1, Ordering::AcqRel);
         return Err(NativeError::new(
             "session_capacity",
-            "Close an existing Veranda terminal or editor window before opening another.",
+            "Close a terminal or editor window that Veranda opened before you open another one.",
         ));
     }
     let result = (|| {
@@ -207,13 +207,7 @@ pub fn launch(
                         ("userdata/User/settings.json", &settings),
                     ],
                 )?;
-                let mut command = Command::new(code_program());
-                command
-                    .args(["--wait", "--new-window", "--user-data-dir"])
-                    .arg(root.join("userdata"))
-                    .args(["--remote", &format!("ssh-remote+veranda-{editor_id}")])
-                    .arg(&target.folder_path);
-                command
+                open_folder(&root, editor_id, target)
             } else {
                 from_arguments(
                     descriptor
@@ -226,8 +220,9 @@ pub fn launch(
             owner_command(&descriptor, pin.as_ref())?
         };
         let display = display_command(&command)?;
+        let mut script = None;
         if descriptor.kind.as_str() != "vscode" {
-            command = terminal(command)?;
+            (command, script) = terminal(command, store)?;
         }
         // A Windows SSH child owns its new console. Explicit NUL handles would
         // override its keyboard and screen and immediately end an interactive shell.
@@ -238,10 +233,11 @@ pub fn launch(
                 .stderr(Stdio::null());
         }
         let mut child = command.spawn().map_err(|_| NativeError::new(
-            "session_tool_missing", "Install a terminal or VS Code with Remote SSH on this client. For CPU / RAM, install htop on the selected owner or open its shell."))?;
+            "session_tool_missing", "The program for this did not start. A shell needs a terminal on this computer, and a project in the editor needs VS Code with its Remote - SSH extension."))?;
         let count = count.clone();
         thread::spawn(move || {
             let _ = child.wait();
+            drop(script);
             drop(pin);
             count.fetch_sub(1, Ordering::AcqRel);
         });
@@ -252,9 +248,22 @@ pub fn launch(
     }
     result
 }
+fn open_folder(root: &Path, editor_id: &str, target: &CodeTarget) -> Command {
+    let mut command = Command::new(code_program());
+    command
+        .args(["--wait", "--new-window", "--user-data-dir"])
+        .arg(root.join("userdata"))
+        .args(["--remote", &format!("ssh-remote+veranda-{editor_id}")])
+        .arg(&target.folder_path);
+    command
+}
 fn from_arguments(arguments: &[String]) -> Result<Command, NativeError> {
     let (program, arguments) = arguments.split_first().ok_or_else(transport::invalid)?;
-    let mut command = Command::new(program);
+    let mut command = if program == "yard" {
+        Command::new(crate::engine::local()?)
+    } else {
+        Command::new(program)
+    };
     command.args(arguments);
     Ok(command)
 }
@@ -271,7 +280,7 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
     let extensions = ssh::bounded_output(&mut command, None).map_err(|_| {
         NativeError::new(
             "editor_unavailable",
-            "Veranda could not check VS Code. Install its code command and try again.",
+            "Veranda could not find VS Code with its command-line tool on this computer. Install both, then try again.",
         )
     })?;
     let installed = std::str::from_utf8(&extensions).is_ok_and(|output| {
@@ -289,7 +298,12 @@ pub(crate) fn require_remote_ssh() -> Result<(), NativeError> {
         ))
     }
 }
-fn terminal(command: Command) -> Result<Command, NativeError> {
+/// The command that opens a terminal, and the file that it needs until it ends.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn terminal(
+    command: Command,
+    store: &ConnectionStore,
+) -> Result<(Command, Option<SessionScript>), NativeError> {
     #[cfg(target_os = "linux")]
     {
         for (program, prefix) in [
@@ -304,36 +318,49 @@ fn terminal(command: Command) -> Result<Command, NativeError> {
                     .args(prefix)
                     .arg(command.get_program())
                     .args(command.get_args());
-                return Ok(terminal);
+                return Ok((terminal, None));
             }
         }
         Err(NativeError::new(
             "terminal_missing",
-            "Install xterm, GNOME Terminal, Konsole or XFCE Terminal on this client, then open the session again.",
+            "Install xterm, GNOME Terminal, Konsole or XFCE Terminal on this computer, then try again.",
         ))
     }
     #[cfg(target_os = "macos")]
     {
-        let script = format!(
+        let script = store.write_session_script(&session_script(&command)?)?;
+        let mut typed = Command::new("/bin/sh");
+        typed.arg(script.path());
+        let source = format!(
             "tell application \"Terminal\"\nactivate\nset sessionTab to do script {}\ndelay 1\nrepeat while busy of sessionTab\ndelay 1\nend repeat\nend tell",
-            serde_json::to_string(&display_command(&command)?).map_err(|_| transport::invalid())?
+            serde_json::to_string(&display_command(&typed)?).map_err(|_| transport::invalid())?
         );
         let mut terminal = Command::new("osascript");
-        terminal.args(["-e", &script]);
-        Ok(terminal)
+        terminal.args(["-e", &source]);
+        Ok((terminal, Some(script)))
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         let mut command = command;
         command.creation_flags(0x00000010);
-        Ok(command)
+        Ok((command, None))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = command;
         Err(transport::invalid())
     }
+}
+/// Terminal of macOS types a command into the shell, and a terminal cuts a typed line after 1024
+/// bytes. The command therefore goes into a file, and only the short start of it is typed.
+/// The shell has the file open, so its first line can delete it.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+fn session_script(command: &Command) -> Result<String, NativeError> {
+    Ok(format!(
+        "rm -f -- \"$0\"\nexec {}\n",
+        display_command(command)?
+    ))
 }
 #[cfg(target_os = "linux")]
 fn available(program: &str) -> bool {
@@ -381,6 +408,33 @@ fn ssh_config_path(path: &Path) -> Result<String, NativeError> {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_long_command_reaches_a_terminal_whole() {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = root.join(format!("veranda-session-{}", std::process::id()));
+        let store = ConnectionStore::new(root.clone());
+        let long = "a 'quoted' $word ".repeat(400);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf %s \"$1\"", "sh", &long]);
+        let script = store
+            .write_session_script(&session_script(&command).unwrap())
+            .unwrap();
+        let other = store.write_session_script("").unwrap();
+        assert_ne!(script.path(), other.path());
+        let mut typed = Command::new("/bin/sh");
+        typed.arg(script.path());
+        assert!(display_command(&typed).unwrap().len() < 1024);
+        let output = typed.output().unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), long);
+        // It deleted itself. The other one goes although nothing ran it.
+        assert!(!script.path().exists());
+        let path = other.path().to_owned();
+        assert!(path.exists());
+        drop(other);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn shared_launch_descriptors_bind_exact_context() {
         let current =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/yard-rpc/v1");
@@ -396,6 +450,25 @@ mod tests {
                 .validate(kind, "another", false, Some("Demo"))
                 .is_err());
         }
+    }
+    #[test]
+    fn the_folder_is_opened_exactly_as_the_host_names_it() {
+        let folder = "/projects/a\u{200c}b\u{202e}/src";
+        let fixture = include_str!("../../contract/yard-rpc/v1/fixtures/session-vscode.json");
+        let mut answer: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        answer["result"]["vscode"]["folderPath"] = serde_json::json!(folder);
+        // As it comes from the host.
+        let mut frame = vec![];
+        crate::local_fleet::write_frame(&mut frame, &answer).unwrap();
+        let answer: serde_json::Value =
+            crate::local_fleet::read_frame(&mut frame.as_slice()).unwrap();
+        let descriptor: Descriptor = serde_json::from_value(answer["result"].clone()).unwrap();
+        descriptor
+            .validate("vscode", "default", false, Some("Demo"))
+            .unwrap();
+        let target = descriptor.vscode.unwrap();
+        let command = open_folder(Path::new("/profile"), "one", &target);
+        assert_eq!(command.get_args().last().unwrap(), folder);
     }
     #[test]
     fn unknown_session_kind_and_scope_decode_but_cannot_launch() {
@@ -420,7 +493,7 @@ mod tests {
                 .validate("shell", "default", false, Some("Demo"))
                 .unwrap_err();
             assert_eq!(error.code, "session_unsupported");
-            assert!(error.message.contains("unknown session"));
+            assert!(error.message.contains("kind of session"));
         }
         let mut value = fixture["result"].clone();
         value["schemaVersion"] = serde_json::json!(2);
@@ -452,27 +525,11 @@ mod tests {
             .validate("vscode", "default", false, Some("Demo"))
             .unwrap_err();
         assert_eq!(error.code, "session_unsupported");
-        assert!(error.message.contains("unknown desktop authentication"));
+        assert!(error.message.contains("way to sign in"));
     }
     #[test]
     fn owner_arguments_cannot_request_arbitrary_execution() {
         let descriptor: Descriptor = serde_json::from_value(serde_json::json!({"schemaVersion":1,"kind":"shell","scope":"host","yardName":"default","ownerArguments":["sh","-c","anything"]})).unwrap();
         assert!(descriptor.validate("shell", "default", true, None).is_err());
-    }
-    #[test]
-    fn copy_shell_command_prepares_the_owner_invocation_without_a_terminal() {
-        let value: serde_json::Value = serde_json::from_str(include_str!(
-            "../../contract/yard-rpc/v1/fixtures/session-shell.json"
-        ))
-        .unwrap();
-        let descriptor: Descriptor = serde_json::from_value(value["result"].clone()).unwrap();
-        descriptor
-            .validate("shell", "default", false, Some("Demo"))
-            .unwrap();
-        let command = shell_command(descriptor, None).unwrap().command;
-        assert!(
-            command.contains("yard") && command.contains("default") && command.contains("Demo")
-        );
-        assert!(!command.contains("terminal") && !command.contains("xterm"));
     }
 }

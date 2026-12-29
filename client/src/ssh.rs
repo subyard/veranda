@@ -147,7 +147,7 @@ pub(crate) fn assess_host_key(endpoint: &Endpoint) -> Result<HostKey, NativeErro
                 if found.as_ref().is_some_and(|found| found != &key) {
                     return Err(NativeError::new(
                         "ambiguous_host_key",
-                        "The endpoint returned conflicting host keys. Verify the endpoint before connecting.",
+                        "The server showed two different keys. Check the address before you connect.",
                     ));
                 }
                 found = Some(key);
@@ -162,7 +162,7 @@ pub(crate) fn assess_host_key(endpoint: &Endpoint) -> Result<HostKey, NativeErro
     }
     Err(NativeError::new(
         "host_key_unavailable",
-        "SSH did not return a supported public host key. Check the address and SSH port.",
+        "The server showed no key that Veranda can use. Check the address and the port.",
     ))
 }
 
@@ -212,7 +212,7 @@ pub(crate) fn valid_fingerprint(value: &str) -> bool {
 fn invalid_key() -> NativeError {
     NativeError::new(
         "invalid_host_key",
-        "SSH returned an invalid public host key. Verify the endpoint before connecting.",
+        "The key of the server cannot be read. Check the address before you connect.",
     )
 }
 
@@ -238,7 +238,7 @@ fn pinned_command(
         .ok_or_else(|| {
             NativeError::new(
                 "invalid_store_path",
-                "The Veranda connection store path is unsupported.",
+                "The data folder of Veranda has a name that the SSH client cannot use.",
             )
         })?;
     let algorithm = key.split(' ').next().ok_or_else(invalid_key)?;
@@ -335,6 +335,7 @@ pub(crate) fn rpc_command(
     } else {
         format!("yard rpc {}", mode.flag())
     };
+    let remote_command = crate::engine::remote(&remote_command);
     command.args(["--", &endpoint.host, &remote_command]);
     // The transport reads OpenSSH's fixed phrases; this environment is not sent.
     command.env("LC_ALL", "C");
@@ -353,11 +354,14 @@ pub(crate) fn owner_command(
         return Err(invalid_launch());
     }
     let mut command = pinned_command(endpoint, pin_file, alias, key, tty)?;
-    let remote_command = arguments
+    let mut remote_command = arguments
         .iter()
         .map(|argument| shell_quote(argument))
         .collect::<Vec<_>>()
         .join(" ");
+    if arguments[0] == "yard" {
+        remote_command = crate::engine::remote(&remote_command);
+    }
     command.args(["--", &endpoint.host, &remote_command]);
     Ok(command)
 }
@@ -409,13 +413,13 @@ fn valid_owner_arguments(arguments: &[String]) -> bool {
     }
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 fn invalid_launch() -> NativeError {
     NativeError::new(
         "invalid_native_launch",
-        "Select a supported owner or yard action before opening the native tool.",
+        "This cannot be opened here. Choose a yard or a host and try again.",
     )
 }
 
@@ -439,7 +443,7 @@ pub(crate) fn bounded_output_until(
         .ok_or_else(|| {
             NativeError::new(
                 "ssh_timeout",
-                "The SSH tool did not finish in time. Try again.",
+                "The SSH client did not finish in time. Try again.",
             )
         })?;
     capture_with_timeout(command, input, remaining.min(COMMAND_TIMEOUT))
@@ -456,7 +460,7 @@ fn agent_readiness(command: &mut Command) -> Result<(), NativeError> {
     bounded_output(command, None).map(|_| ()).map_err(|_| {
         NativeError::new(
             "ssh_agent_unavailable",
-            "Start or unlock the system SSH agent and load an authorized key, then reconnect.",
+            "Start or unlock the SSH agent of the system and load a key that the server knows, then try again.",
         )
     })
 }
@@ -469,12 +473,15 @@ fn accepted(
 ) -> Result<Vec<u8>, NativeError> {
     if exited && status.is_ok_and(|status| status.success()) {
         captured.ok_or_else(|| {
-            NativeError::new("ssh_io_failed", "Could not read the SSH tool response.")
+            NativeError::new(
+                "ssh_io_failed",
+                "Veranda could not read the answer of the SSH client.",
+            )
         })
     } else {
         Err(NativeError::new(
             "ssh_probe_failed",
-            "SSH could not obtain or validate the host key. Check the address, SSH port and network.",
+            "The key of the server could not be read. Check the address, the port and your network.",
         ))
     }
 }
@@ -500,11 +507,14 @@ fn capture_with_timeout(
     let mut child = OwnedChild::spawn(command).map_err(|_| {
         NativeError::new(
             "ssh_tool_unavailable",
-            "Install OpenSSH client tools (ssh, ssh-keyscan and ssh-keygen) and try again.",
+            "Install the OpenSSH client on this computer, then try again.",
         )
     })?;
     let stdout = child.take_stdout().ok_or_else(|| {
-        NativeError::new("ssh_io_failed", "Could not read the SSH tool response.")
+        NativeError::new(
+            "ssh_io_failed",
+            "Veranda could not read the answer of the SSH client.",
+        )
     })?;
     let (sender, receiver) = mpsc::sync_channel(1);
     let reader = thread::spawn(move || {
@@ -534,21 +544,21 @@ fn capture_with_timeout(
                 Ok(Ok(_)) => {
                     error = Some(NativeError::new(
                         "ssh_output_limit",
-                        "The SSH tool returned too much data.",
+                        "The SSH client sent too much data.",
                     ));
                     break;
                 }
                 Ok(Err(_)) => {
                     error = Some(NativeError::new(
                         "ssh_io_failed",
-                        "Could not read the SSH tool response.",
+                        "Veranda could not read the answer of the SSH client.",
                     ));
                     break;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     error = Some(NativeError::new(
                         "ssh_io_failed",
-                        "Could not read the SSH tool response.",
+                        "Veranda could not read the answer of the SSH client.",
                     ));
                     break;
                 }
@@ -564,7 +574,7 @@ fn capture_with_timeout(
         if Instant::now() >= deadline {
             error = Some(NativeError::new(
                 "ssh_timeout",
-                "The SSH tool did not finish in time. Try again.",
+                "The SSH client did not finish in time. Try again.",
             ));
             break;
         }
@@ -577,19 +587,20 @@ fn capture_with_timeout(
     let _ = child.kill();
     let status = child.wait();
     if captured.is_none() && error.is_none() {
-        captured = match receiver.recv_timeout(Duration::from_millis(100)) {
+        // The pipe is closed by now. On a busy computer the reader may still wait for its turn.
+        captured = match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(bytes)) if bytes.len() <= MAX_CAPTURE => Some(bytes),
             Ok(Ok(_)) => {
                 error = Some(NativeError::new(
                     "ssh_output_limit",
-                    "The SSH tool returned too much data.",
+                    "The SSH client sent too much data.",
                 ));
                 None
             }
             _ => {
                 error = Some(NativeError::new(
                     "ssh_io_failed",
-                    "Could not read the SSH tool response.",
+                    "Veranda could not read the answer of the SSH client.",
                 ));
                 None
             }
@@ -632,7 +643,7 @@ mod tests {
         assert!(args.contains(&"-tt".into()));
         assert_eq!(
             args.last().unwrap(),
-            "'yard' '-Y' 'default' 'shell' 'project-1' '--' 'htop'"
+            &crate::engine::remote("'yard' '-Y' 'default' 'shell' 'project-1' '--' 'htop'")
         );
         for invalid in [
             vec!["ssh", "-i", "private.pem"],
@@ -720,7 +731,7 @@ mod tests {
         let error = agent_readiness(&mut absent).unwrap_err();
         assert_eq!(error.code, "ssh_agent_unavailable");
         assert!(!error.message.contains("synthetic"));
-        assert!(error.message.contains("system SSH agent"));
+        assert!(error.message.contains("SSH agent of the system"));
     }
     #[test]
     fn percent_tokens_in_app_owned_pin_paths_are_literal() {
@@ -757,7 +768,8 @@ mod tests {
         assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
         assert!(args.contains(&"GlobalKnownHostsFile=none".into()));
         assert!(args.contains(&"UserKnownHostsFile=\"/synthetic pin\"".into()));
-        assert_eq!(&args[args.len() - 3..], ["--", "host", "yard rpc --stdio"]);
+        let words = crate::engine::remote("yard rpc --stdio");
+        assert_eq!(&args[args.len() - 3..], ["--", "host", &words]);
         // Another mode changes the fixed flag and nothing of the trust.
         for (mode, flag) in [
             (RpcMode::ProtectedInput, "--protected-input"),
@@ -777,7 +789,8 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(stream[..stream.len() - 1], args[..args.len() - 1]);
-            assert_eq!(stream.last().unwrap(), &format!("yard -Y work rpc {flag}"));
+            let words = crate::engine::remote(&format!("yard -Y work rpc {flag}"));
+            assert_eq!(stream.last().unwrap(), &words);
         }
     }
     #[test]

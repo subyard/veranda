@@ -33,7 +33,7 @@ impl NetworkPage {
         }
         let nothing = quiet_text("There are no exceptions.");
         content.append(&nothing);
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         page.append(&checking);
         page.append(&content);
         Self {
@@ -55,8 +55,8 @@ impl NetworkPage {
             subyard_veranda::wording::within(object.host)
         );
         set_text(&self.about, &about);
-        let (network, missing) = known.split();
-        self.placeholder.show(missing.as_deref());
+        let (network, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         // Old facts keep their place, and the line above says that they are old.
         self.checking
             .set_visible(missing.is_none() && known.asked && !known.current);

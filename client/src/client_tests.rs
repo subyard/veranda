@@ -2222,10 +2222,10 @@ fn a_refused_read_renews_a_young_session_at_its_age_limit() {
         without_reopening(&fixture);
         let read = fixture.client.yard(None, "default".into()).unwrap();
         let refusal = match refused {
-            "yard.status" => read.diagnostics.value().err(),
-            _ => read.profiles.value().err(),
+            "yard.status" => failure(&read.diagnostics),
+            _ => failure(&read.profiles),
         };
-        assert!(refusal.unwrap().starts_with("owner_context_changed: "));
+        assert_eq!(refusal.unwrap().code, "owner_context_changed");
         assert!(read.settings.value().is_ok());
         closes(&fixture.session);
         assert!(fixture.session.opened.elapsed() >= RENEW_AGE, "{refused}");
@@ -3081,10 +3081,19 @@ fn a_gapped_operation_event_retires_held_plans_and_leads_to_a_monitor_read() {
     states_until_snapshot(&events);
 }
 
-/// The parts of a yard page and of a host page in reading order: empty if read, or the text shown.
+fn failure<T>(part: &Part<T>) -> Option<&NativeError> {
+    match part {
+        Part::Failed(error) => Some(error),
+        _ => None,
+    }
+}
+/// The parts of a yard page and of a host page in reading order: empty if read, or the text shown,
+/// with the code of an error.
 fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 11] {
     fn shown<T>(part: &Part<T>) -> String {
-        part.value().err().unwrap_or_default()
+        failure(part)
+            .map_or_else(|| part.value().err(), |error| Some(error.summary()))
+            .unwrap_or_default()
     }
     let yard = client.yard(None, "default".into()).unwrap();
     let host = client.host(None).unwrap();
@@ -3575,7 +3584,4 @@ fn a_new_yard_is_planned_through_the_owner_session_on_a_stream_too() {
         plan_parameters("init", &arguments, Some("new-yard"))["targetYard"],
         "new-yard"
     );
-    let command = local_command(Some("work"), RpcMode::RootPassword);
-    let arguments: Vec<_> = command.get_args().collect();
-    assert_eq!(arguments, ["-Y", "work", "rpc", "--root-password"]);
 }

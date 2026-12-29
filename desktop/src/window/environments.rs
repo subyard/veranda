@@ -56,7 +56,7 @@ impl EnvironmentsPage {
         let page = gtk::Box::new(Orientation::Vertical, 18);
         let about = page_head(&page, "Environments");
         let placeholder = crate::placeholder::Placeholder::new();
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         let content = gtk::Box::new(Orientation::Vertical, 18);
         let environments = Group::new("Environments");
         let checking = quiet_text("being checked");
@@ -136,7 +136,7 @@ impl EnvironmentsPage {
 
     fn line(&self, name: &str) -> EnvironmentLine {
         let row = row();
-        row.set_title(name);
+        set_row(&row, name, "");
         let check = gtk::CheckButton::builder()
             .valign(gtk::Align::Center)
             .build();
@@ -209,8 +209,8 @@ impl EnvironmentsPage {
             wording::on(object.host)
         );
         set_text(&self.about, &about);
-        let (list, missing) = known.split();
-        self.placeholder.show(missing.as_deref());
+        let (list, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         self.checking
             .set_visible(list.is_none() && missing.is_none() && known.asked);
         let (Some(list), Some(key), Some(subyard)) = (list, object.key, object.subyard) else {

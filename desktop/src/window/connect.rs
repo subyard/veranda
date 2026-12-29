@@ -135,7 +135,7 @@ impl ConnectPage {
         }
     }
 
-    fn render(&self, view: &View, phase: Phase) {
+    fn render(&self, view: &View, phase: Phase, advanced: bool) {
         set_text(&self.title, view.title);
         for (index, step) in self.steps.iter().enumerate() {
             let current = index == view.step;
@@ -184,7 +184,8 @@ impl ConnectPage {
                 .collect(),
         );
         self.lines.root.set_visible(!view.lines.is_empty());
-        let code = view.code.as_ref().map(|code| format!("Error code: {code}"));
+        let code = view.code.as_ref().filter(|_| advanced);
+        let code = code.map(|code| format!("Error code: {code}"));
         set_text(&self.code, code.as_deref().unwrap_or_default());
         self.code.set_visible(code.is_some());
         self.cancel.set_visible(phase != Phase::Done);
@@ -218,7 +219,8 @@ impl Window {
         let Some(flow) = &*flow else {
             return;
         };
-        self.connect.render(&flow.view(model.host()), flow.phase);
+        self.connect
+            .render(&flow.view(model.host()), flow.phase, self.advanced());
         // Another object can be opened once the server is saved.
         self.navigator.list.set_sensitive(flow.phase == Phase::Done);
     }
@@ -268,7 +270,7 @@ impl Window {
 
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
         let question = adw::AlertDialog::new(
-            Some(&format!("Remove {}?", removal.connection().destination)),
+            Some(&visible(&format!("Remove {}?", removal.connection().destination))),
             Some("Veranda forgets this server, its confirmed key and what you typed for it. Nothing changes on the server."),
         );
         question.add_responses(&[("keep", "Keep server"), ("remove", "Remove server")]);
@@ -330,7 +332,8 @@ impl Window {
         self.connect.root.set_visible(true);
         self.workspace_content.set_visible(false);
         self.probe.view_hidden();
-        self.refresh.set_sensitive(false);
+        // The title needs the room.
+        self.refresh.set_visible(false);
         self.leave_dialogs();
         self.set_title(names::CONNECT, "");
         self.split.set_show_content(true);
@@ -415,7 +418,7 @@ impl Window {
         self.connect.root.set_visible(false);
         self.workspace_content.set_visible(true);
         self.navigator.list.set_sensitive(true);
-        self.refresh.set_sensitive(true);
+        self.refresh.set_visible(true);
         self.render();
     }
 
@@ -545,14 +548,14 @@ impl Window {
                 Ok(removal) => self.review_removal(connection, removal),
                 Err(error) => {
                     self.finish_removal();
-                    self.trouble(&error.summary());
+                    self.report(&error);
                 }
             },
             Update::RemovalDeclined => self.finish_removal(),
             Update::Removed { connection, result } => {
                 self.finish_removal();
                 if let Err(error) = result {
-                    self.trouble(&error.summary());
+                    self.report(&error);
                     return;
                 }
                 self.state.borrow_mut().forget_drafts(&connection);

@@ -1,7 +1,8 @@
 # Enter secrets and connect GitHub in Veranda
 
 **Goal:** a user can connect GitHub and add or replace a credential without a terminal.
-**Status:** not started
+**Status:** in progress: the part without the window is written and reviewed, but not merged; the
+dialogs and the list remain.
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md#dialogs).

@@ -36,7 +36,7 @@ pub use overview::clamped;
 use overview::Overview;
 use popup::Popup;
 use repository::{Look, RepositoryPage};
-use rows::{find, icon_button, reveal, set_name, set_row, set_text};
+use rows::{find, icon_button, reveal, set_name, set_row, set_text, set_tooltip};
 use search::SearchDialog;
 use settings::{Object, SettingsPage};
 use std::cell::{Cell, RefCell};
@@ -69,6 +69,7 @@ use veranda_lib::functions::Function;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
 use veranda_lib::protocol::ReadinessFreshness;
+use veranda_lib::words::visible;
 
 struct Window {
     probe: Probe,
@@ -130,6 +131,7 @@ struct Window {
     search: gtk::Button,
     /// The choice of colours in the main menu.
     appearance: RefCell<Option<gio::SimpleAction>>,
+    details_shown: RefCell<Option<gio::SimpleAction>>,
     stack: adw::ViewStack,
     overview: Overview,
     creation: Rc<CreateDialog>,
@@ -168,6 +170,7 @@ struct Menu {
     /// The side to update, where the host does not offer what the entries need.
     changes: Option<String>,
     sessions: Option<String>,
+    details: bool,
 }
 impl Menu {
     fn model(&self) -> gio::Menu {
@@ -185,10 +188,7 @@ impl Menu {
                 self.changes.as_deref(),
                 &section(&[("_Apply settings…", "apply")]),
             );
-            section(&[
-                ("Open a _terminal…", "terminal"),
-                ("_Copy shell command", "copy"),
-            ])
+            section(&[("Open a _terminal…", "terminal")])
         } else {
             if self.remote {
                 menu.append_section(
@@ -202,9 +202,11 @@ impl Menu {
             section(&[
                 ("Open a _terminal on this host", "terminal"),
                 ("Open the system _monitor", "monitor"),
-                ("_Copy shell command", "copy"),
             ])
         };
+        if self.details {
+            sessions.append(Some("_Copy shell command"), Some("object.copy"));
+        }
         advanced.append_section(self.sessions.as_deref(), &sessions);
         let more = gio::Menu::new();
         more.append_submenu(Some("A_dvanced"), &advanced);
@@ -392,7 +394,7 @@ impl Window {
         if converted.is_some() || settled {
             self.save_state();
         }
-        (converted == Some(false)).then_some("There are too many unsaved drafts to keep the earlier profile selection. Select the profiles again.")
+        (converted == Some(false)).then_some("There are too many changes that you did not apply to keep the earlier choice of environments. Choose them again.")
     }
 
     /// What the controls of a page call. `made_from` is what the page shows; None while nothing
@@ -536,13 +538,11 @@ impl Window {
             gate: &gates.history,
         };
         let history = slow.and_then(|parts| parts.history.as_ref());
-        let settings = answer.and_then(|details| details.settings().value().ok());
         self.repository.render(
             object,
             sync,
             part(history, slow_current, asked),
             look,
-            settings.map_or(&[], Vec::as_slice),
             callback.clone(),
         );
         let host = model.host();
@@ -659,9 +659,7 @@ impl Window {
             )
         });
         let read = read.unwrap_or_else(|| format!("{} (F5)", names::REFRESH));
-        if self.refresh.tooltip_text().as_deref() != Some(&read) {
-            self.refresh.set_tooltip_text(Some(&read));
-        }
+        set_tooltip(&self.refresh, Some(&read));
         let page = match &model.gone {
             _ if everything => None,
             Some(name) if failed.is_none() => {
@@ -675,8 +673,12 @@ impl Window {
             let seen = host.snapshot.as_ref();
             let seen = seen.map(|read| rows::moment(&read.observed_at));
             let can = (model.basis().is_some(), self.trusts(model));
-            self.failure
-                .render(page, host, &failures::support(host, seen), can);
+            self.failure.render(
+                page,
+                host,
+                &failures::support(host, seen, self.advanced()),
+                can,
+            );
         }
         self.failure.root.set_visible(page.is_some());
         if page.is_some() {
@@ -694,7 +696,8 @@ impl Window {
         for tabs in &self.tabs {
             tabs.set_visible(sections && self.flow.borrow().is_none());
         }
-        self.more.set_visible(!everything);
+        self.more
+            .set_visible(!everything && self.flow.borrow().is_none());
         self.search.set_sensitive(self.can_search(model));
         let waiting = yard.is_some_and(|yard| {
             subyard_veranda::status::yard_state(yard, None)
@@ -707,7 +710,7 @@ impl Window {
             (None, None) => waiting.then(|| wording::WAITING.into()),
         };
         if let Some(text) = &banner {
-            self.banner.set_title(text);
+            rows::set_banner(&self.banner, text);
         }
         let again = failed.is_some() && host.phase == subyard_veranda::model::Phase::Idle;
         self.banner.set_button_label(again.then_some("Try again"));
@@ -731,12 +734,13 @@ impl Window {
     }
 
     fn set_title(&self, title: &str, subtitle: &str) {
-        if self.title.title() != title {
-            self.title.set_title(title);
-            self.content.set_title(title);
+        let (title, subtitle) = (visible(title), visible(subtitle));
+        if self.title.title() != *title {
+            self.title.set_title(&title);
+            self.content.set_title(&title);
         }
-        if self.title.subtitle() != subtitle {
-            self.title.set_subtitle(subtitle);
+        if self.title.subtitle() != *subtitle {
+            self.title.set_subtitle(&subtitle);
         }
     }
 
@@ -758,12 +762,10 @@ impl Window {
             for _ in 0..place.unwrap_or_default() {
                 button = button.and_then(|button| button.next_sibling());
             }
-            if let Some(button) =
-                button.filter(|button| button.tooltip_text() != text.as_deref().map(Into::into))
-            {
-                button.set_tooltip_text(text.as_deref());
-                let text = text.as_deref().unwrap_or_default();
-                button.update_property(&[gtk::accessible::Property::Description(text)]);
+            if let Some(button) = button {
+                if set_tooltip(&button, text.as_deref()) {
+                    rows::describe(&button, text.as_deref().unwrap_or_default());
+                }
             }
         }
     }
@@ -784,6 +786,7 @@ impl Window {
             remote: host.connection.is_some(),
             changes: reason(Function::Changes),
             sessions: reason(Function::Sessions),
+            details: self.advanced(),
         };
         let (sessions, changes) = (gates.sessions.open, gates.changes.open);
         self.enable("apply", changes && menu.yard);
@@ -828,7 +831,7 @@ impl Window {
         let details = self.details.borrow();
         let cause = match (host.error(), known(&model, &details)) {
             _ if self.everything.get() => None,
-            (None, Some((true, Err(error)))) => Some(error.summary()),
+            (None, Some((true, Err(error)))) => Some(wording::trouble(error, self.advanced())),
             _ => None,
         };
         set_text(&self.cause, cause.as_deref().unwrap_or_default());
@@ -838,6 +841,14 @@ impl Window {
     /// A short message. What the user has to know for longer stands in the page.
     fn notice(&self, text: &str) {
         self.show_toast(text, 5);
+    }
+
+    fn advanced(&self) -> bool {
+        self.state.borrow().advanced
+    }
+
+    fn report(&self, error: &NativeError) {
+        self.trouble(&wording::trouble(error, self.advanced()));
     }
 
     /// A failure stays until the user closes it or something else is said.
@@ -959,6 +970,7 @@ impl Window {
             settings.unwrap_or_default(),
             query,
             &rows::seen_at,
+            self.advanced(),
         )
     }
 
@@ -1104,7 +1116,7 @@ impl Window {
             self.cancel_remote();
         }
         self.trouble(if self.executing() {
-            "Cancelling the operation. The window closes when the owner reports the outcome…"
+            "Cancelling the operation. The window closes when the host reports the outcome…"
         } else {
             "Closing connections…"
         });
@@ -1196,11 +1208,12 @@ impl Window {
                 match state {
                     Ok(state) => {
                         self.wear(state.appearance);
+                        self.detail(state.advanced);
                         *self.state.borrow_mut() = state;
                         self.state_writable.set(true);
                     }
                     Err(error) => {
-                        self.trouble(&error.summary());
+                        self.report(&error);
                     }
                 }
                 let mut model = Model::new(connections);
@@ -1219,7 +1232,7 @@ impl Window {
                 self.render();
                 self.request_details();
                 if let Some(error) = preference_error {
-                    self.trouble(&error.summary());
+                    self.report(&error);
                 }
             }
             Update::Fleet {
@@ -1272,7 +1285,7 @@ impl Window {
             Update::Saved { selection, result } => {
                 if selection == self.model.borrow().selection {
                     if let Err(error) = result {
-                        self.trouble(&error.summary());
+                        self.report(&error);
                     }
                 }
             }
@@ -1320,7 +1333,7 @@ impl Window {
                     if !veranda_lib::client::retryable_not_submitted(&error) {
                         self.state_writable.set(false);
                     }
-                    self.trouble(&error.summary());
+                    self.report(&error);
                     self.render();
                 }
             }
@@ -1355,6 +1368,21 @@ fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
     let outer = gtk::Box::new(Orientation::Vertical, 0);
     outer.append(&inner);
     (outer, inner)
+}
+
+/// Lets a name of several words take two lines where it would be cut.
+fn wrap_labels(widget: &gtk::Widget) {
+    let label = widget.downcast_ref::<gtk::Label>();
+    if let Some(label) = label.filter(|label| label.text().contains(' ')) {
+        label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        label.set_wrap(true);
+        label.set_justify(gtk::Justification::Center);
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        wrap_labels(&widget);
+        child = widget.next_sibling();
+    }
 }
 
 pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
@@ -1451,6 +1479,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     bar.pack_end(&refresh);
     let (tabs, wide) = wide_tabs(&stack);
     let narrow = adw::ViewSwitcherBar::builder().stack(&stack).build();
+    wrap_labels(narrow.upcast_ref());
     let banner = rows::banner();
     let cause = gtk::Label::builder()
         .xalign(0.0)
@@ -1527,9 +1556,9 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         failure.fold(&point);
         fleet.fold_filters(&point);
         environments.fold(&point);
+        operations.fold(&point);
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
-            operations.fold(&point);
             overview.fold(&point);
             settings.fold(&point);
             fleet.fold(&point);
@@ -1585,6 +1614,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         finder: SearchDialog::new(),
         search,
         appearance: RefCell::new(None),
+        details_shown: RefCell::new(None),
         stack,
         overview,
         creation: CreateDialog::new(),
@@ -1830,7 +1860,7 @@ impl Window {
     }
 
     fn refresh_by_key(&self) {
-        if self.refresh.is_sensitive() {
+        if self.refresh.is_sensitive() && self.refresh.is_visible() {
             self.refresh_shown();
         }
     }
@@ -1866,6 +1896,20 @@ impl Window {
             }
         });
         global.add_action(&action);
+        let details = gio::SimpleAction::new_stateful("advanced", None, &false.to_variant());
+        let weak = self.weak.borrow().clone();
+        details.connect_activate(move |action, _| {
+            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                let on = action.state().and_then(|state| state.get()) == Some(false);
+                view.detail(on);
+                // If nothing can be saved, a banner says so already.
+                view.state.borrow_mut().advanced = on;
+                view.save_state();
+                view.render();
+            }
+        });
+        global.add_action(&details);
+        *self.details_shown.borrow_mut() = Some(details);
         self.window.insert_action_group("window", Some(&global));
         *self.appearance.borrow_mut() = Some(action);
     }
@@ -1874,6 +1918,13 @@ impl Window {
         menu::wear(choice);
         if let Some(action) = &*self.appearance.borrow() {
             action.set_state(&Appearance::name(choice).to_variant());
+        }
+    }
+
+    /// The mark in the main menu.
+    fn detail(&self, on: bool) {
+        if let Some(action) = &*self.details_shown.borrow() {
+            action.set_state(&on.to_variant());
         }
     }
 

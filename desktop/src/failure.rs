@@ -2,10 +2,13 @@
 //! a yard that is gone. Each page says what happened, what Veranda did, and what can be pressed.
 use crate::model::Host;
 use crate::status::{failure, HostState, Icon};
-use crate::wording::{list, names, on, within};
+use crate::wording::{list, named, names, on, raw, said, within};
 use veranda_lib::client::product_version;
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::validation::YardValidation;
+
+/// Stands for the code of a failure.
+const HIDDEN: &str = "“Show advanced details” in the main menu shows it";
 
 /// What a page offers. The first one is the main button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +146,7 @@ pub fn reason(error: &NativeError, host: &str) -> (String, String) {
         }
         "owner_inventory_failed" => (
             format!("The yards {} could not be read", on(host)),
-            error.detail(),
+            error.plain(),
         ),
         "ssh_host_key_changed" | "host_key_changed" => say(
             format!("The key of {host} changed"),
@@ -181,26 +184,32 @@ pub fn reason(error: &NativeError, host: &str) -> (String, String) {
             format!("{host} is connected already"),
             "Open it in the list. Its menu has “Review server key…” for a key that changed.",
         ),
-        _ if local => ("Subyard on this computer does not answer".into(), error.detail()),
-        _ => (format!("Can’t reach {}", within(host)), error.detail()),
+        _ if local => ("Subyard on this computer does not answer".into(), error.plain()),
+        _ => (format!("Can’t reach {}", within(host)), error.plain()),
     }
 }
 
 /// What is known about a failed host for somebody who helps. `seen` is the time of the last read.
-pub fn support(host: &Host, seen: Option<String>) -> Vec<(String, String)> {
+/// Its code and the words of Subyard are advanced details.
+pub fn support(host: &Host, seen: Option<String>, advanced: bool) -> Vec<(String, String)> {
     let Some(error) = host.error() else {
         return vec![];
     };
     let fact = |label: &str, value: &str| (label.to_owned(), value.to_owned());
-    let mut facts = vec![
-        fact("Error code", &error.code),
-        fact("Message", &error.detail()),
-    ];
+    let mut facts = vec![];
     if host.connection.is_some() {
-        facts.insert(0, fact("Address", &host.label));
+        facts.push(fact("Address", &host.label));
+    }
+    if advanced {
+        facts.extend(raw(error));
+    } else {
+        facts.push(fact("Error code", HIDDEN));
     }
     for yard in error.yards() {
-        let said = yard.refusals.iter().map(|refusal| &*refusal.text);
+        let said = yard.refusals.iter().map(|refusal| match advanced {
+            true => refusal.text.clone(),
+            false => said(&refusal.text),
+        });
         let said: Vec<_> = said.collect();
         if !said.is_empty() {
             facts.push((format!("Settings of {}", yard.yard), said.join("\n")));
@@ -220,8 +229,15 @@ pub fn support(host: &Host, seen: Option<String>) -> Vec<(String, String)> {
 fn unloaded(yard: &YardValidation) -> String {
     let mut said: Vec<String> = vec![];
     for refusal in &yard.refusals {
-        let names: Vec<_> = refusal.names.iter().map(String::as_str).collect();
-        let names = list(&names);
+        let names: Vec<_> = refusal.names.iter().map(|name| named(name)).collect();
+        let names: Vec<_> = names
+            .iter()
+            .map(|name| match name.contains('“') {
+                true => name.clone(),
+                false => format!("“{name}”"),
+            })
+            .collect();
+        let names = list(&names.iter().map(String::as_str).collect::<Vec<_>>());
         let text = match refusal.code.as_str() {
             "source-invalid" if names.is_empty() => "A file with its settings has an error.".into(),
             "block-storage-requires-size" => "Its block storage has no size.".into(),

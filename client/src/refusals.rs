@@ -2,16 +2,18 @@
 //! value-free texts; this client still accepts the data only within the
 //! contract bounds and otherwise keeps the fixed text for the error code.
 use crate::protocol::{RefusalSource, MAX_ARRAY_ITEMS};
+use crate::words::{hidden, said};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_TEXT: usize = 512;
 const MAX_NAME: usize = 128;
-/// The host refusals whose published next step is no command. Other steps on the host are not
-/// shown, because their text may be a command.
+/// The host refusals whose published next step is no command.
 const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
-/// Stands for every other next step of a host refusal.
-const HOST_STEP: &str = "this needs a step on the owner host that Veranda does not offer yet";
+/// Stands with every other step.
+pub const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
+pub const NEEDS_ROOT: &str =
+    "This needs administrator rights on the host, and Veranda cannot ask for the password yet.";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -143,43 +145,61 @@ fn name(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
 }
 fn text(value: &str, limit: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= limit
-        && !value.chars().any(|c| c.is_control() || is_format(c))
+    !value.is_empty() && value.len() <= limit && !value.chars().any(|c| c.is_control() || hidden(c))
 }
 
-/// Unicode format characters (general category Cf), such as bidirectional
-/// overrides and zero-width characters, which reorder or hide displayed text.
-fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{ad}'
-        | '\u{600}'..='\u{605}'
-        | '\u{61c}'
-        | '\u{6dd}'
-        | '\u{70f}'
-        | '\u{890}'..='\u{891}'
-        | '\u{8e2}'
-        | '\u{180e}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{206f}'
-        | '\u{feff}'
-        | '\u{fff9}'..='\u{fffb}'
-        | '\u{110bd}'
-        | '\u{110cd}'
-        | '\u{13430}'..='\u{1343f}'
-        | '\u{1bca0}'..='\u{1bca3}'
-        | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0001}'
-        | '\u{e0020}'..='\u{e007f}')
-}
 fn optional(value: &Option<String>, limit: usize) -> bool {
     value.as_deref().is_none_or(|value| text(value, limit))
 }
 
+impl Refusal {
+    /// Something has to be done that Veranda cannot do: a command, or an unknown step on the host.
+    pub fn asks(&self) -> bool {
+        let known = self.next.is_some() && HOST_CODES.contains(&&*self.code);
+        self.command.is_some() || self.source == RefusalSource::Host && !known
+    }
+    /// The host wants the rights of an administrator.
+    pub fn needs_root(&self) -> bool {
+        self.source == RefusalSource::Host && self.code == "root-authorization-unavailable"
+    }
+    /// What helps, in the words of Subyard.
+    pub fn help(&self) -> Option<String> {
+        let next = self.next.as_deref()?;
+        Some(format!("What helps, as {}", said(next)))
+    }
+}
+
 impl Refusals {
-    /// One line per refusal with its next step, then what was left out.
+    /// The refusals for users: the words of Subyard, marked as such. A command is no answer in
+    /// Veranda, so a step that needs one is one that Veranda does not offer.
+    pub fn plain(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for refusal in &self.items {
+            lines.push(said(&refusal.text));
+            lines.extend(refusal.help());
+            if refusal.needs_root() {
+                lines.push(NEEDS_ROOT.into());
+            } else if refusal.asks() {
+                lines.push(NO_STEP.into());
+            }
+        }
+        lines.extend(self.left_out());
+        lines
+    }
+    fn left_out(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.omitted != 0 {
+            lines.push(format!(
+                "{} more causes that the host did not name.",
+                self.omitted
+            ));
+        }
+        if self.incomplete {
+            lines.push("There are other causes that the host did not name.".into());
+        }
+        lines
+    }
+    /// For the advanced details: one line per refusal with its next step or command, then what was left out.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for refusal in &self.items {
@@ -190,13 +210,6 @@ impl Refusals {
             };
             lines.push(format!("• {source}{}", refusal.text));
             let next = match (&refusal.next, &refusal.command) {
-                (Some(next), _)
-                    if refusal.source == RefusalSource::Host
-                        && HOST_CODES.contains(&refusal.code.as_str()) =>
-                {
-                    Some(next.clone())
-                }
-                _ if refusal.source == RefusalSource::Host => Some(HOST_STEP.into()),
                 (Some(next), Some(command)) => Some(format!("{next}, then run {command}")),
                 (None, Some(command)) => Some(format!("run {command}")),
                 (Some(next), None) => Some(next.clone()),
@@ -206,15 +219,7 @@ impl Refusals {
                 lines.push(format!("  Next: {next}"));
             }
         }
-        if self.omitted != 0 {
-            lines.push(format!(
-                "{} more refusals; review the owner's diagnostics.",
-                self.omitted
-            ));
-        }
-        if self.incomplete {
-            lines.push("Other causes are reported only in the owner's diagnostics.".into());
-        }
+        lines.extend(self.left_out());
         lines
     }
 }

@@ -1088,7 +1088,7 @@ pub(crate) mod tests {
     #[test]
     fn owner_refusals_and_next_steps_reach_the_host_status() {
         let mut model = Model::new(vec![remote()]);
-        let mut error = NativeError::new("owner_repair_required", "Repair the owner.");
+        let mut error = NativeError::new("owner_repair_required", "Repair the host.");
         error.refusals = Some(veranda_lib::refusals::Refusals {
             items: vec![veranda_lib::refusals::Refusal {
                 source: "release-gate".into(),
@@ -1105,7 +1105,7 @@ pub(crate) mod tests {
         let status = model.hosts[1].error().unwrap().summary();
         assert_eq!(
             status,
-            "owner_repair_required: Repair the owner.\n• yard default has a pending configuration change\n  Next: run yard migrate"
+            "owner_repair_required: Repair the host.\n• yard default has a pending configuration change\n  Next: run yard migrate"
         );
     }
 

@@ -102,7 +102,7 @@ pub enum Password {
 
 /// How a confirmed operation ended.
 pub enum Outcome {
-    /// The owner verified the operation. Only a pairing returns a secret: its link.
+    /// The host confirmed the result. Only a pairing returns a secret: its link.
     Done(Option<Secret>),
     Unchanged(NativeError),
     /// The operation may have taken effect. Read the current state before another try.
@@ -544,7 +544,7 @@ impl Plan {
         } else {
             Err(NativeError::new(
                 "protected_value_invalid",
-                "The value is empty, too long or not asked for. Nothing was sent; prepare a new plan.",
+                "The value is empty, too long or not asked for. Nothing was sent: review a new plan.",
             ))
         }
     }
@@ -599,7 +599,7 @@ impl Plan {
                     refusals: error.refusals,
                     ..NativeError::new(
                         "protected_value_refused",
-                        "The owner did not accept the value, so nothing was changed. Check it and prepare a new plan.",
+                        "The host did not accept the value, so nothing was changed. Check it, then review a new plan.",
                     )
                 })
             } else {
@@ -754,7 +754,7 @@ fn unknown(error: &NativeError) -> Outcome {
         refusals: error.refusals.clone(),
         ..NativeError::new(
             error.code.clone(),
-            "Veranda does not know whether the operation took effect. Refresh the owner and check its current state before you try again.",
+            "Veranda does not know whether this took effect. Refresh and look at the state of the host before you try again.",
         )
     })
 }
@@ -764,7 +764,7 @@ fn cancelled() -> NativeError {
 fn timed_out() -> NativeError {
     NativeError::new(
         "rpc_timeout",
-        "The owner did not answer in time. Refresh the owner before trying again.",
+        "The host did not answer in time. Refresh before you try again.",
     )
 }
 

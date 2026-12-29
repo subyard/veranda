@@ -8,14 +8,14 @@ use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::checks::Known;
+use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::repository::{
     change_row, details, last_look, looked, overall, shared, sync_notes, List, ADDRESS,
 };
 use subyard_veranda::sections::Gate;
 use subyard_veranda::state::{repository_url, Scope};
 use subyard_veranda::status::Icon;
-use veranda_lib::client::{HostSyncStatus, Part, Setting};
+use veranda_lib::client::{HostSyncStatus, Part};
 use veranda_lib::history::{Fetch, History};
 
 /// What the Git server was asked for by the user.
@@ -54,6 +54,7 @@ pub struct RepositoryPage {
     note: gtk::Label,
     /// In place of the history.
     missing: gtk::Label,
+    no_history: crate::placeholder::Placeholder,
     changes: [Changes; 3],
     details: Facts,
     scope: Rc<RefCell<Option<Scope>>>,
@@ -91,8 +92,10 @@ impl RepositoryPage {
         top.append(&list);
         top.append(&note);
         content.append(&top);
-        let missing = quiet_text("");
+        let missing = quiet_text("The history is being read.");
         content.append(&missing);
+        let no_history = crate::placeholder::Placeholder::new();
+        content.append(&no_history.root);
         let changes = List::ALL.map(|list| {
             let group = Group::new(list.title());
             let rest = quiet_text("");
@@ -102,7 +105,7 @@ impl RepositoryPage {
         });
         let details = Facts::new("Repository details");
         content.append(&details.root);
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         page.append(&checking);
         page.append(&content);
         let scope = Rc::new(RefCell::new(None::<Scope>));
@@ -133,6 +136,7 @@ impl RepositoryPage {
             refresh,
             note,
             missing,
+            no_history,
             changes,
             details,
             dialog: ConnectDialog::new(&sender, &scope),
@@ -148,7 +152,6 @@ impl RepositoryPage {
         known: Known<'_, HostSyncStatus>,
         history: Known<'_, History>,
         look: Look<'_>,
-        settings: &[Setting],
         callback: Callback,
     ) {
         self.sender.set(callback);
@@ -158,8 +161,8 @@ impl RepositoryPage {
             subyard_veranda::wording::within(object.host)
         );
         set_text(&self.about, &about);
-        let (sync, missing) = known.split();
-        self.placeholder.show(missing.as_deref());
+        let (sync, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         self.checking
             .set_visible(sync.is_none() && missing.is_none() && known.asked);
         self.content.set_visible(sync.is_some());
@@ -193,19 +196,15 @@ impl RepositoryPage {
         self.dialog
             .render(object, known.current, usable && overall.connect);
 
-        self.render_look(sync, history, look, connected);
-        let (stored, missing) = history.split();
+        self.render_look(sync, history, look, connected, object.state.advanced);
+        let (stored, missing) = history.split(object.state.advanced);
         let shown = look.history().or(stored).filter(|_| connected);
-        let missing = match (shown, missing) {
-            (Some(_), _) => None,
-            (None, _) if !connected => None,
-            (None, Some(missing)) => Some(format!("History: {missing}")),
-            (None, None) => history.asked.then(|| "The history is being read.".into()),
-        };
-        set_text(&self.missing, missing.as_deref().unwrap_or_default());
-        self.missing.set_visible(missing.is_some());
+        let missing = missing.filter(|_| connected && shown.is_none());
+        self.no_history.show(missing.as_ref());
+        let reading = connected && shown.is_none() && missing.is_none() && history.asked;
+        self.missing.set_visible(reading);
         for changes in &self.changes {
-            changes.render(shown, sync, settings);
+            changes.render(shown, sync, object.state.advanced);
         }
         let facts = details(sync, look.history());
         self.details.set(if connected { &facts } else { &[] });
@@ -218,16 +217,22 @@ impl RepositoryPage {
         history: Known<'_, History>,
         look: Look<'_>,
         connected: bool,
+        advanced: bool,
     ) {
         self.looked.root().set_visible(connected);
         let last = last_look(sync, look.history()).map(moment);
-        let failed = look.answer.and_then(|answer| answer.value().err());
+        let answer = Known {
+            part: look.answer,
+            current: true,
+            asked: false,
+        };
+        let failed = answer.split(advanced).1.map(Missing::text);
         let text = if look.asking {
             "The Git server is being asked. This can take a minute.".into()
         } else if let Some(failed) = failed {
             failed
         } else {
-            let stored = history.split().0;
+            let stored = history.split(advanced).0;
             let said = look.history().or(stored);
             looked(
                 said.map_or(Fetch::Unknown, |said| said.fetch),
@@ -241,13 +246,13 @@ impl RepositoryPage {
 }
 
 impl Changes {
-    fn render(&self, history: Option<&History>, sync: &HostSyncStatus, settings: &[Setting]) {
+    fn render(&self, history: Option<&History>, sync: &HostSyncStatus, advanced: bool) {
         let (commits, all) = match history {
             Some(history) => self.list.of(history),
             None => (vec![], None),
         };
         let rows = commits.into_iter().map(|commit| {
-            let row = change_row(commit, sync.host_id(), settings, &moment);
+            let row = change_row(commit, sync.host_id(), &moment, advanced);
             let lines = row.settings.iter().map(|line| match &*line.text {
                 "" => line.name.clone(),
                 text => format!("{}: {text}", line.name),

@@ -6,7 +6,7 @@ use crate::repository::{exchange, last_look, shared, Exchange, Shared};
 use crate::sections::Section;
 use crate::settings::{belongs, changed};
 use crate::status::Icon;
-use crate::wording::{list, plural, problem};
+use crate::wording::{list, plural, problem, trouble};
 use veranda_lib::client::{HostSyncStatus, Part, Profiles, Setting, SyncPeer};
 use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
@@ -65,6 +65,8 @@ pub struct Check {
     pub state: CheckState,
     pub sentence: String,
     pub detail: Option<String>,
+    /// The code or the words of Subyard, for the advanced details.
+    pub raw: Option<String>,
     /// What the row says about a time, and the time.
     pub time: Option<(&'static str, When)>,
     /// The section that the row opens.
@@ -79,6 +81,7 @@ impl Check {
             state,
             sentence: sentence.into(),
             detail: None,
+            raw: None,
             time: None,
             target: None,
             nested: false,
@@ -86,6 +89,10 @@ impl Check {
     }
     fn detail(mut self, text: impl Into<String>) -> Self {
         self.detail = Some(text.into());
+        self
+    }
+    fn raw(mut self, text: String) -> Self {
+        self.raw = Some(text).filter(|text| !text.is_empty());
         self
     }
     fn opens(mut self, section: Section) -> Self {
@@ -114,27 +121,44 @@ impl Check {
 
 /// The value of a part, or the check that stands in its place: which side to update, or that the
 /// host did not answer this time.
-fn answer<'a, T>(part: &'a Part<T>, id: &str, title: &str) -> Result<&'a T, Check> {
+fn answer<'a, T>(part: &'a Part<T>, id: &str, title: &str) -> Result<&'a T, Box<Check>> {
     match part {
         Part::Read(value) => Ok(value),
         Part::Unavailable(answer) => {
-            Err(
-                Check::new(id, CheckState::Info, format!("{title}: not available"))
-                    .detail(&answer.text),
-            )
+            let check = Check::new(id, CheckState::Info, format!("{title}: not available"));
+            Err(check.detail(&answer.text).into())
         }
         Part::Failed(error) => Err(Check::new(
             id,
             CheckState::Unknown,
             format!("{title}: could not be read"),
         )
-        .detail(&error.message)),
+        .detail(error.plain())
+        .raw(format!("Error code: {}", error.code))
+        .into()),
     }
 }
 
 /// The place of a part that was asked for and did not answer yet.
 fn checking(id: &str, title: &str) -> Check {
     Check::new(id, CheckState::Checking, format!("{title}: being checked"))
+}
+
+/// Why a page has nothing to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Subyard does not offer it to Veranda: the reason.
+    NotYet(String),
+    /// It could not be read this time.
+    Failed(String),
+}
+impl Missing {
+    /// The reason alone, where it stands in a line of its own.
+    pub fn text(self) -> String {
+        match self {
+            Self::NotYet(text) | Self::Failed(text) => text,
+        }
+    }
 }
 
 /// One part of a page.
@@ -154,10 +178,11 @@ impl<T> Clone for Known<'_, T> {
 impl<T> Copy for Known<'_, T> {}
 impl<'a, T> Known<'a, T> {
     /// The value, or what a page says in its place.
-    pub fn split(self) -> (Option<&'a T>, Option<String>) {
-        match self.part.map(Part::value) {
-            Some(Ok(value)) => (Some(value), None),
-            Some(Err(text)) => (None, Some(text)),
+    pub fn split(self, advanced: bool) -> (Option<&'a T>, Option<Missing>) {
+        match self.part {
+            Some(Part::Read(value)) => (Some(value), None),
+            Some(Part::Unavailable(answer)) => (None, Some(Missing::NotYet(answer.text.clone()))),
+            Some(Part::Failed(error)) => (None, Some(Missing::Failed(trouble(error, advanced)))),
             None => (None, None),
         }
     }
@@ -165,7 +190,7 @@ impl<'a, T> Known<'a, T> {
         let Some(part) = self.part else {
             return self.asked.then(|| checking(id, title));
         };
-        let check = answer(part, id, title).map_or_else(|missing| missing, say);
+        let check = answer(part, id, title).map_or_else(|missing| *missing, say);
         Some(if self.current { check } else { check.pending() })
     }
 }
@@ -433,13 +458,13 @@ impl Found {
                 profile.unwrap_or_default(),
                 record.name.as_deref().unwrap_or_default()
             );
-            let mut add = |id: &str, sentence: String, meaning: &str| {
+            let mut add = |id: &str, sentence: String, meaning: &str, raw: String| {
                 let check = Check::new(
                     &format!("problem:{place}/{id}"),
                     CheckState::Attention,
                     sentence,
                 );
-                found.problems.push(check.detail(meaning).nested());
+                found.problems.push(check.detail(meaning).raw(raw).nested());
             };
             match (&record.kind, &record.state) {
                 // What is not installed has nothing to check.
@@ -448,12 +473,16 @@ impl Found {
                 (_, RecordState::Drift) if record.findings.is_empty() => {
                     let name = record.name.as_deref().or(profile).unwrap_or("A part");
                     let sentence = format!("{name} is not as it should be");
-                    add("", sentence, "The host sent no details");
+                    add("", sentence, "The host sent no details", place.clone());
                 }
                 (_, RecordState::Drift) => {
                     for finding in &record.findings {
                         let (sentence, meaning) = problem(finding, profile);
-                        add(&finding.id, sentence, meaning);
+                        let raw = format!(
+                            "{place} · {} · the yard says: “{}”",
+                            finding.id, finding.reason
+                        );
+                        add(&finding.id, sentence, meaning, raw);
                     }
                 }
                 _ => found.unknown += 1,

@@ -152,7 +152,7 @@ fn every_failure_of_the_git_server_has_its_sentence() {
 
 #[test]
 fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
-    let row = change_row(&commit(|_| {}), "example-owner", &[], &clock);
+    let row = change_row(&commit(|_| {}), "example-owner", &clock, false);
     assert_eq!(row.title, "Change the build yard image");
     assert_eq!(row.detail, "[2026-01-02T03:00:00Z] · made on example-build");
     let said = |row: &ChangeRow| -> Vec<String> {
@@ -164,10 +164,14 @@ fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
     assert_eq!(
         said(&row),
         [
-            "YARD_IMAGE: yard build · images:debian/12 → images:debian/13",
-            "SETTING_OF_A_NEWER_RELEASE: yard build · set, its value is not shown",
+            "Operating system image for a new yard: yard build · images:debian/12 → images:debian/13",
+            "Setting of a newer release (Subyard says: “SETTING_OF_A_NEWER_RELEASE”): yard build · set, its value is not shown",
         ]
     );
+    let shown = change_row(&commit(|_| {}), "example-owner", &clock, true);
+    assert!(said(&shown)[0]
+        .starts_with("Operating system image for a new yard: YARD_IMAGE · yard build · "));
+    assert!(shown.detail.ends_with(&shown.id));
     let row = change_row(
         &commit(|commit| {
             commit["subject"] = json!(" ");
@@ -182,16 +186,16 @@ fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
             commit["settingsOmitted"] = json!(2);
         }),
         "example-owner",
-        &[],
         &clock,
+        false,
     );
     assert_eq!(row.title, "Change without a title");
     assert!(row.detail.ends_with("made on this host"));
     assert_eq!(
         said(&row),
         [
-            "YARD_IMAGE: example-build · not set → images:debian/13…",
-            "SETTING_OF_A_NEWER_RELEASE: yard build · a file, its contents are not shown",
+            "Operating system image for a new yard: example-build · not set → images:debian/13…",
+            "Setting of a newer release (Subyard says: “SETTING_OF_A_NEWER_RELEASE”): yard build · a file, its contents are not shown",
             "and 2 settings more: ",
         ]
     );
@@ -201,8 +205,8 @@ fn a_change_names_its_settings_and_never_a_value_that_the_host_keeps() {
             commit["pathsOmitted"] = json!(2);
         }),
         "example-owner",
-        &[],
         &clock,
+        false,
     );
     assert!(row.detail.ends_with("changes 3 files, no setting"));
 }

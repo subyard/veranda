@@ -56,6 +56,30 @@ Current decisions only. Change an entry in place when a decision changes.
 - Veranda may install and update Subyard on this computer and on servers, by one fixed action with a
   verified download, after showing the changes.
 
+## Texts of Subyard
+
+- Veranda tells a text of Subyard in its own words only if it knows the whole text. A name, a path or a
+  number in it may differ. It is checked and named in the sentence, which leaves out no condition.
+- Every other text is shown word for word and marked: `Subyard says: “…”`. This holds with advanced
+  details off, and also if the text has a setting name or a command: a user decides on the true words.
+  It is the only place where the ordinary interface shows either.
+- What a host sent stays as it is: it can be a path to open or a value to save. Only the window draws an
+  invisible character, or one that turns the direction of a text, as a sign such as `‹U+202E›`. The joiners
+  U+200C and U+200D belong to names and emoji and stay.
+- A setting that Veranda does not know has its raw name beside its title, marked as a word of Subyard.
+- A setting has one title everywhere. The search also finds it by its raw name and by Subyard's summary.
+
+## Finding the engine
+
+- Veranda looks for `yard` before every start: first in `PATH`, then at `~/.local/bin/yard`, where the
+  installer puts it. `PATH` comes first because it is the user's own choice and what a terminal starts;
+  the second place is needed because a desktop session and an SSH command often lack it in `PATH`.
+- On a remote owner a fixed `sh` command does the same. A login shell is not used: its start files may
+  print before the first frame or read the input, which can be a secret, and options and syntax differ
+  between shells. A server that permits a key only one exact command has to permit this one.
+- "Not found" is a state of its own, on this computer and on a remote owner, apart from an engine that
+  is there and does not start.
+
 ## Protected streams
 
 - Credentials, the credential of a profile, the administrator password of a server and pairing links

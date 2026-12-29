@@ -71,6 +71,9 @@ pub struct AppState {
     /// Left out at its default, so that an earlier Veranda still reads the document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
+    /// The names, codes and words of Subyard stand beside the plain texts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advanced: bool,
     pub drafts: Vec<Draft>,
     pub operations: Vec<OperationNote>,
 }
@@ -80,6 +83,7 @@ impl Default for AppState {
         Self {
             schema: SCHEMA,
             appearance: None,
+            advanced: false,
             drafts: vec![],
             operations: vec![],
         }
@@ -388,7 +392,7 @@ impl AppState {
 }
 
 fn invalid() -> NativeError {
-    NativeError::new("invalid_desktop_state", "Veranda could not save or restore these nonsecret drafts. Review their values or reopen the application.")
+    NativeError::new("invalid_desktop_state", "Veranda could not save or read the entries that you did not apply. Look at them again, or close Veranda and open it again.")
 }
 
 #[cfg(test)]

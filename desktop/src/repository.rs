@@ -1,7 +1,7 @@
 //! The repository with the shared settings of a host, and the keys and secrets of the host.
 use crate::status::Icon;
 use crate::wording::plural;
-use veranda_lib::client::{HostSyncStatus, Setting, SyncCredentials, SyncPeer};
+use veranda_lib::client::{HostSyncStatus, SyncCredentials, SyncPeer};
 use veranda_lib::functions::{Subyard, UNKNOWN};
 use veranda_lib::history::{ChangedSetting, Commit, Fetch, FetchFailure, History};
 use veranda_lib::hosts::KnownHost;
@@ -289,12 +289,12 @@ impl List {
     }
 }
 
-/// `titles` are the settings that the host describes, `clock` brings a time onto this computer.
+/// `clock` brings a time onto this computer.
 pub fn change_row(
     commit: &Commit,
     host: &str,
-    titles: &[Setting],
     clock: &dyn Fn(&str) -> String,
+    advanced: bool,
 ) -> ChangeRow {
     let mut said = vec![clock(&commit.time)];
     // It is what the change says of itself, not proof.
@@ -306,7 +306,7 @@ pub fn change_row(
     let mut settings: Vec<_> = commit
         .settings
         .iter()
-        .map(|setting| change_line(setting, host, titles))
+        .map(|setting| change_line(setting, host, advanced))
         .collect();
     if commit.settings_omitted > 0 {
         settings.push(ChangeLine {
@@ -321,7 +321,10 @@ pub fn change_row(
         let files = commit.paths.len() + commit.paths_omitted as usize;
         said.push(format!("changes {}, no setting", plural(files, "file")));
     }
-    let title = commit.subject.trim();
+    if advanced {
+        said.push(commit.id.clone());
+    }
+    let title = veranda_lib::words::trim(&commit.subject);
     ChangeRow {
         id: commit.id.clone(),
         title: match (title.is_empty(), commit.subject_truncated) {
@@ -334,11 +337,10 @@ pub fn change_row(
     }
 }
 
-fn change_line(setting: &ChangedSetting, host: &str, titles: &[Setting]) -> ChangeLine {
-    let known = titles.iter().find(|known| known.name() == setting.name);
+fn change_line(setting: &ChangedSetting, host: &str, advanced: bool) -> ChangeLine {
     let elsewhere = setting.host_id.as_deref().filter(|id| *id != host);
     let place = match (&*setting.scope, &setting.yard) {
-        ("shared", _) => "all hosts".into(),
+        ("shared", _) => crate::wording::SHARED.into(),
         (_, Some(yard)) => match elsewhere {
             Some(id) => format!("yard {yard} on {id}"),
             None => format!("yard {yard}"),
@@ -362,8 +364,11 @@ fn change_line(setting: &ChangedSetting, host: &str, titles: &[Setting]) -> Chan
         },
     };
     ChangeLine {
-        name: known.map_or(&*setting.name, crate::settings::title).into(),
-        text: format!("{place} · {change}"),
+        name: crate::wording::named(&setting.name),
+        text: match advanced {
+            true => format!("{} · {place} · {change}", setting.name),
+            false => format!("{place} · {change}"),
+        },
     }
 }
 

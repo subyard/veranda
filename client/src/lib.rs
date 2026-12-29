@@ -4,6 +4,7 @@ pub mod client;
 pub mod compatibility;
 pub mod connections;
 pub mod diagnostics;
+mod engine;
 pub mod functions;
 pub mod history;
 pub mod hosts;
@@ -18,6 +19,7 @@ pub mod ssh;
 pub mod transport;
 pub mod validation;
 pub mod vocabulary;
+pub mod words;
 
 pub use transport::protected;
 

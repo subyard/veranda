@@ -20,6 +20,7 @@ pub struct KeysPage {
     known: Group<usize, Line>,
     /// In place of the servers or of the peers and secrets.
     no_servers: gtk::Label,
+    no_list: crate::placeholder::Placeholder,
     placeholder: crate::placeholder::Placeholder,
     checking: gtk::Label,
     shared: gtk::Box,
@@ -48,7 +49,7 @@ impl KeysPage {
             .menu_model(&entries)
             .build();
         let name = "More actions for this connection";
-        menu.set_tooltip_text(Some(name));
+        set_tooltip(&menu, Some(name));
         set_name(&menu, name);
         own.row.add_suffix(&menu);
         let connection: Group<(), Line> = Group::new("This Veranda");
@@ -56,6 +57,8 @@ impl KeysPage {
         let known = Group::new("Servers this host knows");
         let no_servers = quiet_text("");
         known.root.append(&no_servers);
+        let no_list = crate::placeholder::Placeholder::new();
+        known.root.append(&no_list.root);
         let placeholder = crate::placeholder::Placeholder::new();
         let checking = quiet_text("being checked");
         let shared = gtk::Box::new(Orientation::Vertical, 24);
@@ -76,7 +79,7 @@ impl KeysPage {
         shared.append(&secrets.root);
         page.append(&connection.root);
         page.append(&known.root);
-        page.append(&placeholder.label);
+        page.append(&placeholder.root);
         page.append(&checking);
         page.append(&shared);
         let scope = Rc::new(RefCell::new(None::<Scope>));
@@ -93,6 +96,7 @@ impl KeysPage {
             own,
             known,
             no_servers,
+            no_list,
             placeholder,
             checking,
             shared,
@@ -136,26 +140,28 @@ impl KeysPage {
             ),
         }
 
-        let (list, missing) = servers.split();
+        let (list, missing) = servers.split(object.state.advanced);
         let hosts = list.map_or(&[][..], |list| &list.hosts);
         say(
             &self.known,
             hosts.iter().map(|host| known_row(host, &moment)),
         );
-        let empty = match (list, missing) {
-            (Some(_), _) => {
+        let empty = match list {
+            Some(_) => {
                 "None yet. This is the list of the host itself; the one on the left is Veranda’s."
-                    .into()
             }
-            (None, Some(missing)) => missing,
-            (None, None) if servers.asked => "being checked".into(),
-            (None, None) => String::new(),
+            None if servers.asked => "being checked",
+            None => "",
         };
-        set_text(&self.no_servers, &empty);
+        set_text(&self.no_servers, empty);
         self.known.show(&self.no_servers);
+        self.no_list.show(missing.as_ref());
+        if missing.is_some() {
+            self.no_servers.set_visible(false);
+        }
 
-        let (sync, missing) = known.split();
-        self.placeholder.show(missing.as_deref());
+        let (sync, missing) = known.split(object.state.advanced);
+        self.placeholder.show(missing.as_ref());
         self.checking
             .set_visible(sync.is_none() && missing.is_none() && known.asked);
         self.shared.set_visible(sync.is_some());

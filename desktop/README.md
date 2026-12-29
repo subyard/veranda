@@ -48,7 +48,9 @@ Creation targets a connected host; selecting an unknown yard never creates it.
 Apps shows the first problem and the available action for each app, with checks below.
 Only services in the yard have a switch. VS Code opens from a project on Overview.
 A repair uses the same checked action as Overview. Coding tools have their own switches.
-Check again refreshes the yard and local detection. Save report writes the visible checks to a file.
+Reopening Apps reads the yard again. Check again also repeats local detection. Refreshes keep
+the rows and expanded checks. A host without the resource list keeps app profiles under Environments.
+Save report writes the visible checks to a file.
 Connecting this computer to Herdr or Orca is still pending.
 
 Settings lists the changed values first and finds the others by name, description or value. A row opens a
@@ -211,6 +213,10 @@ for check in \
   a_dialog_has_the_height_that_its_width_and_its_note_need \
   a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
   a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
+  apps_of_a_yard_stay_in_environments_without_a_resource_list \
+  apps_of_a_yard_keep_focus_checks_and_read_again_on_return \
+  apps_of_a_yard_follow_creation_after_enter_password \
+  apps_of_a_yard_verify_a_switch_once_after_leaving \
   apps_of_a_yard_follow_the_service_and_review_the_loss \
   apps_of_a_yard_are_reviewed_separately_after_creation \
   apps_of_a_yard_never_open_after_leaving_creation \

@@ -1,6 +1,7 @@
 //! The window: its frame, what it shows and how it follows the worker.
 pub mod action;
 mod add_project;
+mod app_rows;
 mod apps;
 mod bottom;
 mod connect;
@@ -553,8 +554,24 @@ impl Window {
                 current,
                 asked,
             };
-            self.environments
-                .render(&object, profiles, settings.part, callback.clone());
+            let answer = self.apps.answer.borrow();
+            let resources = known(&model, &answer)
+                .and_then(|(_, reply)| reply.as_ref().ok())
+                .filter(|apps| {
+                    model.state_key().is_some_and(|key| {
+                        apps.host == key.host
+                            && apps.connection == key.connection
+                            && apps.yard == key.yard
+                    })
+                })
+                .map(|apps| &apps.resources);
+            self.environments.render(
+                &object,
+                profiles,
+                settings.part,
+                resources,
+                callback.clone(),
+            );
             // It needs the list of projects and not the details.
             let from_list = self.callback(model.basis());
             self.adding
@@ -1565,14 +1582,25 @@ impl Window {
                     self.trouble(notice);
                 }
             }
+            Update::AppResult(request, apps) => {
+                if let Some(op) = self
+                    .operation
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|op| op.request == request)
+                {
+                    self.observe_apps(op, &apps);
+                }
+                self.render_operation();
+            }
             Update::Installed(found) => {
                 self.apps.detecting.set(false);
                 self.apps.installed.set(Some(found));
                 self.creation.found(found);
                 self.render_pages();
             }
-            Update::Apps(basis, answer) => {
-                self.apps_answer(basis, *answer);
+            Update::Apps(basis, serial, answer) => {
+                self.apps_answer(basis, serial, *answer);
             }
             Update::Slow { basis, parts } => {
                 if self.model.borrow().standing(&basis) != Standing::Current {

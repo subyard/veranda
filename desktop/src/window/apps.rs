@@ -1,8 +1,9 @@
 //! Apps are read only for the open yard. Local detection is shared by all yards.
-use super::rows::{boxed, heading, page_head, quiet_text, row};
+use super::app_rows::{Service, SwitchLine};
+use super::rows::{boxed, heading, page_head, quiet_text};
 use super::*;
 use std::time::Instant;
-use subyard_veranda::apps::{self, Again, Answer, Asked, Connections, Facts, Running};
+use subyard_veranda::apps::{self, Again, Asked, Connections, Facts, Running};
 use subyard_veranda::result::Finding;
 use veranda_lib::client::{Verified, YardApps};
 use veranda_lib::installed::Installed;
@@ -16,14 +17,24 @@ struct Chain {
 }
 pub(super) struct Apps {
     pub root: gtk::ScrolledWindow,
+    message: gtk::Label,
     content: gtk::Box,
+    services: RefCell<rows::Rows<String, Service>>,
+    tools: gtk::ListBox,
+    switches: RefCell<rows::Rows<String, SwitchLine>>,
+    note: gtk::Label,
+    sender: action::Sender,
+    report: Rc<RefCell<String>>,
+    save: gtk::Button,
+    pending: Cell<bool>,
+    serial: Cell<u64>,
     drawn: RefCell<Option<(Basis, bool, apps::Page)>>,
     pub installed: Cell<Option<Installed>>,
     pub detecting: Cell<bool>,
     pub ended: RefCell<Option<(StateKey, Instant)>>,
     asked: Cell<Asked>,
     request: RefCell<Option<Basis>>,
-    answer: RefCell<Option<(Basis, Reply)>>,
+    pub(super) answer: RefCell<Option<(Basis, Reply)>>,
     timer: RefCell<Option<(Again, glib::SourceId)>>,
     chain: RefCell<Option<Chain>>,
 }
@@ -33,140 +44,29 @@ impl Apps {
         page_head(&page, "Apps")
             .set_text("Apps that open this yard: agent workspaces and editors on your computer.");
         let content = gtk::Box::new(Orientation::Vertical, 16);
+        let message = quiet_text("");
+        page.append(&message);
         page.append(&content);
-        Self {
-            root: clamped(&page),
-            content,
-            drawn: RefCell::default(),
-            installed: Cell::default(),
-            detecting: Cell::default(),
-            ended: RefCell::default(),
-            asked: Cell::default(),
-            request: RefCell::default(),
-            answer: RefCell::default(),
-            timer: RefCell::default(),
-            chain: RefCell::default(),
-        }
-    }
-    pub fn reset(&self) {
-        self.asked.set(Asked::default());
-        self.request.take();
-        self.answer.take();
-        self.cancel_timer();
-    }
-    fn cancel_timer(&self) {
-        if let Some((_, timer)) = self.timer.take() {
-            timer.remove();
-        }
-    }
-    fn clear(&self) {
-        self.drawn.take();
-        while let Some(child) = self.content.first_child() {
-            self.content.remove(&child);
-        }
-    }
-    fn say(&self, message: &str) {
-        self.content.append(&quiet_text(&visible(message)));
-    }
-    fn draw(&self, page: &apps::Page, callback: Callback, enabled: bool) {
-        let mut report = String::new();
-        if let Some(message) = &page.unread {
-            self.say(message);
-            report.push_str(message);
-        }
-        for app in &page.apps {
-            let list = boxed();
-            let line = row();
-            set_row(&line, &app.name, &app.sentence);
-            line.add_prefix(&rows::image(app.state.icon()));
-            rows::describe(&line, app.state.label());
-            report.push_str(&format!("\n{} — {}\n", app.name, app.sentence));
-            if let Some(change) = &app.switch {
-                switch(&line, &app.name, change, &callback, enabled);
-            }
-            list.append(&line);
-            if let Some(note) = &app.detail {
-                detail(&list, note);
-                report.push_str(&format!("{note}\n"));
-            }
-            if let Some(button) = app.button.as_ref().filter(|b| b.shown()) {
-                let send = callback.clone();
-                let action = button.action.clone();
-                let b = gtk::Button::new();
-                rows::name_button(&b, &button.label);
-                b.set_sensitive(enabled || !matches!(action, apps::Action::Plan(_)));
-                b.connect_clicked(move |_| send(Action::App(Box::new(action.clone()))));
-                let (buttons, _) = bottom::buttons(6, true);
-                buttons.append(&b);
-                buttons.set_margin_end(12);
-                buttons.set_margin_top(6);
-                buttons.set_margin_bottom(6);
-                list.append(&buttons);
-            }
-            let checks = rows::expander(app.summary.as_deref().unwrap_or("Checks"));
-            rows::describe(&checks, &format!("Checks for {}", app.name));
-            let mut group = None;
-            for check in app.checks.iter().filter(|c| c.listed()) {
-                if group != Some(check.group) {
-                    group = Some(check.group);
-                    let head = row();
-                    set_row(&head, check.group.title(), "");
-                    checks.add_row(&head);
-                    report.push_str(&format!("{}\n", check.group.title()));
-                }
-                let status = match check.answer {
-                    Answer::Passed => "Passed",
-                    Answer::Failed => "Problem",
-                    Answer::Unknown => "Could not check",
-                    Answer::Waiting => "Waiting",
-                };
-                let cause = check
-                    .cause
-                    .as_ref()
-                    .map_or_else(|| status.into(), |why| format!("{status} · {why}"));
-                let item = row();
-                set_row(&item, &check.title, &cause);
-                checks.add_row(&item);
-                report.push_str(&format!("{} — {cause}\n", check.title));
-            }
-            if group.is_some() {
-                list.append(&checks);
-            }
-            self.content.append(&list);
-        }
         let title = heading("title-3");
         title.set_text("Coding tools");
-        self.content.append(&title);
-        match &page.tools {
-            Err(reason) => {
-                self.say(reason);
-                report.push_str(reason);
-            }
-            Ok(tools) if tools.is_empty() => self.say("No coding tools are listed for this yard."),
-            Ok(tools) => {
-                let list = boxed();
-                for tool in tools {
-                    let name = veranda_lib::actions::ToolId::parse(&tool.name)
-                        .map_or_else(|_| tool.name.clone(), |id| id.name());
-                    let line = row();
-                    set_row(&line, &name, tool.sentence);
-                    switch(&line, &name, &tool.switch, &callback, enabled);
-                    list.append(&line);
-                    report.push_str(&format!("\n{name} — {}", tool.sentence));
-                }
-                self.content.append(&list);
-                self.say("Sign in to a tool in its app.");
-            }
-        }
+        page.append(&title);
+        let tools = boxed();
+        page.append(&tools);
+        let note = quiet_text("");
+        page.append(&note);
+        let sender = action::Sender::default();
+        let send = sender.clone();
+        let report = Rc::new(RefCell::new(String::new()));
         let (buttons, _) = bottom::buttons(8, true);
         let again = gtk::Button::with_label("Check again");
-        again.connect_clicked(move |_| callback(Action::CheckApps));
+        again.connect_clicked(move |_| send.send(Action::CheckApps));
         buttons.append(&again);
         let save = gtk::Button::with_label("Save report");
+        let text = report.clone();
         save.connect_clicked(move |button| {
             let parent = button.root().and_downcast::<gtk::Window>();
             let chooser = gtk::FileDialog::builder().initial_name("apps.txt").build();
-            let bytes = visible(&report).into_owned().into_bytes();
+            let bytes = visible(&text.borrow()).into_owned().into_bytes();
             let weak = button.downgrade();
             chooser.save(parent.as_ref(), gio::Cancellable::NONE, move |answer| {
                 if let Ok(file) = answer {
@@ -188,57 +88,107 @@ impl Apps {
             });
         });
         buttons.append(&save);
-        self.content.append(&buttons);
-    }
-}
-fn detail(list: &gtk::ListBox, note: &str) {
-    let line = row();
-    set_row(&line, note, "");
-    list.append(&line);
-}
-fn switch(
-    line: &adw::ActionRow,
-    name: &str,
-    change: &apps::Switch,
-    callback: &Callback,
-    enabled: bool,
-) {
-    let send = callback.clone();
-    let Some(on) = change.on else {
-        if let Ok(plan) = &change.change {
-            let b = gtk::Button::with_label("Turn off");
-            b.set_sensitive(enabled);
-            let plan = plan.clone();
-            b.connect_clicked(move |_| {
-                send(Action::App(Box::new(apps::Action::Plan(plan.clone()))))
-            });
-            line.add_suffix(&b);
-        }
-        return;
-    };
-    let toggle = gtk::Switch::builder()
-        .active(on)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled && change.change.is_ok())
-        .build();
-    set_name(&toggle, name);
-    match &change.change {
-        Ok(plan) => {
-            let plan = plan.clone();
-            toggle.connect_state_set(move |toggle, value| {
-                if value != on {
-                    toggle.set_active(on);
-                    send(Action::App(Box::new(apps::Action::Plan(plan.clone()))));
-                }
-                glib::Propagation::Stop
-            });
-        }
-        Err(why) => {
-            set_tooltip(&toggle, Some(why));
-            rows::describe(&toggle, why);
+        page.append(&buttons);
+        Self {
+            root: clamped(&page),
+            content,
+            services: RefCell::default(),
+            tools,
+            switches: RefCell::default(),
+            message,
+            note,
+            sender,
+            save,
+            report,
+            pending: Cell::default(),
+            serial: Cell::default(),
+            drawn: RefCell::default(),
+            installed: Cell::default(),
+            detecting: Cell::default(),
+            ended: RefCell::default(),
+            asked: Cell::default(),
+            request: RefCell::default(),
+            answer: RefCell::default(),
+            timer: RefCell::default(),
+            chain: RefCell::default(),
         }
     }
-    line.add_suffix(&toggle);
+    pub fn reset(&self) {
+        self.invalidate();
+        self.answer.take();
+        self.clear();
+    }
+    fn cancel_timer(&self) {
+        if let Some((_, timer)) = self.timer.take() {
+            timer.remove();
+        }
+    }
+    pub fn invalidate(&self) {
+        self.asked.set(Asked::default());
+        self.request.take();
+        self.pending.set(false);
+        self.cancel_timer();
+    }
+    fn clear(&self) {
+        self.drawn.take();
+        self.services
+            .borrow_mut()
+            .update(&self.content, vec![], |_| unreachable!());
+        self.switches
+            .borrow_mut()
+            .update(&self.tools, vec![], |_| unreachable!());
+        self.note.set_visible(false);
+        self.save.set_sensitive(false);
+    }
+    fn say(&self, message: &str) {
+        rows::set_text(&self.message, message);
+        self.message.set_visible(!message.is_empty());
+    }
+    fn draw(&self, page: &apps::Page, enabled: bool) {
+        let mut report = page.unread.clone().unwrap_or_default();
+        self.say(&report);
+        let mut services = self.services.borrow_mut();
+        services.update(
+            &self.content,
+            page.apps.iter().map(|a| a.id.clone()).collect(),
+            |_| Service::new(&self.sender),
+        );
+        for ((_, line), app) in services.iter().zip(&page.apps) {
+            line.set(app, &self.sender, enabled, &mut report);
+        }
+        let tools = page.tools.as_deref().unwrap_or_default();
+        let mut switches = self.switches.borrow_mut();
+        switches.update(
+            &self.tools,
+            tools.iter().map(|t| t.name.clone()).collect(),
+            |_| SwitchLine::new(&self.sender),
+        );
+        for ((_, line), tool) in switches.iter().zip(tools) {
+            let name = veranda_lib::actions::ToolId::parse(&tool.name)
+                .map_or_else(|_| tool.name.clone(), |id| id.name());
+            line.set(&name, tool.sentence, Some(&tool.switch), enabled);
+            report.push_str(&format!("\n{name} — {}", tool.sentence));
+        }
+        let note = match &page.tools {
+            Err(reason) => {
+                report.push_str(reason);
+                reason.as_str()
+            }
+            Ok(t) if t.is_empty() => "No coding tools are listed for this yard.",
+            _ => "Sign in to a tool in its app.",
+        };
+        rows::set_text(&self.note, note);
+        self.note.set_visible(true);
+        self.save.set_sensitive(true);
+        self.report.replace(report);
+    }
+}
+fn earlier(reading: bool) -> &'static str {
+    if reading {
+        "These are earlier results. Checking again…"
+    } else {
+        "These are earlier results."
+    }
 }
 impl Window {
     pub(super) fn apps_open(&self) -> bool {
@@ -253,7 +203,7 @@ impl Window {
     pub(super) fn render_apps(&self, model: &Model, settings: Option<&Part<Vec<Setting>>>) {
         let view = &self.apps;
         if !self.apps_open() {
-            view.cancel_timer();
+            view.invalidate();
             return;
         }
         let (Some(yard), Some(snapshot)) = (model.yard(), model.host().snapshot.as_ref()) else {
@@ -263,10 +213,13 @@ impl Window {
             self.detect_apps();
         }
         let basis = model.basis();
+        view.sender.set(self.callback(basis.clone()));
         if let Some(b) = &basis {
             if view.request.borrow().as_ref() != Some(b) {
                 view.request.replace(Some(b.clone()));
-                self.worker.borrow().apps(b.clone());
+                view.pending.set(true);
+                view.serial.set(view.serial.get() + 1);
+                self.worker.borrow().apps(b.clone(), view.serial.get());
             }
         }
         let answer = view.answer.borrow();
@@ -282,11 +235,7 @@ impl Window {
             Ok(a) => a,
             Err(e) => {
                 view.clear();
-                view.say(&e.message);
-                let again = gtk::Button::with_label("Check again");
-                let send = self.callback(basis);
-                again.connect_clicked(move |_| send(Action::CheckApps));
-                view.content.append(&again);
+                view.say(&e.plain());
                 return;
             }
         };
@@ -322,14 +271,19 @@ impl Window {
             installed: &view.installed.get().unwrap_or_default(),
             connections: &Connections::default(),
         };
-        let Some(mut page) = apps::page(&facts) else {
+        let Some(mut page) = apps::page(&facts).filter(|_| apps.host == snapshot.owner.id) else {
             view.clear();
             view.say("The yard changed. Refresh to check its apps.");
             return;
         };
-        let current = basis.as_ref() == Some(b);
+        let current = basis.as_ref() == Some(b) && !view.pending.get();
         if !current {
-            page.unread = Some("These are earlier results. Checking again…".into());
+            page.unread = Some(
+                earlier(
+                    view.pending.get() || model.host().phase != subyard_veranda::model::Phase::Idle,
+                )
+                .into(),
+            );
         }
         let enabled = current && self.gates(model).changes.open;
         let again = page.outdated.or(page.unchecked);
@@ -340,8 +294,7 @@ impl Window {
             .as_ref()
             .is_some_and(|(old, open, shown)| old == b && *open == enabled && shown == &page);
         if !same {
-            view.clear();
-            view.draw(&page, self.callback(Some(b.clone())), enabled);
+            view.draw(&page, enabled);
             view.drawn.replace(Some((b.clone(), enabled, page)));
         }
         if !current {
@@ -379,7 +332,7 @@ impl Window {
             let mut asked = view.apps.asked.get();
             if list {
                 asked.apps.begin(&again);
-                view.worker.borrow().apps(basis);
+                view.worker.borrow().apps(basis, view.apps.serial.get());
             } else {
                 asked.yard.begin(&again);
                 view.worker.borrow().slow_parts(basis);
@@ -388,9 +341,27 @@ impl Window {
         });
         self.apps.timer.replace(Some((again, timer)));
     }
-    pub(super) fn apps_answer(&self, basis: Basis, answer: Reply) {
+    pub(super) fn observe_apps(&self, op: &mut Operation, apps: &YardApps) {
+        if let Some((_, time)) = self
+            .apps
+            .ended
+            .borrow()
+            .as_ref()
+            .filter(|(key, _)| key == &op.key)
+        {
+            op.apps_read(*time, apps);
+        }
+    }
+    pub(super) fn apps_answer(&self, basis: Basis, serial: u64, answer: Reply) {
+        if serial != self.apps.serial.get() || self.apps.request.borrow().as_ref() != Some(&basis) {
+            return;
+        }
+        self.apps.pending.set(false);
         if self.model.borrow().standing(&basis) != Standing::Current {
             return;
+        }
+        if let (Ok(apps), Some(op)) = (&answer, self.operation.borrow_mut().as_mut()) {
+            self.observe_apps(op, apps);
         }
         self.apps.answer.replace(Some((basis, answer)));
         self.render();
@@ -413,6 +384,9 @@ impl Window {
         }
     }
     fn app_plan(&self, basis: Option<&Basis>, plan: &apps::Plan) -> Result<(), String> {
+        if self.apps.pending.get() {
+            return Err("Checking apps…".into());
+        }
         let scope = self.scope();
         if &(
             scope.connection.clone(),
@@ -428,6 +402,8 @@ impl Window {
             false,
         )?;
         if let Some(op) = self.operation.borrow_mut().as_mut() {
+            op.next_apps.clear();
+            op.app_change = true;
             op.ends = plan.ends().map(Into::into);
         }
         Ok(())
@@ -537,7 +513,14 @@ impl Window {
             return;
         };
         let Ok(apps) = result else { return };
-        if apps.yard != chain.key.yard || apps.connection != chain.key.connection {
+        if self.apps.pending.get() {
+            self.apps.chain.replace(Some(chain));
+            return;
+        }
+        if apps.host != chain.key.host
+            || apps.yard != chain.key.yard
+            || apps.connection != chain.key.connection
+        {
             return;
         }
         if self
@@ -564,5 +547,17 @@ impl Window {
                 self.operation.borrow_mut().as_mut().unwrap().next_apps = profiles.collect();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn earlier_results_say_checking_only_during_a_read() {
+        assert_eq!(super::earlier(false), "These are earlier results.");
+        assert_eq!(
+            super::earlier(true),
+            "These are earlier results. Checking again…"
+        );
     }
 }

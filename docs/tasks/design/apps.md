@@ -30,7 +30,9 @@ Connect, Open, pairing a second device and disconnecting this computer belong to
 
 ## Checks
 
-Fixed order for every app. A passed check of the yard is not listed; a check that could not be made says so.
+Checks use neutral titles, an icon and a result in words. Each failed check offers its available
+fix unless the first problem already has that button above the checks. Passed yard checks stay
+hidden. An unavailable check says so. The groups appear in the same order for every app.
 
 | Group | Check | Fix | Source |
 | --- | --- | --- | --- |
@@ -46,7 +48,8 @@ Fixed order for every app. A passed check of the yard is not listed; a check tha
 
 Show the apps found here that the host offers, switched on by default. Explain that the yard is
 created first and each app then gets its own confirmation. Skip unsupported choices and show
-the reason on Apps. Never resume after leaving, discarding a review or a failed operation.
+the reason on Apps. Keep an unchecked choice across a temporary loss of the profile list and
+carry the selection into a renewed review for the same creation. Never resume after leaving, discarding a review or a failed operation.
 
 ## Turning on and off
 
@@ -54,7 +57,8 @@ the reason on Apps. Never resume after leaving, discarding a review or a failed 
 - Off: a plan for `shutdown`. It ends the sessions inside Herdr or the agents of Orca; the plan says so and
   the safe button has the focus.
 - Offer only verbs in `plannable`.
-- Herdr and Orca do not appear under Environments: one thing has one switch.
+- Keep Herdr and Orca under Environments if the host lacks the resource list. When the yard
+  lists them as apps, their switches are on Apps alone.
 - Coding tools are the second group of the page: a switch for each, state from `integration.status`.
   Signing in to a tool happens in the app, not in Veranda.
 

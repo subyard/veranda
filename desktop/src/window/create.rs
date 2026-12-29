@@ -20,6 +20,7 @@ pub struct CreateDialog {
     origin: gtk::Label,
     fields: gtk::ListBox,
     apps: gtk::Box,
+    declined: RefCell<Vec<String>>,
     choices: RefCell<Vec<(String, gtk::Switch)>>,
     installed: Cell<Option<veranda_lib::installed::Installed>>,
     offered: RefCell<Vec<String>>,
@@ -68,6 +69,7 @@ impl CreateDialog {
             origin,
             fields,
             apps,
+            declined: RefCell::default(),
             choices: RefCell::default(),
             installed: Cell::default(),
             offered: RefCell::default(),
@@ -233,7 +235,13 @@ impl CreateDialog {
         while let Some(child) = self.apps.first_child() {
             self.apps.remove(&child);
         }
-        let previous = self.choices.take();
+        let mut declined = self.declined.borrow_mut();
+        for (profile, switch) in self.choices.take() {
+            declined.retain(|name| name != &profile);
+            if !switch.is_active() {
+                declined.push(profile);
+            }
+        }
         let offered = self.offered.borrow();
         let names = offered.iter().map(String::as_str).collect::<Vec<_>>();
         // Presets disclose no yard kind. The created yard decides which apps it supports.
@@ -252,12 +260,7 @@ impl CreateDialog {
             let name = if profile == "herdr" { "Herdr" } else { "Orca" };
             set_row(&line, name, "Found on this computer");
             let switch = gtk::Switch::builder()
-                .active(
-                    previous
-                        .iter()
-                        .find(|(id, _)| id == profile)
-                        .is_none_or(|(_, toggle)| toggle.is_active()),
-                )
+                .active(!declined.iter().any(|name| name == profile))
                 .valign(gtk::Align::Center)
                 .build();
             set_name(&switch, name);
@@ -271,6 +274,7 @@ impl CreateDialog {
         ));
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
+        self.declined.borrow_mut().clear();
         self.choices.borrow_mut().clear();
         self.draw_apps();
         self.dialog.present_on(parent, &self.name);

@@ -29,9 +29,11 @@ use veranda_lib::shared::state::{HostKey, HostRead};
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
 
 pub enum Update {
+    AppResult(u64, Box<veranda_lib::client::YardApps>),
     Installed(veranda_lib::installed::Installed),
     Apps(
         Basis,
+        u64,
         Box<Result<veranda_lib::client::YardApps, NativeError>>,
     ),
     Initialized {
@@ -1485,7 +1487,17 @@ impl Worker {
             ));
         });
     }
-    pub fn apps(&self, basis: Basis) {
+    pub fn verify_apps(&self, request: u64, scope: Scope) {
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        thread::spawn(move || {
+            if let Some(yard) = scope.yard {
+                if let Ok(apps) = native.apps(scope.connection, yard) {
+                    let _ = replies.send_blocking(Update::AppResult(request, Box::new(apps)));
+                }
+            }
+        });
+    }
+    pub fn apps(&self, basis: Basis, serial: u64) {
         let native = self.client.clone();
         self.apps.ask(
             basis,
@@ -1493,7 +1505,7 @@ impl Worker {
                 let scope = basis.scope();
                 if let Some(yard) = scope.yard.clone() {
                     let answer = native.apps(scope.connection.clone(), yard);
-                    let _ = replies.send_blocking(Update::Apps(basis, Box::new(answer)));
+                    let _ = replies.send_blocking(Update::Apps(basis, serial, Box::new(answer)));
                 }
             },
             &self.updates,

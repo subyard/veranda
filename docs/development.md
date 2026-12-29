@@ -18,7 +18,10 @@ UI delivery and acceptance remain incomplete.
 The worker reads `resource.list`, `integration.status` and `access.list` for the open Apps page.
 The page shares the yard's settings and readiness reads. Local app detection is independent of
 the host. Keep unknown answers separate from absence, including when a reader times out.
-A read begun before an operation ended cannot confirm its result. For stale answers the page
+After a service or tool change, compare the state with the request only for a read begun
+after completion on the same host, connection and yard. The open page supplies that read.
+Elsewhere the worker asks once. A contradictory state denies the result and an unknown state
+leaves it unconfirmed. Reopening Apps starts a new read and labels earlier results. For stale answers the page
 allows five more reads with pauses of 0, 5, 15, 30 and 60 seconds. Check again resets that limit.
 
 The creation plan sends one preset. App choices stay in memory. Only after a completed creation

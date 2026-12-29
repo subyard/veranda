@@ -152,7 +152,7 @@ impl Window {
                 self.creation.present(&self.window);
             }
             Action::CheckApps => {
-                self.apps.reset();
+                self.apps.invalidate();
                 self.detect_apps();
                 self.read(true);
             }
@@ -337,13 +337,8 @@ impl Window {
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
-        // A renewed review of the same shutdown must warn about the same sessions.
-        if let Some(previous) = self.operation.borrow().as_ref().filter(|previous| {
-            previous.key == operation.key
-                && previous.command == operation.command
-                && previous.arguments == operation.arguments
-        }) {
-            operation.ends.clone_from(&previous.ends);
+        if let Some(previous) = self.operation.borrow().as_ref() {
+            operation.renew_apps(previous);
         }
         self.plan_focus.set(self.focus().as_ref());
         // While hosts are compared its button cannot be pressed, and for a frame nothing has the
@@ -886,6 +881,18 @@ impl Window {
         };
         if !operation.verified(request, result.as_deref()) {
             return;
+        }
+        if operation.app_change && operation.finding == Some(Finding::Silent) {
+            if self.apps_open() && self.model.borrow().state_key().as_ref() == Some(&operation.key)
+            {
+                if let Some((_, Ok(apps))) = self.apps.answer.borrow().as_ref() {
+                    self.observe_apps(operation, apps);
+                }
+            } else {
+                self.worker
+                    .borrow()
+                    .verify_apps(request, operation.scope.clone());
+            }
         }
         if !operation.next_apps.is_empty() {
             self.verified_apps(operation, result.as_deref().ok());

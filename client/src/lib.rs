@@ -16,6 +16,7 @@ pub mod protocol;
 pub mod readiness;
 pub mod refusals;
 pub mod sessions;
+pub mod shared;
 pub mod ssh;
 pub mod transport;
 pub mod validation;

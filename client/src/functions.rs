@@ -122,6 +122,24 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    /// The next four are for the same settings on several hosts.
+    YardSettings: "yardSettings", "Settings of every yard", [SettingsListV1, SettingsListYardV1];
+    SettingsApplied: "settingsApplied", "Applied settings", [SettingsAppliedV1];
+    ReceiveAndSave: "receiveAndSave", "Receiving and saving in one plan", [
+        ConfigSetPullV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
+    /// Only a session that offers the first may use a repair.
+    TakeShared: "takeShared", "Taking the shared version", [
+        YardReadinessDetailV1,
+        OperationPlan,
+        OperationExecute,
+        OperationExactPlanV1,
+        OperationStepsV1,
+    ];
 }
 
 impl Function {

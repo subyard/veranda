@@ -647,6 +647,10 @@ fn released_engines_negotiate_with_native_rust_client() {
                     | Function::PairingLinks
                     | Function::PasswordNotice
                     | Function::RootPassword
+                    | Function::YardSettings
+                    | Function::SettingsApplied
+                    | Function::ReceiveAndSave
+                    | Function::TakeShared
             )
         };
         let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");

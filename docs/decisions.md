@@ -103,11 +103,10 @@ Current decisions only. Change an entry in place when a decision changes.
 
 ## Settings on several hosts
 
-- A setting is shared by all hosts connected to the settings repository. A host that is not chosen
-  keeps its value as an exception in its own layer; Veranda keeps no groups of hosts. A host that
-  connects later follows the shared value.
-- Every host makes and executes its own plans. Veranda reports a host as in line only after reading it
-  again; an unreachable host is unknown.
+- A setting is shared by all hosts connected to the settings repository. Veranda changes one host at a
+  time, with a plan of that host, and writes nothing for another host. It keeps no groups of hosts. A host
+  keeps another value by saving it on the host.
+- Veranda says what a host has only from that host's latest answer; an unreachable host is unknown.
 - Veranda does not lend the desktop's SSH key to a host for the Git server.
 - When a host's settings and the shared copy have diverged, Veranda offers one way out: take the
   shared version and set the host's own changes aside on that host. Nothing is deleted. It never

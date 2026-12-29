@@ -90,6 +90,27 @@
       "operation-execute",
       "operation-exact-plan-v1",
       "operation-steps-v1"
+    ],
+    "yardSettings": [
+      "settings-list-v1",
+      "settings-list-yard-v1"
+    ],
+    "settingsApplied": [
+      "settings-applied-v1"
+    ],
+    "receiveAndSave": [
+      "config-set-pull-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
+    ],
+    "takeShared": [
+      "yard-readiness-detail-v1",
+      "operation-plan",
+      "operation-execute",
+      "operation-exact-plan-v1",
+      "operation-steps-v1"
     ]
   },
   "contract": {

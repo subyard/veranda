@@ -1,0 +1,341 @@
+//! The words for the page "Shared settings". They hold setting values, which are no secrets, but no
+//! file contents, paths or commands, and nothing that a host sent as free text except why a part could
+//! not be read.
+use super::plan::{one_repository, Action, Keep};
+use super::state::*;
+
+const LONGEST: usize = 60;
+
+/// The value of this setting in a sentence or a cell, in one line.
+pub fn of(setting: Option<&Reading>, shown: Option<&SettingValue>) -> String {
+    match (setting, shown.and_then(SettingValue::text)) {
+        (Some(setting), _) if setting.file && shown.is_some() => "a file".into(),
+        (Some(setting), Some("1")) if setting.yes_no => "yes".into(),
+        (Some(setting), Some("0")) if setting.yes_no => "no".into(),
+        _ => value(shown),
+    }
+}
+fn value(value: Option<&SettingValue>) -> String {
+    match value {
+        None => "not set".into(),
+        Some(SettingValue::Hidden) => "a value that is not shown".into(),
+        Some(SettingValue::Text(text)) => short(text),
+    }
+}
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return "empty".into();
+    }
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+fn count(number: usize, one: &str) -> String {
+    match number {
+        1 => format!("1 {one}"),
+        _ => format!("{number} {one}s"),
+    }
+}
+fn yards(names: &[String]) -> String {
+    match names {
+        [one] => format!("yard {one}"),
+        _ => format!("{}: {}", count(names.len(), "yard"), names.join(", ")),
+    }
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared",
+            Self::Exception => "Exception",
+            Self::OwnValue | Self::NotShared => "Own value",
+            Self::YardDiffers => "Yard differs",
+            Self::Stuck => "Differs from the shared copy",
+            Self::NotReceived => "Not received",
+            Self::NotApplied => "Not applied",
+            Self::NotSent => "Not sent",
+            Self::NotKnown => "Not known",
+            Self::Unknown => "Unknown",
+            Self::Default => "Default",
+            Self::AddsUp => "Adds up",
+        }
+    }
+}
+impl Action {
+    /// The one button of the row; none where only an update helps.
+    pub fn label(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Receive => "Receive…",
+            Self::Remove(..) => "Use shared value…",
+            Self::Apply(_) => "Apply…",
+            Self::TakeShared => "Take the shared version…",
+            Self::Send => "Open Repository",
+            Self::Update(_) => return None,
+        })
+    }
+}
+
+/// The sentences of a host's row, the most important one first.
+pub fn cell(cell: &Cell) -> Vec<String> {
+    let host = match cell.host.0 {
+        Some(_) => &cell.name,
+        None => "this computer",
+    };
+    let with_own = cell.yards.iter().filter(|yard| {
+        let mut layers = yard.layers.iter();
+        layers.any(|layer| layer.place.of_a_yard())
+    });
+    let with_own: Vec<_> = with_own.map(|yard| yard.yard.clone()).collect();
+    let unread: Vec<_> = cell.unread.iter().map(|(yard, _)| yard.clone()).collect();
+    let state = match cell.state {
+        State::Shared => format!("Follows the shared value · {}", applied(cell)),
+        State::Exception => "Keeps its own value, as an exception in the shared settings.".into(),
+        State::OwnValue => "A value saved on this host hides the shared one. It does not follow a later change.".into(),
+        State::YardDiffers => format!("A value of its own is set for {}.", yards(&with_own)),
+        State::Stuck => "This host has to take the shared version before anything else can be changed in its shared settings.".into(),
+        State::NotReceived if cell.fresh => "Has not received the newest shared settings.".into(),
+        State::NotReceived => "As of the last look it has not received the newest shared settings.".into(),
+        State::NotApplied => format!("Saved · {}", applied(cell)),
+        // The sentence below says it.
+        State::NotSent => String::new(),
+        State::NotKnown => "The Subyard on this host does not know this setting.".into(),
+        State::Unknown => match &cell.away {
+            Some(why) if cell.yards.is_empty() => away(why),
+            Some(why) => format!("{} The value is from the last answer.", away(why)),
+            None => "Veranda cannot tell whether this host follows the shared value.".into(),
+        },
+        State::Default => "Uses the default of Subyard.".into(),
+        State::NotShared => "Its own value. The setting is not shared.".into(),
+        State::AddsUp => "The values from all places add up, so none replaces another.".into(),
+    };
+    let mut lines = vec![state];
+    if cell.unsent {
+        let when = if cell.fresh {
+            "Something"
+        } else {
+            "As of the last look something"
+        };
+        // A host that differs can send nothing any more.
+        let way = match cell.state {
+            State::Stuck => String::new(),
+            _ => format!(" Save it on the page Repository of {host}."),
+        };
+        lines.push(format!(
+            "{when} saved on {host} is not on the Git server. It can be this setting.{way}"
+        ));
+    }
+    if !unread.is_empty() {
+        lines.push(format!("Not everything could be read: {}.", yards(&unread)));
+    }
+    if cell.newer == Newer::CannotTell {
+        lines.push("Cannot tell whether newer settings wait.".into());
+    }
+    if let Keep::Changes(names) = &cell.keep {
+        lines.push(format!(
+            "The value of this host cannot be kept: it would also change {}.",
+            yards(names)
+        ));
+    }
+    lines.retain(|line| !line.is_empty());
+    lines
+}
+/// The result of a save for all, if the host then has something that is not sent.
+pub fn save_not_sent(host: &str, setting: &str) -> String {
+    format!("“{setting}” was saved on {host}, but it did not reach the Git server. The other hosts do not get it. Save it on the page Repository of {host}.")
+}
+/// What a dialog says before its plan; `None` if it can go on.
+pub fn still(still: Still) -> Option<&'static str> {
+    match still {
+        Still::Unchanged => None,
+        Still::Changed => Some("The setting has changed on this host since this dialog was opened. Look at the new value first."),
+        Still::CannotVerify => Some("Veranda cannot tell whether the setting has changed on this host: its value is not shown in full, or a part of the answer is missing."),
+    }
+}
+/// Why a host has no current answer.
+pub fn away(away: &Away) -> String {
+    match away {
+        Away::NotRead => "This host was not read yet.".into(),
+        Away::Changing => "This host is being changed.".into(),
+        Away::Checking => "Checking…".into(),
+        Away::Failed(why) => why.clone(),
+    }
+}
+fn applied(cell: &Cell) -> String {
+    if !cell.apply.is_empty() {
+        return format!("not applied yet in {}", yards(&cell.apply));
+    }
+    let why = match cell.unproven {
+        None => "in force",
+        Some(Why::NotAsked) => "not checked yet whether it is applied",
+        Some(Why::NotOffered) => {
+            "whether it is applied is not known: this needs a newer Subyard on the host"
+        }
+        Some(Why::NotTracked) => "Subyard does not report whether this setting is applied",
+        Some(Why::Stopped) => "not applied or not compared where a yard is stopped",
+        Some(Why::Missing) => "one of its yards does not exist yet",
+        Some(Why::Failed) => "it could not be checked whether it is applied",
+        Some(Why::NotCompared) => "whether it is applied is not known",
+        Some(Why::NewerSubyard) => "Update Veranda to see whether it is applied",
+    };
+    why.into()
+}
+
+/// The line of a setting in the table: whether the hosts have the same, and what is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub text: String,
+    /// Hosts that could be compared have other values.
+    pub differs: bool,
+}
+pub fn verdict(setting: &str, hosts: &[Host]) -> Verdict {
+    let mut differs = false;
+    let text = compared(setting, hosts, &mut differs);
+    Verdict { text, differs }
+}
+fn compared(setting: &str, hosts: &[Host], differs: &mut bool) -> String {
+    let cells = cells(setting, hosts);
+    if cells.is_empty() {
+        return "No host is connected".into();
+    }
+    let on = |state: State| cells.iter().filter(|cell| cell.state == state).count();
+    if !one_repository(hosts) {
+        return "Not compared: the hosts follow different repositories, or an address is not shown"
+            .into();
+    }
+    let any = hosts
+        .iter()
+        .filter_map(Host::read)
+        .find_map(|read| read.any(setting));
+    // `None` stands for a host whose yards differ. Values are compared in full, before they are cut.
+    let mut values: Vec<(Option<Option<&SettingValue>>, usize)> = vec![];
+    for cell in cells.iter().filter(|cell| cell.compares) {
+        let mut own = cell.yards.iter().map(|yard| yard.value.as_ref());
+        let first = own.next().flatten();
+        let one = own.all(|value| value == first).then_some(first);
+        let same = |known: &Option<Option<&SettingValue>>| match (*known, one) {
+            (Some(known), Some(one)) => SettingValue::same(known, one),
+            _ => false,
+        };
+        match values.iter_mut().find(|(known, _)| same(known)) {
+            Some((_, number)) => *number += 1,
+            None => values.push((one, 1)),
+        }
+    }
+    let base = match values.as_slice() {
+        _ if any.is_some_and(|any| any.adds_up) => "The values of each host add up".into(),
+        _ if any.is_some_and(|any| any.file) => "A file · contents are not compared".into(),
+        [] => "Not compared".into(),
+        [(Some(one), number)] => format!("{} on {}", of(any, *one), count(*number, "host")),
+        several => {
+            *differs = true;
+            let on = several.iter().map(|(one, number)| match one {
+                Some(one) => format!("{} on {number}", of(any, *one)),
+                None => format!("different values in the yards of {number}"),
+            });
+            format!("Differs: {}", on.collect::<Vec<_>>().join(", "))
+        }
+    };
+    let checking = |cell: &&Cell| cell.away == Some(Away::Checking);
+    let file = any.is_some_and(|any| any.file || any.adds_up);
+    let left_out = |cell: &&Cell| {
+        !cell.compares
+            && !checking(cell)
+            && cell.state != State::NotKnown
+            && (!file || cell.state == State::Unknown)
+    };
+    let tells = |cell: &&Cell| cell.newer == Newer::CannotTell;
+    let open = [
+        (on(State::OwnValue), "own value in the way on"),
+        (on(State::YardDiffers), "a yard differs on"),
+        (on(State::Stuck), "differs from the shared copy on"),
+        (on(State::NotReceived), "not received on"),
+        (on(State::NotApplied), "not applied on"),
+        (
+            cells.iter().filter(|cell| cell.unsent).count(),
+            "not sent on",
+        ),
+        (on(State::NotKnown), "not known on"),
+        (
+            cells.iter().filter(left_out).count(),
+            "could not be compared on",
+        ),
+        (
+            cells.iter().filter(tells).count(),
+            "cannot tell whether newer settings wait on",
+        ),
+        (cells.iter().filter(checking).count(), "checking"),
+    ];
+    let open = open.iter().filter(|(number, _)| *number > 0);
+    let open = open.map(|(number, text)| format!("{text} {number}"));
+    let parts: Vec<_> = std::iter::once(base).chain(open).collect();
+    parts.join(" · ")
+}
+
+/// The row of a host on the tab "Hosts".
+pub fn standing(host: &Host) -> String {
+    match host.read() {
+        Some(read) => standing_of(read),
+        None => host.away().map(away).unwrap_or_default(),
+    }
+}
+/// How the host stands to the shared settings, by this answer.
+pub fn standing_of(read: &HostRead) -> String {
+    let copy = match &read.link {
+        Ok(Link::NotConnected) => return "Not connected to the shared settings.".into(),
+        Ok(Link::Broken) => return "Its copy of the shared settings cannot be used.".into(),
+        Ok(Link::Connected(copy)) => copy,
+        Err(why) => return why.clone(),
+    };
+    if let Some(why) = copy.stuck {
+        return stuck(why).into();
+    }
+    if copy.unsent {
+        return match &read.server {
+            Server::Answered(_) => "Has a change that is not on the Git server yet.",
+            _ => "Has a change that was not on the Git server at the last look.",
+        }
+        .into();
+    }
+    match &read.server {
+        Server::Answered(news) if news.behind > 0 => {
+            let from = news.changes.first().and_then(|change| change.host.as_ref());
+            let from = from.map_or(String::new(), |host| format!(" The last one names {host}."));
+            let changes = usize::try_from(news.behind).unwrap_or(usize::MAX);
+            format!("Has not received {}.{from}", count(changes, "change"))
+        }
+        _ if copy.behind > 0 => {
+            "As of the last look it has not received the newest shared settings.".into()
+        }
+        Server::Answered(_) | Server::Received => "Has the newest shared settings.".into(),
+        Server::Failed(why) => format!("{} It has the settings it received last.", cause(*why)),
+        Server::Unavailable(why) => format!("Cannot tell whether newer settings wait. {why}"),
+        Server::NotAsked => "Connected. The Git server was not asked for newer settings.".into(),
+    }
+}
+fn stuck(why: Stuck) -> &'static str {
+    match why {
+        Stuck::Diverged => "This host and the Git server both have changes that the other lacks.",
+        Stuck::Changed => "Files of the shared settings were changed by hand on this host.",
+    }
+}
+
+/// Why the Git server could not be used, and what helps.
+pub fn cause(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Network => {
+            "This host cannot reach the Git server. Check its network, then try again."
+        }
+        Cause::SignIn => {
+            "The Git server did not accept the key of this host, or the key is locked with a passphrase. The host signs in with its own key."
+        }
+        Cause::LockedKey => {
+            "The key that this host uses for the Git server is locked. Unlock it on the host, then try again."
+        }
+        Cause::HostKey => {
+            "This host does not know the key of the Git server, or the key has changed. Check it on the host before you go on."
+        }
+        Cause::Other => "This host could not use the Git server, and did not say why.",
+    }
+}

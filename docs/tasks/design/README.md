@@ -7,7 +7,7 @@ this folder deletes it; rules that stay valid move to [docs/veranda/](../../vera
 - [window.md](window.md): sections, checks, plans, wording, sizes, widgets, source files.
 - [apps.md](apps.md): Herdr, Orca and VS Code of a yard: states, checks, connecting.
 - [first-run.md](first-run.md): from an installed Veranda to a working yard; the dialogs it uses.
-- [shared-settings.md](shared-settings.md): one setting on several hosts: states, order, failures.
+- [shared-settings.md](shared-settings.md): one setting on several hosts: states, actions, rules.
 - [mockup/index.html](mockup/index.html): clickable mockup with the colours and state icons.
 
 ## Mockup
@@ -34,6 +34,9 @@ on "Show advanced details". The notes under the window explain the scene.
 | [p3-first-run](../p3-first-run.md) | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
 | [p3-secrets-and-github](../p3-secrets-and-github.md) | `secret` `github` `trust` |
 | [p3-shared-settings](../p3-shared-settings.md) | all `sh-*`; `repo-diverged` |
+
+The scenes of the shared settings that are marked "not built" show one review for several hosts. Veranda changes one
+host at a time ([shared-settings.md](shared-settings.md)); they stay only for the look of the pages.
 
 ## Where the data comes from
 

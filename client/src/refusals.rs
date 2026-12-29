@@ -1,6 +1,7 @@
 //! Typed owner refusals from Yard RPC `error.data`. The owner sends only
 //! value-free texts; this client still accepts the data only within the
 //! contract bounds and otherwise keeps the fixed text for the error code.
+use crate::local_fleet::safe_name;
 use crate::protocol::{RefusalSource, MAX_ARRAY_ITEMS};
 use crate::words::{hidden, said};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,31 @@ pub struct Refusal {
     /// The rendered recovery command, such as `yard migrate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The way out that the owner offers. Whoever makes a button of it checks that it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Repair>,
+}
+
+/// A request for `operation.plan` within the bounds of the contract.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repair {
+    pub command: String,
+    pub arguments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yard: Option<String>,
+}
+impl Repair {
+    /// `None` for anything else; the refusal is then shown without a button.
+    fn decode(value: &Value) -> Option<Self> {
+        let repair = Self::deserialize(value).ok()?;
+        let short = |value: &String| text(value, MAX_NAME);
+        (short(&repair.command)
+            && repair.arguments.len() <= 16
+            && repair.arguments.iter().all(short)
+            && repair.yard.as_deref().is_none_or(safe_name))
+        .then_some(repair)
+    }
 }
 
 /// Every refusal the owner determined, in the owner's order.
@@ -59,6 +85,7 @@ struct WireRefusal {
     text: String,
     next: Option<String>,
     action: Option<WireAction>,
+    repair: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +155,7 @@ pub fn parse(data: &Value) -> Result<Refusals, Rejected> {
             text: refusal.text,
             next: refusal.next,
             command,
+            repair: refusal.repair.as_ref().and_then(Repair::decode),
         });
     }
     Ok(Refusals {

@@ -664,7 +664,7 @@ impl<P> Operation<P> {
                     .into(),
             );
         }
-        said.extend(self.follow_ups.iter().map(|next| next.text(place)));
+        said.extend(self.left_to_do());
         let left = self.follow_ups.iter().any(|next| next.needs_user(place));
         Bar {
             icon: if left && icon == Icon::Ok {
@@ -676,6 +676,10 @@ impl<P> Operation<P> {
             detail: said.join(" "),
             buttons: buttons.iter().map(|button| (*button, None)).collect(),
         }
+    }
+    fn left_to_do(&self) -> impl Iterator<Item = String> + '_ {
+        let place = self.place();
+        self.follow_ups.iter().map(move |next| next.text(place))
     }
     /// Drops what is not left to do on its host any more, so that the bar and the page agree.
     pub fn settle_follow_ups(&mut self, left: &[Left]) {
@@ -1244,10 +1248,12 @@ impl<P> Operation<P> {
                 if self.failure().is_some() {
                     buttons.insert(0, Button::Details);
                 }
+                let mut said = vec![unsent.unwrap_or_default().to_owned()];
+                said.extend(self.left_to_do());
                 bar(
                     Icon::Attention,
                     format!("Not sent: {}", task.title),
-                    unsent.unwrap_or_default(),
+                    &said.join(" "),
                     free(&buttons),
                 )
             }

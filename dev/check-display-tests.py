@@ -20,9 +20,11 @@ def display_tests():
 
 def main():
     tests = set(display_tests())
-    listed = set(LISTED.findall((ROOT / ".github/workflows/native.yml").read_text(encoding="utf-8")))
+    lines = LISTED.findall((ROOT / ".github/workflows/native.yml").read_text(encoding="utf-8"))
+    listed = set(lines)
     errors = [f"{test} is in no list of native.yml" for test in sorted(tests - listed)]
     errors += [f"native.yml lists {test}, which is no display test" for test in sorted(listed - tests)]
+    errors += [f"native.yml lists {test} twice" for test in sorted(listed) if lines.count(test) > 1]
     for error in errors:
         print(f"::error::{error}")
     print(f"{len(tests)} display tests")

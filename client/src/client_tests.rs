@@ -2397,6 +2397,22 @@ fn opened(fixture: &ManagerFixture, mode: &str) -> Arc<Session> {
     session
 }
 
+/// The project `shop` of the yard `default`.
+fn chosen_shop() -> Chosen {
+    Chosen {
+        yard: YardKey::Name("default".into()),
+        project: crate::local_fleet::LocalProject {
+            id: "p-1".into(),
+            name: "shop".into(),
+            mode: Some(ProjectMode::Copied),
+        },
+    }
+}
+/// The list of a host whose project `shop` has this ID.
+fn has(id: &str, mode: &str) -> Value {
+    json!({"projects": [{"projectId": id, "name": "shop", "mode": mode, "target": "default"}]})
+}
+
 #[test]
 fn a_removal_is_planned_and_executed_only_for_the_project_that_was_chosen() {
     let fixture = ManagerFixture::new("manager");
@@ -2405,15 +2421,7 @@ fn a_removal_is_planned_and_executed_only_for_the_project_that_was_chosen() {
     let session = opened(&fixture, "manager-scripted");
     let key = session.key.clone();
     client.sessions.lock().unwrap().insert(key, session.clone());
-    let chosen = Chosen {
-        yard: YardKey::Name("default".into()),
-        project: crate::local_fleet::LocalProject {
-            id: "p-1".into(),
-            name: "shop".into(),
-            mode: Some(ProjectMode::Copied),
-        },
-    };
-    let has = |id: &str, mode: &str| json!({"projects": [{"projectId": id, "name": "shop", "mode": mode, "target": "default"}]});
+    let chosen = chosen_shop();
     let with = |mut line: Value, member: &str, value: Value| {
         line[member] = value;
         line
@@ -4071,6 +4079,157 @@ fn a_protected_plan_is_bound_to_the_registration_that_was_reviewed() {
             assert_eq!(owner.frames().len(), 1, "only the plan was sent");
             assert_eq!(fixture.client.outcomes.load(Ordering::Acquire), 0);
         }
+    }
+}
+
+#[test]
+fn a_removal_on_a_stream_is_only_for_the_project_that_was_chosen() {
+    use protected::{Kind, Outcome};
+    let fixture = ManagerFixture::new("manager");
+    without_reopening(&fixture);
+    let session = opened(&fixture, "manager-scripted");
+    let exact = include_str!("../../contract/yard-rpc/v1/fixtures/operation-exact.json");
+    let exact: Value = serde_json::from_str(exact).unwrap();
+    let plan = |id: &str, lines: &[Value]| {
+        let mut step = exact["result"]["plan"]["steps"][0].clone();
+        step["id"] = "project.remove.state".into();
+        step["target"] = format!("subyard/yard:/projects/{id}/src").into();
+        let privilege = json!({"root": "conditional", "steps": []});
+        let planned = json!({"steps": [step], "privilege": privilege});
+        let owner = StreamOwner::new(Kind::RootPassword, &["ok"]).with("planned", planned);
+        fixture.owner.script(lines);
+        let request = protected::Request {
+            yard: Some("default".into()),
+            command: "remove".into(),
+            arguments: vec!["shop".into()],
+            chosen: Some(chosen_shop()),
+            ..protected_request(&fixture, Kind::RootPassword)
+        };
+        let command = owner.command();
+        let plan = fixture.client.plan_on_stream(
+            session.clone(),
+            command,
+            request,
+            None,
+            &Default::default(),
+        );
+        (owner, plan)
+    };
+    let (one, two) = (|| has("p-1", "sync"), || has("p-2", "sync"));
+    let event = || {
+        let mut line = one();
+        line["event"] = true.into();
+        line
+    };
+    // The list before the plan and the one after it.
+    for (case, id, lines) in [
+        ("replaced before it", "p-1", vec![two()]),
+        ("other files", "p-1", vec![has("p-1", "bind")]),
+        ("replaced after it", "p-1", vec![one(), two()]),
+        ("replaced for the plan", "p-2", vec![one(), one()]),
+        ("a change at the first", "p-1", vec![event(), one()]),
+        ("a change at the second", "p-1", vec![one(), event()]),
+    ] {
+        let (owner, plan) = plan(id, &lines);
+        assert_eq!(plan.err().unwrap().code, NOT_CHOSEN, "{case}");
+        let asked = usize::from(lines.len() > 1);
+        assert_eq!(owner.frames().len(), asked, "{case}");
+        if asked > 0 {
+            owner.assert_ends();
+        }
+    }
+    // The same look once more before anything is carried out.
+    for (lines, sent) in [
+        (vec![two()], false),
+        (vec![event(); ATTEMPTS], false),
+        (vec![event(), one()], true),
+    ] {
+        let (owner, plan) = plan("p-1", &[one(), one()]);
+        let plan = plan.unwrap();
+        fixture.owner.script(&lines);
+        match plan.outcome(None) {
+            Outcome::Done(None) => assert!(sent),
+            Outcome::Unchanged(error) => assert!(!sent && error.code == NOT_CHOSEN),
+            _ => panic!("nobody knows how it ended"),
+        }
+        assert_eq!(owner.frames().len(), 1 + usize::from(sent));
+    }
+}
+
+#[test]
+fn the_end_of_a_stream_is_told_before_a_new_connection_with_what_is_left_to_do() {
+    use protected::{Kind, Outcome};
+    let fixture = ManagerFixture::with_registration("manager", true);
+    without_reopening(&fixture);
+    let owner = StreamOwner::new(Kind::RootPassword, &["ok"]).with(
+        "followUps",
+        json!([{"code": "reconnect-required", "text": "another release is active"}]),
+    );
+    let request = protected::Request {
+        command: "update".into(),
+        arguments: vec![],
+        ..protected_request(&fixture, Kind::RootPassword)
+    };
+    let (client, session) = (&fixture.client, &fixture.session);
+    let plan = client.plan_on_stream(
+        session.clone(),
+        owner.command(),
+        request,
+        None,
+        &Default::default(),
+    );
+    let plan = plan.unwrap();
+    while fixture.events.try_recv().is_ok() {}
+    let due = || session.renew_at.lock().unwrap().is_some();
+    let mut told = false;
+    plan.confirm(None, |end| {
+        told = true;
+        assert!(matches!(end.outcome, Outcome::Done(None)));
+        let event = end.event.unwrap();
+        assert_eq!(event.follow_ups, [FollowUp::Reconnect]);
+        assert_eq!(event.connection_id, session.key.connection);
+        assert_eq!(event.answer.unwrap().host_id, session.host_id);
+        // Whoever asks for the result now gets no session from before it.
+        assert!(client.outdated(session) && !due());
+        assert!(fixture.events.try_recv().is_err(), "nothing else is told");
+    });
+    assert!(told && due());
+    let after = fixture.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!((&*after.state, after.follow_ups.len()), ("stale", 0));
+}
+
+#[test]
+fn a_stream_plans_nothing_that_a_session_of_the_same_host_must_not() {
+    // Everything but the revision is there: no capability tells that `migrate` breaks it.
+    let previous = root_owner(true, BOTH, json!({"revision": CONTRACT_REVISION - 1}));
+    let connection = previous.session.key.connection.clone();
+    for (command, words) in [
+        ("migrate", vec![]),
+        (
+            "config",
+            vec![
+                "set".to_string(),
+                "SSH_PORT".into(),
+                "2223".into(),
+                "--pull".into(),
+            ],
+        ),
+    ] {
+        let session = previous
+            .client
+            .plan(connection.clone(), None, command.into(), words.clone());
+        let request = protected::Request {
+            command: command.into(),
+            arguments: words,
+            ..protected_request(&previous, protected::Kind::RootPassword)
+        };
+        let stream = previous.client.plan_protected(request, &Default::default());
+        let (session, stream) = (session.err().unwrap(), stream.err().unwrap());
+        assert_eq!(session.code, "capability_missing", "{command}");
+        assert_eq!(
+            (stream.code, stream.message),
+            (session.code, session.message)
+        );
     }
 }
 

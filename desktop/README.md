@@ -180,12 +180,10 @@ for check in \
   environments_are_turned_on_together_and_set_up_one_by_one \
   every_page_and_dialog_fits_the_narrowest_window \
   the_sections_stay_whole_below_every_message_of_a_narrow_window \
-  a_draft_belongs_to_one_object_and_can_be_discarded_without_an_editor \
-  a_draft_is_drawn_with_signs_and_sent_as_it_is_and_the_next_setting_is_looked_at_anew \
-  a_hidden_character_of_a_host_is_a_sign_wherever_it_is_drawn \
   a_project_comes_from_a_git_address_that_is_kept_nowhere \
   what_is_lost_with_a_project_or_a_yard_is_named_before_it_goes \
   only_the_project_that_was_chosen_is_removed \
+  a_password_removes_only_the_chosen_project_of_a_server \
   a_host_that_reads_long_holds_up_no_other_host \
   the_menus_offer_what_the_host_can_plan \
   a_failure_and_a_problem_have_one_button_from_the_host \
@@ -245,11 +243,6 @@ for check in \
   sharing::hosts_stand_side_by_side_and_a_row_asks_its_own_host \
   sharing::a_host_that_is_off_keeps_its_last_value_and_is_read_when_it_answers \
   sharing::a_setting_is_saved_for_all_hosts_and_a_save_that_was_not_sent_leads_to_its_page \
-  sharing::a_save_for_all_that_is_reviewed_again_is_compared_with_its_dialog \
-  sharing::a_review_again_gives_way_to_another_dialog \
-  sharing::an_unknown_end_of_a_save_says_what_waits_on_its_host \
-  sharing::the_place_to_save_decides_anew_whether_there_is_something_to_save \
-  sharing::a_review_reads_its_own_host_again \
   sharing::a_shared_value_is_removed_after_the_page_said_what_each_host_has_then \
   sharing::a_host_that_differs_takes_the_shared_version_from_both_pages \
   sharing::a_receive_that_brings_nothing_is_an_answer_and_no_question \

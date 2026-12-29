@@ -5,6 +5,7 @@ use crate::task::Place;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 use std::time::Duration;
+use veranda_lib::functions::{Function, Subyard};
 use veranda_lib::protocol::ProjectMode;
 
 /// The clock of these tests stands still: a plan arrives at 0 and is valid until 60.
@@ -851,6 +852,39 @@ fn an_answered_server_is_silent_until_the_end() {
     assert_eq!(op.cancel_target(), Some("operation-1"));
 }
 
+/// Refused rights have the words that depend on the plan. Every other refusal of a server keeps its own
+/// words and its way out, also after a password.
+#[test]
+fn a_failure_on_a_stream_has_the_causes_of_any_other() {
+    let causes = |code: &str| {
+        let mut op = asking(true);
+        op.root.asking = false;
+        op.root.given = true;
+        let error = root_refusal(code);
+        assert!(op.terminal("operation-1", "failed", Some(&error)));
+        op.explain(Some(&error), Obstacle::default());
+        assert!(op.bar(false).unwrap().title.starts_with("Failed: "));
+        op.causes(|refusal| {
+            assert_eq!(refusal.code, code);
+            let needs = Function::UpdateSubyard.needs().iter();
+            let needs = needs.map(|need| need.as_str().to_owned()).collect();
+            Offer::of_host(Action::UPDATE_SUBYARD, &Subyard::new("0.44.0", 7, needs))
+        })
+    };
+    let rights = causes("root-authorization-failed");
+    let [only] = &rights.rows[..] else {
+        panic!("{rights:?}");
+    };
+    assert!(only.text.starts_with("The password is wrong") && only.offer.is_none());
+    assert_eq!(rights.missing, None, "the password helps");
+    let other = causes("config-checkout-diverged");
+    let [only] = &other.rows[..] else {
+        panic!("{other:?}");
+    };
+    assert!(only.offer.is_some());
+    assert!(!only.text.contains("password") && !only.text.contains("stay done"));
+}
+
 #[test]
 fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
     let end = |streamed: bool, state: &str, restart: bool, error: NativeError| {
@@ -926,6 +960,18 @@ fn what_is_not_sent_hides_no_end_of_an_operation() {
     let (bar, offered) = ended("unknown", false).unwrap();
     assert!(bar.title == "Not everything was sent" && bar.detail == "Something waits.");
     assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    // What is left to do after it is told beside that.
+    let mut op = reviewing();
+    op.phase = Phase::Finished;
+    op.outcome = Some(Outcome::Completed);
+    op.follow_ups = vec![FollowUp::RestartHost];
+    op.unsent = Some(Unsent {
+        saved: true,
+        text: "Something waits.".into(),
+    });
+    let said =
+        "Something waits. Restart this computer to finish. The change takes effect after that.";
+    assert_eq!(op.bar(false).unwrap().detail, said);
     for outcome in ["failed", "unknown", "completed"] {
         let (bar, offered) = ended(outcome, true).unwrap();
         assert!(bar.title.starts_with("Not sent") && offered.contains(&Button::Repository));

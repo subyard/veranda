@@ -5417,6 +5417,71 @@ fn only_the_project_that_was_chosen_is_removed() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_password_removes_only_the_chosen_project_of_a_server() {
+    let fixture = Fixture::open(&["default"]);
+    let listed = |id: &str| {
+        let project = format!(
+            r#"{{"projectId": "{id}", "name": "shop", "mode": "sync", "target": "default"}}"#
+        );
+        let facts = format!(r#"{{"projects": [{project}]}}"#);
+        fixture.yards_with("remote-yards", &[("default", facts)]);
+    };
+    fixture.connect();
+    listed("p-1");
+    fixture.select(3);
+    fixture.refresh();
+    let right = invented();
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    let label = "Administrator password of user@owner.test";
+    let sent = || fixture.requested("stream operation.execute");
+    fixture.click("Remove shop");
+    fixture.reviews("Remove project");
+    assert!(fixture.safe() && fixture.shows("Deletes the files of shop"));
+    fixture.fits_folded("a removal that needs the password");
+    // The server replaces the project, and the window has not heard of that.
+    listed("p-2");
+    fixture.click("Remove project");
+    fixture.asked(label);
+    fixture.answer(&right);
+    fixture.wait("the refusal", || {
+        fixture.shows("Failed: Remove project shop") && fixture.is_open("Review again")
+    });
+    assert!(fixture.shows("another one has its name now. Nothing was changed."));
+    assert_eq!((sent(), fixture.requested("operation.execute")), (0, 0));
+    fixture.fits_folded("a refused removal of a server");
+    // Another plan is for the same project, and what is left after it is told and kept.
+    listed("p-1");
+    fixture.refresh();
+    fixture.set(
+        "left",
+        r#"[{"code": "host-reboot-required", "text": "reboot now"}]"#,
+    );
+    fixture.press_bar("Review again");
+    fixture.reviews("Remove project");
+    fixture.click("Remove project");
+    fixture.asked(label);
+    fixture.answer(&right);
+    fixture.wait("the run", || {
+        fixture.shows("It reports nothing before the end.")
+    });
+    fixture.set("finish", "");
+    fixture.wait("the result", || {
+        fixture.shows("Removed project shop") && fixture.shows("The host shows the result.")
+    });
+    let restart = "Restart user@owner.test to finish.";
+    assert!(fixture.shows(restart));
+    fixture.press_bar("Dismiss");
+    assert!(fixture.shows("Still to do") && fixture.shows(restart));
+    assert_eq!((sent(), fixture.requested("operation.execute")), (1, 0));
+    fixture.wait("the saved rest", || {
+        let saved = fixture.stored("");
+        saved.contains("restart-host") && !saved.contains("unknown")
+    });
+    fixture.nowhere(&right);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_host_that_reads_long_holds_up_no_other_host() {
     let fixture = Fixture::open(&["default"]);
     fixture.connect();
@@ -5530,7 +5595,7 @@ fn the_menus_offer_what_the_host_can_plan() {
         assert!(fixture.shows(said));
         fixture.discard();
     }
-    // An old Subyard says what it lacks, and cannot take the password for its own update.
+    // An old Subyard says what it lacks. This computer asks for the password by the helper of Veranda.
     fixture.install("0.42.1 6 host-list-v1");
     fixture.wait("the old one", || {
         fixture.connected() && menu().contains("Needs Subyard 0.43.0 or newer.")
@@ -5541,8 +5606,8 @@ fn the_menus_offer_what_the_host_can_plan() {
     );
     fixture.act("update");
     fixture.wait("the plan", || fixture.button("Update Subyard").is_some());
-    assert!(fixture.shows("cannot take from Veranda"));
-    assert!(!fixture.is_open("Update Subyard"));
+    assert!(fixture.shows("Needed. Veranda asks for it while the operation runs."));
+    assert!(fixture.is_open("Update Subyard"));
     fixture.fits_folded("a plan that needs a password");
     fixture.discard();
 }

@@ -104,7 +104,7 @@ elif mode.startswith('manager-revision-'):
 elif mode.startswith('manager-root-'):
     # manager-root-JSON: what the plan says about root and how the operation is refused.
     root = json.loads(mode.removeprefix('manager-root-'))
-    result['contractRevision'] = 7
+    result['contractRevision'] = root.get('revision', 7)
     result['capabilities'] += root['capabilities']
 elif mode.startswith('manager-answers-'):
     # manager-answers-REVISION-FAULT-METHOD: one answer that does not follow the contract.

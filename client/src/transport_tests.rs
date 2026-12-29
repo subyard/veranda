@@ -54,8 +54,9 @@ def reply(request, result=None, error=None):
         response['result'] = result
     send(response)
 
-def event(sequence, name='snapshot.ready', operation='op-stream'):
+def event(sequence, name='snapshot.ready', operation='op-stream', data=None):
     value = fixture('snapshot-ready')
+    if data is not None: value['data'] = data
     value.update(sequence=sequence, revision=sequence, event=name, operationId=operation)
     send(value)
 
@@ -198,6 +199,12 @@ while True:
                 burst_sequence += 1 + skipped
                 event(burst_sequence, name, op)
             reply(request, {'mixed':True})
+            continue
+        if method == 'synthetic.events':
+            for name, data in request['params']['events']:
+                burst_sequence += 1
+                event(burst_sequence, name, 'events-1', data)
+            reply(request, {'sent':True})
             continue
         if method == 'synthetic.burst':
             for _ in range(3):

@@ -591,12 +591,13 @@ impl Client {
                     // A stale or lost view requires re-reviewing held plans.
                     event_epoch.fetch_add(1, Ordering::AcqRel);
                 }
-                // RPC request lifecycle events also accompany read queries. They must
-                // not trigger another read, otherwise inventory refresh polls itself.
+                // RPC request lifecycle events also accompany read queries, and so do the commands
+                // that a read runs in a yard. They must not trigger another read, otherwise
+                // inventory refresh polls itself.
                 let relevant = disconnected
                     || event.stale
                     || event.operation_id.starts_with("operation-")
-                    || event.event.starts_with("incus.");
+                    || event.changed;
                 if !relevant {
                     return;
                 }

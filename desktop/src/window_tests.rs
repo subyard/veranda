@@ -25,7 +25,7 @@ def active_release():
     try: return open(path('release')).read()
     except FileNotFoundError: return ''
 release = active_release()
-lock = threading.Lock()
+lock, counting, sequence = threading.Lock(), threading.Lock(), 0
 running, threads = {}, []
 test = os.getppid()
 def fixture(name):
@@ -43,8 +43,16 @@ def send(value):
     with lock:
         sys.stdout.buffer.write(struct.pack('>I', len(body)) + body)
         sys.stdout.buffer.flush()
+def event(name, action):
+    global sequence
+    with open(os.path.join(fixtures, 'incus-lifecycle.frame'), 'rb') as source:
+        event = json.loads(source.read()[4:])
+    with counting:
+        sequence += 1
+        event.update(sequence=sequence, revision=sequence, operationId='', event=name)
+        event['data']['data'] = dict(event['data']['data'], action=action) if action else dict(id='x', location='none')
+        send(event)
 def changes():
-    sequence = 0
     while True:
         time.sleep(0.01)
         # A test that was stopped removes no file that something here waits for.
@@ -58,11 +66,7 @@ def changes():
             continue
         try: os.unlink(path('change'))
         except FileNotFoundError: continue
-        sequence += 1
-        with open(os.path.join(fixtures, 'incus-lifecycle.frame'), 'rb') as source:
-            event = json.loads(source.read()[4:])
-        event.update(sequence=sequence, revision=sequence, operationId='')
-        send(event)
+        event('incus.lifecycle', 'instance-stopped')
 def checks(request):
     while os.path.exists(path('hold-checks')):
         time.sleep(0.01)
@@ -188,6 +192,10 @@ while True:
     if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
     if method == 'settings.list' and os.path.exists(path('wrong-yard')): result['yardName'] = 'another'
     if method == 'yard.status': result['context']['yardName'] = selected
+    # The owner looks into a running yard with commands, and Incus reports each of them.
+    if method in ('yard.status', 'profile.list') and os.path.exists(path('commands')):
+        for name, action in [('incus.operation', None), ('incus.lifecycle', 'instance-exec'), ('incus.operation', None)] * 3:
+            event(name, action)
     reply(request, result)
 for thread in threads: thread.join()
 "#;
@@ -850,6 +858,35 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
             "{requests}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_yard_that_is_read_with_commands_becomes_current_and_its_stop_outside_is_noticed() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.set("commands", "");
+    fixture.select(1);
+    fixture.set("requests", "");
+    fixture.refresh();
+    let current = || fixture.connected() && fixture.is_open("Refresh") && fixture.is_open("Stop…");
+    fixture.wait("usable actions", current);
+    let reads = || {
+        let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+        let count = |method| requests.lines().filter(|line| *line == method).count();
+        (count("owner.inventory"), count("yard.status"))
+    };
+    for _ in 0..10 {
+        fixture.pump(Duration::from_millis(100));
+        assert!(current());
+    }
+    assert_eq!(reads(), (1, 1));
+    // Somebody stops it.
+    let stopped = r#"{"state": "STOPPED"}"#.into();
+    fixture.yards_with("yards", &[("default", stopped)]);
+    fixture.set("change", "");
+    fixture.wait("the stopped yard", || {
+        fixture.connected() && fixture.is_open("Start") && !fixture.is_open("Stop…")
+    });
 }
 
 #[test]

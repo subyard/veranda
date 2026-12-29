@@ -4,7 +4,7 @@ use crate::diagnostics::{Class, DiagnosticLog};
 use crate::functions::{Function, Subyard};
 use crate::local_fleet::{read_frame, write_frame, NativeError};
 use crate::protocol::MAX_ARRAY_ITEMS;
-use crate::vocabulary::{ErrorCode, Method, PROTOCOL_VERSION};
+use crate::vocabulary::{ErrorCode, EventName, Method, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -53,6 +53,36 @@ pub struct Event {
     pub sequence: u64,
     pub revision: u64,
     pub stale: bool,
+    /// It tells of a change in Incus, not of something that was only read or run there.
+    pub changed: bool,
+}
+
+/// What an `incus.lifecycle` event says of a command or a read. The owner reads a running yard
+/// with them, so they must not lead to another read. The names are those of the Incus API.
+const NO_CHANGE: [&str; 11] = [
+    "image-retrieved",
+    "instance-backup-retrieved",
+    "instance-console",
+    "instance-console-retrieved",
+    "instance-exec",
+    "instance-file-retrieved",
+    "instance-log-retrieved",
+    "instance-metadata-retrieved",
+    "instance-metadata-template-retrieved",
+    "storage-volume-backup-retrieved",
+    "storage-volume-file-retrieved",
+];
+
+/// Every change also comes as `incus.lifecycle`. The other two streams name none, and what is not
+/// known counts as a change.
+fn changed(event: &str, data: &Value) -> bool {
+    match EventName::parse(event) {
+        Some(EventName::IncusOperation | EventName::IncusLogging) => false,
+        Some(EventName::IncusLifecycle) => data["data"]["action"]
+            .as_str()
+            .is_none_or(|action| !NO_CHANGE.contains(&action)),
+        _ => event.starts_with("incus."),
+    }
 }
 
 #[derive(Deserialize)]
@@ -562,6 +592,7 @@ impl RpcClient {
                             reader_shared.stale.store(true, Ordering::Release);
                         }
                         notify(Event {
+                            changed: changed(&frame.event, &frame.data),
                             operation_id: frame.operation_id,
                             event: frame.event,
                             sequence: frame.sequence,
@@ -584,6 +615,7 @@ impl RpcClient {
                 sequence: 0,
                 revision: 0,
                 stale: true,
+                changed: false,
             });
             // An owner that broke the protocol may still unwind an operation. Reading on
             // keeps its writes from failing and shows when it is done.

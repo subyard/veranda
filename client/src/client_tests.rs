@@ -3041,6 +3041,82 @@ fn a_burst_of_owner_events_gives_one_notice_and_one_monitor_read() {
     );
 }
 
+/// What Incus reports of one command in a yard, as recorded with Subyard 0.42.1 and Incus 6.0.7.
+fn command_in_a_yard() -> Vec<Value> {
+    let operation = || {
+        json!(["incus.operation", {
+            "operationId": "f49fd976-0f48-4d5f-af4e-3532361e3cef", "sequence": 1, "revision": 1,
+            "kind": "operation", "at": "2026-01-01T00:00:00.692186981Z",
+            "data": {"id": "f49fd976-0f48-4d5f-af4e-3532361e3cef", "location": "none"}
+        }])
+    };
+    vec![
+        operation(),
+        operation(),
+        lifecycle("instance-exec"),
+        operation(),
+        operation(),
+    ]
+}
+fn lifecycle(action: &str) -> Value {
+    json!(["incus.lifecycle", {
+        "operationId": "", "sequence": 1, "revision": 1, "kind": "lifecycle",
+        "at": "2026-01-01T00:00:00.7690189Z",
+        "data": {"action": action, "project": "subyard", "source": "/1.0/instances/yard?project=subyard",
+            "requestor": {"address": "@", "protocol": "unix", "username": "tester"}}
+    }])
+}
+
+#[test]
+fn only_a_change_of_a_yard_is_read_again_and_no_command_that_a_read_runs_in_it() {
+    let (_owner, client, session, events) = event_manager();
+    let _shutdown = SmokeShutdown(client.clone());
+    let send = |sent: Vec<Value>| {
+        let sent = json!({ "events": sent });
+        let rpc = &session.rpc;
+        rpc.call("synthetic.events", "", sent, QUERY_TIMEOUT)
+            .unwrap();
+    };
+    let quiet = || {
+        assert!(!session.dirty.load(Ordering::Acquire));
+        let told = events.recv_timeout(Duration::from_millis(200));
+        assert_eq!(told.map(|event| event.state).ok(), None);
+    };
+    // A page of a running yard asks for its state and its environments: five commands.
+    send((0..5).flat_map(|_| command_in_a_yard()).collect());
+    for action in ["instance-file-retrieved", "instance-log-retrieved"] {
+        send(vec![lifecycle(action)]);
+    }
+    send(vec![json!(["incus.logging", {}])]);
+    quiet();
+    // All that Incus 6.0.7 reported when a yard was changed from outside, and what is not known.
+    let mut without = lifecycle("");
+    without[1]["data"] = json!({});
+    let mut unnamed = lifecycle("");
+    unnamed[1].as_object_mut().unwrap().remove("data");
+    let changes = [
+        "instance-started",
+        "instance-stopped",
+        "instance-updated",
+        "instance-created",
+        "instance-renamed",
+        "instance-deleted",
+        "profile-created",
+        "a-later-action",
+    ];
+    let changes = changes.into_iter().map(lifecycle);
+    for change in changes.chain([without, unnamed, json!(["incus.network-acl", {}])]) {
+        // One notice for each 100 ms.
+        thread::sleep(Duration::from_millis(110));
+        send(vec![change.clone()]);
+        assert_eq!(
+            states_until_snapshot(&events),
+            ["running", "connected"],
+            "{change}"
+        );
+    }
+}
+
 #[test]
 fn an_event_during_a_read_leads_to_another_read_and_a_gap_also_refuses_the_first() {
     for gap in [false, true] {

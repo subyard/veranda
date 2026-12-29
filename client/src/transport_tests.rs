@@ -1,8 +1,6 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
-#[cfg(target_os = "linux")]
-use crate::functions::Reason;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -73,7 +71,7 @@ result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'hos
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
-    result['contractRevision'] = 5
+    result['contractRevision'] = 6
 elif mode == 'wire-mismatch':
     result['version'] = 2
     result['protocolMin'] = 2
@@ -687,43 +685,13 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
-        // Subyard 0.43.0 added these functions; a page that needs one says so on an older host.
-        let missing: Vec<_> = Function::ALL
-            .iter()
-            .copied()
-            .filter_map(|function| {
-                let answer = client.subyard.offers(function).err()?;
-                Some((function, answer.reason, answer.text))
-            })
-            .collect();
-        let added = |function: &Function| {
-            matches!(
-                function,
-                Function::YardChecks
-                    | Function::Network
-                    | Function::SettingsHistory
-                    | Function::KnownHosts
-                    | Function::SettingsReview
-                    | Function::FinishMigration
-                    | Function::Credentials
-                    | Function::ProfileConnection
-                    | Function::PairingLinks
-                    | Function::PasswordNotice
-                    | Function::RootPassword
-                    | Function::YardSettings
-                    | Function::SettingsApplied
-                    | Function::ReceiveAndSave
-                    | Function::TakeShared
-            )
-        };
-        let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");
-        let expected: Vec<_> = Function::ALL
-            .iter()
-            .copied()
-            .filter(|function| version.starts_with("0.42.") && added(function))
-            .map(|function| (function, Reason::UpdateSubyard, text.clone()))
-            .collect();
-        assert_eq!(missing, expected, "{version}");
+        for &function in Function::ALL {
+            assert_eq!(
+                client.subyard.offers(function),
+                Ok(()),
+                "{version}: {function:?}"
+            );
+        }
         let context = client
             .call("context.get", "", json!({}), Duration::from_secs(5))
             .unwrap();

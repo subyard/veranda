@@ -3608,12 +3608,8 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 12] {
 }
 
 #[test]
-fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
+fn a_missing_capability_explains_the_gap_and_leaves_the_other_parts() {
     for (revision, text) in [
-        (
-            CONTRACT_REVISION - 1,
-            "Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.",
-        ),
         (CONTRACT_REVISION, "This server does not offer this."),
         (
             CONTRACT_REVISION + 1,
@@ -3810,7 +3806,9 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
             vec![set(), create(), provision()],
         ),
     ] {
-        let manager = ManagerFixture::new(&format!("manager-revision-6-{capability}"));
+        let manager = ManagerFixture::new(&format!(
+            "manager-revision-{CONTRACT_REVISION}-{capability}"
+        ));
         for (plans, offered) in [(refused, false), (accepted, true)] {
             for (command, yard, arguments) in plans {
                 let plan = manager.client.plan(None, yard, command.into(), arguments);
@@ -3819,7 +3817,7 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
                     Err(error) => {
                         assert!(!offered, "{capability} {command}: {error:?}");
                         assert_eq!(error.code, "capability_missing");
-                        assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+                        assert!(error.message.contains("This server does not offer this."));
                     }
                 }
             }
@@ -3907,10 +3905,7 @@ fn a_finished_operation_invalidates_its_owner_after_its_yard_session_left_the_ca
 #[test]
 fn an_owner_without_cancellation_gets_no_cancel_frame() {
     for (missing, offered) in [("complete", true), ("cancellation", false)] {
-        let mode = format!(
-            "manager-revision-{}-{missing}-slow-unwind",
-            CONTRACT_REVISION - 1
-        );
+        let mode = format!("manager-revision-{CONTRACT_REVISION}-{missing}-slow-unwind");
         let manager = ManagerFixture::new(&mode);
         assert_eq!(manager.plan().cancellation().is_none(), offered);
         let operation = start(&manager, None);
@@ -3919,7 +3914,7 @@ fn an_owner_without_cancellation_gets_no_cancel_frame() {
             Err(error) => {
                 assert!(!offered);
                 assert_eq!(error.code, "capability_missing");
-                assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+                assert!(error.message.contains("This server does not offer this."));
             }
         }
         // Neither does a session that ends: the end of input cancels its operation.
@@ -4006,8 +4001,7 @@ fn protected_request(fixture: &ManagerFixture, kind: protected::Kind) -> protect
 #[test]
 fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
     use protected::Kind;
-    let older = CONTRACT_REVISION - 1;
-    let fixture = ManagerFixture::new(&format!("manager-revision-{older}-complete"));
+    let fixture = ManagerFixture::new(&format!("manager-revision-{CONTRACT_REVISION}-complete"));
     for (kind, name) in [
         (Kind::Credential, "New credentials"),
         (Kind::ProfileSetup, "Profile connection"),
@@ -4022,7 +4016,7 @@ fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
         assert_eq!(refused.code, "capability_missing");
         assert_eq!(
             refused.message,
-            format!("{name}: Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.")
+            format!("{name}: This server does not offer this.")
         );
     }
     assert_eq!(fixture.client.processes.tracked_count_for_test(), 1);

@@ -1001,12 +1001,15 @@ fn what_is_in_the_way_of_a_save_for_all_is_said() {
     assert!(unsent.contains("not on the Git server"), "{unsent}");
     let stuck = closed(answer(&|read| copy(read).stuck = Some(Stuck::Changed)));
     assert!(stuck.contains("by hand"), "{stuck}");
-    let known = Capability::ALL.iter().filter(|has| has.since() < 7);
-    let names: Vec<_> = known.map(|has| has.as_str().to_owned()).collect();
-    let old = closed(answer(&|read| {
+    let names = Capability::ALL
+        .iter()
+        .filter(|&&has| has != Capability::ConfigSetPullV1)
+        .map(|has| has.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let missing = closed(answer(&|read| {
         copy(read).unsent = true;
         read.server = Server::NotAsked;
-        read.subyard = Subyard::new("0.42.1", 6, names.to_vec());
+        read.subyard = Subyard::new("0.43.0", 7, names.to_vec());
     }));
-    assert!(old.contains("0.43.0"), "{old}");
+    assert!(missing.contains("does not offer this"), "{missing}");
 }

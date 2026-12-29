@@ -20,8 +20,8 @@ fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 fn unavailable<T>(function: Function) -> Part<T> {
-    let old = Subyard::new("0.42.1", CONTRACT_REVISION - 1, vec![]);
-    Part::Unavailable(old.offers(function).unwrap_err())
+    let owner = Subyard::new("0.43.0", CONTRACT_REVISION, vec![]);
+    Part::Unavailable(owner.offers(function).unwrap_err())
 }
 /// Offers what a repair needs.
 fn complete() -> Subyard {
@@ -144,7 +144,7 @@ fn only_a_current_check_without_unknown_answers_is_in_order() {
 }
 
 #[test]
-fn an_older_subyard_still_gives_the_number_of_problems() {
+fn an_owner_without_detailed_checks_still_gives_the_number_of_problems() {
     let part = unavailable(Function::YardChecks);
     let known = yard(Some(
         json!({"freshness":"current","observedAt":"T","findings":2,"unknown":0,"securityFail":true}),
@@ -157,7 +157,7 @@ fn an_older_subyard_still_gives_the_number_of_problems() {
     );
     assert_eq!(
         rows[0].detail.as_deref(),
-        Some("To see them: Needs Subyard 0.43.0 or newer. This server has 0.42.1.")
+        Some("To see them: This server does not offer this.")
     );
     assert_eq!(problem_count(&known), 3);
     // Without a number of its own, the row says what is missing.

@@ -6,10 +6,9 @@ use crate::local_fleet::NativeError;
 use crate::vocabulary::{CONTRACT_REVISION, PROTOCOL_VERSION};
 
 /// The oldest admitted Yard RPC contract revision; there is no upper bound.
-pub const CONTRACT_MINIMUM: u32 = 6;
+pub const CONTRACT_MINIMUM: u32 = 7;
 /// The oldest supported release: the previous one, which the refusal of an older engine names.
-/// An earlier release with the minimum revision is admitted all the same.
-pub const MINIMUM_RELEASE: &str = "0.42.1";
+pub const MINIMUM_RELEASE: &str = "0.43.0";
 
 /// The Yard RPC versions an engine reports in `rpc.negotiate`: the version
 /// this connection speaks and the range the engine supports.
@@ -111,19 +110,19 @@ mod tests {
             max: 1,
         };
         let caps = vec!["owner-inventory-v1".into(), "context".into()];
-        for revision in [None, Some(0), Some(5)] {
-            let error = admit("test", "0.38.0", rpc, &caps, revision).unwrap_err();
+        for revision in [None, Some(0), Some(6)] {
+            let error = admit("test", "0.42.1", rpc, &caps, revision).unwrap_err();
             assert_eq!(error.code, "incompatible_engine");
-            assert!(error.message.contains("requires revision 6 or newer"));
+            assert!(error.message.contains("requires revision 7 or newer"));
         }
-        for revision in [6, 7, u32::MAX] {
+        for revision in [7, u32::MAX] {
             assert!(admit("test", "dev", rpc, &caps, Some(revision)).is_ok());
         }
         for (has, lacks) in [
             ("owner-inventory-v1", "context"),
             ("context", "owner-inventory-v1"),
         ] {
-            let error = admit("test", "dev", rpc, &[has.into()], Some(6)).unwrap_err();
+            let error = admit("test", "dev", rpc, &[has.into()], Some(7)).unwrap_err();
             assert_eq!(error.code, "capability_missing");
             assert!(error
                 .message
@@ -138,7 +137,7 @@ mod tests {
                 max: 2
             },
             &caps,
-            Some(6)
+            Some(7)
         )
         .unwrap_err()
         .message
@@ -157,19 +156,18 @@ mod refusal_tests {
             min: 1,
             max: 1,
         };
-        let old = "Needs Subyard 0.42.1 or newer. This server has test.";
-        let current = "Needs Subyard 0.43.0 or newer. This server has test.";
+        let update = "Needs Subyard 0.43.0 or newer. This server has test.";
         let new = "This server has a newer Subyard that works differently. Update Veranda.";
         let none = "This server does not offer this.";
         for (protocol, revision, capable, code, message, page) in [
-            (rpc, None, true, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. Update Subyard on the owner.", old),
-            (rpc, Some(5), true, "incompatible_engine", "Subyard test reports contract revision 5; Veranda test requires revision 6 or newer. Update Subyard on the owner.", old),
-            (rpc, None, false, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 6 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner.", old),
-            (Protocol { version: 0, min: 0, max: 0 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Update Subyard on the owner.", current),
-            (Protocol { version: 2, min: 1, max: 2 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 2; Veranda test speaks Yard RPC 1. Update Veranda.", new),
-            (Protocol { version: 1, min: 2, max: 1 }, Some(6), true, "incompatible_engine", "Subyard test speaks Yard RPC 1; Veranda test speaks Yard RPC 1. Install a supported Subyard release on the owner.", none),
-            (Protocol { version: 0, min: 0, max: 0 }, Some(5), false, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Subyard test reports contract revision 5; Veranda test requires revision 6 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner.", old),
-            (rpc, Some(6), false, "capability_missing", "Subyard test does not support owner-inventory-v1. Install a supported Subyard release on the owner.", current),
+            (rpc, None, true, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 7 or newer. Update Subyard on the owner.", update),
+            (rpc, Some(6), true, "incompatible_engine", "Subyard test reports contract revision 6; Veranda test requires revision 7 or newer. Update Subyard on the owner.", update),
+            (rpc, None, false, "incompatible_engine", "Subyard test does not report a contract revision; Veranda test requires revision 7 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner.", update),
+            (Protocol { version: 0, min: 0, max: 0 }, Some(7), true, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Update Subyard on the owner.", update),
+            (Protocol { version: 2, min: 1, max: 2 }, Some(7), true, "incompatible_engine", "Subyard test speaks Yard RPC 2; Veranda test speaks Yard RPC 1. Update Veranda.", new),
+            (Protocol { version: 1, min: 2, max: 1 }, Some(7), true, "incompatible_engine", "Subyard test speaks Yard RPC 1; Veranda test speaks Yard RPC 1. Install a supported Subyard release on the owner.", none),
+            (Protocol { version: 0, min: 0, max: 0 }, Some(6), false, "incompatible_engine", "Subyard test speaks Yard RPC 0; Veranda test speaks Yard RPC 1. Subyard test reports contract revision 6; Veranda test requires revision 7 or newer. Subyard test does not support owner-inventory-v1. Update Subyard on the owner.", update),
+            (rpc, Some(7), false, "capability_missing", "Subyard test does not support owner-inventory-v1. Install a supported Subyard release on the owner.", none),
         ] {
             let mut caps = vec!["context".into()];
             if capable { caps.push("owner-inventory-v1".into()); }

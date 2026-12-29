@@ -12,7 +12,7 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Compatibility with Subyard
 
 - Compatibility is by API, not by Subyard release. The protocol range (`protocolMin`/`protocolMax`)
-  and contract revision (at least 6, required in negotiation) are hard admission. A required capability admits the
+  and contract revision (at least 7, required in negotiation) are hard admission. A required capability admits the
   engine; a feature capability enables a function. The engine version is only shown in the UI,
   refusal texts and logs.
 - A contract revision is not a runtime branch. Only the mirrored contract is kept and tested.
@@ -124,7 +124,7 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Testing
 
 - Veranda is tested only in this repository's CI, against published Subyard releases. A lock file
-  pins the previous and current releases under test (0.42.1 and 0.43.0), with the
+  pins the previous and current releases under test (0.43.0 and 0.44.0), with the
   SHA-256 of each archive per architecture. Bumping it is a scheduled pull request.
 - Subyard does not run Veranda tests and is not gated by them. Subyard is responsible for providing
   the API and not breaking it.

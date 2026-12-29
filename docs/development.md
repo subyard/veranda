@@ -238,7 +238,7 @@ Measured with Subyard 0.43.0 on Ubuntu 24.04:
 - After a cancel Subyard ends the helper a few milliseconds before the operation. A helper kept alive on purpose
   outlives the operation. An operation confirmed in between then asks with its own helper and has all its tries.
   Subyard refuses an operation that was planned before or during another one that still runs.
-- Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
+- Subyard ends an unanswered question after two minutes.
 - The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
   Subyard reports only `operation_failed` for its stage `incus`; `/var/lib/subyard/nm-guard-state` then ends
   with `unread init`. Whether an operation was cancelled before makes no difference.
@@ -290,12 +290,11 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
   (`featureCapabilities`) only enable [functions](#functions-and-versions);
-- it reports `contractRevision` at least `contract.minimumRevision` (6, that of the previous
+- it reports `contractRevision` at least `contract.minimumRevision` (7, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-The refusal of a lower revision names `contract.minimumRelease` (0.42.1), the previous release, which
-is the oldest supported one and the oldest in `dev/engines.json`. An earlier release with the minimum
-revision, 0.39.0 or newer, is admitted all the same.
+The refusal of a lower revision names `contract.minimumRelease` (0.43.0), the previous release, which
+is the oldest supported one and the oldest in `dev/engines.json`.
 
 The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
 admitted stays in the navigator, and its page says which side needs the update.
@@ -428,8 +427,9 @@ confirmation-request default, step decisions, schema/stepSchema and result schem
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-The oldest and newest locked releases serve the previous and current GUI lanes: 0.42.1 and
-0.43.0, the supported releases. `refusedEngine` is 0.38.0, whose contract revision is 5.
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.43.0 and
+0.44.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
+whose contract revision is 6.
 
 ## Functions and versions
 

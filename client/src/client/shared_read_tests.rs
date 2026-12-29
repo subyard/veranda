@@ -739,10 +739,7 @@ mod engines {
                 trial.make(1, &["set", SETTING, value, "--scope", "shared", "--git"]);
             };
             newer("600");
-            let mut requests = vec![ask(&["sync", "pull"])];
-            if version == &current {
-                requests.push(save_for_all(SETTING, Some("900")));
-            }
+            let requests = [ask(&["sync", "pull"]), save_for_all(SETTING, Some("900"))];
             for (request, value) in requests.iter().zip(["700", "800"]) {
                 let plan = trial.plan(0, request).unwrap();
                 newer(value);
@@ -784,7 +781,6 @@ mod engines {
             trial.save_unsent(0);
             let row = (State::NotSent, "600".into(), Some(Action::Send));
             assert_eq!(trial.row(0), row);
-            // The previous release lists no history.
             let read = trial.read(0).unwrap();
             let unsent = match &read.server {
                 Server::Answered(news) => {
@@ -793,8 +789,7 @@ mod engines {
                 }
                 _ => None,
             };
-            let listed = (version == &current).then(|| SettingValue::Text("600".into()));
-            assert_eq!(unsent, listed);
+            assert_eq!(unsent, Some(SettingValue::Text("600".into())));
             // The list costs one more look at the server, so it comes only when asked for.
             let short = AlsoAsk {
                 server: true,
@@ -822,42 +817,37 @@ mod engines {
     #[test]
     fn released_engines_set_aside_what_a_diverged_host_has() {
         let [previous, current] = released();
-        let trial = Trial::new([&current, &current]);
-        trial.save_unsent(0);
-        let own = trial.git(0, &["rev-parse", "HEAD"]);
-        trial.make(1, &["set", "E2E_VM_CPU", "9", "--scope", "shared", "--git"]);
-        let by_hand = "host-0/home/.local/share/subyard-config/by-hand.txt";
-        std::fs::write(trial.root.join(by_hand), "Sample").unwrap();
-        assert_eq!(trial.row(0).0, State::Stuck);
-        assert_eq!(trial.row(0).2, Some(Action::TakeShared));
-        // Subyard refuses to receive and offers the other step.
-        let refused = trial.plan(0, &take_shared()).map(drop).unwrap_err();
-        let plan = trial.plan(0, &way_out(&refused).unwrap()).unwrap();
-        let said = says(&plan);
-        assert!(
-            has(&said, &["set aside 1 local commit and 1 uncommitted file"]),
-            "{said:?}"
-        );
-        assert!(has(&said, &[SETTING, "\"600\" -> not set"]), "{said:?}");
-        assert_eq!(trial.execute(0, &plan), "done");
-        assert_eq!(trial.row(0), (State::Default, "300".into(), None));
-        let kept = trial.git(0, &["log", "--all", "--format=%H", "--name-only"]);
-        assert!(
-            kept.contains(own.trim()) && kept.contains("by-hand.txt"),
-            "{kept}"
-        );
-        let server = trial.git(0, &["ls-remote", "origin"]);
-        assert!(
-            server.lines().count() == 2 && !server.contains(own.trim()),
-            "{server}"
-        );
-
-        // The previous release has no such step and is named for an update.
-        let trial = Trial::new([&previous, &current]);
-        trial.save_unsent(0);
-        trial.make(1, &["set", "E2E_VM_CPU", "9", "--scope", "shared", "--git"]);
-        let refused = trial.plan(0, &take_shared()).map(drop).unwrap_err();
-        assert_eq!(way_out(&refused), None);
+        for version in [&current, &previous] {
+            let trial = Trial::new([version, &current]);
+            trial.save_unsent(0);
+            let own = trial.git(0, &["rev-parse", "HEAD"]);
+            trial.make(1, &["set", "E2E_VM_CPU", "9", "--scope", "shared", "--git"]);
+            let by_hand = "host-0/home/.local/share/subyard-config/by-hand.txt";
+            std::fs::write(trial.root.join(by_hand), "Sample").unwrap();
+            assert_eq!(trial.row(0).0, State::Stuck);
+            assert_eq!(trial.row(0).2, Some(Action::TakeShared));
+            // Subyard refuses to receive and offers the other step.
+            let refused = trial.plan(0, &take_shared()).map(drop).unwrap_err();
+            let plan = trial.plan(0, &way_out(&refused).unwrap()).unwrap();
+            let said = says(&plan);
+            assert!(
+                has(&said, &["set aside 1 local commit and 1 uncommitted file"]),
+                "{said:?}"
+            );
+            assert!(has(&said, &[SETTING, "\"600\" -> not set"]), "{said:?}");
+            assert_eq!(trial.execute(0, &plan), "done");
+            assert_eq!(trial.row(0), (State::Default, "300".into(), None));
+            let kept = trial.git(0, &["log", "--all", "--format=%H", "--name-only"]);
+            assert!(
+                kept.contains(own.trim()) && kept.contains("by-hand.txt"),
+                "{kept}"
+            );
+            let server = trial.git(0, &["ls-remote", "origin"]);
+            assert!(
+                server.lines().count() == 2 && !server.contains(own.trim()),
+                "{server}"
+            );
+        }
     }
 
     /// The server has the save, and the host did not see that it arrived. Its own Git counts it until
@@ -893,40 +883,5 @@ mod engines {
             assert_eq!(trial.execute(0, &plan), "done");
             assert_eq!(counts(), "0\t0\n");
         }
-    }
-
-    #[test]
-    fn an_older_engine_says_what_it_cannot_tell() {
-        let [old, _] = released();
-        let trial = Trial::new([&old, &old]);
-        let asked = AlsoAsk {
-            server: true,
-            applied: true,
-            unsent: true,
-        };
-        let read = trial.machines[0].client.shared_host(None, asked).unwrap();
-        assert!(matches!(&read.server, Server::Unavailable(why) if why.contains("0.43.0")));
-        assert!(matches!(read.applied, AppliedRead::Unavailable(_)));
-        assert!(matches!(&read.link, Ok(Link::Connected(copy)) if copy.stuck.is_none()));
-        // It is not asked for what it does not have.
-        for request in [
-            save_for_all(SETTING, Some("600")),
-            ask(&["sync", "pull", "--set-aside"]),
-        ] {
-            let refused = trial.plan(0, &request).map(drop).unwrap_err();
-            assert!(refused.message.contains("0.43.0"), "{}", refused.message);
-        }
-        // An exception that is in Git already stays until Subyard is updated.
-        trial.make(0, &["set", SETTING, "600", "--scope", "shared", "--git"]);
-        trial.make(0, &["set", SETTING, "700", "--scope", "host", "--git"]);
-        let (state, value, action) = trial.row(0);
-        assert_eq!((state, value.as_str()), (State::Exception, "700"));
-        assert_eq!(action, Some(Action::Receive));
-        let mut hosts = [Host::new(key(0), "sample")];
-        for (host, number) in ended(&key(0), &ask(&["sync", "pull"]), true, &mut hosts) {
-            assert!(host == key(0) && hosts[0].answered(number, trial.read(0)));
-        }
-        let action = cell(SETTING, &hosts[0]).unwrap().action;
-        assert!(matches!(action, Some(Action::Update(why)) if why.contains("0.43.0")));
     }
 }

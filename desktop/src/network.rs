@@ -1,6 +1,6 @@
 //! What the yards of a host may reach.
 use crate::checks::CheckState;
-use crate::wording::list;
+use crate::wording::{list, said};
 use veranda_lib::network::Network;
 use veranda_lib::protocol::NetworkConvergence;
 
@@ -22,7 +22,16 @@ pub fn fault(network: &Network) -> Option<(CheckState, &'static str, Option<Stri
         NetworkConvergence::Drifted => Some((
             CheckState::Attention,
             "is not as it is set for the yards of this host",
-            Some("Something else changed it, or a change is not applied yet".into()),
+            Some(
+                network
+                    .diagnostic
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .map_or_else(
+                        || "Something else changed it, or a change is not applied yet".into(),
+                        said,
+                    ),
+            ),
         )),
         _ => {
             let mut unread: Vec<_> = network.unread.iter().map(|yard| &*yard.yard).collect();
@@ -152,6 +161,18 @@ mod tests {
                 answer["convergence"] = json!("drifted");
             }))
         ));
+    }
+
+    #[test]
+    fn a_missing_project_explains_why_its_network_address_stays_reserved() {
+        let diagnostic = "yard c is missing its Incus project subyard-c; its network address 10.80.0.12 stays reserved until yard -Y c teardown removes it";
+        let found = network(|answer| {
+            answer["convergence"] = json!("drifted");
+            answer["diagnostic"] = json!(diagnostic);
+        });
+        let (state, _, detail) = fault(&found).unwrap();
+        assert_eq!(state, CheckState::Attention);
+        assert_eq!(detail, Some(format!("Subyard says: “{diagnostic}”")));
     }
 
     #[test]

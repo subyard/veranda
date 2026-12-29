@@ -7,7 +7,7 @@ this folder deletes it; rules that stay valid move to [docs/veranda/](../../vera
 - [window.md](window.md): sections, checks, plans, wording, sizes, widgets, source files.
 - [apps.md](apps.md): Herdr, Orca and VS Code of a yard: states, checks, connecting.
 - [first-run.md](first-run.md): from an installed Veranda to a working yard; the dialogs it uses.
-- [shared-settings.md](shared-settings.md): one setting on several hosts: states, order, failures.
+- [shared-settings.md](shared-settings.md): one setting on several hosts: states, actions, rules.
 - [mockup/index.html](mockup/index.html): clickable mockup with the colours and state icons.
 
 ## Mockup
@@ -33,7 +33,11 @@ on "Show advanced details". The notes under the window explain the scene.
 | [p2-apps-connect](../p2-apps-connect.md) | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
 | [p3-first-run](../p3-first-run.md) | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
 | [p3-secrets-and-github](../p3-secrets-and-github.md) | `secret` `github` `trust` |
-| [p3-shared-settings](../p3-shared-settings.md) | all `sh-*`; `repo-diverged` |
+| [Shared settings](shared-settings.md) (built) | all other `sh-*`; `repo-diverged` |
+| [p3-start-shared-settings](../p3-start-shared-settings.md) | `sh-first-setup` `sh-join` |
+
+The scenes of the shared settings that are marked "not built" show one review for several hosts. Veranda changes one
+host at a time ([shared-settings.md](shared-settings.md)); they stay only for the look of the pages.
 
 ## Where the data comes from
 
@@ -76,7 +80,6 @@ The mockup marks these as dashed. Leave them out or say in one sentence what is 
 
 Confirm on a released engine before building on it:
 
-- `--host-id` and `--init` of `config sync connect`: the contract has a fixture only for the address.
 - Copying a folder from a computer without Subyard into a yard.
 - Pairing a phone or another computer with Herdr or Orca.
 - `profile enable|disable` with a scope over RPC.

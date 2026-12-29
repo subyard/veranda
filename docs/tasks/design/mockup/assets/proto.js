@@ -98,25 +98,25 @@
     /* shared settings across hosts: the journey of one setting first, then the cases around it */
     'sh-overview': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair'), t: 'Overview: differs', g: 6 },
     'sh-setting': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { view: 'setting' }), t: 'One setting', g: 6 },
-    'sh-make': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { view: 'setting' }), overlay: 'shmake', t: 'Value and hosts', g: 6 },
-    'sh-review': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { view: 'setting' }), overlay: 'shreview', t: 'One review', g: 6 },
-    'sh-run': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'run' }), t: 'Host by host', g: 6 },
-    'sh-done': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'done' }), t: 'Same everywhere', g: 6 },
-    'sh-some': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { view: 'setting', pick: { on: { quarry: false } } }), overlay: 'shmake', t: 'Only some hosts', g: 6 },
-    'sh-some-review': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { view: 'setting', pick: { on: { quarry: false } } }), overlay: 'shreview', t: 'Only some hosts: review', g: 6 },
-    'sh-some-run': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { auto: 'run', pick: { on: { quarry: false } } }), t: 'Only some hosts: steps', g: 6 },
+    'sh-make': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { view: 'setting' }), overlay: 'shmake', t: 'Value and hosts (not built)', g: 6 },
+    'sh-review': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { view: 'setting' }), overlay: 'shreview', t: 'One review (not built)', g: 6 },
+    'sh-run': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'run' }), t: 'Host by host (not built)', g: 6 },
+    'sh-done': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'done' }), t: 'Same everywhere (not built)', g: 6 },
+    'sh-some': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { view: 'setting', pick: { on: { quarry: false } } }), overlay: 'shmake', t: 'Only some hosts (not built)', g: 6 },
+    'sh-some-review': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { view: 'setting', pick: { on: { quarry: false } } }), overlay: 'shreview', t: 'Only some hosts: review (not built)', g: 6 },
+    'sh-some-run': { page: 'shared', tab: 'settings', fleet: 'trio', sh: SHS('some', { auto: 'run', pick: { on: { quarry: false } } }), t: 'Only some hosts: steps (not built)', g: 6 },
     'sh-override': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('override', { view: 'setting' }), t: 'A value in the way', g: 6 },
     'sh-offline': { page: 'shared', tab: 'settings', fleet: 'quad', sh: SHS('offline'), t: 'Offline host', g: 6 },
-    'sh-offline-review': { page: 'shared', tab: 'settings', fleet: 'quad', sh: SHS('offline', { view: 'setting' }), overlay: 'shreview', t: 'Offline host: review', g: 6 },
-    'sh-partial': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'partial' }), t: 'Partial result', g: 6 },
-    'sh-continue': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'cont' }), t: 'Continue later', g: 6 },
+    'sh-offline-review': { page: 'shared', tab: 'settings', fleet: 'quad', sh: SHS('offline', { view: 'setting' }), overlay: 'shreview', t: 'Offline host: review (not built)', g: 6 },
+    'sh-partial': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'partial' }), t: 'Partial result (not built)', g: 6 },
+    'sh-continue': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('pair', { auto: 'cont' }), t: 'Continue later (not built)', g: 6 },
     'sh-first': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('first'), t: 'First setup', g: 6 },
     'sh-first-setup': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('first'), overlay: 'shsetup', t: 'First setup: assistant', g: 6 },
     'sh-one': { page: 'shared', tab: 'hosts', fleet: 'pair', sh: SHS('one'), t: 'Only one host has it', g: 6 },
-    'sh-join': { page: 'shared', tab: 'hosts', fleet: 'trio', sh: SHS('join'), overlay: 'shjoin', t: 'Host with its own values joins', g: 6 },
+    'sh-join': { page: 'shared', tab: 'hosts', fleet: 'trio', sh: SHS('join'), overlay: 'shjoin', t: 'Host with its own values joins (lists not built)', g: 6 },
     'sh-changed': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('changed'), t: 'Changed later on one host', g: 6 },
-    'sh-stop': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting' }), overlay: 'shstop', t: 'Stop sharing', g: 6 },
-    'sh-stop-review': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting', pick: { mode: 'stop' } }), overlay: 'shreview', t: 'Stop sharing: review', g: 6 },
+    'sh-stop': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting' }), overlay: 'shstop', t: 'Stop sharing (not built)', g: 6 },
+    'sh-stop-review': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting', pick: { mode: 'stop' } }), overlay: 'shreview', t: 'Stop sharing: review (not built)', g: 6 },
     'sh-many': { page: 'shared', tab: 'settings', fleet: 'ten', sh: SHS('many'), t: 'Ten hosts', g: 6 },
     'sh-hosts': { page: 'shared', tab: 'hosts', fleet: 'ten', sh: SHS('many'), t: 'Hosts of the shared settings', g: 6 }
   };
@@ -1581,8 +1581,8 @@
       const takes = rows.filter(x => shCell(x, h).src === 'default' && shCell(x, h).v !== shShared(x)), stays = rows.filter(x => shCell(x, h).src !== 'default' && shCell(x, h).src !== 'shared');
       return dlg(`Connect ${h.label} to the shared settings`, `Compared with what ${shMembers().length ? shMembers().map(x => x.label).join(' and ') : 'the other hosts'} follow`,
         `<div><h3>Changes on ${h.label} when it joins <span class="cap">${takes.length}</span></h3><div class="blist">${takes.length ? takes.map(x => `<div class="brow compact wrapn"><span class="rt"><b class="wrap2">${shDesc(x)}</b><small>It has no value of its own, so the shared one takes over. Applied in its yards as a separate step.</small></span><span class="rs"><span class="arrow sharrow"><span class="mono">${esc(shCell(x, h).v)}</span>${ic('arrow')}<b class="mono">${esc(shShared(x))}</b></span></span></div>`).join('') : '<div class="brow compact"><span class="rt"><small>None.</small></span></div>'}</div></div>
-        <div><h3>Stays as it is on ${h.label} <span class="cap">${stays.length}</span></h3><div class="blist">${stays.length ? stays.map(x => `<div class="brow wrapn"><span class="rt"><b class="wrap2">${shDesc(x)}</b><small>Saved on ${h.label}: ${esc(shCell(x, h).v)}. Shared: ${esc(shShared(x))}. Its own value keeps winning until you decide.</small></span><span class="rs"><select aria-label="What ${h.label} does with ${shDesc(x)}" data-k="shk-${x}"><option>Decide later</option><option>Use the shared value</option><option>Keep as an exception</option></select></span></div>`).join('') : '<div class="brow compact"><span class="rt"><small>None.</small></span></div>'}</div></div>
-        <p class="cap">The host makes the plan for connecting. Each choice above is its own step afterwards, shown in the overview until it is done.</p>`,
+        <div><h3>Stays as it is on ${h.label} <span class="cap">${stays.length}</span></h3><div class="blist">${stays.length ? stays.map(x => `<div class="brow wrapn"><span class="rt"><b class="wrap2">${shDesc(x)}</b><small>Saved on ${h.label}: ${esc(shCell(x, h).v)}. Shared: ${esc(shShared(x))}. Its own value keeps winning.</small></span></div>`).join('') : '<div class="brow compact"><span class="rt"><small>None.</small></span></div>'}</div></div>
+        <p class="cap">The host makes the plan for connecting. Afterwards each setting whose own value stays has “Use shared value…”.</p>`,
         `${cancelBtn()}${btn('Review plan', 'data-act="shjoinplan" data-k="sh-joinplan" data-af', 'suggested')}`, 'Connect a host');
     }
     return '';

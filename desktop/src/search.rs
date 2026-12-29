@@ -19,6 +19,8 @@ pub enum Place {
     Setting(String),
     Connect,
     All,
+    /// The settings that several hosts share.
+    Shared,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
@@ -124,10 +126,13 @@ pub fn results(
         also: words_of(setting),
         place: Place::Setting(setting.name().into()),
     });
+    let shared = (names::SHARED, "veranda-repository-symbolic", Place::Shared);
     let go = [
         (names::CONNECT, "veranda-add-symbolic", Place::Connect),
         (names::ALL, "veranda-hosts-symbolic", Place::All),
     ];
+    let go = go.into_iter();
+    let go = go.chain(crate::shared::offered(model).then_some(shared));
     let go = go.map(|(title, icon, place)| Hit {
         group: "Go to".into(),
         icon,
@@ -139,7 +144,7 @@ pub fn results(
     if query.is_empty() {
         return hosts.into_iter().chain(go).collect();
     }
-    let kinds = [hosts, yards, sections, settings.collect(), go.into()];
+    let kinds = [hosts, yards, sections, settings.collect(), go.collect()];
     let mut found = vec![];
     for kind in kinds {
         let mut kind: Vec<_> = kind

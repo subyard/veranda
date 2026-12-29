@@ -35,6 +35,7 @@ GTK-free library, tested without a display:
 | `settings.rs` | rows, levels and editor of a setting; its plan arguments and its draft |
 | `repository.rs` | how the settings of a host stand to the shared ones; what Repository and Keys and secrets say |
 | `failure.rs` | what stands in place of the sections: a host that cannot be used, settings that do not load, a yard that is gone |
+| `shared.rs`, `shared/page.rs` | the hosts of "Shared settings", when each is read, and what the page and its dialogs say |
 | `network.rs` | what Network says, and whether there is anything to say |
 | `profiles.rs` | rows of Environments; the rule for them: draft, selection, plan |
 | `navigator.rs` | rows, filter and folding of the navigator |
@@ -59,6 +60,7 @@ GTK binary:
 | `window/failure_page.rs`, `connect.rs` | the failure page; the steps that connect a server or review its key |
 | `window/settings.rs`, `environments.rs` | the two sections and the setting dialog |
 | `window/repository.rs`, `keys.rs`, `network.rs` | the three sections that only a host has; the dialog to connect a repository |
+| `window/shared_page.rs`, `sharing.rs` | "Shared settings" with the removal of a value; `impl Window`: its reads, its plans, the save for all hosts |
 | `window/create.rs` | the dialog for a new yard |
 | `window/fleet_page.rs` | "Hosts and yards" |
 | `window/search.rs` | search dialog; settings are found only for the open object, whose details are known |

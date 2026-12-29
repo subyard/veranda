@@ -36,6 +36,9 @@ fn operation<P>() -> Operation<P> {
         command: "stop".into(),
         arguments: vec![],
         enter: false,
+        place: Asked::Object,
+        take: false,
+        basis: None,
     };
     Operation::planning(ask, task)
 }
@@ -787,6 +790,9 @@ fn the_end_of_an_operation_says_what_the_password_had_to_do_with_it() {
         op.root.given = given;
         let error = root_refusal(code);
         assert!(op.terminal("operation-1", state, Some(&error)));
+        if streamed && state == "failed" {
+            op.nothing_started();
+        }
         op.explain(Some(&error), Obstacle::default());
         op
     };
@@ -879,4 +885,92 @@ fn a_closing_window_knows_which_operation_was_never_sent() {
     let mut ended = asking(true);
     ended.not_sent(password::dialog_cancelled(false), true);
     assert_eq!(ended.leave_unsent(), None);
+}
+
+/// What waits on the host stands beside the end of the operation, unless it is what it saved.
+#[test]
+fn what_is_not_sent_hides_no_end_of_an_operation() {
+    let ended = |outcome: &str, saved: bool| {
+        let mut op = reviewing();
+        confirm(&mut op);
+        op.execution_started("operation-1".into());
+        assert!(op.terminal("operation-1", outcome, None));
+        op.unsent = Some(Unsent {
+            saved,
+            text: "Something waits.".into(),
+        });
+        op.bar(false).map(|bar| (bar, buttons(&op)))
+    };
+    let (bar, offered) = ended("failed", false).unwrap();
+    assert!(bar.title.starts_with("Failed") && bar.detail == "Something waits.");
+    let all = [Button::Details, Button::Repository, Button::Dismiss];
+    assert_eq!(offered, all);
+    let (bar, offered) = ended("cancelled", false).unwrap();
+    assert!(bar.title.starts_with("Cancelled") && bar.detail == "Something waits.");
+    assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    // The unknown outcome has its own line. This one says what is known, and leads there.
+    let (bar, offered) = ended("unknown", false).unwrap();
+    assert!(bar.title == "Not everything was sent" && bar.detail == "Something waits.");
+    assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    for outcome in ["failed", "unknown", "completed"] {
+        let (bar, offered) = ended(outcome, true).unwrap();
+        assert!(bar.title.starts_with("Not sent") && offered.contains(&Button::Repository));
+    }
+}
+
+/// The end of an operation with a password and what waits on its host are told together. A plan that
+/// was never sent did nothing there.
+#[test]
+fn a_password_hides_nothing_that_waits_on_the_host() {
+    let waits = |saved| {
+        Some(Unsent {
+            saved,
+            text: "Something waits.".into(),
+        })
+    };
+    let end = |state: &str, saved: bool| {
+        let mut op = asking(true);
+        op.root.asking = false;
+        op.root.given = true;
+        let error = root_refusal("root-authorization-unavailable");
+        assert!(op.terminal("operation-1", state, Some(&error)));
+        op.explain(Some(&error), Obstacle::default());
+        assert!(op.ran());
+        op.unsent = waits(saved);
+        op
+    };
+    let op = end("unknown", false);
+    let bar = op.bar(false).unwrap();
+    assert!(bar.title.starts_with("Outcome unknown") && op.tells_unknown());
+    assert!(bar.detail.starts_with("The password was used"));
+    assert!(bar.detail.ends_with("\nSomething waits."));
+    let all = [Button::Refresh, Button::Repository, Button::Dismiss];
+    assert_eq!(buttons(&op), all);
+    // The save takes the line, so the saved note tells of the unknown outcome.
+    let op = end("unknown", true);
+    let bar = op.bar(false).unwrap();
+    assert!(bar.title.starts_with("Not sent") && !op.tells_unknown());
+
+    // Only the owner of a stream proves that it started nothing. The same refusal of this computer
+    // can come from a step after others.
+    for proven in [true, false] {
+        let mut op = asking(proven);
+        op.root.asking = false;
+        op.root.given = true;
+        let error = root_refusal("root-authorization-failed");
+        assert!(op.terminal("operation-1", "failed", Some(&error)));
+        if proven {
+            op.nothing_started();
+        }
+        op.explain(Some(&error), Obstacle::default());
+        assert_eq!(op.ran(), !proven);
+        let detail = op.bar(false).unwrap().detail;
+        assert_eq!(detail.ends_with("Nothing was changed."), proven, "{detail}");
+    }
+    for by_user in [true, false] {
+        let mut op = asking(true);
+        assert!(!op.ran());
+        op.not_sent(password::dialog_cancelled(false), by_user);
+        assert!(!op.ran());
+    }
 }

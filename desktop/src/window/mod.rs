@@ -20,6 +20,8 @@ mod repository;
 pub mod rows;
 mod search;
 mod settings;
+mod shared_page;
+mod sharing;
 use action::{Action, Callback};
 use adw::prelude::*;
 use adw::{Application, ApplicationWindow};
@@ -42,6 +44,7 @@ use repository::{Look, RepositoryPage};
 use rows::{find, icon_button, reveal, set_name, set_row, set_text, set_tooltip};
 use search::SearchDialog;
 use settings::{Object, SettingsPage};
+use shared_page::SharedPage;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -60,6 +63,7 @@ use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::repository::{shared, Shared, ADDRESS};
 use subyard_veranda::search::{self as places, Hit, Place as Found};
 use subyard_veranda::sections::{Gates, Moment, Section};
+use subyard_veranda::shared::{offered, page::View as SharedView, End, SharedHosts};
 use subyard_veranda::state::{
     AppState, Appearance, OperationNote, Scope, StateKey, CREATE_NAME, CREATE_PRESET,
 };
@@ -67,12 +71,21 @@ use subyard_veranda::status::{failure, yard_state, YardState};
 use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand, Planning, Update, Worker};
-use veranda_lib::client::{product_version, Part, SlowParts};
+use veranda_lib::client::{product_version, Part, Setting, SlowParts};
 use veranda_lib::functions::Function;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalYard, NativeError, YardKey};
 use veranda_lib::protocol::ReadinessFreshness;
+use veranda_lib::shared::state::HostKey;
 use veranda_lib::words::visible;
+
+/// What is on the screen: the selected object, or a page about all hosts in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Front {
+    Object,
+    Everything,
+    Shared,
+}
 
 struct Window {
     probe: Probe,
@@ -125,14 +138,23 @@ struct Window {
     add_remote: gtk::Button,
     /// The switchers of the sections. A breakpoint shows one of them.
     tabs: [gtk::Widget; 2],
+    /// The same for "Shared settings".
+    shared_tabs: [gtk::Widget; 2],
     banner: adw::Banner,
     /// Why the host or the details of the selection could not be read.
     cause: gtk::Label,
     /// In place of every section of a host that cannot be used and of a yard that is gone.
     failure: FailurePage,
-    /// "Hosts and yards", and whether it is on the screen in place of the last object.
+    /// "Hosts and yards", and "Shared settings" with the hosts as it knows them.
     fleet: FleetPage,
-    everything: Cell<bool>,
+    shared_page: SharedPage,
+    shared: RefCell<SharedHosts>,
+    shared_drawing: Cell<sharing::Drawing>,
+    front: Cell<Front>,
+    /// A setting that is shown as soon as its host is read, and the selection it was asked for in.
+    wanted_setting: RefCell<Option<(u64, String)>>,
+    /// Another dialog than the review was opened since the last "Review again".
+    interrupted: Cell<bool>,
     finder: Rc<SearchDialog>,
     search: gtk::Button,
     /// The choice of colours in the main menu.
@@ -259,6 +281,8 @@ impl Window {
         let gate = match function {
             Function::Sessions => gates.sessions,
             Function::SettingsHistory => gates.history,
+            Function::ReceiveAndSave => gates.sharing,
+            Function::TakeShared => gates.taking,
             _ => gates.changes,
         };
         let current = made_from.is_some_and(|basis| model.standing(basis) == Standing::Current);
@@ -292,8 +316,9 @@ impl Window {
     }
 
     /// The dialogs that belong to the open object.
-    fn dialogs(&self) -> [&Popup; 3] {
+    fn dialogs(&self) -> [&Popup; 4] {
         [
+            &self.shared_page.removal.dialog,
             &self.creation.dialog,
             &self.settings.dialog.dialog,
             &self.repository.dialog.dialog,
@@ -308,7 +333,7 @@ impl Window {
     fn request_details(&self) {
         // Behind "Hosts and yards" nobody sees them; they are read when the object is opened again.
         let basis = self.model.borrow().basis();
-        if let Some(basis) = basis.filter(|_| !self.everything.get()) {
+        if let Some(basis) = basis.filter(|_| self.front.get() == Front::Object) {
             self.worker.borrow().details(basis);
         }
     }
@@ -469,6 +494,7 @@ impl Window {
         let asked = failure(model.host()).is_none() && !(current && matches!(answer, Some(Err(_))));
         let answer = answer.and_then(|answer| answer.as_ref().ok());
         let callback = self.callback(basis);
+        let everywhere = |setting: &Setting| self.for_all(&scope, setting);
         let object = Object {
             generation: model.generation,
             scope: &scope,
@@ -483,6 +509,7 @@ impl Window {
                 _ => true,
             },
             subyard: answer.map(Details::subyard),
+            everywhere: offered(&model).then_some(&everywhere),
         };
         let settings = Known {
             part: answer.map(Details::settings),
@@ -549,6 +576,7 @@ impl Window {
             sync,
             part(history, slow_current, asked),
             look,
+            &gates.taking,
             callback.clone(),
         );
         let host = model.host();
@@ -579,13 +607,15 @@ impl Window {
     fn render(&self) {
         self.rendering.set(true);
         let focus = self.focus();
+        self.follow_shared();
+        self.render_shared();
         let model = self.model.borrow();
         let selection = (
             model.selection.connection_id.clone(),
             model.yard().map(LocalYard::key),
         );
         // The connect page takes the place of the selection.
-        if self.flow.borrow().is_none() && !self.everything.get() {
+        if self.flow.borrow().is_none() && self.front.get() == Front::Object {
             self.probe.view_shown(model.generation, &selection);
         }
         self.render_navigation(&model, &selection);
@@ -617,12 +647,15 @@ impl Window {
                 view.fold(connection, None);
             }
         });
-        let target = if self.everything.get() {
-            Target::All
-        } else {
-            Target::Object(selection.clone())
+        let target = match self.front.get() {
+            Front::Everything => Target::All,
+            Front::Shared => Target::Shared,
+            Front::Object => Target::Object(selection.clone()),
         };
-        self.navigator.show(&rows, &target, &fold);
+        // An open page stays when the other hosts are gone.
+        let shared = offered(model) || target == Target::Shared;
+        let shared = shared.then(|| self.shared_page.attention());
+        self.navigator.show(&rows, shared, &target, &fold);
     }
 
     /// Shows or hides the yards of a host; without a direction, the other of the two.
@@ -646,8 +679,9 @@ impl Window {
         let host = model.host();
         let yard = model.yard();
         let failed = failure(host);
-        let everything = self.everything.get();
+        let everything = self.front.get() != Front::Object;
         let (title, subtitle) = match yard {
+            _ if self.front.get() == Front::Shared => (names::SHARED, ""),
             _ if everything => (names::ALL, ""),
             Some(yard) => (&*yard.name, &*host.label),
             None => (&*host.label, ""),
@@ -691,16 +725,23 @@ impl Window {
             // What was asked for never comes to the screen.
             self.probe.view_hidden();
         }
-        if everything {
+        let fleet = self.front.get() == Front::Everything;
+        if fleet {
             let filter = self.fleet.filter();
             let page = fleet::page(model, filter, &|key| self.working(key), &rows::seen_at);
             self.fleet.render(&page, self.trusts(model));
         }
-        self.fleet.root.set_visible(everything);
+        self.fleet.root.set_visible(fleet);
         let sections = page.is_none() && !everything;
         self.stack.set_visible(sections);
         for tabs in &self.tabs {
             tabs.set_visible(sections && self.flow.borrow().is_none());
+        }
+        // One setting has a way back instead.
+        let shared = self.front.get() == Front::Shared
+            && !matches!(self.shared_page.view(), SharedView::One(_));
+        for tabs in &self.shared_tabs {
+            tabs.set_visible(shared && self.flow.borrow().is_none());
         }
         self.more
             .set_visible(!everything && self.flow.borrow().is_none());
@@ -836,7 +877,7 @@ impl Window {
         let host = model.host();
         let details = self.details.borrow();
         let cause = match (host.error(), known(&model, &details)) {
-            _ if self.everything.get() => None,
+            _ if self.front.get() != Front::Object => None,
             (None, Some((true, Err(error)))) => Some(wording::trouble(error, self.advanced())),
             _ => None,
         };
@@ -888,7 +929,12 @@ impl Window {
                 }
             },
         };
-        self.everything.set(false);
+        self.front.set(Front::Object);
+        self.shared.borrow_mut().leave();
+        self.wanted_setting.take();
+        if self.shared.borrow().returns() {
+            self.end_again();
+        }
         let scope = Scope {
             connection: connection.clone(),
             yard: yard.clone(),
@@ -918,12 +964,24 @@ impl Window {
 
     /// Opens "Hosts and yards". The last object stays selected behind it.
     fn show_everything(&self) {
+        if self.front.get() == Front::Everything && self.flow.borrow().is_none() {
+            return;
+        }
+        self.leave_object(Front::Everything);
+        self.render();
+        self.fleet.root.vadjustment().set_value(0.0);
+    }
+    /// Puts a page about all hosts before the selected object. The caller renders it.
+    fn leave_object(&self, front: Front) {
         let finished = |flow: &Flow| flow.phase == Phase::Done;
         if self.flow.borrow().as_ref().is_some_and(finished) {
             self.finish_remote();
         }
-        if self.everything.replace(true) {
+        if self.front.replace(front) == front {
             return;
+        }
+        if front != Front::Shared {
+            self.shared.borrow_mut().leave();
         }
         self.model.borrow_mut().leave();
         self.probe.view_hidden();
@@ -932,14 +990,15 @@ impl Window {
         if let Some(old) = self.toast.take() {
             old.dismiss();
         }
-        self.render();
-        self.fleet.root.vadjustment().set_value(0.0);
     }
 
     /// Reads what is on the screen: the open host, or every host.
     fn refresh_shown(&self) {
         self.read(true);
-        if self.everything.get() {
+        if self.front.get() != Front::Object {
+            if self.front.get() == Front::Shared {
+                self.shared.borrow_mut().open();
+            }
             let others = self.model.borrow_mut().load_others(|_| true);
             self.worker.borrow().load(others);
             self.render();
@@ -967,7 +1026,7 @@ impl Window {
         let details = self.details.borrow();
         let known = known(&model, &details).and_then(|(_, details)| details.as_ref().ok());
         let settings = known.and_then(|details| details.settings().value().ok());
-        let settings = settings.filter(|_| !self.everything.get());
+        let settings = settings.filter(|_| self.front.get() == Front::Object);
         let sections = Section::of(model.yard().is_some(), self.networked(&model));
         let settings = settings.map(|settings| &settings[..]);
         places::results(
@@ -995,6 +1054,7 @@ impl Window {
             }
             Found::Connect => return self.open_remote(false),
             Found::All => self.show_everything(),
+            Found::Shared => self.show_shared(SharedView::Settings),
         }
         self.split.set_show_content(true);
         self.navigator.focus_selected();
@@ -1002,6 +1062,16 @@ impl Window {
 
     /// Opens a section of the open object by its place.
     fn section_at(&self, place: usize) {
+        if self.front.get() == Front::Shared {
+            let view = [SharedView::Settings, SharedView::Hosts]
+                .into_iter()
+                .nth(place);
+            let shown = self.shared_page.root.is_mapped() && self.window.visible_dialog().is_none();
+            if let Some(view) = view.filter(|_| shown) {
+                self.show_shared(view);
+            }
+            return;
+        }
         let sections = {
             let model = self.model.borrow();
             Section::of(model.yard().is_some(), self.networked(&model))
@@ -1150,7 +1220,8 @@ impl Window {
         if !self.model.borrow().initialized {
             return;
         }
-        for event in self.worker.borrow().take_operations() {
+        for heard in self.worker.borrow().take_operations() {
+            let event = heard.event;
             if let Some(id) = &event.operation_id {
                 let changed = self
                     .operation
@@ -1161,10 +1232,20 @@ impl Window {
                     });
                 if changed {
                     let obstacle = self.worker.borrow().password_obstacle();
+                    let mut ran = true;
                     if let Some(operation) = self.operation.borrow_mut().as_mut() {
+                        if heard.unchanged {
+                            operation.nothing_started();
+                        }
                         operation.explain(event.error.as_ref(), obstacle);
+                        ran = operation.ran();
                     }
                     self.state.borrow_mut().outcome(id, &event.state);
+                    self.shared_ended(match event.state == "completed" {
+                        true => End::Done,
+                        false if ran => End::NotDone,
+                        false => End::NotStarted,
+                    });
                     self.recheck.set(RECHECKS);
                     self.save_state();
                     self.render();
@@ -1181,6 +1262,11 @@ impl Window {
         for (connection, available) in self.worker.borrow().take_events() {
             changed = true;
             read |= self.model.borrow_mut().invalidate(&connection, available);
+            if self.front.get() == Front::Shared {
+                self.shared
+                    .borrow_mut()
+                    .stirred(&HostKey(connection.clone()));
+            }
             let other = self.model.borrow().load_changed(&connection);
             if let Some(load) = other {
                 self.probe.event_discarded(&connection);
@@ -1308,6 +1394,7 @@ impl Window {
                 let notice = details.and_then(|details| self.settle_drafts(details));
                 *self.details.borrow_mut() = Some((basis, result));
                 self.render();
+                self.open_wanted_setting();
                 if let Some(notice) = notice {
                     self.trouble(notice);
                 }
@@ -1348,6 +1435,11 @@ impl Window {
                     self.render();
                 }
             }
+            Update::Shared {
+                host,
+                number,
+                result,
+            } => self.shared_answered(host, number, result),
             Update::Events => {}
             Update::Closed => unreachable!(),
             Update::Password(event) => self.password_event(event),
@@ -1381,6 +1473,17 @@ fn wide_tabs(stack: &adw::ViewStack) -> (gtk::Box, gtk::Box) {
     let outer = gtk::Box::new(Orientation::Vertical, 0);
     outer.append(&inner);
     (outer, inner)
+}
+
+/// The same at the bottom of a narrow window. libadwaita leaves 10 px at each side, which five names
+/// need at 360 px; `style.css` takes the space of the empty ends.
+fn narrow_tabs(stack: &adw::ViewStack) -> adw::ViewSwitcherBar {
+    let bar = adw::ViewSwitcherBar::builder().stack(stack).build();
+    if let Some(switcher) = find(bar.upcast_ref(), &|part| part.is::<adw::ViewSwitcher>()) {
+        switcher.set_margin_start(3);
+        switcher.set_margin_end(3);
+    }
+    bar
 }
 
 /// Lets a name of several words take two lines where it would be cut.
@@ -1493,7 +1596,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     bar.pack_end(&more);
     bar.pack_end(&refresh);
     let (tabs, wide) = wide_tabs(&stack);
-    let narrow = adw::ViewSwitcherBar::builder().stack(&stack).build();
+    let narrow = narrow_tabs(&stack);
     wrap_labels(narrow.upcast_ref());
     let banner = rows::banner();
     let cause = gtk::Label::builder()
@@ -1508,6 +1611,11 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .build();
     let failure = FailurePage::new();
     let fleet = FleetPage::new();
+    let shared_page = SharedPage::new();
+    let (shared_tabs, shared_wide) = wide_tabs(&shared_page.stack);
+    let shared_narrow = narrow_tabs(&shared_page.stack);
+    shared_tabs.set_visible(false);
+    shared_narrow.set_visible(false);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
@@ -1516,6 +1624,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     workspace_content.append(&cause);
     workspace_content.append(&failure.root);
     workspace_content.append(&fleet.root);
+    workspace_content.append(&shared_page.root);
     workspace_content.append(&stack);
     let connect = ConnectPage::new();
     let body = gtk::Box::new(Orientation::Vertical, 0);
@@ -1530,6 +1639,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let top = gtk::Box::new(Orientation::Vertical, 0);
     top.append(&bar);
     top.append(&tabs);
+    top.append(&shared_tabs);
     page.add_top_bar(&top);
     page.set_content(Some(&toasts));
     let press = |act: fn(&Window, Button)| {
@@ -1550,7 +1660,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         press(Window::press),
     );
     page.add_bottom_bar(&bottom::scrolling(&operations.root));
-    page.add_bottom_bar(&narrow);
+    page.add_bottom_bar(&bottom::bottom(&narrow));
+    page.add_bottom_bar(&bottom::bottom(&shared_narrow));
 
     let content = adw::NavigationPage::new(&page, "Veranda");
     let split = adw::NavigationSplitView::builder()
@@ -1568,11 +1679,14 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
             adw::LengthUnit::Sp,
         );
         let point = adw::Breakpoint::new(condition);
-        point.add_setter(&wide, "visible", Some(&false.to_value()));
-        point.add_setter(&narrow, "reveal", Some(&true.to_value()));
+        for (wide, narrow) in [(&wide, &narrow), (&shared_wide, &shared_narrow)] {
+            point.add_setter(wide, "visible", Some(&false.to_value()));
+            point.add_setter(narrow, "reveal", Some(&true.to_value()));
+        }
         failure.fold(&point);
         fleet.fold_filters(&point);
         environments.fold(&point);
+        shared_page.fold(&point);
         operations.fold(&point);
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -1625,11 +1739,17 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         actions,
         add_remote,
         tabs: [tabs.upcast(), narrow.upcast()],
+        shared_tabs: [shared_tabs.upcast(), shared_narrow.upcast()],
         banner,
         cause,
         failure,
         fleet,
-        everything: Cell::new(false),
+        shared_page,
+        shared: RefCell::default(),
+        shared_drawing: Cell::default(),
+        front: Cell::new(Front::Object),
+        wanted_setting: RefCell::new(None),
+        interrupted: Cell::default(),
         finder: SearchDialog::new(),
         search,
         appearance: RefCell::new(None),
@@ -1694,7 +1814,15 @@ impl Window {
         self.on_click(&self.plan.confirm, Self::execute_operation);
         self.on_click(&self.plan.discard, Self::discard_operation);
         self.on_click(&self.plan.again, Self::replan);
-        self.on_click(&self.plan.obstacle.again, |view| view.read(true));
+        self.on_click(&self.plan.obstacle.again, Self::read_reviewed);
+        let weak = self.weak.borrow().clone();
+        self.window.connect_visible_dialog_notify(move |window| {
+            if let (Some(view), Some(dialog)) = (weak.upgrade(), window.visible_dialog()) {
+                if *view.plan.dialog != dialog {
+                    view.interrupted.set(true);
+                }
+            }
+        });
         self.on_click(&self.about_operation.refresh, Self::refresh_unknown);
         let weak = self.weak.borrow().clone();
         self.plan.dialog.connect_closed(move |_| {
@@ -1791,6 +1919,19 @@ impl Window {
                 }
             },
             act(|view| view.open_remote(false)),
+            act(|view| {
+                if !view.rendering.get() {
+                    view.render();
+                }
+            }),
+        );
+        let weak = self.weak.borrow().clone();
+        self.shared_page.connect(
+            move |press| {
+                if let Some(view) = weak.upgrade() {
+                    view.press_shared(press);
+                }
+            },
             act(|view| {
                 if !view.rendering.get() {
                     view.render();
@@ -1953,9 +2094,10 @@ impl Window {
         let model = self.model.borrow();
         let selection = &model.selection;
         match target {
-            Target::All => self.everything.get(),
+            Target::All => self.front.get() == Front::Everything,
+            Target::Shared => self.front.get() == Front::Shared,
             Target::Object((connection, yard)) => {
-                !self.everything.get()
+                self.front.get() == Front::Object
                     && selection.connection_id == *connection
                     && selection.yard_key() == *yard
             }
@@ -1977,6 +2119,7 @@ impl Window {
                 Some(target) if view.opened(&target) => {}
                 Some(Target::Object((connection, yard))) => view.choose(connection, yard),
                 Some(Target::All) => view.show_everything(),
+                Some(Target::Shared) => view.show_shared(view.shared_page.view()),
                 None => {}
             }
         });
@@ -1992,9 +2135,16 @@ impl Window {
             // A page in place of the object ends with this.
             let covered = view.model.borrow().gone.is_some() || view.flow.borrow().is_some();
             match target {
+                // From one setting the row leads back to all of them.
+                Target::Shared if view.opened(&target) && !covered => {
+                    if let SharedView::One(_) = view.shared_page.view() {
+                        view.show_shared(SharedView::Settings);
+                    }
+                }
                 target if view.opened(&target) && !covered => {}
                 Target::Object((connection, yard)) => view.choose(connection, yard),
                 Target::All => view.show_everything(),
+                Target::Shared => view.show_shared(view.shared_page.view()),
             }
             view.split.set_show_content(true);
         });

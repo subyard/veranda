@@ -3,12 +3,15 @@
 use super::*;
 #[path = "detector_tests.rs"]
 mod detector;
+#[path = "sharing_tests.rs"]
+mod sharing;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 use subyard_veranda::repository::ADDRESS;
 use subyard_veranda::settings::DRAFT;
 use subyard_veranda::state::CREATE_NAME;
+use subyard_veranda::wording::names;
 use veranda_lib::words::{hidden, title, visible};
 
 /// Acts as `yard`, or as `ssh` to a remote owner. Files in its directory steer it.
@@ -31,6 +34,28 @@ def active_release():
     try: return open(path('release')).read()
     except FileNotFoundError: return ''
 release = active_release()
+# How each host stands to the shared settings, in a file that a test writes: its settings with the
+# layers of each yard, and members of the answers about the repository.
+host = account.removeprefix('user') or 'far' if remote else 'here'
+def shares():
+    try:
+        with open(path('shares')) as source: return json.load(source).get(host, {})
+    except FileNotFoundError: return None
+ROLES = dict(default='shipped', shared='Git scalar settings', exception='Git scalar settings',
+             host='scalar settings', yard='scalar settings')
+def shared_setting(first, name, facts, yard):
+    layers = facts.get('layers', {})
+    layers = facts.get('yards', {}).get(yard, layers)
+    order = ['default', 'shared', 'exception', 'host', 'yard']
+    layers = {place: layers[place] for place in order if place in layers}
+    value = list(layers.values())[-1] if layers else None
+    top = list(layers)[-1] if layers else None
+    return dict(first, name=name, summary=facts.get('summary', ''), type=facts.get('type', 'string'), value=value, syncable=True,
+        scopes=['shipped', 'shared', 'host', 'yard', 'command'], application=facts.get('application', 'next command'),
+        enum=facts.get('enum', []), minimum=0, maximum=0, provenance=[
+            dict(scope='host' if place == 'exception' else place, role=ROLES[place],
+                 status='effective' if place == top else 'overridden', value=has)
+            for place, has in reversed(layers.items())])
 lock, counting, sequence = threading.Lock(), threading.Lock(), 0
 running, threads = {}, []
 test = os.getppid()
@@ -78,7 +103,7 @@ def changes():
         time.sleep(0.01)
         # A test that was stopped removes no file that something here waits for.
         if os.getppid() != test: os._exit(1)
-        for name in ('exit', 'exit-' + selected):
+        for name in ('exit', 'exit-' + selected, 'exit-on-' + host):
             try: os.unlink(path(name))
             except FileNotFoundError: pass
             else: os._exit(1)
@@ -103,6 +128,14 @@ def history(request):
     if asked['refresh']:
         result.pop('fetchFailure')
         result.update(fetch='fresh', ahead=0, behind=3)
+    if shares() is not None:
+        while os.path.exists(path('hold-shared-' + host)): time.sleep(0.01)
+        listed = shares().get('outgoing', {}) if asked['range'] == 'outgoing' else {}
+        template = result['commits'][0]
+        result.update(ahead=0, behind=0, commits=[dict(template, settings=[
+            dict(template['settings'][0], scope='shared', name=name, after=value) for name, value in listed.items()])] if listed else [])
+        result.update(shares().get('history', {}))
+        if asked['refresh']: open(path('looked-' + host), 'w').close()
     reply(request, result)
 def refuse(request, code):
     text = 'a step needs root on the host and did not get it'
@@ -168,6 +201,10 @@ def plan(request, stream=False):
         with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:
             error = json.loads(source.read()[4:])['error']
         return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
+    if os.path.exists(path('stuck')) and '--set-aside' not in request['params']['arguments']:
+        with open(os.path.join(fixtures, 'error-config-checkout-diverged.frame'), 'rb') as source:
+            error = json.loads(source.read()[4:])['error']
+        return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
     result = fixture('operation-exact')
     if os.path.exists(path('new-text')):
         result['plan']['steps'][0]['consequence'] = 'write HOST_LINKS, then run yard keys sync'
@@ -183,6 +220,9 @@ def plan(request, stream=False):
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
         seconds=float(open(path('plan-seconds')).read()) if os.path.exists(path('plan-seconds')) else 60)
     result['plan']['assessment'] = dict(action='stop', effect='mutation', changed=True, recovery='reversible')
+    if os.path.exists(path('nothing-new')):
+        result['plan']['assessment'].update(action='pull', effect='none', changed=False)
+        for step in result['plan']['steps']: step['decision'] = 'skip'
     if os.path.exists(path('silent')):
         del result['plan']['assessment']
         result['plan'].update(confirmation='never')
@@ -197,6 +237,7 @@ def execute(request):
     if refusal: return refuse(request, refusal)
     while not cancelled.is_set():
         if os.path.exists(path('crash')): os._exit(1)
+        if os.path.exists(path('fail-send')): return reply(request, code='owner_request_failed')
         if os.path.exists(path('finish')):
             result = fixture('operation-execute-follow-ups' if os.path.exists(path('follow-up')) else 'operation-execute')
             result['plan']['operationId'] = result['result']['operationId'] = request['operationId']
@@ -240,7 +281,8 @@ while True:
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
              'network.status': 'network-status', 'host.list': 'host-list',
-             'settings.validate': 'settings-validate'}
+             'settings.validate': 'settings-validate', 'settings.applied': 'settings-applied'}
+    while method == 'host.sync.status' and os.path.exists(path('hold-status-' + host)): time.sleep(0.01)
     if method == 'owner.inventory' and os.path.exists(path('unloaded')):
         reply(request, code='owner_inventory_failed')
         continue
@@ -262,7 +304,8 @@ while True:
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
         result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1',
-                                   'root-authorization-v1', 'root-password-input-v1']
+                                   'root-authorization-v1', 'root-password-input-v1',
+                                   'settings-applied-v1', 'config-set-pull-v1', 'config-sync-set-aside-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
@@ -290,8 +333,23 @@ while True:
     if method == 'settings.list' and os.path.exists(path('without')):
         with open(path('without')) as source: gone = source.read()
         result['settings'] = [has for has in result['settings'] if has['name'] != gone]
+    share = shares()
+    if share is not None:
+        asked = request['params'].get('yard', selected) if method == 'settings.list' else selected
+        if method == 'settings.list':
+            result['settings'] += [shared_setting(result['settings'][0], name, facts, asked)
+                                   for name, facts in share.get('settings', {}).items()]
+        if method == 'host.sync.status':
+            git = dict(result['git'], relation='up-to-date', worktree='clean', staged=0, unstaged=0,
+                       untracked=0, conflicts=0, ahead=0, behind=0, paths=[])
+            result['git'] = dict(git, **share.get('git', {}))
+            result.update(share.get('sync', {}))
+        if method == 'settings.applied':
+            result.update(yards=[], tracked=[])
+            result.update(share.get('applied', {}))
     if remote and 'hostId' in result: result['hostId'] = 'remote-owner' + account.removeprefix('user')
-    if method in ('context.get', 'profile.list', 'settings.list'): result['yardName'] = selected
+    if method in ('context.get', 'profile.list'): result['yardName'] = selected
+    if method == 'settings.list': result['yardName'] = request['params'].get('yard', selected)
     if method == 'settings.list' and os.path.exists(path('wrong-yard')): result['yardName'] = 'another'
     if method == 'yard.status': result['context']['yardName'] = selected
     # The owner looks into a running yard with commands, and Incus reports each of them.
@@ -846,9 +904,11 @@ impl Fixture {
             return false;
         };
         let rows = self.rows();
-        let host = rows[..selected.index() as usize]
-            .iter()
-            .rfind(|row| row.has_css_class("host"));
+        let Some(place) = rows.iter().position(|row| *row == selected) else {
+            return false;
+        };
+        let mut before = rows[..=place].iter();
+        let host = before.rfind(|row| row.has_css_class("host"));
         host.unwrap().tooltip_text().as_deref() == Some("Connected")
     }
     fn click(&self, name: &str) {
@@ -878,13 +938,21 @@ impl Fixture {
         let mut child = all.next_sibling();
         while let Some(row) = child {
             child = row.next_sibling();
-            rows.push(row);
+            // It comes with the second host.
+            if row.widget_name() != names::SHARED {
+                rows.push(row);
+            }
         }
         rows
     }
+    /// Opens a host or a yard, or the page of all hosts for -1.
     fn select(&self, index: i32) {
         let navigation = self.navigation();
-        let row = navigation.row_at_index(index + 1).unwrap();
+        let row = match usize::try_from(index) {
+            Ok(index) => self.rows().swap_remove(index),
+            Err(_) => navigation.first_child().unwrap(),
+        };
+        let row = row.downcast::<gtk::ListBoxRow>().unwrap();
         row.grab_focus();
         navigation.select_row(Some(&row));
     }

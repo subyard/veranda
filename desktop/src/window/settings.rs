@@ -13,6 +13,7 @@ use subyard_veranda::settings::{
     environments, nothing, rows, set_arguments, unset_arguments, view, Editor, Filter, Layer,
     SettingRow, SettingView, Topic, DRAFT,
 };
+use subyard_veranda::shared::ForAll;
 use subyard_veranda::state::{AppState, Scope, StateKey};
 use subyard_veranda::status::Icon;
 use subyard_veranda::wording;
@@ -35,6 +36,24 @@ pub struct Object<'a> {
     /// The host or this object is being read now.
     pub reading: bool,
     pub subyard: Option<&'a Subyard>,
+    /// What a setting offers for all hosts; none while there is one host only.
+    pub everywhere: Option<&'a dyn Fn(&Setting) -> Everywhere>,
+}
+
+/// Whether the dialog of a setting can save for all hosts.
+pub struct Everywhere {
+    pub choice: ForAll,
+    /// The host is read once more before the plan.
+    pub saving: bool,
+    /// Why the last attempt did not go on.
+    pub said: Option<String>,
+}
+impl Everywhere {
+    const NO: Self = Self {
+        choice: ForAll::No,
+        saving: false,
+        said: None,
+    };
 }
 
 /// The most characters of a value beside its title.
@@ -46,6 +65,7 @@ struct SettingLine {
     value: gtk::Label,
     /// The value in a narrow window: below the title, where it has the whole line.
     below: gtk::Label,
+    badges: gtk::Box,
     changed: gtk::Label,
     draft: gtk::Label,
 }
@@ -80,9 +100,11 @@ impl SettingLine {
         };
         let (changed, draft) = (badge("changed"), badge("not saved yet"));
         draft.add_css_class("accent");
-        for suffix in [&value, &changed, &draft] {
-            row.add_suffix(suffix);
-        }
+        row.add_suffix(&value);
+        let badges = gtk::Box::new(Orientation::Horizontal, 6);
+        badges.append(&changed);
+        badges.append(&draft);
+        row.add_suffix(&badges);
         row.add_suffix(&next());
         let (sender, name) = (sender.clone(), name.to_owned());
         row.connect_activated(move |_| sender.send(Action::Setting(name.clone())));
@@ -91,8 +113,27 @@ impl SettingLine {
             row,
             value,
             below,
+            badges,
             changed,
             draft,
+        }
+    }
+    /// The badges stand below the value in a narrow window.
+    fn move_badges(&self, narrow: bool) {
+        let Some(text) = title_box(&self.row) else {
+            return;
+        };
+        let parent = self.badges.parent();
+        if narrow == (parent.as_ref() == Some(text.upcast_ref())) {
+            return;
+        }
+        self.badges.unparent();
+        match narrow {
+            true => self.badges.insert_after(&text, Some(&self.below)),
+            false => self.badges.insert_after(
+                &self.value.parent().expect("the value is in the row"),
+                Some(&self.value),
+            ),
         }
     }
     fn set(&self, setting: &SettingRow, narrow: bool) {
@@ -107,6 +148,8 @@ impl SettingLine {
         if self.value.width_chars() != chars {
             self.value.set_width_chars(chars);
         }
+        self.move_badges(narrow);
+        self.badges.set_visible(setting.changed || setting.draft);
         self.changed.set_visible(setting.changed);
         self.draft.set_visible(setting.draft);
     }
@@ -384,6 +427,14 @@ pub struct SettingDialog {
     locked: gtk::Label,
     placeholder: crate::placeholder::Placeholder,
     effect: gtk::Label,
+    /// Where to save: on the host, or for all that share its settings.
+    places: gtk::Box,
+    here: gtk::CheckButton,
+    all: gtk::CheckButton,
+    all_row: adw::ActionRow,
+    compare: gtk::Button,
+    /// The value of all hosts, while a new one can be saved for them.
+    shared: RefCell<Option<Option<String>>>,
     note: Note,
     discard: gtk::Button,
     review: gtk::Button,
@@ -394,6 +445,8 @@ pub struct SettingDialog {
     values: RefCell<Vec<(String, String)>>,
     /// A text that the editor shows with signs and does not let edit.
     raw: RefCell<Option<String>>,
+    /// What to say about the save for all hosts.
+    said: RefCell<Option<String>>,
     /// The program writes into the editors.
     writing: Cell<bool>,
     sender: Sender,
@@ -439,8 +492,42 @@ impl SettingDialog {
         content.append(&locked);
         let placeholder = crate::placeholder::Placeholder::new();
         content.append(&placeholder.root);
+        let places = gtk::Box::new(Orientation::Vertical, 12);
+        let caption = heading("heading");
+        caption.set_text("Where to save it");
+        places.append(&caption);
+        let choices = boxed();
+        choices.update_property(&[gtk::accessible::Property::Label("Where to save it")]);
+        let place = |title: &str| {
+            let button = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .build();
+            set_name(&button, title);
+            let row = row();
+            set_row(&row, title, "");
+            row.add_prefix(&button);
+            row.set_activatable_widget(Some(&button));
+            choices.append(&row);
+            (button, row)
+        };
+        let (here, here_row) = place("Only on this host");
+        set_row(
+            &here_row,
+            "Only on this host",
+            "It stays when the shared value changes.",
+        );
+        let (all, all_row) = place("On all hosts that share these settings");
+        all.set_group(Some(&here));
+        here.set_active(true);
+        places.append(&choices);
+        content.append(&places);
         let effect = quiet_text("");
         content.append(&effect);
+        let compare = gtk::Button::builder()
+            .label("Compare all hosts")
+            .halign(gtk::Align::Start)
+            .build();
+        content.append(&compare);
         let (dialog, note, buttons) = super::operation_bar::noted("Setting", &content, "dim-label");
         let send = sender.clone();
         note.again.connect_clicked(move |_| send.send(Action::Read));
@@ -465,6 +552,12 @@ impl SettingDialog {
             locked,
             placeholder,
             effect,
+            places,
+            here,
+            all,
+            all_row,
+            compare,
+            shared: RefCell::default(),
             note,
             discard,
             review,
@@ -472,6 +565,7 @@ impl SettingDialog {
             view: RefCell::default(),
             values: RefCell::default(),
             raw: RefCell::default(),
+            said: RefCell::default(),
             writing: Cell::new(false),
             sender: sender.clone(),
         });
@@ -501,6 +595,13 @@ impl SettingDialog {
             }
         });
         self.line.connect_entry_activated(move |_| review());
+        let turned = act(Self::turned);
+        self.all.connect_toggled(move |_| turned());
+        let compare = act(|view| {
+            let name = view.open.borrow().as_ref().map(|(_, _, name)| name.clone());
+            view.sender.send(Action::Shared(name));
+        });
+        self.compare.connect_clicked(move |_| compare());
         let discard = act(|view| {
             if let Some((_, _, name)) = &*view.open.borrow() {
                 view.sender
@@ -517,6 +618,15 @@ impl SettingDialog {
     pub fn choose(&self, generation: u64, scope: &Scope, name: String) {
         *self.open.borrow_mut() = Some((generation, scope.clone(), name));
         self.view.take();
+    }
+    /// The place that is chosen when the dialog opens.
+    pub fn choose_place(&self, all: bool) {
+        self.all.set_active(all);
+        self.here.set_active(!all);
+    }
+    /// A setting is shown, or will be.
+    pub fn chosen(&self) -> bool {
+        self.open.borrow().is_some()
     }
     /// Whether there is something to present after `choose`.
     pub fn ready(&self) -> bool {
@@ -573,10 +683,18 @@ impl SettingDialog {
     fn ask(&self) {
         let open = self.open.borrow().clone();
         if let (Some((_, scope, name)), Some(text)) = (open, self.written_text()) {
+            if self.all.is_active() {
+                self.sender.send(Action::SaveForAll(text));
+                return;
+            }
             let arguments = set_arguments(&name, &text, &scope);
             self.sender
                 .send(Action::Plan(scope, "config".into(), arguments));
         }
+    }
+    /// The user chose another place, which decides anew whether there is something to save.
+    fn turned(&self) {
+        self.sender.send(Action::Place);
     }
     fn reset(&self) {
         let open = self.open.borrow().clone();
@@ -615,7 +733,39 @@ impl SettingDialog {
         let draft = object.state.value(key, &field);
         self.show(&shown, draft);
         *self.view.borrow_mut() = Some(shown);
+        self.offer(object, setting);
         self.allow(object, current, draft.is_some());
+    }
+    /// The second place to save, and why it cannot be chosen.
+    fn offer(&self, object: &Object<'_>, setting: &Setting) {
+        let everywhere = object.everywhere.map(|ask| ask(setting));
+        self.compare
+            .set_visible(everywhere.is_some() && setting.syncable());
+        let everywhere = everywhere.unwrap_or(Everywhere::NO);
+        let editor = self.editor().is_some();
+        self.places
+            .set_visible(editor && everywhere.choice != ForAll::No);
+        let (text, value) = match everywhere.choice {
+            ForAll::No => (String::new(), None),
+            ForAll::Reading => ("The host is being checked…".into(), None),
+            ForAll::Closed(why) => (why, None),
+            ForAll::Open { text, value } => (text, Some(value)),
+        };
+        set_row(
+            &self.all_row,
+            "On all hosts that share these settings",
+            &text,
+        );
+        let open = value.is_some();
+        *self.shared.borrow_mut() = value.filter(|_| !everywhere.saving);
+        // What was chosen stays chosen while the host is read once more.
+        self.all_row
+            .set_sensitive(object.writable && (open || self.all.is_active()));
+        self.places.set_sensitive(!everywhere.saving);
+        *self.said.borrow_mut() = match everywhere.saving {
+            true => Some("Checking that nothing changed on the host since. One moment.".into()),
+            false => everywhere.said,
+        };
     }
     fn show(self: &Rc<Self>, shown: &SettingView, draft: Option<&str>) {
         set_text(&self.title, &shown.title);
@@ -705,13 +855,24 @@ impl SettingDialog {
             line.set(layer, current, object.changes);
         }
         let text = self.written_text();
-        let changes = text.is_some_and(|text| view.changes(&text));
+        let changes = text.is_some_and(|text| match self.all.is_active() {
+            true => {
+                let shared = self.shared.borrow();
+                shared
+                    .as_ref()
+                    .is_some_and(|now| now.as_ref() != Some(&text))
+            }
+            false => view.changes(&text),
+        });
         allow(&self.review, object.changes, current && changes);
         self.discard.set_sensitive(draft && object.writable);
         self.review.set_visible(view.editor.is_some());
         self.discard.set_visible(view.editor.is_some() || draft);
+        let said = self.said.borrow();
         if !current {
             self.note.old(object.reading);
+        } else if let Some(said) = said.as_ref().filter(|_| self.all.is_active()) {
+            self.note.say(said);
         } else if draft && view.editor.is_none() {
             self.note
                 .say("A draft is kept here, but the setting cannot be changed. You can discard the draft.");

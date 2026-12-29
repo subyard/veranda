@@ -571,6 +571,23 @@ fn production_monitor_resyncs_a_gap_and_resubscribes_after_transport_loss() {
                 .all(|event| event.yard.as_deref() != Some("retired")),
             "cached hits duplicated publication"
         );
+        // Two scopes open at once and each finds room. The later one needs the room of the other.
+        retained.pop();
+        let scope = |yard: &str| SessionKey {
+            connection: None,
+            yard: Some(yard.into()),
+        };
+        let later = client.session_with_open(scope("later"), false, |key| {
+            drop(acquire(scope("meanwhile")));
+            client.open_session(key)
+        });
+        assert!(later.is_ok(), "a full cache refused what it had room for");
+        assert_eq!(client.sessions.lock().unwrap().len(), MAX_SESSIONS);
+        assert!(!client
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&scope("meanwhile")));
         let context_client = Client::new(root.join("scope-connections"), Arc::new(|_| {}));
         let _context_shutdown = SmokeShutdown(context_client.clone());
         for yard in ["wrong-scope", "unsafe-scope"] {
@@ -687,7 +704,7 @@ fn production_monitor_resyncs_a_gap_and_resubscribes_after_transport_loss() {
         assert!(initial.rpc.is_closed() && replacement.rpc.is_closed());
         assert!(retained.iter().all(|session| session.rpc.is_closed()));
         assert!(client.sessions.lock().unwrap().is_empty());
-        for generation in 1..=MAX_SESSIONS + 6 {
+        for generation in 1..=MAX_SESSIONS + 8 {
             let identity = actor_read(&root.join(format!("owner-{generation}.identity"))).unwrap();
             let identity = std::str::from_utf8(&identity).unwrap();
             let pid: i32 = identity.split_whitespace().next().unwrap().parse().unwrap();
@@ -728,7 +745,7 @@ monitor_root = {root}
 os.chmod(pid_file, 0o600)
 generation_file = os.path.join(monitor_root, 'generation')
 generation = int(open(generation_file).read()) + 1 if os.path.exists(generation_file) else 1
-assert 1 <= generation <= 14
+assert 1 <= generation <= 16
 with open(generation_file, 'w') as output: output.write(str(generation))
 os.chmod(generation_file, 0o600)
 identity = os.path.join(monitor_root, 'owner-%d.identity' % generation)
@@ -811,7 +828,7 @@ invalid_context = selected_yard in ('wrong-scope', 'unsafe-scope') or os.path.ex
         }
         if Instant::now() >= deadline {
             // Revoke only recorded fixture children whose UID, parent, group and start still match.
-            for generation in 1..=MAX_SESSIONS + 6 {
+            for generation in 1..=MAX_SESSIONS + 8 {
                 if let Ok(identity) = actor_read(&root.join(format!("owner-{generation}.identity")))
                 {
                     let identity = std::str::from_utf8(&identity).unwrap();

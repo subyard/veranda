@@ -34,6 +34,9 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod shared_read;
+pub use shared_read::AlsoAsk;
+
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// The host compares many files for the history of its settings.
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -276,7 +279,14 @@ pub struct Client {
     diagnostics: Arc<DiagnosticLog>,
     #[cfg(target_os = "linux")]
     passwords: std::sync::OnceLock<askpass::broker::Passwords>,
+    /// Instead of the Subyard of this machine.
+    #[cfg(test)]
+    owner: std::sync::OnceLock<Box<TestOwner>>,
 }
+
+/// The command of a session for this yard.
+#[cfg(test)]
+type TestOwner = dyn Fn(Option<&str>) -> Command + Send + Sync;
 
 /// A single provisional trust connection. Cancellation and registration share
 /// one publication lock: once cancellation wins, no metadata can be registered.
@@ -356,6 +366,8 @@ impl Client {
             processes: Processes::default(),
             #[cfg(target_os = "linux")]
             passwords: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            owner: std::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&client);
         thread::spawn(move || monitor(weak, receiver));
@@ -559,6 +571,10 @@ impl Client {
 
     fn open_session(&self, key: &SessionKey) -> Result<Arc<Session>, NativeError> {
         validate_key(key)?;
+        #[cfg(test)]
+        if let Some(owner) = self.owner.get() {
+            return self.launch_session(key, None, owner(key.yard.as_deref()));
+        }
         let pin = match key.connection.as_deref() {
             Some(id) => Some(
                 self.store
@@ -1044,22 +1060,7 @@ impl Client {
         }
         let (evicted, trust_epoch) = {
             let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
-            let mut evicted = None;
-            if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
-                let oldest = sessions
-                    .iter()
-                    .filter(|(_, session)| Arc::strong_count(session) == 1)
-                    .min_by_key(|(_, session)| {
-                        session
-                            .last_used
-                            .lock()
-                            .map(|time| *time)
-                            .unwrap_or_else(|_| Instant::now())
-                    })
-                    .map(|(key, _)| key.clone())
-                    .ok_or_else(capacity)?;
-                evicted = sessions.remove(&oldest);
-            }
+            let evicted = make_room(&mut sessions, key)?;
             (evicted, self.trust_epoch.load(Ordering::Acquire))
         };
         if let Some(evicted) = evicted {
@@ -1073,12 +1074,20 @@ impl Client {
             session.rpc.close();
             return Err(unavailable());
         }
-        if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(key) {
-            session.rpc.close();
-            return Err(capacity());
-        }
         self.validate_cached_session(&mut sessions, &session)?;
+        // Another session may have taken the room while this one was opened.
+        let evicted = match make_room(&mut sessions, key) {
+            Ok(evicted) => evicted,
+            Err(error) => {
+                session.rpc.close();
+                return Err(error);
+            }
+        };
         sessions.insert(key.clone(), session.clone());
+        drop(sessions);
+        if let Some(evicted) = evicted {
+            (self.emit)(state_event(&evicted, EVICTED, None));
+        }
         // The monitor could not see it if it was lost before this.
         let _ = self.wake.try_send(());
         Ok(session)
@@ -2076,12 +2085,13 @@ fn monitor(weak: Weak<Client>, receiver: mpsc::Receiver<()>) {
         if client.trim_read_sessions().is_err() {
             break;
         }
+        // One that is held counts as in use and cannot make room, so only one is held at a time.
         let sessions: Vec<_> = match client.sessions.lock() {
-            Ok(sessions) => sessions.values().cloned().collect(),
+            Ok(sessions) => sessions.values().map(Arc::downgrade).collect(),
             Err(_) => break,
         };
         let mut started = false;
-        for session in sessions {
+        for session in sessions.iter().filter_map(Weak::upgrade) {
             if !session.rpc.is_closed() {
                 if let Some(next) = client.end_outdated(&session) {
                     deadline = Some(deadline.map_or(next, |value| value.min(next)));
@@ -2317,6 +2327,12 @@ fn require_plan(
     {
         rpc.require(Function::Synchronization)?;
     }
+    // Always the last argument here, so a value with these words is not taken for one.
+    match (command, arguments.last().map(String::as_str)) {
+        ("config", Some("--pull")) => rpc.require(Function::ReceiveAndSave)?,
+        ("config", Some("--set-aside")) => rpc.require(Function::TakeShared)?,
+        _ => {}
+    }
     Ok(())
 }
 fn plan_parameters(command: &str, arguments: &[String], target: Option<&str>) -> Value {
@@ -2374,6 +2390,27 @@ fn incompatible(code: &str) -> bool {
         code,
         "incompatible_engine" | "host_identity_changed" | "capability_missing"
     )
+}
+/// Takes the session that was not used for the longest time out of a full cache. One that is in
+/// use stays.
+fn make_room(
+    sessions: &mut HashMap<SessionKey, Arc<Session>>,
+    key: &SessionKey,
+) -> Result<Option<Arc<Session>>, NativeError> {
+    if sessions.len() < MAX_SESSIONS || sessions.contains_key(key) {
+        return Ok(None);
+    }
+    let used = |session: &Session| {
+        let time = session.last_used.lock().map(|time| *time);
+        time.unwrap_or_else(|_| Instant::now())
+    };
+    let oldest = sessions
+        .iter()
+        .filter(|(_, session)| Arc::strong_count(session) == 1)
+        .min_by_key(|(_, session)| used(session))
+        .map(|(key, _)| key.clone())
+        .ok_or_else(capacity)?;
+    Ok(sessions.remove(&oldest))
 }
 /// Ends a session that left the cache. An operation it still runs is unwound in the
 /// background; `Processes` keeps its child, so shutdown waits for it.
@@ -3504,6 +3541,10 @@ impl Setting {
     }
     pub fn optional(&self) -> bool {
         self.optional
+    }
+    /// Whether it can be kept in the shared settings.
+    pub fn syncable(&self) -> bool {
+        self.syncable
     }
     pub fn editable(&self) -> bool {
         self.editable

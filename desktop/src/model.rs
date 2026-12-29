@@ -1097,6 +1097,7 @@ pub(crate) mod tests {
                 text: "yard default has a pending configuration change".into(),
                 next: None,
                 command: Some("yard migrate".into()),
+                repair: None,
             }],
             omitted: 0,
             incomplete: false,

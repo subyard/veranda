@@ -4,16 +4,15 @@ One list of shared settings, kept in the user's private Git repository; every co
 differ in two ways: by an **exception** written in the shared settings, or by a value **saved on the host**, which hides
 the shared one without telling. The page finds the second.
 
-For each setting and host three questions, in this order: is the value written in the shared settings, has the host
-received it, is it applied in its yards. A host that cannot be read is unknown and never counts as the same.
+The page shows all hosts together. Every change is one plan of one host, opened from the row of that host.
 
 ## Pages
 
 - **Settings:** rows are the settings that may be shared (scope `shared`, `syncable`), columns the hosts. Up to three
   hosts as columns with values, up to five as glyphs with names, more as glyphs with counts in words.
 - **Hosts:** who follows the shared settings, who is behind, not connected or unreachable.
-- **One setting:** a sentence with one action, then the hosts; a host unfolds to its yards, with advanced details to all
-  layers. Hosts that need attention come first.
+- **One setting:** a sentence, then the hosts; a host unfolds to its yards, with advanced details to all layers. Hosts
+  that need attention come first.
 - The Repository section of a host links here, and so does the dialog of a setting that may be shared.
 - File settings show only whether a host takes the file from the shared settings. Secrets never appear.
 
@@ -22,78 +21,94 @@ received it, is it applied in its yards. A host that cannot be read is unknown a
 | Label | Meaning | From | Action |
 | --- | --- | --- | --- |
 | Shared | follows the shared value | effective layer: Git, shared | none |
-| Exception | own value in the shared settings | effective layer: Git, this host | none |
+| Exception | own value in the shared settings; needs no attention | effective layer: Git, this host | Use shared value… |
 | Own value | hides the shared one | effective layer: saved on the host | Use shared value… |
 | Yard differs | a yard has its own value | the layers of that yard | Use shared value… |
-| Not received | the host is behind | `host.sync.history`, `host.sync.status` | Receive… |
+| Differs from the shared copy | both sides have changes, or files were changed by hand | `host.sync.status`, `host.sync.history` | Take the shared version… |
+| Not received | the host is behind | `host.sync.history`, `host.sync.status` | Receive…; also Keep this host's value |
 | Not applied | saved, a yard runs with the old value | `settings.applied` | Apply… |
+| Not sent | something saved on the host is not on the Git server; also said beside every other state | `host.sync.status`, `host.sync.history` | the page Repository of the host |
 | Not known | its Subyard does not have the setting | absent in `settings.list` | Update Subyard… |
 | Unknown | the host does not answer; last value in grey | connection | none |
 
+Three things are kept apart in a row: whether its value can be compared with other hosts, what is outstanding, and the one
+action that is suggested. What is not sent goes before removing a value in the way and before applying.
+
+**Cannot tell whether newer settings wait:** the host has no fresh answer of the Git server (Subyard 0.42.1, or the server
+could not be asked) and knew of nothing at its last look. The row says this sentence, not that the host is behind, and
+has "Receive…". A value in the way is offered for removal only after a receive, also one that had nothing to do. That
+holds until the page is refreshed or Veranda changes the shared settings on another host.
+
 Layers, weakest first: default; Git shared, host, yard; saved on the host for all yards, host, yard. A value can be hidden
-by several of them.
+by several of them. `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE` add up over the layers instead, so none
+replaces another.
 
-`settings.applied` covers only the settings in `tracked`, takes seconds and does not compare stopped yards. For the others
-say that it is not known.
+## Changing a setting
 
-## Make the same
+- **Save** asks where: only on this host, or on all hosts that share these settings. The second receives newer settings and
+  saves in one plan, and says of each other host of the same repository what is known: it takes the value when it
+  receives, keeps its own value, has a yard with its own value, has something unsent and cannot receive before that, or
+  nothing is known. One line for each kind, the warnings first, and one for the hosts that are still being read.
+- The host is read again when the dialog opens and before the plan. If the setting changed in a yard, or Veranda cannot
+  tell, the dialog says which of the two and does not go on: the plan names a replaced value only if it arrives with that
+  plan. "Review again" after a plan that is over or lost makes the same comparison with what the dialog showed.
+  If the user opens another dialog meanwhile, it does not go on by itself and stays in the bar.
+- Only an answer of the Git server that the host has something unsent, or differs, closes the way for all hosts. The
+  host's own count can be old: the dialog has the server asked once, and without an answer the plan of the host decides.
+- "It did not reach the Git server" is said only if the list of what the host has not sent names the setting with the
+  saved value. Otherwise the end of the operation stays, with the general warning; an unknown end has it in a line of
+  its own. The list is asked for after a save that failed or whose end is unknown, and on the page "Shared settings"
+  as long as that host has something unsent. Both lead to the page Repository, and follow each later answer of the
+  host.
+- A draft ends only when a save of exactly that value ended or is known to be on the host. A removal never ends one.
+- **Receive** takes everything that is new; the plan lists it. **Apply** takes everything that waits in the yard.
+- **Keep this host's value** saves the value in force on the host before it receives. It is offered only if no yard gets
+  another value by it; otherwise the row names the yards that would change.
+- **Use shared value** empties the weakest place in the way, and is offered again until none is left.
+- **Take the shared version** sets the host's own changes aside on that host. Nothing is deleted or sent.
+- **Remove the shared value** on one host; the others receive. The page says what each host has afterwards,
+  and where that is not known: a yard that was not read, or values that add up.
+- After each operation the host is read again, and the next row that needs attention has the suggested button. Nothing
+  is stored: a host that was off shows what it lacks when it answers.
+- After an operation that wrote to the Git server, also a failed one, every connected host of the repository is read again
+  with a fresh look at the server, whichever page is open. Until its answer a row says "Checking…".
 
-1. Value: one that exists on a host. Hosts: ticks. Each host says what changes on it.
-2. Only when a host is not ticked: **share, and the others keep theirs as exceptions** (default), or **do not share and save
-   the value on each chosen host**. Subyard has no value for a group of hosts, and Veranda keeps no groups.
-3. One review of the whole intent: who saves, what is removed where, in how many yards it is applied, how many
-   confirmations follow.
-4. The run: a list by host. Each step has the plan of its host, confirmed once. "Apply in N yards" is one confirmation for N
-   plans. Applying takes everything that waits in the yard, not only this setting.
-5. "In line: N of M". A host counts after it was read again.
+## Rules
 
-### Order
+- A row comes from the latest answer of its own host. An operation on the host discards that answer, and also one that was
+  asked for before it. Only a current answer "not connected" leaves a host out.
+- Unknown, unreachable, a yard that was not read and a value that is not shown in full are never "the same", in whatever
+  state the row is. The sentence of the setting says how many hosts could not be compared.
+- "Not received" needs the host's own answer that it is behind, with a list that names the setting or is not whole.
+- "Applied" needs `settings.applied` of the same answer. It covers only the settings in `tracked`, takes seconds and
+  does not compare stopped yards. For the others say that it is not known.
+- While a host removes what is in the way, its value stays as it was until it is the shared one, never a third.
+- Hosts are compared and counted only within one repository address.
+- Another host never forbids a change. Where it matters, a sentence says so.
+- Changes that wait on a host are sent only from its page Repository, which shows all of them.
 
-1. Read every chosen host again. Unreachable: "when it answers". Setting not known: skipped with the reason.
-2. Exceptions of the hosts that are not chosen, before the shared value exists. So no value in force changes early.
-3. The shared value, once, by a chosen reachable host; this computer first.
-4. Each chosen host: receive, remove what is in the way, apply. The host that saved does not receive.
+## Limits
 
-Every save leaves the other hosts one change behind, and a host that is behind cannot save. A save after a save by another
-host therefore uses `--pull`: it receives and saves in one plan, and the review names both.
-
-| Run | Confirmations |
-| --- | --- |
-| Two hosts, both chosen | 4 |
-| Two hosts, one not chosen | 3 |
-| Three hosts, all chosen | 6 |
-| Three hosts, one not chosen | 5 |
-| Stop sharing, each keeps the value, two hosts | 3 |
-| Stop sharing, each keeps the value, three hosts | 4 |
-| Stop sharing, back to the default, two hosts | 4 |
-
-The numbers are for the values in the mockup; a host without a value in the way or without a change needs fewer.
-
-**Stop sharing.** Each host keeps the value: every host writes it as its own, this computer last, which then removes the shared
-value. Back to the default: one host removes it, the others receive and apply. Exceptions stay.
-
-**Changed later on another host.** "Receive here" or "Change back". The host that is up to date saves, so this computer does not
-take the unwanted value first. The history names the time and, as the commit states it, the host.
-
-## Failures
-
-| Case | Behaviour |
-| --- | --- |
-| A host cannot receive | It stays as it was; the others go on. Typed reason; "auth" also names a locked key. "Try again…" is a new plan |
-| An exception cannot be written | The shared value is held back |
-| The host that is not chosen is unreachable | The review warns: the shared value can reach it before its exception |
-| Somebody else saved meanwhile (`plan_stale`) | Nothing changed; plan again |
-| Saved, but not sent to the Git server | The change waits on the host; offer to send it |
-| A plan expired | Back to "Review plan…" |
-| Connection lost during a step | Read the host before offering anything |
-| The user leaves, or Veranda restarts | "Not finished" on the overview with Continue; what is left comes from the hosts, not from a log |
-| A yard is stopped | Saved; not compared until it runs |
-| Open coding tool sessions | One sentence: they keep the old rule until they are restarted |
+- Subyard 0.42.1 cannot receive and save in one plan, set changes aside, list what arrives by setting or say what is
+  applied. The row names the update.
+- What a host knows of the Git server without a fresh look can be old. "As of the last look" says so, or the
+  time of an earlier look. Such an answer ends with any operation on the host, with any change on its Git server,
+  and when the host names another repository or host ID.
+- A newer question to a host also asks for what the last one had asked and got no answer to. A host that was away after a
+  change on the Git server is read when it is back.
+- Subyard does not show an address that is a path on the host, so such hosts are not compared.
+- Open coding tool sessions keep the old value until they are restarted. One sentence says so.
 
 ## Setting up and joining
 
+Built is the way from this page to a host and its dialog for the address of a repository that has a list already. The
+rest is [p3-start-shared-settings](../p3-start-shared-settings.md).
+
 - **No repository yet:** the address of an empty private repository that the user creates at the Git service, and the hosts.
   The first host starts the list, the others connect. No value changes.
-- **A host joins:** before the plan show what changes on it (no value of its own) and what stays (its own value is stronger). Each
-  difference: use the shared value, keep as an exception, decide later. Each choice is a later step.
-- A host signs in to the Git server with its own key.
+- A host that joins keeps its own values, which are stronger. Afterwards each has "Use shared value…".
+- A host signs in to the Git server with its own key. "auth" as the reason of a failure can also be a locked key.
+- A host needs a Git identity (`user.name`, `user.email`) before it can start the list or save. The refusal
+  has no typed reason.
+- The host ID is the host name unless it was chosen when the host connected. Two hosts with one ID share one set of
+  exceptions, and Subyard does not notice.

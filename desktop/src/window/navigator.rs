@@ -13,6 +13,8 @@ use subyard_veranda::wording::names;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     All,
+    /// The settings that several hosts share.
+    Shared,
     Object(NavKey),
 }
 
@@ -36,9 +38,10 @@ impl Row for Line {
 impl Line {
     fn new(target: &Target) -> Self {
         let every = (None, None);
-        let (all, (connection, yard)) = match target {
-            Target::All => (true, &every),
-            Target::Object(key) => (false, key),
+        let (page, (connection, yard)) = match target {
+            Target::All => (Some((names::ALL, "veranda-hosts-symbolic")), &every),
+            Target::Shared => (Some((names::SHARED, "veranda-repository-symbolic")), &every),
+            Target::Object(key) => (None, key),
         };
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let fold = gtk::Button::builder()
@@ -54,7 +57,7 @@ impl Line {
         } else {
             line.append(&fold);
             let icon = gtk::Image::from_icon_name(match connection {
-                _ if all => "veranda-hosts-symbolic",
+                _ if page.is_some() => page.unwrap_or_default().1,
                 None => "veranda-computer-symbolic",
                 Some(_) => "veranda-server-symbolic",
             });
@@ -71,11 +74,11 @@ impl Line {
         line.append(&label);
         line.append(&mark);
         let row = gtk::ListBoxRow::builder().child(&line).build();
-        if all {
+        if let Some((name, _)) = page {
             fold.set_visible(false);
             mark.set_visible(false);
-            set_text(&label, names::ALL);
-            set_name(&row, names::ALL);
+            set_text(&label, name);
+            set_name(&row, name);
         } else if yard.is_none() {
             row.add_css_class("host");
         }
@@ -205,13 +208,21 @@ impl Navigator {
     }
     /// The caller ignores the selection signal meanwhile. `fold` gets the host of a clicked fold
     /// control.
-    pub fn show(&self, new: &[NavRow], selection: &Target, fold: &Rc<dyn Fn(Option<String>)>) {
+    /// `shared` tells whether a shared setting needs attention, if there is a page for them.
+    pub fn show(
+        &self,
+        new: &[NavRow],
+        shared: Option<bool>,
+        selection: &Target,
+        fold: &Rc<dyn Fn(Option<String>)>,
+    ) {
         let follow = self.visibility.following();
         let mut lines = self.lines.borrow_mut();
         let focused = self.list.focus_child();
         lines.update(
             &self.list,
             std::iter::once(Target::All)
+                .chain(shared.map(|_| Target::Shared))
                 .chain(new.iter().map(|row| Target::Object(row.key.clone())))
                 .collect(),
             |target| {
@@ -223,14 +234,29 @@ impl Navigator {
                 line
             },
         );
-        for ((_, line), new) in lines.iter().skip(1).zip(new) {
+        if let (Some(line), Some(attention)) = (lines.get(&Target::Shared), shared) {
+            line.mark.set_visible(attention);
+            let state = if attention {
+                "A setting needs attention"
+            } else {
+                ""
+            };
+            if *line.state.borrow() != state {
+                describe(&line.row, state);
+                *line.state.borrow_mut() = state.into();
+            }
+        }
+        let objects = lines
+            .iter()
+            .filter(|(target, _)| matches!(target, Target::Object(_)));
+        for ((_, line), new) in objects.zip(new) {
             line.set(new);
         }
         // A yard that is hidden with its host leaves the selection to the host.
         let row = lines
             .get(selection)
             .or_else(|| match selection {
-                Target::All => None,
+                Target::All | Target::Shared => None,
                 Target::Object((host, _)) => lines.get(&Target::Object((host.clone(), None))),
             })
             .map(|line| line.row.clone());

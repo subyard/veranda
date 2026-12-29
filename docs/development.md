@@ -245,6 +245,40 @@ Measured with Subyard 0.43.0 on Ubuntu 24.04:
 `cargo test --manifest-path desktop/Cargo.toml --test password` runs the client, a synthetic engine that
 asks as the real tool does, and the built helper. It searches everything that is written for the password.
 
+## Shared settings
+
+[`client/src/shared.rs`](../client/src/shared.rs) holds the logic of the
+[design](tasks/design/shared-settings.md) without GTK or a connection. Nothing in it decides about a
+change from the answers of more than one host.
+
+- `Client::shared_host` reads one host in one session, with one call for each yard. The Git server and
+  whether settings are applied are asked only on request (`AlsoAsk`), because both take time.
+- `state::Host` keeps the last answer. `Host::changing` discards it when an operation on the host starts;
+  from then on it is only shown as an earlier one. `Host::ask` gives a number, and only the answer with the last number
+  counts. `plan::ended` says which hosts to read again after an operation.
+- `state::cell` makes the row of a host with its one `Action`; `Action::request` is what to plan.
+  `state::next` gives the row that is offered next. `state::still` compares what a dialog shows with a new
+  answer before its plan.
+- `Copy::settle` lets the fresh numbers of `host.sync.history` win over those that the host kept: after a lost
+  answer the host counts a change as not sent although the server has it.
+- `plan::take_shared` is a request that a diverged host refuses, and `plan::way_out` the one that Subyard
+  offers in the refusal. The contract allows it only from there.
+- `texts` has the words, without commands.
+
+The window reads the hosts of the page four at a time on threads of their own, because a Git server can be slow.
+Answers that arrive together are drawn once. When something happens on a host it is read again, and what a receive has
+shown about it stays true; Refresh starts anew. The client keeps eight sessions at once, and a new one takes the place
+of the one that was not used for the longest time.
+
+A shared change that needs the [administrator password](#administrator-password) is compared and read again like any
+other. `Enter password` compares the host first and then plans on a stream, also where the refusal of that stream leads
+on to the shared version. A plan that was confirmed and never sent counts as not started (`Operation::ran`), and
+so does one whose stream ends with `Outcome::Unchanged`, such as after a wrong password. Nothing that waits on the
+host is taken for its result. A refusal of this computer proves nothing: steps before it stay done.
+
+The tests write out the order of the six places and go through every combination of values in two yards.
+The locked engines prove the plans that the page relies on, with a repository in a temporary directory.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.

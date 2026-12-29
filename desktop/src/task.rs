@@ -98,6 +98,16 @@ impl Task {
                 "saved settings of this host".into(),
                 NO_WAY_BACK,
             ),
+            ("config", ["sync", "pull", "--set-aside", ..]) => (
+                say(
+                    format!("Take the shared version on {object}"),
+                    format!("Taking the shared version on {object}"),
+                    format!("Took the shared version on {object}"),
+                ),
+                "Take the shared version",
+                "saved settings of this host".into(),
+                "What this host had of its own is set aside there. Veranda has no button for bringing it back.",
+            ),
             ("config", ["sync", "pull", ..]) => (
                 say(
                     format!("Receive the shared settings on {object}"),
@@ -117,6 +127,36 @@ impl Task {
                 "Save to the shared settings",
                 "another service: the Git server".into(),
                 "A later change can replace it.",
+            ),
+            ("config", ["set", _, _, "--scope", "shared", "--git", ..]) => (
+                say(
+                    format!("Save a setting for all hosts, from {object}"),
+                    format!("Saving a setting for all hosts, from {object}"),
+                    format!("Saved a setting for all hosts, from {object}"),
+                ),
+                "Save for all hosts",
+                "another service: the Git server, and the saved settings of this host".into(),
+                "To go back, save the earlier value for all hosts.",
+            ),
+            ("config", ["unset", _, "--scope", "shared", "--git", ..]) => (
+                say(
+                    format!("Remove a shared value, from {object}"),
+                    format!("Removing a shared value, from {object}"),
+                    format!("Removed a shared value, from {object}"),
+                ),
+                "Remove for all hosts",
+                "another service: the Git server, and the saved settings of this host".into(),
+                "To go back, save the value for all hosts again.",
+            ),
+            ("config", ["unset", _, "--scope", _, "--git", ..]) => (
+                say(
+                    format!("Remove an exception of {object}"),
+                    format!("Removing an exception of {object}"),
+                    format!("Removed an exception of {object}"),
+                ),
+                "Remove the exception",
+                "another service: the Git server, and the saved settings of this host".into(),
+                NO_WAY_BACK,
             ),
             ("config", ["unset", ..]) => (
                 say(

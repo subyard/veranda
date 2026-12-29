@@ -49,6 +49,8 @@ pub struct RepositoryPage {
     connect: gtk::Button,
     receive: gtk::Button,
     save: gtk::Button,
+    take: gtk::Button,
+    compare: gtk::Button,
     looked: Line,
     refresh: gtk::Button,
     note: gtk::Label,
@@ -91,6 +93,17 @@ impl RepositoryPage {
         let note = quiet_text("");
         top.append(&list);
         top.append(&note);
+        // Beside the text above it there is no room for them in a narrow window.
+        let below = |label: &str| {
+            let button = gtk::Button::builder()
+                .label(label)
+                .halign(gtk::Align::Start);
+            let button = button.build();
+            top.append(&button);
+            button
+        };
+        let take = below("Take the shared version…");
+        let compare = below("Compare all hosts");
         content.append(&top);
         let missing = quiet_text("The history is being read.");
         content.append(&missing);
@@ -118,7 +131,12 @@ impl RepositoryPage {
                 }
             });
         }
-        for (button, action) in [(&connect, Action::Repository), (&refresh, Action::Look)] {
+        for (button, action) in [
+            (&connect, Action::Repository),
+            (&refresh, Action::Look),
+            (&take, Action::TakeShared),
+            (&compare, Action::Shared(None)),
+        ] {
             let send = sender.clone();
             button.connect_clicked(move |_| send.send(action.clone()));
         }
@@ -132,6 +150,8 @@ impl RepositoryPage {
             connect,
             receive,
             save,
+            take,
+            compare,
             looked,
             refresh,
             note,
@@ -152,6 +172,7 @@ impl RepositoryPage {
         known: Known<'_, HostSyncStatus>,
         history: Known<'_, History>,
         look: Look<'_>,
+        taking: &Gate,
         callback: Callback,
     ) {
         self.sender.set(callback);
@@ -183,8 +204,11 @@ impl RepositoryPage {
         self.state.set(Some(icon), &overall.title, &overall.detail);
         let connected = sync.registration() != "not-configured";
         self.connect.set_visible(overall.connect);
-        self.receive.set_visible(connected);
-        self.save.set_visible(connected);
+        // Where only the shared version leads on, the others would never be open.
+        self.receive.set_visible(connected && !overall.take);
+        self.save.set_visible(connected && !overall.take);
+        self.take.set_visible(overall.take);
+        self.compare.set_visible(object.everywhere.is_some());
         let usable = known.current && note.is_none();
         for (button, sensible) in [
             (&self.connect, overall.connect),
@@ -193,6 +217,7 @@ impl RepositoryPage {
         ] {
             allow(button, object.changes, usable && sensible);
         }
+        allow(&self.take, taking, usable && overall.take);
         self.dialog
             .render(object, known.current, usable && overall.connect);
 

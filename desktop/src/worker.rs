@@ -1,6 +1,7 @@
 use crate::model::{Basis, Link};
 use crate::password::Obstacle;
 use crate::probe::{Probe, Request};
+use crate::shared::Question;
 use crate::state::{AppState, Scope};
 use async_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,6 +18,7 @@ use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
 use veranda_lib::protected::{self, Outcome};
+use veranda_lib::shared::state::{HostKey, HostRead};
 
 /// The connection of an owner and its first read.
 type OwnerRead = (Option<String>, Result<LocalFleetSnapshot, NativeError>);
@@ -46,6 +48,12 @@ pub enum Update {
         /// Nothing was reported from there since the read began.
         current: bool,
         result: Result<LocalFleetSnapshot, NativeError>,
+    },
+    /// One host of the shared settings.
+    Shared {
+        host: HostKey,
+        number: u64,
+        result: Result<Box<HostRead>, NativeError>,
     },
     Saved {
         selection: NavigationSelection,
@@ -440,56 +448,110 @@ pub struct Load {
     pub open: bool,
 }
 
+/// What can be read of a host in the background.
+trait Asked: Clone + Send + 'static {
+    fn host(&self) -> &Option<String>;
+    /// The same was asked for once more before it was read.
+    fn renew(&mut self, newer: Self);
+    /// The answer without an attempt.
+    fn refused(self, error: NativeError) -> Update;
+}
+impl Asked for Load {
+    fn host(&self) -> &Option<String> {
+        &self.connection
+    }
+    fn renew(&mut self, newer: Self) {
+        self.visit = newer.visit;
+        self.open |= newer.open;
+    }
+    fn refused(self, error: NativeError) -> Update {
+        Update::Loaded {
+            load: self,
+            session: false,
+            current: true,
+            result: Err(error),
+        }
+    }
+}
+impl Asked for Question {
+    fn host(&self) -> &Option<String> {
+        &self.host.0
+    }
+    /// Only the answer to the last question counts.
+    fn renew(&mut self, newer: Self) {
+        *self = newer;
+    }
+    fn refused(self, error: NativeError) -> Update {
+        Update::Shared {
+            host: self.host,
+            number: self.number,
+            result: Err(error),
+        }
+    }
+}
+
 /// How many hosts are read at once, apart from the one that is open.
 const LOAD_LIMIT: usize = 4;
 
 /// Reads hosts in the background on threads that exist only while there is something to read. A
 /// host that fails is not tried again by itself.
-#[derive(Default)]
-struct Loader(Mutex<Loads>);
-#[derive(Default)]
-struct Loads {
+struct Loader<L = Load>(Mutex<Loads<L>>);
+struct Loads<L = Load> {
     /// Each host at most once.
-    queue: VecDeque<Load>,
+    queue: VecDeque<L>,
     reading: HashSet<Option<String>>,
     threads: usize,
     stopped: bool,
 }
-impl Loads {
-    fn ask(&mut self, load: Load) {
+impl<L> Default for Loader<L> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+impl<L> Default for Loads<L> {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            reading: HashSet::new(),
+            threads: 0,
+            stopped: false,
+        }
+    }
+}
+impl<L: Asked> Loads<L> {
+    fn ask(&mut self, load: L) {
         let mut queue = self.queue.iter_mut();
-        match queue.find(|queued| queued.connection == load.connection) {
-            Some(queued) => {
-                queued.visit = load.visit;
-                queued.open |= load.open;
-            }
+        match queue.find(|queued| queued.host() == load.host()) {
+            Some(queued) => queued.renew(load),
             None => self.queue.push_back(load),
         }
     }
     /// The next host that is not being read now.
-    fn next(&mut self) -> Option<Load> {
+    fn next(&mut self) -> Option<L> {
         if self.stopped {
             return None;
         }
-        let free = |load: &Load| !self.reading.contains(&load.connection);
+        let free = |load: &L| !self.reading.contains(load.host());
         let place = self.queue.iter().position(free)?;
         let load = self.queue.remove(place)?;
-        self.reading.insert(load.connection.clone());
+        self.reading.insert(load.host().clone());
         Some(load)
     }
-    /// Takes out what cannot be read without the keys of this computer.
-    fn without_agent(&mut self, needs: impl Fn(&Load) -> bool) -> Vec<Load> {
-        let (refused, rest) = self.queue.drain(..).partition(needs);
+    /// Takes out what waits for these hosts.
+    fn without(&mut self, hosts: &[Option<String>]) -> Vec<L> {
+        let mut queue = self.queue.drain(..);
+        let (refused, rest) = queue.by_ref().partition(|load| hosts.contains(load.host()));
+        drop(queue);
         self.queue = rest;
         refused.into()
     }
 }
-impl Loader {
+impl<L: Asked> Loader<L> {
     fn ask(
         self: &Arc<Self>,
-        loads: Vec<Load>,
-        read: impl Fn(&Load) -> Option<Update> + Clone + Send + 'static,
-        needs_agent: impl Fn(&Load) -> bool + Clone + Send + 'static,
+        loads: Vec<L>,
+        read: impl Fn(&L) -> Option<Update> + Clone + Send + 'static,
+        needs_agent: impl Fn(&L) -> bool + Clone + Send + 'static,
         replies: &Sender<Update>,
     ) {
         let mut state = self.0.lock().unwrap();
@@ -507,8 +569,8 @@ impl Loader {
     }
     fn run(
         &self,
-        read: impl Fn(&Load) -> Option<Update>,
-        needs_agent: impl Fn(&Load) -> bool,
+        read: impl Fn(&L) -> Option<Update>,
+        needs_agent: impl Fn(&L) -> bool,
         replies: &Sender<Update>,
     ) {
         loop {
@@ -522,18 +584,21 @@ impl Loader {
             };
             let update = read(&load);
             let mut refused = vec![];
+            let error = update.as_ref().and_then(no_agent);
+            let mut waiting: Vec<L> = vec![];
             {
                 let mut state = self.0.lock().unwrap();
-                state.reading.remove(&load.connection);
-                if let Some(error) = update.as_ref().and_then(no_agent) {
-                    let loads = state.without_agent(&needs_agent).into_iter();
-                    refused.extend(loads.map(|load| Update::Loaded {
-                        load,
-                        session: false,
-                        current: true,
-                        result: Err(error.clone()),
-                    }));
+                state.reading.remove(load.host());
+                if error.is_some() {
+                    waiting.extend(state.queue.iter().cloned());
                 }
+            }
+            if let Some(error) = error {
+                // Asked without the lock, for which the window waits when it adds something.
+                waiting.retain(&needs_agent);
+                let hosts: Vec<_> = waiting.iter().map(|load| load.host().clone()).collect();
+                let loads = self.0.lock().unwrap().without(&hosts).into_iter();
+                refused.extend(loads.map(|load| load.refused(error.clone())));
             }
             for update in update.into_iter().chain(refused) {
                 // Nobody listens any more once the window is closed; the queue is stopped then.
@@ -556,6 +621,9 @@ fn needs_agent(native: &Client, load: &Load) -> bool {
 fn no_agent(update: &Update) -> Option<NativeError> {
     match update {
         Update::Loaded {
+            result: Err(error), ..
+        }
+        | Update::Shared {
             result: Err(error), ..
         } => (error.code == "ssh_agent_unavailable").then(|| error.clone()),
         _ => None,
@@ -741,6 +809,8 @@ pub struct Worker {
     /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
     looks: Arc<SlowQueue>,
     loader: Arc<Loader>,
+    /// It asks Git servers as well, so it holds up no inventory.
+    shared: Arc<Loader<Question>>,
     cancellation: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, VerandaEvent>>>,
     probe: Probe,
@@ -1162,6 +1232,7 @@ impl Worker {
                 slow,
                 looks: Arc::default(),
                 loader: Arc::default(),
+                shared: Arc::default(),
                 cancellation: None,
                 operation_events,
                 probe,
@@ -1269,6 +1340,23 @@ impl Worker {
         let native = self.client.clone();
         let needs = move |wanted: &Load| needs_agent(&native, wanted);
         self.loader.ask(loads, read, needs, &self.updates);
+    }
+
+    /// Reads hosts for the shared settings. Each one is answered by `Update::Shared`.
+    pub fn shared(&self, questions: Vec<Question>) {
+        let native = self.client.clone();
+        let read = move |asked: &Question| {
+            let result = native.shared_host(asked.host.0.clone(), asked.ask);
+            Some(Update::Shared {
+                host: asked.host.clone(),
+                number: asked.number,
+                result: result.map(Box::new),
+            })
+        };
+        let native = self.client.clone();
+        let needs =
+            move |asked: &Question| asked.host.0.is_some() && !native.has_session(&asked.host.0);
+        self.shared.ask(questions, read, needs, &self.updates);
     }
 
     /// Asks only for the slow parts of a page again.
@@ -1407,6 +1495,7 @@ impl Worker {
         let operations = self.operation_events.clone();
         // Their threads end with the shutdown of the client, and nobody has to wait for them.
         self.loader.stop();
+        self.shared.stop();
         self.slow.stop();
         self.looks.stop();
         thread::spawn(move || {
@@ -1568,7 +1657,20 @@ mod tests {
         // The last one has a session already.
         let hosts = (0..12).map(|id| wanted(&id.to_string(), true));
         let hosts = hosts.chain([wanted("open", true)]).collect();
-        let needs = |load: &Load| load.connection.as_deref() != Some("open");
+        // The window adds hosts under this lock, and this question can take a while.
+        let asked = loader.clone();
+        let locked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let found = locked.clone();
+        let needs = move |load: &Load| {
+            let mut free = (0..200).map(|_| {
+                thread::sleep(std::time::Duration::from_millis(1));
+                asked.0.try_lock().is_ok()
+            });
+            if !free.any(|free| free) {
+                found.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            load.connection.as_deref() != Some("open")
+        };
         loader.ask(hosts, read, needs, &replies);
         for _ in 0..13 {
             let (host, code) = next(&updates);
@@ -1577,6 +1679,7 @@ mod tests {
         }
         idle(&loader);
         assert!(updates.is_empty());
+        assert!(!locked.load(std::sync::atomic::Ordering::SeqCst));
         // On a busy machine the first answer can come before every place was taken.
         let tried = tried.lock().unwrap();
         assert!((2..=LOAD_LIMIT + 1).contains(&tried.len()), "{tried:?}");

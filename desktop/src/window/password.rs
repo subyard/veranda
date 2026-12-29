@@ -451,10 +451,13 @@ impl Window {
         self.forget_intent(id);
         let mut operation = self.operation.borrow_mut();
         let named = |operation: &&mut Operation| operation.operation_id.as_deref() == Some(id);
-        if let Some(operation) = operation.as_mut().filter(named) {
+        let kept = operation.as_mut().filter(named).map(|operation| {
             operation.not_sent(told, by_user);
-        }
+        });
         drop(operation);
+        if kept.is_some() {
+            self.shared_ended(End::NotStarted);
+        }
         self.withdraw_close_question();
     }
     fn forget_intent(&self, id: &str) {

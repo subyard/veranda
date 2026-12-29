@@ -17,6 +17,7 @@ pub mod names {
     pub const FILTER: &str = "Filter yards";
     pub const LOCAL: &str = "This computer";
     pub const ALL: &str = "Hosts and yards";
+    pub const SHARED: &str = "Shared settings";
     pub const SEARCH: &str = "Search";
 }
 

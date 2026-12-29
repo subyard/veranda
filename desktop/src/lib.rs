@@ -14,6 +14,7 @@ pub mod repository;
 pub mod search;
 pub mod sections;
 pub mod settings;
+pub mod shared;
 pub mod state;
 pub mod status;
 pub mod task;

@@ -46,21 +46,32 @@ replaces another.
 ## Changing a setting
 
 - **Save** asks where: only on this host, or on all hosts that share these settings. The second receives newer settings and
-  saves in one plan, and names the other hosts of the same repository, which take the value when they receive.
+  saves in one plan, and says of each other host of the same repository what is known: it takes the value when it
+  receives, keeps its own value, has a yard with its own value, has something unsent and cannot receive before that, or
+  nothing is known. One line for each kind, the warnings first, and one for the hosts that are still being read.
 - The host is read again when the dialog opens and before the plan. If the setting changed in a yard, or Veranda cannot
   tell, the dialog says which of the two and does not go on: the plan names a replaced value only if it arrives with that
-  plan.
-- If the save is not sent, the result names the host and the setting and leads to the page Repository of that host.
+  plan. "Review again" after a plan that is over or lost makes the same comparison with what the dialog showed.
+  If the user opens another dialog meanwhile, it does not go on by itself and stays in the bar.
+- Only an answer of the Git server that the host has something unsent, or differs, closes the way for all hosts. The
+  host's own count can be old: the dialog has the server asked once, and without an answer the plan of the host decides.
+- "It did not reach the Git server" is said only if the list of what the host has not sent names the setting with the
+  saved value. Otherwise the end of the operation stays, with the general warning; an unknown end has it in a line of
+  its own. The list is asked for after a save that failed or whose end is unknown, and on the page "Shared settings"
+  as long as that host has something unsent. Both lead to the page Repository, and follow each later answer of the
+  host.
+- A draft ends only when a save of exactly that value ended or is known to be on the host. A removal never ends one.
 - **Receive** takes everything that is new; the plan lists it. **Apply** takes everything that waits in the yard.
 - **Keep this host's value** saves the value in force on the host before it receives. It is offered only if no yard gets
   another value by it; otherwise the row names the yards that would change.
 - **Use shared value** empties the weakest place in the way, and is offered again until none is left.
 - **Take the shared version** sets the host's own changes aside on that host. Nothing is deleted or sent.
-- **Remove the shared value** on one host; the others receive. The page says what each host has afterwards.
+- **Remove the shared value** on one host; the others receive. The page says what each host has afterwards,
+  and where that is not known: a yard that was not read, or values that add up.
 - After each operation the host is read again, and the next row that needs attention has the suggested button. Nothing
   is stored: a host that was off shows what it lacks when it answers.
 - After an operation that wrote to the Git server, also a failed one, every connected host of the repository is read again
-  with a fresh look at the server. Until its answer a row says "Checking…".
+  with a fresh look at the server, whichever page is open. Until its answer a row says "Checking…".
 
 ## Rules
 
@@ -80,11 +91,18 @@ replaces another.
 
 - Subyard 0.42.1 cannot receive and save in one plan, set changes aside, list what arrives by setting or say what is
   applied. The row names the update.
-- What a host knows of the Git server without a fresh look can be old. "As of the last look" says so.
+- What a host knows of the Git server without a fresh look can be old. "As of the last look" says so, or the
+  time of an earlier look. Such an answer ends with any operation on the host, with any change on its Git server,
+  and when the host names another repository or host ID.
+- A newer question to a host also asks for what the last one had asked and got no answer to. A host that was away after a
+  change on the Git server is read when it is back.
 - Subyard does not show an address that is a path on the host, so such hosts are not compared.
 - Open coding tool sessions keep the old value until they are restarted. One sentence says so.
 
 ## Setting up and joining
+
+Built is the way from this page to a host and its dialog for the address of a repository that has a list already. The
+rest is [p3-start-shared-settings](../p3-start-shared-settings.md).
 
 - **No repository yet:** the address of an empty private repository that the user creates at the Git service, and the hosts.
   The first host starts the list, the others connect. No value changes.

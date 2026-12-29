@@ -240,6 +240,39 @@ fn a_file_is_hidden_in_the_history_too() {
     assert_eq!(shown(&files), Some(SettingValue::Hidden));
 }
 
+/// Only a full and fresh list says which settings a host has not sent.
+#[test]
+fn what_is_not_sent_is_listed_in_full_or_not_at_all() {
+    let listed = |change: &dyn Fn(&mut Value), ahead| {
+        let mut answer = result("host-sync-history");
+        answer["fetch"] = json!("fresh");
+        answer["more"] = json!(false);
+        answer["truncated"] = json!(false);
+        let commit = &mut answer["commits"][0];
+        commit["settingsOmitted"] = json!(0);
+        commit["settings"][0]["scope"] = json!("shared");
+        let mut older = commit.clone();
+        older["settings"][0]["after"] = json!("older");
+        answer["commits"] = json!([commit.clone(), older]);
+        change(&mut answer);
+        let history = serde_json::from_value::<History>(answer).unwrap();
+        let host = "example-owner";
+        history.outgoing(host, &Files::default(), ahead).unwrap()
+    };
+    let all = listed(&|_| {}, 2);
+    let newest = all.values().next().unwrap().as_ref().unwrap();
+    assert!(all.len() == 1 && newest.text() != Some("older"), "{all:?}");
+    assert!(listed(&|_| {}, 3).is_empty());
+    let parts: [&dyn Fn(&mut Value); 3] = [
+        &|it| it["more"] = json!(true),
+        &|it| it["fetch"] = json!("failed"),
+        &|it| it["commits"][1]["settingsOmitted"] = json!(1),
+    ];
+    for part in parts {
+        assert!(listed(part, 2).is_empty());
+    }
+}
+
 #[test]
 fn the_history_never_shows_the_contents_of_a_file() {
     let mut answer = result("host-sync-history");
@@ -304,6 +337,7 @@ fn a_page_shows_a_setting_with_its_title_and_agrees_only_with_the_same_places() 
     let (name, shown) = reading(setting);
     assert_eq!(shown.title, crate::words::title(&name).0);
     let mut read = HostRead {
+        kept: false,
         host_id: "a".into(),
         subyard: Subyard::default(),
         yards: vec![YardRead {
@@ -492,7 +526,8 @@ mod engines {
         fn read(&self, at: usize) -> Result<HostRead, String> {
             let ask = AlsoAsk {
                 server: true,
-                applied: false,
+                unsent: true,
+                ..AlsoAsk::default()
             };
             let read = self.machines[at].client.shared_host(None, ask);
             read.map_err(|error| error.message)
@@ -749,6 +784,25 @@ mod engines {
             trial.save_unsent(0);
             let row = (State::NotSent, "600".into(), Some(Action::Send));
             assert_eq!(trial.row(0), row);
+            // The previous release lists no history.
+            let read = trial.read(0).unwrap();
+            let unsent = match &read.server {
+                Server::Answered(news) => {
+                    let list = news.unsent.as_ref().unwrap();
+                    list.get(SETTING).cloned().flatten()
+                }
+                _ => None,
+            };
+            let listed = (version == &current).then(|| SettingValue::Text("600".into()));
+            assert_eq!(unsent, listed);
+            // The list costs one more look at the server, so it comes only when asked for.
+            let short = AlsoAsk {
+                server: true,
+                ..AlsoAsk::default()
+            };
+            let read = trial.machines[0].client.shared_host(None, short).unwrap();
+            assert!(read.copy().unwrap().unsent);
+            assert!(!matches!(&read.server, Server::Answered(news) if news.unsent.is_some()));
             let save = ["set", "E2E_VM_CPU", "7", "--scope", "shared", "--git"];
             assert!(trial.plan(0, &ask(&save)).is_err());
             assert!(trial.plan(0, &save_for_all(SETTING, None)).is_err());
@@ -848,6 +902,7 @@ mod engines {
         let asked = AlsoAsk {
             server: true,
             applied: true,
+            unsent: true,
         };
         let read = trial.machines[0].client.shared_host(None, asked).unwrap();
         assert!(matches!(&read.server, Server::Unavailable(why) if why.contains("0.43.0")));

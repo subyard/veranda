@@ -2,10 +2,12 @@
 use super::*;
 use std::time::Instant;
 use subyard_veranda::operation::{
-    causes, steps, unknown_bar, Ask, Button, Causes, Closed, Refused,
+    causes, steps, unknown_bar, Ask, Asked, Button, Causes, Closed, Refused,
 };
 use subyard_veranda::repository::ADDRESS;
+use subyard_veranda::shared::page::View;
 use veranda_lib::client::Planned;
+use veranda_lib::shared::plan::{take_shared, way_out, Request};
 
 /// Shown where nothing can be saved, so that no edit and no operation is possible.
 pub(super) const NOT_SAVED: &str =
@@ -87,7 +89,10 @@ impl Window {
             Action::Setting(name) => {
                 let generation = self.model.borrow().generation;
                 let dialog = &self.settings.dialog;
+                self.draft_shared(&name);
                 dialog.choose(generation, &self.scope(), name);
+                // "Review again" led here: the choice of the user stays.
+                dialog.choose_place(self.shared.borrow().said().is_some());
                 self.render_pages();
                 if dialog.ready() {
                     dialog.present(&self.window);
@@ -123,6 +128,18 @@ impl Window {
                 dialog.present(&self.window, draft.as_deref().unwrap_or_default());
             }
             Action::Read => self.read(true),
+            Action::TakeShared => {
+                if let Err(reason) = self.take_shared(made_from, false) {
+                    self.notice(&reason);
+                }
+            }
+            Action::Place => self.render_details(),
+            Action::SaveForAll(value) => self.save_for_all(made_from, &value),
+            Action::Shared(name) => {
+                self.show_shared(name.map_or(View::Settings, View::One));
+                self.split.set_show_content(true);
+                self.navigator.focus_selected();
+            }
             Action::Look => {
                 if let Some(reason) = self.refusal(made_from, Function::SettingsHistory) {
                     self.notice(&reason);
@@ -162,7 +179,7 @@ impl Window {
 
     /// Asks for a plan, or says why not. With `enter` the user has an administrator password for the
     /// server.
-    fn request_plan(
+    pub(super) fn request_plan(
         &self,
         made_from: Option<&Basis>,
         scope: Scope,
@@ -172,6 +189,16 @@ impl Window {
         if let Some(reason) = self.refusal(made_from, Function::Changes) {
             return Err(reason);
         }
+        self.send_plan(scope, (command, arguments), (Asked::Object, false), enter)
+    }
+    /// Only after the page has answered whether it can be asked for.
+    pub(super) fn send_plan(
+        &self,
+        scope: Scope,
+        (command, arguments): (String, Vec<String>),
+        (place, take): (Asked, bool),
+        enter: bool,
+    ) -> Result<(), String> {
         let busy = self
             .operation
             .borrow()
@@ -189,46 +216,22 @@ impl Window {
             return Err(GONE.into());
         };
         let request = self
-            .next_request
-            .get()
-            .checked_add(1)
-            .expect("operation request exhausted");
-        self.next_request.set(request);
-        let cancel = Arc::new(Planning::default());
-        if !self.worker.borrow().owner(OwnerCommand::Plan {
+            .plan_of(&scope, &command, &arguments, enter)
+            .ok_or_else(|| BUSY.to_owned())?;
+        let task = self.task(&scope, &command, &arguments);
+        let ask = Ask {
             request,
-            scope: scope.clone(),
-            command: command.clone(),
-            arguments: arguments.clone(),
+            scope,
+            key,
+            from,
+            command,
+            arguments,
             enter,
-            cancel: cancel.clone(),
-        }) {
-            return Err(BUSY.into());
-        }
-        let operation = {
-            let model = self.model.borrow();
-            let new = scope.yard.as_deref().is_some_and(|name| {
-                model
-                    .yard_of(&scope.connection, name)
-                    .is_none_or(|yard| yard_state(yard, None) == YardState::NotCreated)
-            });
-            let place = Place {
-                host: model.label(&scope.connection),
-                yard: scope.yard.as_deref(),
-                new,
-            };
-            let task = Task::new(&command, &arguments, place);
-            let ask = Ask {
-                request,
-                scope,
-                key,
-                from,
-                command,
-                arguments,
-                enter,
-            };
-            Operation::planning(ask, task)
+            place,
+            take,
+            basis: None,
         };
+        let operation = Operation::planning(ask, task);
         self.plan_focus.set(self.focus().as_ref());
         let focus = self.focus();
         self.plan_from.set(
@@ -237,7 +240,6 @@ impl Window {
                 .as_ref(),
         );
         *self.operation.borrow_mut() = Some(operation);
-        *self.planning.borrow_mut() = Some(cancel);
         self.wait_for_plan(request);
         self.leave_dialogs();
         self.render_operation();
@@ -248,6 +250,73 @@ impl Window {
             self.plan_focus.set(self.focus().as_ref());
         }
         Ok(())
+    }
+    /// Asks the worker for a plan. Returns its number, or none while the worker is busy.
+    fn plan_of(
+        &self,
+        scope: &Scope,
+        command: &str,
+        arguments: &[String],
+        enter: bool,
+    ) -> Option<u64> {
+        let request = self
+            .next_request
+            .get()
+            .checked_add(1)
+            .expect("operation request exhausted");
+        self.next_request.set(request);
+        let cancel = Arc::new(Planning::default());
+        let taken = self.worker.borrow().owner(OwnerCommand::Plan {
+            request,
+            scope: scope.clone(),
+            command: command.into(),
+            arguments: arguments.to_vec(),
+            enter,
+            cancel: cancel.clone(),
+        });
+        taken.then(|| {
+            *self.planning.borrow_mut() = Some(cancel);
+            request
+        })
+    }
+    fn task(&self, scope: &Scope, command: &str, arguments: &[String]) -> Task {
+        let model = self.model.borrow();
+        let new = scope.yard.as_deref().is_some_and(|name| {
+            model
+                .yard_of(&scope.connection, name)
+                .is_none_or(|yard| yard_state(yard, None) == YardState::NotCreated)
+        });
+        let place = Place {
+            host: model.label(&scope.connection),
+            yard: scope.yard.as_deref(),
+            new,
+        };
+        Task::new(command, arguments, place)
+    }
+    /// The host refused to receive and offers to take the shared version: that is the plan that the
+    /// user asked for. Returns whether it is asked for now.
+    fn way_on(&self, request: u64, error: &NativeError) -> bool {
+        let wanted = self.operation.borrow().as_ref().and_then(|operation| {
+            // Only the first of the two leads to the other one.
+            let first = operation.awaits(request, OperationPhase::Planning)
+                && operation.take
+                && operation.arguments == take_shared().arguments
+                && !operation.discard_requested;
+            first.then(|| (operation.scope.clone(), operation.enter))
+        });
+        let Some(((scope, enter), next)) = wanted.zip(way_out(error)) else {
+            return false;
+        };
+        let Some(number) = self.plan_of(&scope, &next.command, &next.arguments, enter) else {
+            return false;
+        };
+        let task = self.task(&scope, &next.command, &next.arguments);
+        if let Some(operation) = self.operation.borrow_mut().as_mut() {
+            operation.leads_on(number, next.arguments, task);
+        }
+        self.wait_for_plan(number);
+        self.render_operation();
+        true
     }
 
     /// A plan can take most of a minute. After a while the bar says that this is expected.
@@ -281,12 +350,19 @@ impl Window {
                     operation.command.clone(),
                     operation.arguments.clone(),
                     operation.enter || asks,
+                    (operation.place, operation.take),
                 )
             })
         });
         // Without an operation there is no button either.
-        let Some((key, command, arguments, enter)) = again else {
+        let Some((key, command, arguments, enter, (place, take))) = again else {
             return;
+        };
+        // It starts with the question that the host refuses.
+        let arguments = if take {
+            take_shared().arguments
+        } else {
+            arguments
         };
         if self.flow.borrow().is_some() {
             self.say(CONNECTING);
@@ -304,6 +380,11 @@ impl Window {
         };
         match scope {
             _ if !known => self.say(REMOVED),
+            scope if place == Asked::Shared => {
+                let yard = scope.and_then(|scope| scope.yard);
+                let request = Request::of(yard, &command, &arguments);
+                self.replan_shared(key.connection.clone(), request, take, enter);
+            }
             _ if !open => {
                 self.go_to(&key);
                 self.say(OPENED);
@@ -314,9 +395,13 @@ impl Window {
             Some(scope) => {
                 self.go_to(&key);
                 let now = self.model.borrow().basis();
-                if let Err(reason) =
-                    self.request_plan(now.as_ref(), scope, (command, arguments), enter)
-                {
+                let request = Request::of(None, &command, &arguments);
+                let asked = match request.saves_for_all() {
+                    Some(save) => self.save_again(now.as_ref(), save, enter),
+                    None if take => self.take_shared(now.as_ref(), enter),
+                    None => self.request_plan(now.as_ref(), scope, (command, arguments), enter),
+                };
+                if let Err(reason) = asked {
                     self.say(&reason);
                 }
             }
@@ -324,11 +409,18 @@ impl Window {
     }
 
     /// Says something at the operation, in the bar and in its dialog.
-    fn say(&self, text: &str) {
+    pub(super) fn say(&self, text: &str) {
         if let Some(operation) = self.operation.borrow_mut().as_mut() {
             operation.note = Some(Refused::said(text));
         }
         self.render_operation();
+    }
+
+    /// What was said does not hold any more. The caller renders it.
+    pub(super) fn unsay(&self) {
+        if let Some(operation) = self.operation.borrow_mut().as_mut() {
+            operation.note = None;
+        }
     }
 
     /// Selects the object with this key, unless its host is open already. The host stands for a
@@ -348,7 +440,7 @@ impl Window {
             (known, here)
         };
         // The last object stays selected behind "Hosts and yards".
-        if !here || self.everything.get() {
+        if !here || self.front.get() != Front::Object {
             self.choose(key.connection.clone(), yard);
         }
         true
@@ -384,6 +476,12 @@ impl Window {
                     self.read_again(&key);
                 }
             }
+            Button::Repository => {
+                let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
+                if let Some(key) = key {
+                    self.open_repository(key.connection);
+                }
+            }
             Button::Dismiss => {
                 let ended = self.operation.borrow_mut().take();
                 // It stood for the saved note too.
@@ -399,8 +497,16 @@ impl Window {
     }
 
     fn open_review(&self) {
-        let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
-        if key.is_some_and(|key| self.go_to(&key)) {
+        let place = |operation: &Operation| (operation.key.clone(), operation.place);
+        let asked = self.operation.borrow().as_ref().map(place);
+        let there = asked.is_some_and(|(key, place)| match place {
+            Asked::Object => self.go_to(&key),
+            Asked::Shared => {
+                self.show_shared(self.shared_page.view());
+                true
+            }
+        });
+        if there {
             self.present_review();
         }
     }
@@ -446,11 +552,15 @@ impl Window {
             other(NOT_SAVED)
         } else if !model.knows(&operation.key.connection) {
             other("This server was removed from Veranda. Discard this plan.")
-        } else if model.selection.connection_id != operation.key.connection {
+        } else if operation.place == Asked::Object
+            && model.selection.connection_id != operation.key.connection
+        {
             other("Another server is open now.")
         } else if let Some(now) = model.find(&operation.key) {
             if now != operation.scope {
                 other("This yard has another name now. Discard this plan and ask for a new one.")
+            } else if operation.place == Asked::Shared {
+                self.shared_obstacle(&operation.key.connection)
             } else if failure(model.host()).is_some() {
                 Some(("The host does not answer now.", idle))
             } else if model.basis().is_none() {
@@ -765,6 +875,7 @@ impl Window {
         };
         if self.worker.borrow().owner(command) {
             operation.admitted(rows::clock(Duration::ZERO));
+            self.shared_changing(&operation.key);
             *self.state.borrow_mut() = state;
         } else {
             operation.note = Some(Refused::said(BUSY_EXECUTE));
@@ -838,10 +949,39 @@ impl Window {
             || self.worker.borrow().executing()
     }
 
+    /// The page asked a host to receive, and it has everything: that is an answer and no plan to
+    /// confirm.
+    fn nothing_to_receive(&self, request: u64) -> bool {
+        let said = self.operation.borrow().as_ref().and_then(|operation| {
+            let asked = Request::of(None, &operation.command, &operation.arguments);
+            let nothing = operation.awaits(request, OperationPhase::Review)
+                && operation.place == Asked::Shared
+                && asked == take_shared()
+                && operation.changes_nothing();
+            nothing.then(|| operation.task.host.clone())
+        });
+        let Some(host) = said else {
+            return false;
+        };
+        self.shared_ended(End::Done);
+        self.discard_operation();
+        let host = wording::within(&host);
+        self.notice(&format!(
+            "Nothing is new: {host} has the newest shared settings."
+        ));
+        self.render();
+        true
+    }
+
     /// Answers of the worker about the current operation.
     pub(super) fn operation_update(&self, update: Update) {
         match update {
             Update::Planned { request, result } => {
+                if let Err(error) = &result {
+                    if self.way_on(request, error) {
+                        return;
+                    }
+                }
                 // The button that has it can be gone below.
                 let focus = self.focus();
                 let mut operations = self.operation.borrow_mut();
@@ -874,6 +1014,8 @@ impl Window {
                 drop(operations);
                 if discard {
                     self.discard_operation();
+                } else if self.nothing_to_receive(request) {
+                    return;
                 }
                 self.render_operation();
                 // The plan opens only if the user stayed at the object and at the control where it
@@ -912,9 +1054,15 @@ impl Window {
                         }
                     }
                 }
+                let ended = operations
+                    .as_ref()
+                    .is_some_and(|op| op.request == request && !op.submitted());
                 drop(operations);
                 if let Some(id) = started {
                     self.send_stream(&id);
+                }
+                if ended {
+                    self.shared_ended(End::NotStarted);
                 }
                 self.render();
                 self.withdraw_close_question();

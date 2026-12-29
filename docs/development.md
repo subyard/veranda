@@ -265,6 +265,11 @@ change from the answers of more than one host.
   offers in the refusal. The contract allows it only from there.
 - `texts` has the words, without commands.
 
+The window reads the hosts of the page four at a time on threads of their own, because a Git server can be slow.
+Answers that arrive together are drawn once. When something happens on a host it is read again, and what a receive has
+shown about it stays true; Refresh starts anew. The client keeps eight sessions at once, and a new one takes the place
+of the one that was not used for the longest time.
+
 The tests write out the order of the six places and go through every combination of values in two yards.
 The locked engines prove the plans that the page relies on, with a repository in a temporary directory.
 

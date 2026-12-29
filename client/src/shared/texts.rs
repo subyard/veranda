@@ -1,10 +1,13 @@
 //! The words for the page "Shared settings". They hold setting values, which are no secrets, but no
 //! file contents, paths or commands, and nothing that a host sent as free text except why a part could
 //! not be read.
-use super::plan::{one_repository, Action, Keep};
+use super::plan::{one_repository, Action, Keep, Peer};
 use super::state::*;
+use crate::words::hidden;
 
 const LONGEST: usize = 60;
+/// More hosts than this are counted in a sentence.
+const NAMED: usize = 3;
 
 /// The value of this setting in a sentence or a cell, in one line.
 pub fn of(setting: Option<&Reading>, shown: Option<&SettingValue>) -> String {
@@ -23,7 +26,10 @@ fn value(value: Option<&SettingValue>) -> String {
     }
 }
 fn short(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A hidden character stays and gets its sign, although some count as space.
+    let space = |c: char| c.is_whitespace() && !hidden(c);
+    let words = text.split(space).filter(|word| !word.is_empty());
+    let line = words.collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return "empty".into();
     }
@@ -141,9 +147,83 @@ pub fn cell(cell: &Cell) -> Vec<String> {
     lines.retain(|line| !line.is_empty());
     lines
 }
-/// The result of a save for all, if the host then has something that is not sent.
-pub fn save_not_sent(host: &str, setting: &str) -> String {
-    format!("“{setting}” was saved on {host}, but it did not reach the Git server. The other hosts do not get it. Save it on the page Repository of {host}.")
+/// The result of a save for all on a host that has something unsent now. `saved`: what is not sent is this
+/// setting with this value, by a fresh answer. A host that differs can send nothing any more.
+pub fn save_not_sent(host: &str, setting: &str, saved: bool, copy: &Copy) -> String {
+    let what = match saved {
+        true => format!("“{setting}” was saved on {host}, but it did not reach the Git server. The other hosts do not get it."),
+        false => format!("Something saved on {host} is not on the Git server. It can be this setting."),
+    };
+    let way = match copy.stuck {
+        Some(_) => "Take the shared version",
+        None => "Save it",
+    };
+    format!("{what} {way} on the page Repository of {host}.")
+}
+fn named(hosts: &[&str]) -> String {
+    match hosts {
+        [rest @ .., last] if (1..NAMED).contains(&rest.len()) => {
+            format!("{} and {last}", rest.join(", "))
+        }
+        [one] => (*one).into(),
+        _ => {
+            let (first, rest) = hosts.split_at(NAMED - 1);
+            format!("{} and {} more hosts", first.join(", "), rest.len())
+        }
+    }
+}
+/// These hosts are being read, so nothing is said of them yet.
+pub fn checking(hosts: &[&str]) -> String {
+    format!("Checking {}…", named(hosts))
+}
+/// What a value saved for all means for these hosts, in one line for each kind. `at`: when the Git
+/// server was looked at, if that was before.
+pub fn peers(kind: Peer, at: Option<&str>, hosts: &[&str]) -> String {
+    let named = named(hosts);
+    let one = hosts.len() == 1;
+    let of = |single: &str, several: &str| if one { single } else { several }.to_owned();
+    match kind {
+        Peer::Takes => {
+            named
+                + &of(
+                    " takes the value when it receives the shared settings.",
+                    " take the value when they receive the shared settings.",
+                )
+        }
+        Peer::Keeps => {
+            named
+                + &of(
+                    " keeps its own value until you use the shared one there.",
+                    " keep their own values until you use the shared one there.",
+                )
+        }
+        Peer::YardKeeps => {
+            of("A yard of ", "Yards of ")
+                + &named
+                + &of(" has its own value.", " have their own values.")
+        }
+        Peer::Unsent(fresh) => {
+            let when = match at {
+                _ if fresh => String::new(),
+                Some(at) => format!("As of {at} "),
+                None => "As of the last look ".into(),
+            };
+            let text = of(
+                " has something that is not sent; it cannot receive before that.",
+                " have something that is not sent; they cannot receive before that.",
+            );
+            format!("{when}{named}{text}")
+        }
+        Peer::Stuck => {
+            named
+                + &of(
+                    " has to take the shared version first.",
+                    " have to take the shared version first.",
+                )
+        }
+        Peer::Lacks => format!("The Subyard on {named} does not know this setting."),
+        Peer::Unknown => format!("Nothing is known about {named}."),
+    }
 }
 /// What a dialog says before its plan; `None` if it can go on.
 pub fn still(still: Still) -> Option<&'static str> {
@@ -200,10 +280,7 @@ fn compared(setting: &str, hosts: &[Host], differs: &mut bool) -> String {
         return "No host is connected".into();
     }
     let on = |state: State| cells.iter().filter(|cell| cell.state == state).count();
-    if !one_repository(hosts) {
-        return "Not compared: the hosts follow different repositories, or an address is not shown"
-            .into();
-    }
+    let one = one_repository(hosts);
     let any = hosts
         .iter()
         .filter_map(Host::read)
@@ -224,6 +301,10 @@ fn compared(setting: &str, hosts: &[Host], differs: &mut bool) -> String {
         }
     }
     let base = match values.as_slice() {
+        _ if !one => {
+            "Not compared: the hosts follow different repositories, or an address is not shown"
+                .into()
+        }
         _ if any.is_some_and(|any| any.adds_up) => "The values of each host add up".into(),
         _ if any.is_some_and(|any| any.file) => "A file · contents are not compared".into(),
         [] => "Not compared".into(),
@@ -238,12 +319,14 @@ fn compared(setting: &str, hosts: &[Host], differs: &mut bool) -> String {
         }
     };
     let checking = |cell: &&Cell| cell.away == Some(Away::Checking);
-    let file = any.is_some_and(|any| any.file || any.adds_up);
+    // The contents of a file are compared nowhere, so there only what was not read counts.
+    let file = any.is_some_and(|any| any.file);
     let left_out = |cell: &&Cell| {
-        !cell.compares
-            && !checking(cell)
-            && cell.state != State::NotKnown
-            && (!file || cell.state == State::Unknown)
+        let compares = match file {
+            true => cell.whole && cell.state != State::Unknown,
+            false => cell.compares,
+        };
+        !compares && !checking(cell) && cell.state != State::NotKnown
     };
     let tells = |cell: &&Cell| cell.newer == Newer::CannotTell;
     let open = [
@@ -293,13 +376,15 @@ pub fn standing_of(read: &HostRead) -> String {
     }
     if copy.unsent {
         return match &read.server {
-            Server::Answered(_) => "Has a change that is not on the Git server yet.",
+            Server::Answered(_) if read.is_fresh() => {
+                "Has a change that is not on the Git server yet."
+            }
             _ => "Has a change that was not on the Git server at the last look.",
         }
         .into();
     }
     match &read.server {
-        Server::Answered(news) if news.behind > 0 => {
+        Server::Answered(news) if news.behind > 0 && read.is_fresh() => {
             let from = news.changes.first().and_then(|change| change.host.as_ref());
             let from = from.map_or(String::new(), |host| format!(" The last one names {host}."));
             let changes = usize::try_from(news.behind).unwrap_or(usize::MAX);
@@ -307,6 +392,9 @@ pub fn standing_of(read: &HostRead) -> String {
         }
         _ if copy.behind > 0 => {
             "As of the last look it has not received the newest shared settings.".into()
+        }
+        Server::Answered(_) if read.kept => {
+            "As of the last look it had the newest shared settings.".into()
         }
         Server::Answered(_) | Server::Received => "Has the newest shared settings.".into(),
         Server::Failed(why) => format!("{} It has the settings it received last.", cause(*why)),

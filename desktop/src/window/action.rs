@@ -25,6 +25,14 @@ pub enum Action {
     Create,
     /// Name the repository for the settings of the selected host.
     Repository,
+    /// Set the changes of the selected host aside and take the shared settings.
+    TakeShared,
+    /// Another place to save was chosen in the dialog of a setting.
+    Place,
+    /// Save the value of a setting for all hosts that share the settings of the selected one.
+    SaveForAll(String),
+    /// The settings of all hosts, or one of them there.
+    Shared(Option<String>),
     /// Ask the Git server for the history of the settings.
     Look,
     /// Read the open host again.

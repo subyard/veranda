@@ -36,6 +36,9 @@ fn operation<P>() -> Operation<P> {
         command: "stop".into(),
         arguments: vec![],
         enter: false,
+        place: Asked::Object,
+        take: false,
+        basis: None,
     };
     Operation::planning(ask, task)
 }
@@ -879,4 +882,35 @@ fn a_closing_window_knows_which_operation_was_never_sent() {
     let mut ended = asking(true);
     ended.not_sent(password::dialog_cancelled(false), true);
     assert_eq!(ended.leave_unsent(), None);
+}
+
+/// What waits on the host stands beside the end of the operation, unless it is what it saved.
+#[test]
+fn what_is_not_sent_hides_no_end_of_an_operation() {
+    let ended = |outcome: &str, saved: bool| {
+        let mut op = reviewing();
+        confirm(&mut op);
+        op.execution_started("operation-1".into());
+        assert!(op.terminal("operation-1", outcome, None));
+        op.unsent = Some(Unsent {
+            saved,
+            text: "Something waits.".into(),
+        });
+        op.bar(false).map(|bar| (bar, buttons(&op)))
+    };
+    let (bar, offered) = ended("failed", false).unwrap();
+    assert!(bar.title.starts_with("Failed") && bar.detail == "Something waits.");
+    let all = [Button::Details, Button::Repository, Button::Dismiss];
+    assert_eq!(offered, all);
+    let (bar, offered) = ended("cancelled", false).unwrap();
+    assert!(bar.title.starts_with("Cancelled") && bar.detail == "Something waits.");
+    assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    // The unknown outcome has its own line. This one says what is known, and leads there.
+    let (bar, offered) = ended("unknown", false).unwrap();
+    assert!(bar.title == "Not everything was sent" && bar.detail == "Something waits.");
+    assert_eq!(offered, [Button::Repository, Button::Dismiss]);
+    for outcome in ["failed", "unknown", "completed"] {
+        let (bar, offered) = ended(outcome, true).unwrap();
+        assert!(bar.title.starts_with("Not sent") && offered.contains(&Button::Repository));
+    }
 }

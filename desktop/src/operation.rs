@@ -1,5 +1,6 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
+use crate::shared::Unsent;
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
 use crate::task::Task;
@@ -10,6 +11,7 @@ use veranda_lib::local_fleet::NativeError;
 use veranda_lib::plan_facts::{ConfirmationRequest, PlanAssessment};
 use veranda_lib::protected;
 use veranda_lib::refusals::NEEDS_ROOT;
+use veranda_lib::shared::state::HostRead;
 use veranda_lib::words::trim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,15 @@ pub enum Outcome {
     /// Kept in the saved notes, which show it.
     Unknown,
 }
+impl Outcome {
+    /// The host may have done something of it.
+    pub fn ran(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Cancelled | Self::Failed(_) | Self::Unknown
+        )
+    }
+}
 
 /// Shown when the single owner-command slot refuses a request.
 pub const BUSY_EXECUTE: &str =
@@ -63,6 +74,20 @@ pub struct Ask {
     pub arguments: Vec<String>,
     /// The user wants to enter the administrator password of the server for it.
     pub enter: bool,
+    pub place: Asked,
+    /// A refusal of the host may lead on to its shared version.
+    pub take: bool,
+    /// What the dialog of a save for all showed. A new review is compared with it.
+    pub basis: Option<Box<HostRead>>,
+}
+/// The page where an operation was asked for, and where its review belongs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    /// That of the object.
+    #[default]
+    Object,
+    /// "Shared settings", which is about several hosts.
+    Shared,
 }
 
 /// What an operation has to do with the administrator password.
@@ -82,6 +107,8 @@ pub struct Root {
     pub given: bool,
     /// The user closed the dialog.
     declined: bool,
+    /// It was confirmed, and the host never got it.
+    kept: bool,
     /// How it ended, if that has to do with the password.
     pub told: Option<password::Told>,
 }
@@ -97,6 +124,9 @@ pub struct Operation<P = OperationPlan> {
     pub arguments: Vec<String>,
     pub enter: bool,
     pub root: Root,
+    pub place: Asked,
+    pub take: bool,
+    pub basis: Option<Box<HostRead>>,
     pub task: Task,
     pub phase: Phase,
     pub plan: Option<P>,
@@ -111,6 +141,8 @@ pub struct Operation<P = OperationPlan> {
     /// What was refused last, while the operation stays where it is.
     pub note: Option<Refused>,
     pub outcome: Option<Outcome>,
+    /// Its host has something that is not on the Git server.
+    pub unsent: Option<Unsent>,
     /// The deadline, and when the user confirmed, on the clock of this computer.
     pub valid_until: String,
     pub confirmed: String,
@@ -217,6 +249,10 @@ impl<P> Operation<P> {
             arguments: ask.arguments,
             enter: ask.enter,
             root: Root::default(),
+            place: ask.place,
+            take: ask.take,
+            basis: ask.basis,
+            unsent: None,
             task,
             phase: Phase::Planning,
             plan: None,
@@ -231,6 +267,14 @@ impl<P> Operation<P> {
             confirmed: String::new(),
             steps: vec![],
         }
+    }
+    /// The host refused it and offers another request instead, which is planned at once.
+    pub fn leads_on(&mut self, request: u64, arguments: Vec<String>, task: Task) {
+        self.request = request;
+        self.arguments = arguments;
+        self.task = task;
+        self.phase = Phase::Planning;
+        self.long = false;
     }
     fn finish(&mut self, outcome: Outcome) {
         self.plan = None;
@@ -410,6 +454,13 @@ impl<P> Operation<P> {
             Outcome::ReviewEnded
         });
         self.root.told = Some(told);
+        self.root.kept = true;
+    }
+    /// The host may have done something of it.
+    pub fn ran(&self) -> bool {
+        self.phase == Phase::Finished
+            && !self.root.kept
+            && self.outcome.as_ref().is_some_and(Outcome::ran)
     }
     /// The window closes. Drops a stream that got no password and returns the confirmed operation
     /// that was never sent on it.
@@ -460,9 +511,11 @@ impl<P> Operation<P> {
             && error.refusals.is_none()
             && notice.is_some_and(|notice| notice.restart.is_some())
     }
-    /// Nobody knows how it ended, and its own line says what is known.
+    /// Nobody knows how it ended, and its own line says what is known. A save that was not sent
+    /// takes that line, and then the saved note is shown.
     pub fn tells_unknown(&self) -> bool {
-        self.outcome == Some(Outcome::Unknown) && self.root.told.is_some()
+        let saved = self.unsent.as_ref().is_some_and(|unsent| unsent.saved);
+        self.outcome == Some(Outcome::Unknown) && self.root.told.is_some() && !saved
     }
 }
 
@@ -512,6 +565,12 @@ impl Operation<OperationPlan> {
         true
     }
 
+    /// The plan leaves everything as it is.
+    pub fn changes_nothing(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| changes_nothing(plan.assessment(), plan.steps()))
+    }
     /// The content of the plan dialog. `obstacle` is what the window knows against confirming now.
     pub fn review(&self, obstacle: Option<&str>, advanced: bool) -> Option<Review> {
         let note = self.note.as_ref().map(|note| note.shown(advanced));
@@ -623,7 +682,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     let destroys = told
         .assessment
         .is_some_and(|assessment| assessment.effect == "destruction");
-    let nothing = changes_nothing(told);
+    let nothing = changes_nothing(told.assessment, told.steps);
     let carried: Vec<_> = told
         .steps
         .iter()
@@ -731,9 +790,9 @@ pub(crate) fn whether(step: &PlanStep) -> String {
 const IF_NEEDED: &str = "Only if it is needed: ";
 
 /// Whether the plan leaves everything as it is. A step that is carried out goes before a word.
-fn changes_nothing(told: &Told) -> bool {
-    let decided = |decision: &str| told.steps.iter().any(|step| step.decision() == decision);
-    match told.assessment.map(|assessment| assessment.changed) {
+fn changes_nothing(assessment: Option<&PlanAssessment>, steps: &[PlanStep]) -> bool {
+    let decided = |decision: &str| steps.iter().any(|step| step.decision() == decision);
+    match assessment.map(|assessment| assessment.changed) {
         Some(changed) => !changed && !decided("apply"),
         None => !decided("apply") && !decided("conditional"),
     }
@@ -826,10 +885,12 @@ pub enum Button {
     Details,
     Cancel,
     Refresh,
+    /// The page Repository of the host.
+    Repository,
     Dismiss,
 }
 impl Button {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Review,
         Self::ReviewAgain,
         Self::EnterPassword,
@@ -837,6 +898,7 @@ impl Button {
         Self::Details,
         Self::Cancel,
         Self::Refresh,
+        Self::Repository,
         Self::Dismiss,
     ];
     pub fn label(self) -> &'static str {
@@ -848,6 +910,7 @@ impl Button {
             Self::Details => "Details",
             Self::Cancel => "Cancel",
             Self::Refresh => "Refresh state",
+            Self::Repository => "Repository",
             Self::Dismiss => "Dismiss",
         }
     }
@@ -864,7 +927,7 @@ pub struct Bar {
 }
 
 impl<P> Operation<P> {
-    /// None where nothing is left to say, and for an unknown outcome, which has its own line.
+    /// None where nothing is left to say. An unknown outcome has its own line.
     pub fn bar(&self, advanced: bool) -> Option<Bar> {
         let note = self.note.as_ref().map(|note| note.shown(advanced));
         let task = &self.task;
@@ -893,6 +956,15 @@ impl<P> Operation<P> {
                 "Confirmed {} · the host reports when it finishes",
                 self.confirmed
             )
+        };
+        let unsent = self.unsent.as_ref().map(|unsent| unsent.text.as_str());
+        // How it ended, and beside that what waits on its host.
+        let ended = |last: &[Button]| {
+            let mut buttons = last.to_vec();
+            if unsent.is_some() {
+                buttons.insert(buttons.len() - 1, Button::Repository);
+            }
+            free(&buttons)
         };
         match self.phase {
             Phase::Planning if self.discard_requested => bar(
@@ -942,9 +1014,27 @@ impl<P> Operation<P> {
                 cancel(Some(self.cancellation.as_deref().unwrap_or_default())),
             ),
             Phase::Discarding => None,
+            Phase::Finished if self.unsent.as_ref().is_some_and(|unsent| unsent.saved) => {
+                let mut buttons = vec![Button::Repository, Button::Dismiss];
+                if self.failure().is_some() {
+                    buttons.insert(0, Button::Details);
+                }
+                bar(
+                    Icon::Attention,
+                    format!("Not sent: {}", task.title),
+                    unsent.unwrap_or_default(),
+                    free(&buttons),
+                )
+            }
             Phase::Finished if self.root.told.is_some() => self.bar_told(note.as_deref()),
             Phase::Finished => match self.outcome.as_ref()? {
-                Outcome::Unknown => None,
+                // Its own line stays, and this one is beside it.
+                Outcome::Unknown => bar(
+                    Icon::Attention,
+                    "Not everything was sent".into(),
+                    unsent?,
+                    ended(&[Button::Dismiss]),
+                ),
                 Outcome::Completed => bar(
                     Icon::Ok,
                     task.done.clone(),
@@ -954,14 +1044,14 @@ impl<P> Operation<P> {
                 Outcome::Cancelled => bar(
                     Icon::Info,
                     format!("Cancelled: {}", task.title),
-                    "What was done before the cancellation stays.",
-                    free(&[Button::Dismiss]),
+                    unsent.unwrap_or("What was done before the cancellation stays."),
+                    ended(&[Button::Dismiss]),
                 ),
                 Outcome::Failed(_) => bar(
                     Icon::Error,
                     format!("Failed: {}", task.title),
-                    "Nothing was repeated.",
-                    free(&[Button::Details, Button::Dismiss]),
+                    unsent.unwrap_or("Nothing was repeated."),
+                    ended(&[Button::Details, Button::Dismiss]),
                 ),
                 Outcome::NotPlanned(_) => bar(
                     Icon::Error,
@@ -1002,11 +1092,18 @@ impl<P> Operation<P> {
         // A request for the password is no fault to look into, and three buttons need more than 360 px.
         let fault = self.failure().filter(|_| next != Button::EnterPassword);
         let details = fault.map(|_| Button::Details);
-        let buttons = details.into_iter().chain([next, Button::Dismiss]);
+        let unsent = self.unsent.as_ref();
+        let repository = unsent.map(|_| Button::Repository);
+        let buttons = details.into_iter().chain([next]).chain(repository);
+        let buttons = buttons.chain([Button::Dismiss]);
+        let detail = note.unwrap_or(&told.text);
         Some(Bar {
             icon,
             title: format!("{start}: {}", self.task.title),
-            detail: note.unwrap_or(&told.text).into(),
+            detail: match unsent {
+                Some(unsent) => format!("{detail}\n{}", unsent.text),
+                None => detail.into(),
+            },
             buttons: buttons.map(|button| (button, None)).collect(),
         })
     }

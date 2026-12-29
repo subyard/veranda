@@ -10,6 +10,7 @@
 /* Five sections have room for their names beside the navigator. */
 .tabs viewswitcher button > stack > box.wide { padding-left: 2px; padding-right: 2px; }
 viewswitcherbar viewswitcher button > stack > box.narrow label { padding-left: 0; padding-right: 0; }
+viewswitcherbar actionbar > revealer > box { border-spacing: 0; }
 .operation { padding: 8px 12px; }
 
 .badge {
@@ -21,3 +22,9 @@ viewswitcherbar viewswitcher button > stack > box.narrow label { padding-left: 0
 
 /* The filters of "Hosts and yards". */
 button.chip { border-radius: 9999px; padding: 4px 14px; min-height: 24px; }
+
+/* "Shared settings". */
+.shared-line { padding: 10px 12px; }
+.shared-head .shared-line { padding-top: 6px; padding-bottom: 6px; }
+.shared-yard { padding: 6px 0 0; border-top: 1px solid alpha(currentColor, 0.1); }
+.shared-value { font-family: monospace; }

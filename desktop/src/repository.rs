@@ -117,6 +117,8 @@ pub struct Overall {
     pub connect: bool,
     pub receive: bool,
     pub save: bool,
+    /// Its own changes can only be set aside.
+    pub take: bool,
 }
 pub fn overall(shared: Shared) -> Overall {
     let (icon, title, detail) = match shared {
@@ -145,9 +147,9 @@ pub fn overall(shared: Shared) -> Overall {
             Icon::Error,
             "The settings saved on this host differ from the shared copy".into(),
             match ahead + behind {
-                0 => "They cannot be combined by themselves. Receiving and saving are off until the two versions agree.".into(),
+                0 => "They cannot be combined by themselves. Take the shared version to go on; the changes of this host are set aside there.".into(),
                 _ => format!(
-                    "{} made here and {behind} elsewhere, and they cannot be combined by themselves. Receiving and saving are off until the two versions agree.",
+                    "{} made here and {behind} elsewhere, and they cannot be combined by themselves. Take the shared version to go on; the changes of this host are set aside there.",
                     plural(ahead, "change")
                 ),
             },
@@ -164,7 +166,7 @@ pub fn overall(shared: Shared) -> Overall {
         Shared::NotShared(0) => (
             Icon::Attention,
             "Files in the copy on this host were changed".into(),
-            "They are not part of a saved change yet, so they cannot be shared.".into(),
+            "They are not part of a saved change, so they cannot be shared. Taking the shared version sets them aside.".into(),
         ),
         Shared::NotShared(ahead) => (
             Icon::Attention,
@@ -199,6 +201,7 @@ pub fn overall(shared: Shared) -> Overall {
                 | Shared::NotCompared
         ),
         save: matches!(shared, Shared::NotShared(1..) | Shared::NotCompared),
+        take: matches!(shared, Shared::Differs { .. } | Shared::NotShared(0)),
     }
 }
 

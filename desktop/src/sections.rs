@@ -88,6 +88,10 @@ impl Gate {
 pub struct Gates {
     /// Changes with a plan.
     pub changes: Gate,
+    /// Saving for all hosts.
+    pub sharing: Gate,
+    /// Taking the shared version.
+    pub taking: Gate,
     /// Terminals and editors.
     pub sessions: Gate,
     pub creation: Gate,
@@ -123,6 +127,8 @@ impl Gates {
             creation: gate(Function::YardCreation, changes.open),
             sessions: gate(Function::Sessions, ready),
             history: gate(Function::SettingsHistory, ready),
+            sharing: gate(Function::ReceiveAndSave, changes.open),
+            taking: gate(Function::TakeShared, changes.open),
             changes,
         }
     }

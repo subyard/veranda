@@ -126,6 +126,9 @@ fn only_what_makes_sense_is_offered() {
             (connect, receive, save),
             "{state:?}"
         );
+        // Two versions that cannot be combined, or files that nobody saved.
+        let alone = matches!(state, Shared::Differs { .. } | Shared::NotShared(0));
+        assert_eq!(overall.take, alone, "{state:?}");
         assert_eq!(overall.icon == Icon::Ok, state == Shared::Same);
     }
 }

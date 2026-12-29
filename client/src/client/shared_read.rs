@@ -20,6 +20,8 @@ pub struct AlsoAsk {
     pub server: bool,
     /// Whether the settings are applied in the yards.
     pub applied: bool,
+    /// Which settings the host has not sent, after a save for all that did not go through.
+    pub unsent: bool,
 }
 
 /// The settings whose value is the contents of a file. Every value of a host goes through here, and
@@ -70,7 +72,7 @@ impl Client {
         let files = Files::of(&yards);
         let connected = matches!(link, Ok(Link::Connected(_)));
         let server = match ask.server && connected {
-            true => self.shared_server(session, &files)?,
+            true => self.shared_server(session, &files, ask.unsent)?,
             false => Server::NotAsked,
         };
         if let (Ok(Link::Connected(copy)), Server::Answered(news)) = (&mut link, &server) {
@@ -86,6 +88,7 @@ impl Client {
             yards,
             link,
             server,
+            kept: false,
             applied,
         })
     }
@@ -129,7 +132,12 @@ impl Client {
         Ok(said(part).and_then(|link| link.ok_or_else(|| Unavailable::update_veranda().text)))
     }
 
-    fn shared_server(&self, session: &Session, files: &Files) -> Result<Server, NativeError> {
+    fn shared_server(
+        &self,
+        session: &Session,
+        files: &Files,
+        unsent: bool,
+    ) -> Result<Server, NativeError> {
         let part = self.part_of(
             session,
             Function::SettingsHistory,
@@ -141,10 +149,39 @@ impl Client {
             ("", ""),
             |history: History| history.incoming(&session.host_id, files),
         )?;
-        Ok(match part {
+        let mut server = match part {
             Part::Read(server) => server,
             Part::Unavailable(unavailable) => Server::Unavailable(unavailable.text),
             Part::Failed(_) => Server::Failed(Cause::Other),
+        };
+        if let Server::Answered(news) = &mut server {
+            if unsent && news.ahead > 0 {
+                news.unsent = Some(self.shared_unsent(session, files, news.ahead)?);
+            }
+        }
+        Ok(server)
+    }
+    /// What the host has not sent. Nothing is listed unless the server answers once more.
+    fn shared_unsent(
+        &self,
+        session: &Session,
+        files: &Files,
+        ahead: u64,
+    ) -> Result<BTreeMap<String, Option<SettingValue>>, NativeError> {
+        let part = self.part_of(
+            session,
+            Function::SettingsHistory,
+            (
+                "host.sync.history",
+                json!({ "range": "outgoing", "limit": 100, "refresh": true }),
+                SERVER_TIMEOUT,
+            ),
+            ("", ""),
+            |history: History| history.outgoing(&session.host_id, files, ahead),
+        )?;
+        Ok(match part {
+            Part::Read(unsent) => unsent,
+            Part::Unavailable(_) | Part::Failed(_) => BTreeMap::new(),
         })
     }
 
@@ -347,7 +384,26 @@ impl History {
             behind: self.behind,
             complete: self.is_whole(self.behind),
             changes: changes(self.commits),
+            unsent: None,
         }))
+    }
+    /// The shared settings of these changes, each as the newest one leaves it. Nothing if that is not all.
+    fn outgoing(
+        self,
+        host: &str,
+        files: &Files,
+        ahead: u64,
+    ) -> Result<BTreeMap<String, Option<SettingValue>>, NativeError> {
+        self.check()?;
+        let mut unsent = BTreeMap::new();
+        if self.fetch == "fresh" && self.is_whole(ahead) {
+            for commit in self.commits {
+                for (name, value) in commit.change(host, files).shared {
+                    unsent.entry(name).or_insert(value);
+                }
+            }
+        }
+        Ok(unsent)
     }
 }
 /// Whom a setting in the history belongs to.

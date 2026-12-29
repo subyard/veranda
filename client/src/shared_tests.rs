@@ -66,6 +66,7 @@ fn read(yards: Vec<YardRead>) -> HostRead {
             complete: true,
             ..News::default()
         }),
+        kept: false,
         applied: AppliedRead::Read {
             tracked: [NAME.to_owned()].into(),
             complete: true,
@@ -109,6 +110,7 @@ fn waits(read: &mut HostRead, setting: Option<&str>) {
         behind: 1,
         complete: change.is_some(),
         changes: change.into_iter().collect(),
+        ..News::default()
     };
     copy(read).settle(&news);
     read.server = Server::Answered(news);
@@ -645,9 +647,24 @@ fn what_is_not_sent_is_said_beside_every_state() {
     copy(&mut unknown).unsent = true;
     let row = row(unknown);
     assert!(row.state == State::Unknown && row.needs_attention());
-    let said = texts::save_not_sent("studio", "How Git is approved");
-    assert!(said.contains("“How Git is approved” was saved on studio"));
-    assert!(said.contains("the page Repository of studio"));
+    let title = "How Git is approved";
+    let mut read = one(&own);
+    for (saved, what) in [
+        (true, "“How Git is approved” was saved on studio"),
+        (false, "Something saved on studio is not on the Git server"),
+    ] {
+        for (stuck, way) in [
+            (None, "Save it on the page Repository of studio"),
+            (
+                Some(Stuck::Diverged),
+                "Take the shared version on the page Repository of studio",
+            ),
+        ] {
+            copy(&mut read).stuck = stuck;
+            let said = texts::save_not_sent("studio", title, saved, copy(&mut read));
+            assert!(said.starts_with(what) && said.contains(way), "{said}");
+        }
+    }
 }
 
 #[test]
@@ -919,9 +936,39 @@ fn only_hosts_of_the_same_repository_are_compared() {
     for other in ["ssh://git.example/other.git", "<local-source>", ""] {
         hosts[1] = at("b", other);
         assert_eq!(takes(&hosts), 0, "{other}");
-        assert!(texts::verdict(NAME, &hosts)
-            .text
-            .starts_with("Not compared"));
+        let verdict = |hosts: &[Host]| texts::verdict(NAME, hosts);
+        let all = verdict(&hosts);
+        assert!(all.text.starts_with("Not compared") && !all.differs);
+        assert!(!all.text.contains(" on "), "{}", all.text);
+        // One that was not read in full is counted there too.
+        let mut read = shared();
+        copy(&mut read).address = other.into();
+        read.yards.push(yard("web", &[]));
+        read.yards[1].settings = Err("why".into());
+        let mut part = hosts.clone();
+        part[1] = host("b", read);
+        let text = verdict(&part).text;
+        assert!(text.ends_with(" · could not be compared on 1"), "{text}");
+    }
+    // The same for a file and for values that add up, in whatever state the host is.
+    let kinds: [Change; 2] = [
+        |it| reading(it).file = true,
+        |it| reading(it).adds_up = true,
+    ];
+    for change in kinds {
+        let mut whole = shared();
+        change(&mut whole);
+        let mut part = whole.clone();
+        copy(&mut part).unsent = true;
+        let left_out = |read: &HostRead| {
+            let hosts = [host("local", whole.clone()), host("b", read.clone())];
+            let text = texts::verdict(NAME, &hosts).text;
+            text.contains("could not be compared on 1")
+        };
+        assert!(!left_out(&part));
+        part.yards.push(yard("web", &[]));
+        part.yards[1].settings = Err("why".into());
+        assert!(left_out(&part));
     }
     assert!(!same_repository("<local-source>", "<local-source>"));
     assert!(same_repository(
@@ -1004,17 +1051,148 @@ fn without_the_shared_value_each_yard_has_its_next_one() {
 
 #[test]
 fn a_save_for_all_is_told_from_every_other_request() {
-    assert_eq!(save_for_all(NAME, Some("x")).for_all(), Some(NAME));
-    assert_eq!(save_for_all(NAME, None).for_all(), Some(NAME));
+    let save = save_for_all(NAME, Some("x"));
+    assert_eq!(save.saves_for_all(), Some((NAME, "x")));
+    // A removal is another kind: it settles no text of a user.
+    let removal = save_for_all(NAME, None);
+    assert!(removal.saves_for_all().is_none() && removal.publishes());
     for (place, yard) in [
         (Place::Exception, None),
         (Place::SavedForAll, None),
         (Place::SavedForHost, None),
     ] {
         let request = Action::Remove(place, yard).request(NAME).unwrap();
-        assert_eq!(request.for_all(), None, "{place:?}");
+        assert_eq!(request.saves_for_all(), None, "{place:?}");
     }
-    assert_eq!(take_shared().for_all(), None);
+    assert_eq!(take_shared().saves_for_all(), None);
+}
+
+/// The window gives them a sign. They count as space, and must not end as one before that.
+#[test]
+fn a_hidden_separator_in_a_value_is_not_taken_for_a_space() {
+    let said = |text: &str| texts::of(None, Some(&SettingValue::Text(text.into())));
+    assert_eq!(said("a\u{2028}b \n c"), "a\u{2028}b c");
+    assert_eq!(said("\u{2029}"), "\u{2029}");
+}
+
+/// A read of the values keeps what the Git server said, marked as older, until something is done.
+#[test]
+fn a_look_at_the_server_counts_until_something_is_done() {
+    // The host's own count is old: its push arrived.
+    let values = || {
+        let mut read = shared();
+        copy(&mut read).unsent = true;
+        read.server = Server::NotAsked;
+        read
+    };
+    type End = fn(&mut Host);
+    let ends: [(bool, End); 6] = [
+        (true, |_| {}),
+        (true, |host| {
+            let number = host.ask_values();
+            assert!(host.answered(number, Err("why".into())));
+        }),
+        (false, Host::changing),
+        (false, |host| _ = host.ask()),
+        (false, |host| _ = host.ask_again()),
+        (false, |host| host.lost("why".into())),
+    ];
+    for (at, (counts, end)) in ends.into_iter().enumerate() {
+        let mut host = host("b", shared());
+        // It lasts for more than one read.
+        for _ in 0..2 {
+            let number = host.ask_values();
+            assert!(host.answered(number, Ok(values())));
+            let read = host.read().unwrap();
+            assert!(!read.copy().unwrap().unsent && read.kept && !read.is_fresh());
+        }
+        end(&mut host);
+        let number = host.ask_values();
+        assert!(host.answered(number, Ok(values())));
+        let read = host.read().unwrap();
+        assert_eq!(read.copy().unwrap().unsent, !counts, "{at}");
+        assert_eq!(read.kept, counts, "{at}");
+    }
+    // What is known of one repository says nothing about another one, or about another host.
+    let moved: [Change; 3] = [
+        |read| copy(read).address = "ssh://git.example/other.git".into(),
+        |read| copy(read).address = "<local-source>".into(),
+        |read| read.host_id = "another".into(),
+    ];
+    for change in moved {
+        let mut host = host("b", shared());
+        let mut read = values();
+        change(&mut read);
+        let number = host.ask_values();
+        host.answered(number, Ok(read));
+        let read = host.read().unwrap();
+        assert!(read.copy().unwrap().unsent && !read.kept);
+        assert!(matches!(read.server, Server::NotAsked));
+    }
+    // An operation on another host of the repository ends it as well.
+    let mut hosts = [host("local", shared()), host("b", shared())];
+    let save = save_for_all(NAME, Some("x"));
+    ended(&key("local"), &save, false, &mut hosts);
+    let number = hosts[1].ask_values();
+    hosts[1].answered(number, Ok(values()));
+    assert!(!hosts[1].read().unwrap().kept);
+}
+
+#[test]
+fn a_save_for_all_promises_each_host_only_what_is_known_of_it() {
+    let own = (Place::SavedForHost, "y");
+    let shared_one = (Place::Shared, "x");
+    let of = |layers: &[(Place, &str)]| peer(NAME, &one(layers));
+    assert_eq!(of(&[shared_one]), [Peer::Takes]);
+    assert_eq!(of(&[]), [Peer::Takes]);
+    assert_eq!(of(&[shared_one, own]), [Peer::Keeps]);
+    assert_eq!(of(&[shared_one, (Place::Exception, "y")]), [Peer::Keeps]);
+    assert_eq!(of(&[(Place::YardException, "y")]), [Peer::YardKeeps]);
+    assert_eq!(of(&[(Place::Elsewhere, "y")]), [Peer::Unknown]);
+    let with = |change: Change| {
+        let mut read = one(&[shared_one, own]);
+        change(&mut read);
+        peer(NAME, &read)
+    };
+    assert_eq!(
+        with(|it| copy(it).unsent = true),
+        [Peer::Unsent(true), Peer::Keeps]
+    );
+    assert_eq!(
+        with(|it| {
+            copy(it).unsent = true;
+            it.server = Server::NotAsked;
+        }),
+        [Peer::Unsent(false), Peer::Keeps]
+    );
+    let diverged: Change = |it| copy(it).stuck = Some(Stuck::Diverged);
+    assert_eq!(with(diverged), [Peer::Stuck, Peer::Keeps]);
+    let unread: Change = |it| {
+        it.yards.push(yard("web", &[]));
+        it.yards[1].settings = Err("why".into());
+    };
+    assert_eq!(with(unread), [Peer::Unknown]);
+    assert_eq!(
+        with(|it| it.yards[0].settings = Ok([].into())),
+        [Peer::Lacks]
+    );
+    // No value hides another one there.
+    assert_eq!(with(|it| reading(it).adds_up = true), [Peer::Takes]);
+
+    let named = |hosts: &[&str]| texts::peers(Peer::Keeps, None, hosts);
+    let end = " until you use the shared one there.";
+    assert_eq!(named(&["a"]), format!("a keeps its own value{end}"));
+    let own = format!(" keep their own values{end}");
+    assert_eq!(named(&["a", "b"]), format!("a and b{own}"));
+    assert_eq!(named(&["a", "b", "c"]), format!("a, b and c{own}"));
+    let waits = |fresh, at| texts::peers(Peer::Unsent(fresh), at, &["a"]);
+    let text = "a has something that is not sent; it cannot receive before that.";
+    assert_eq!(waits(true, Some("14:02")), text);
+    assert_eq!(waits(false, Some("14:02")), format!("As of 14:02 {text}"));
+    assert_eq!(waits(false, None), format!("As of the last look {text}"));
+    let many = ["a", "b", "c", "d", "e"];
+    assert_eq!(texts::checking(&many), "Checking a, b and 3 more hosts…");
+    assert_eq!(named(&many), format!("a, b and 3 more hosts{own}"));
 }
 
 /// What a lost connection showed is an earlier answer, and a late one of before counts no more.

@@ -21,15 +21,12 @@ impl Request {
             arguments: arguments.into(),
         }
     }
-    /// The setting that this saves for all hosts, or removes there.
-    pub fn for_all(&self) -> Option<&str> {
+    /// The setting that this saves for all hosts, and its value. A removal is another kind of request.
+    pub fn saves_for_all(&self) -> Option<(&str, &str)> {
         let words: Vec<_> = self.arguments.iter().map(String::as_str).collect();
         match words.as_slice() {
-            ["set", name, _, "--scope", "shared", "--git", ..]
-            | ["unset", name, "--scope", "shared", "--git", ..]
-                if self.command == "config" =>
-            {
-                Some(name)
+            ["set", name, value, "--scope", "shared", "--git", ..] if self.command == "config" => {
+                Some((name, value))
             }
             _ => None,
         }
@@ -256,8 +253,57 @@ pub fn way_out(refused: &NativeError) -> Option<Request> {
     Some(config(repair.yard.clone(), &WAY))
 }
 
-/// The other hosts that take a value saved for all on this one, as soon as they receive. A host whose
-/// latest answer does not show the same repository is not promised anything.
+/// What a value saved for all on one host means for another one, by its latest answer. The warnings
+/// come first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Peer {
+    /// It cannot receive before what it has is sent. By the last look only, if `false`.
+    Unsent(bool),
+    /// It has to take the shared version first.
+    Stuck,
+    /// It has the value once it receives.
+    Takes,
+    /// A stronger value of the whole host stays in force.
+    Keeps,
+    /// A yard has a value of its own.
+    YardKeeps,
+    /// Its Subyard does not have the setting.
+    Lacks,
+    /// Something was not read, or has a place that this Veranda does not know.
+    Unknown,
+}
+/// Everything that is known; [`Peer::Takes`] stands alone.
+pub fn peer(name: &str, read: &HostRead) -> Vec<Peer> {
+    let mut found = vec![];
+    if let Some(copy) = read.copy() {
+        match copy.stuck {
+            Some(Stuck::Changed) => found.push(Peer::Stuck),
+            Some(Stuck::Diverged) if read.is_fresh() => found.push(Peer::Stuck),
+            None if !copy.unsent => {}
+            _ => found.push(Peer::Unsent(read.is_fresh())),
+        }
+    }
+    let adds_up = read.any(name).is_some_and(|any| any.adds_up);
+    if read.lacks(name) {
+        found.push(Peer::Lacks);
+    } else if !read.is_whole(name) {
+        found.push(Peer::Unknown);
+    } else if !adds_up {
+        match read.in_the_way(name) {
+            Some((Place::Elsewhere, _)) => found.push(Peer::Unknown),
+            Some((place, _)) if place.of_a_yard() => found.push(Peer::YardKeeps),
+            Some(_) => found.push(Peer::Keeps),
+            None => {}
+        }
+    }
+    if found.is_empty() {
+        found.push(Peer::Takes);
+    }
+    found
+}
+
+/// The other hosts of the same repository. A host whose latest answer does not show the same one is not
+/// promised anything.
 pub fn others<'a>(host: &HostKey, hosts: &'a [Host]) -> Vec<&'a Host> {
     fn address(host: &Host) -> Option<&str> {
         Some(&host.read()?.copy()?.address)

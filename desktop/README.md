@@ -66,6 +66,12 @@ one is neither saved as a draft nor sent. `Receive` and `Save` are plans of the 
 server by itself: only `Refresh` on this page does, on a thread of its own, and the host keeps nothing of that
 look. Its answer counts until something changes on the host.
 
+`Shared settings` in the navigator, from two hosts on, shows the settings that can be shared on all hosts side by
+side, one setting with its hosts and yards, and the hosts that follow the shared ones. Its hosts are read when
+the page opens, on Refresh and after an operation. Each button of a row prepares a plan of that one host. The dialog
+of such a setting asks whether to save only on this host or on all hosts that share these settings. The
+[design](../docs/tasks/design/shared-settings.md) has the states and the rules.
+
 Keys and secrets shows this connection, the servers that the host knows, the hosts that it exchanges secrets
 with, and how many secrets it has. `Sync now` is a plan. No value is shown, and secrets cannot be entered yet.
 An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
@@ -200,6 +206,16 @@ for check in \
   closing_during_an_operation_asks_and_records_the_real_outcome \
   unknown_outcomes_wait_for_dismissal_and_a_removed_remote_is_forgotten \
   a_folded_window_keeps_the_object_and_the_keyboard_stays_on_the_page \
+  sharing::hosts_stand_side_by_side_and_a_row_asks_its_own_host \
+  sharing::a_host_that_is_off_keeps_its_last_value_and_is_read_when_it_answers \
+  sharing::a_setting_is_saved_for_all_hosts_and_a_save_that_was_not_sent_leads_to_its_page \
+  sharing::a_shared_value_is_removed_after_the_page_said_what_each_host_has_then \
+  sharing::a_host_that_differs_takes_the_shared_version_from_both_pages \
+  sharing::a_receive_that_brings_nothing_is_an_answer_and_no_question \
+  sharing::hosts_without_a_repository_are_led_to_connect_one \
+  sharing::a_row_leads_to_the_setting_on_its_host \
+  sharing::a_host_that_is_slow_holds_up_no_other \
+  sharing::many_hosts_and_settings_fit_and_stay_quick \
   text_of_a_host_is_never_markup \
   this_computer_asks_over_whatever_is_shown_until_an_answer_is_right \
   an_operation_ends_with_its_password_dialog_and_says_why \

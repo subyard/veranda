@@ -1,6 +1,6 @@
 //! What each host reported about the settings that may be shared, and what its row offers next. The state
 //! of a row comes from the latest answer of its own host and from nothing else.
-use super::plan::{Action, Keep};
+use super::plan::{same_repository, Action, Keep};
 use crate::functions::Subyard;
 use crate::protocol::{SettingApplication, SettingScope};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -216,6 +216,9 @@ pub struct News {
     pub complete: bool,
     /// The newest waiting change first.
     pub changes: Vec<WaitingChange>,
+    /// The shared settings in the changes that the server does not have, if that was asked; `None` if it
+    /// was removed. Empty if it is not known in full.
+    pub unsent: Option<BTreeMap<String, Option<SettingValue>>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingChange {
@@ -276,6 +279,8 @@ pub struct HostRead {
     pub yards: Vec<YardRead>,
     pub link: Result<Link, String>,
     pub server: Server,
+    /// The answer of the server is of an earlier look. Nothing was done since, as far as Veranda knows.
+    pub kept: bool,
     pub applied: AppliedRead,
 }
 impl HostRead {
@@ -322,7 +327,25 @@ impl HostRead {
     }
     /// The answer of the Git server is of this read.
     pub fn is_fresh(&self) -> bool {
-        matches!(self.server, Server::Answered(_))
+        matches!(self.server, Server::Answered(_)) && !self.kept
+    }
+    fn keep_look(&mut self, last: &Self) {
+        let same = |now: &Copy, then: &Copy| same_repository(&now.address, &then.address);
+        if self.host_id != last.host_id
+            || !self
+                .copy()
+                .zip(last.copy())
+                .is_some_and(|(now, then)| same(now, then))
+        {
+            return;
+        }
+        let (Ok(Link::Connected(copy)), Server::Answered(news)) = (&mut self.link, &last.server)
+        else {
+            return;
+        };
+        copy.settle(news);
+        self.server = last.server.clone();
+        self.kept = true;
     }
     /// Every yard was read and knows the setting.
     pub(super) fn is_whole(&self, name: &str) -> bool {
@@ -379,6 +402,8 @@ pub struct Host {
     /// The number of the last question. Only its answer counts.
     asked: u64,
     received: bool,
+    /// The last look at the Git server still counts.
+    looked: bool,
 }
 impl Host {
     pub fn new(key: HostKey, name: &str) -> Self {
@@ -389,6 +414,7 @@ impl Host {
             away: Some(Away::NotRead),
             asked: 0,
             received: false,
+            looked: false,
         }
     }
     pub fn read(&self) -> Option<&HostRead> {
@@ -408,11 +434,17 @@ impl Host {
     }
     /// For any operation that starts on the host: what was read or asked before it counts no more.
     pub fn changing(&mut self) {
+        self.looked = false;
         self.drop_read(Away::Changing);
     }
     /// Before every read, with a fresh look at the Git server. The number belongs to its answer.
     pub fn ask(&mut self) -> u64 {
         self.received = false;
+        self.looked = false;
+        self.drop_read(Away::Checking)
+    }
+    /// Before a read of the values only. What the Git server said last still counts.
+    pub fn ask_values(&mut self) -> u64 {
         self.drop_read(Away::Checking)
     }
     /// Before a read because something happened on the host. That says nothing about the Git server, so what
@@ -424,10 +456,12 @@ impl Host {
     /// everything.
     pub(super) fn ask_after(&mut self, received: bool) -> u64 {
         self.received |= received;
+        self.looked = false;
         self.drop_read(Away::Checking)
     }
     /// The host does not answer any more, so its last answer is an earlier one.
     pub fn lost(&mut self, why: String) {
+        self.looked = false;
         self.drop_read(Away::Failed(why));
     }
     /// Takes the answer of a read, if nothing was asked or changed since.
@@ -437,9 +471,14 @@ impl Host {
         }
         self.away = match answer {
             Ok(mut read) => {
-                if self.received && !read.is_fresh() {
+                let looked = self.last.as_ref().filter(|_| self.looked);
+                if let (Server::NotAsked, Some(last)) = (&read.server, looked) {
+                    read.keep_look(last);
+                }
+                if self.received && !matches!(read.server, Server::Answered(_)) {
                     read.server = Server::Received;
                 }
+                self.looked = matches!(read.server, Server::Answered(_));
                 self.last = Some(Box::new(read));
                 None
             }
@@ -515,6 +554,8 @@ pub struct Cell {
     pub state: State,
     /// Whether the values in force count when hosts are compared: all of them are known.
     pub compares: bool,
+    /// Every yard was read and knows the setting.
+    pub whole: bool,
     pub newer: Newer,
     /// Something that is saved there is not on the Git server, whatever the state is.
     pub unsent: bool,
@@ -574,6 +615,7 @@ pub fn cell(name: &str, host: &Host) -> Option<Cell> {
         name: host.name.clone(),
         state,
         compares: current.is_some_and(|read| read.compares(name)),
+        whole: current.is_some_and(|read| read.is_whole(name)),
         newer,
         unsent,
         fresh: current.is_some_and(HostRead::is_fresh),

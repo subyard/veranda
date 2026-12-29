@@ -13,7 +13,7 @@ const NO_OBSTACLE: Obstacle = Obstacle {
 fn step(id: &str, decision: &str, desired: &str) -> Step {
     serde_json::from_value(json!({
         "id":id, "target":"host", "observed":"absent", "desired":desired, "decision":decision,
-        "verify":"read it", "consequence":null
+        "verify":"read it", "consequence":format!("start Incus instance {id} in project x")
     }))
     .unwrap()
 }
@@ -39,6 +39,7 @@ fn a_plan_without_root_needs_no_password_and_a_silent_one_may() {
     let none = here(json!({"root":"none","steps":["init.stage.b"]}));
     let told = Notice {
         text: "Not needed.".into(),
+        asked_for: vec![],
         steps: vec![],
         restart: None,
         obstacle: None,
@@ -85,7 +86,7 @@ fn over(helper: Problem) -> Obstacle {
 
 #[test]
 fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
-    let asks = "Veranda asks for it while the operation runs, for:\n• present";
+    let asks = "Veranda asks for it while the operation runs. It is for:\n• Starts “init.stage.b” in the project “x” of Incus.";
     let ready = "Not asked: this computer gives administrator rights without it.";
     for (use_, authorization, text) in [
         ("required", "ready", ready.into()),
@@ -97,7 +98,7 @@ fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
         ("required", "later", format!("Needed. {asks}")),
     ] {
         let notice = here(root(use_, json!(authorization), Value::Null));
-        assert_eq!(notice.text, text, "{use_} {authorization}");
+        assert_eq!(notice.fact(&[]), text, "{use_} {authorization}");
         assert_eq!(notice.steps, ["init.stage.b"], "only steps of the plan");
         assert_eq!(notice.obstacle, None);
     }
@@ -106,17 +107,33 @@ fn the_review_tells_whether_the_password_is_asked_and_for_which_steps() {
     assert!(unnamed.text.ends_with("while the operation runs."));
     // A long list does not hide the rest of the review.
     let steps: Vec<_> = (0..6)
-        .map(|number| step(&number.to_string(), "apply", &format!("step {number}")))
+        .map(|number| step(&format!("step-{number}"), "apply", "present"))
         .collect();
     let ids: Vec<_> = steps.iter().map(Step::id).collect();
     let privilege = json!({"root":"required","authorization":"prompt","steps":ids});
     let privilege: Privilege = serde_json::from_value(privilege).unwrap();
     let way = Way::Helper(NO_OBSTACLE);
     let long = Notice::new(Some(&privilege), &steps, Place::Here, &way);
-    assert!(long
-        .text
-        .contains("• step 3\n• 2 more, marked in the details"));
+    let line = long.fact(&[]);
+    assert!(line.ends_with(
+        "• Starts “step-2” in the project “x” of Incus.\n• 3 more, marked in the details"
+    ));
     assert_eq!(long.steps.len(), 6);
+    // What the plan says already is marked there, also where only the step tells that it may be
+    // unnecessary.
+    let known = &long.asked_for[..5];
+    let other = "Stops the yard.".to_owned();
+    let shown: Vec<_> = known.iter().cloned().chain([other]).collect();
+    assert_eq!(long.marked(&shown), known);
+    let line = long.fact(&shown);
+    assert!(line.ends_with("What needs it is marked below. It is also for:\n• Starts “step-5” in the project “x” of Incus."));
+    let line = long.fact(&long.asked_for);
+    assert!(line.ends_with("while the operation runs. What needs it is marked below."));
+    let plain = Notice {
+        asked_for: vec![format!("{IF_NEEDED}Stops the yard.")],
+        ..long
+    };
+    assert_eq!(plain.marked(&shown), ["Stops the yard."]);
 }
 
 #[test]
@@ -164,18 +181,16 @@ fn a_server_is_asked_after_the_confirmation_and_once() {
     let asks = "Veranda asks for it after you confirm and sends it to atlas.example once";
     let needed = Way::Stream(Password::Needed);
     let needed = noticed(unavailable("no-helper"), SERVER, needed);
-    assert_eq!(needed.text, format!("Needed. {asks}, for:\n• present"));
+    let list = " It is for:\n• Starts “init.stage.b” in the project “x” of Incus.";
+    assert_eq!(needed.fact(&[]), format!("Needed. {asks}.{list}"));
     assert_eq!((needed.steps.len(), needed.obstacle), (1, None));
     // A plan that says nothing about root, too: the user can decide.
     for (privilege, end) in [
-        (Value::Null, "."),
-        (
-            root("conditional", json!("prompt"), Value::Null),
-            ", for:\n• present",
-        ),
+        (Value::Null, ""),
+        (root("conditional", json!("prompt"), Value::Null), list),
     ] {
         let notice = noticed(privilege, SERVER, Way::Stream(Password::Optional));
-        assert_eq!(notice.text, format!("May be needed. {asks}{end}"));
+        assert_eq!(notice.fact(&[]), format!("May be needed. {asks}.{end}"));
     }
     let not_asked = |privilege| noticed(privilege, SERVER, Way::Stream(Password::NotNeeded));
     for privilege in [
@@ -273,6 +288,43 @@ fn the_dialog_names_every_waiting_operation_and_its_administrator_steps() {
 }
 
 #[test]
+fn the_steps_have_the_sentences_of_the_plan_each_once_and_a_long_list_is_folded() {
+    let step = |id: &str, decision: &str, consequence: Value| -> Step {
+        serde_json::from_value(json!({
+            "id":id, "target":"host", "observed":"absent", "desired":"file:/etc/raw",
+            "decision":decision, "verify":"read it", "consequence":consequence
+        }))
+        .unwrap()
+    };
+    let steps = [
+        step("a", "apply", json!("stop yard instance")),
+        step("b", "apply", json!("stop yard instance")),
+        step("c", "conditional", json!("start yard instance")),
+        step("d", "apply", json!("write HOST_LINKS")),
+        step("e", "apply", Value::Null),
+        step("f", "skip", json!("never shown")),
+        step("g", "apply", json!("not one of the administrator")),
+    ];
+    let privilege = json!({"root":"required","steps":["a","b","c","d","e","f"]});
+    let privilege: Privilege = serde_json::from_value(privilege).unwrap();
+    let told = administrator_steps(Some(&privilege), &steps);
+    assert_eq!(
+        told,
+        [
+            "Stops the yard.",
+            "Only if it is needed: Starts the yard.",
+            "Subyard says: “write HOST_LINKS”",
+            "A step that Subyard does not describe",
+        ]
+    );
+    assert!(administrator_steps(None, &steps).is_empty());
+    assert_eq!(folded(&told).1.len(), 0, "a fold of one saves nothing");
+    let longer = [&told[..], &told[..1]].concat();
+    let (first, more) = folded(&longer);
+    assert_eq!((first.len(), more.len()), (3, 2));
+}
+
+#[test]
 fn a_repeated_or_another_question_is_shown_as_such() {
     let again = Dialog::local(&question(&["one"], Asks::Password, true), &[]);
     assert_eq!(
@@ -282,7 +334,8 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     let code = Asks::Other("One-time password (OATH) for `tester':".into());
     let dialog = Dialog::local(&question(&["one"], code, false), &[]);
     let text = dialog.question.as_deref();
-    assert_eq!(text, Some("One-time password (OATH) for `tester':"));
+    let marked = "This computer asks: “One-time password (OATH) for `tester':”";
+    assert_eq!(text, Some(marked));
     assert_eq!(dialog.label, "Answer for this computer");
     assert_eq!(dialog.title, "Code needed");
     let titled = |asks| Dialog::local(&question(&["one"], asks, false), &[]).title;
@@ -305,27 +358,6 @@ fn a_repeated_or_another_question_is_shown_as_such() {
     assert_eq!(server.label, "Administrator password of atlas.example");
     assert_eq!(server.error, None);
     assert!(server.note.contains("goes to atlas.example") && server.note.contains("once"));
-}
-
-#[test]
-fn only_applied_administrator_steps_of_the_plan_are_listed() {
-    let mut told = step("a", "apply", "present");
-    let mut value = serde_json::to_value(&told).unwrap();
-    value["consequence"] = json!("the network of the yards is set up");
-    told = serde_json::from_value(value).unwrap();
-    let steps = [
-        told,
-        step("b", "conditional", "storage is present"),
-        step("c", "skip", "done already"),
-        step("d", "apply", "without the rights"),
-    ];
-    let privilege = json!({"root":"required","steps":["b","a","c","e"]});
-    let privilege: Privilege = serde_json::from_value(privilege).unwrap();
-    assert_eq!(
-        administrator_steps(Some(&privilege), &steps),
-        ["the network of the yards is set up", "storage is present"]
-    );
-    assert!(administrator_steps(None, &steps).is_empty());
 }
 
 /// What each reply got: the length of the answer, or nothing.

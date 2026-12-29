@@ -1,5 +1,6 @@
 //! Everything the window says about the administrator password: in the review, in the dialog and
 //! after a refusal. The widgets only show it.
+use crate::operation::{whether, IF_NEEDED};
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
@@ -11,6 +12,7 @@ use veranda_lib::plan_facts::Privilege;
 use veranda_lib::protected::{self, Secret};
 use veranda_lib::protocol::{NoAuthorization, RootAuthorization, RootUse};
 use veranda_lib::refusals::RootRefusal;
+use veranda_lib::words::asked;
 
 /// The step of `init` that can stop for a restart of the host. Subyard names it only as text.
 const NETWORK_STEP: &str = "init.stage.network";
@@ -78,6 +80,8 @@ impl Obstacle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub text: String,
+    /// What the password is asked for, in words for the user.
+    pub asked_for: Vec<String>,
     /// The IDs of the steps to mark.
     pub steps: Vec<String>,
     /// The operation can stop for a restart of the host.
@@ -97,8 +101,17 @@ enum Way {
     Closed(String),
 }
 
-/// How many steps the line of the review names. The details mark all of them.
-const NAMED_STEPS: usize = 4;
+/// How many steps are named at once. A longer list would push the rest off a small screen.
+const FIRST: usize = 3;
+/// The first steps, and those that are folded. One alone would take the place of its fold.
+pub fn folded(steps: &[String]) -> (&[String], &[String]) {
+    let first = if steps.len() > FIRST + 1 {
+        FIRST
+    } else {
+        steps.len()
+    };
+    steps.split_at(first)
+}
 
 impl Notice {
     /// For a plan of an ordinary session.
@@ -117,6 +130,37 @@ impl Notice {
         Self::new(review.privilege(), review.steps(), place, &way)
     }
 
+    /// The line of the review. A sentence that the plan has already is marked there and not
+    /// repeated.
+    pub fn fact(&self, consequences: &[String]) -> String {
+        let mut text = self.text.clone();
+        let marked = self.marked(consequences);
+        let new = |step: &&String| !marked.iter().any(|known| same(step, known));
+        let rest: Vec<String> = self.asked_for.iter().filter(new).cloned().collect();
+        if !marked.is_empty() {
+            text.push_str(" What needs it is marked below.");
+        }
+        if !rest.is_empty() {
+            text.push_str(match marked.is_empty() {
+                true => " It is for:",
+                false => " It is also for:",
+            });
+        }
+        let (first, more) = folded(&rest);
+        for step in first {
+            text.push_str(&format!("\n• {step}"));
+        }
+        if !more.is_empty() {
+            text.push_str(&format!("\n• {} more, marked in the details", more.len()));
+        }
+        text
+    }
+    /// Which of these sentences need the rights that the password gives.
+    pub fn marked(&self, consequences: &[String]) -> Vec<String> {
+        let needs = |text: &&String| self.asked_for.iter().any(|step| same(step, text));
+        consequences.iter().filter(needs).cloned().collect()
+    }
+
     fn new(privilege: Option<&Privilege>, steps: &[Step], place: Place, way: &Way) -> Self {
         let asked = match way {
             Way::Stream(asked) => *asked != protected::Password::NotNeeded,
@@ -126,12 +170,16 @@ impl Notice {
             }),
             Way::Refusal | Way::Closed(_) => false,
         };
-        let (text, obstacle) = rights(privilege, steps, place, way);
+        let (text, obstacle, asks) = rights(privilege, place, way);
         let named = privilege.filter(|privilege| privilege.root != RootUse::None);
         let named = named.map_or(&[][..], |privilege| &privilege.steps);
         let ids = steps.iter().map(Step::id);
         Self {
             text,
+            asked_for: match asks {
+                true => administrator_steps(privilege, steps),
+                false => vec![],
+            },
             steps: ids
                 .filter(|id| named.iter().any(|step| step == id))
                 .map(str::to_owned)
@@ -142,40 +190,46 @@ impl Notice {
     }
 }
 
-/// The line of the review, and why the plan cannot be confirmed. What a newer Subyard says is no
-/// promise that the rights are needed, and a plan that says nothing may need them too.
+/// The two have the same sentence, wherever only one tells that it may be unnecessary.
+fn same(one: &str, other: &str) -> bool {
+    let plain = |text| str::strip_prefix(text, IF_NEEDED).unwrap_or(text);
+    plain(one) == plain(other)
+}
+
+/// The line of the review, why the plan cannot be confirmed, and whether the user is asked. What a
+/// newer Subyard says is no promise that the rights are needed, and a plan that says nothing may
+/// need them too.
 fn rights(
     privilege: Option<&Privilege>,
-    steps: &[Step],
     place: Place,
     way: &Way,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, bool) {
     use protected::Password;
     let root = privilege.map(|privilege| &privilege.root);
     let authorization = privilege.and_then(|privilege| privilege.authorization.as_ref());
     let reason = privilege.and_then(|privilege| privilege.reason.as_ref());
     let required = root == Some(&RootUse::Required);
     let word = if required { "Needed" } else { "May be needed" };
-    let listed = administrator_steps(privilege, steps);
-    let asks = |text: String| (format!("{word}. {text}{}", named(&listed)), None);
+    let asks = |text: String| (format!("{word}. {text}."), None, true);
     // Without the rights a required step fails for certain.
     let blocked = |text: &str, cause: String| {
         let line = format!("{word}, but {text}.");
         if required {
-            (line, Some(cause))
+            (line, Some(cause), false)
         } else {
-            (format!("{line} {cause}"), None)
+            (format!("{line} {cause}"), None, false)
         }
     };
     let unavailable = authorization == Some(&RootAuthorization::Unavailable);
     match way {
-        _ if root == Some(&RootUse::None) => ("Not needed.".into(), None),
+        _ if root == Some(&RootUse::None) => ("Not needed.".into(), None, false),
         Way::Stream(Password::Needed | Password::Optional) => asks(format!(
             "Veranda asks for it after you confirm and sends it to {place} once"
         )),
         _ if authorization == Some(&RootAuthorization::Ready) => (
             format!("Not asked: {place} gives administrator rights without it."),
             None,
+            false,
         ),
         _ if unavailable && reason == Some(&NoAuthorization::NoSudo) => blocked(
             "nobody can be asked for it",
@@ -184,11 +238,14 @@ fn rights(
                 place.first_word()
             ),
         ),
-        Way::Stream(Password::NotNeeded) => (format!("Not asked: {place} wants none now."), None),
+        Way::Stream(Password::NotNeeded) => {
+            (format!("Not asked: {place} wants none now."), None, false)
+        }
         Way::Closed(answer) if unavailable => blocked("Veranda cannot send it", answer.clone()),
         Way::Closed(answer) => (
             format!("{word}, but Veranda cannot send it. {answer}"),
             None,
+            false,
         ),
         Way::Helper(obstacle) => {
             let refused = matches!(
@@ -202,7 +259,7 @@ fn rights(
                 // The plan says nothing of it, so the rights may still be there.
                 let cause = obstacle.text(None);
                 let line = format!("{word}, but Veranda cannot ask for it. {cause}");
-                (line, None)
+                (line, None, false)
             } else {
                 asks("Veranda asks for it while the operation runs".into())
             }
@@ -212,22 +269,6 @@ fn rights(
         }
     }
 }
-/// The end of a sentence that says what the password is for.
-fn named(steps: &[String]) -> String {
-    if steps.is_empty() {
-        return ".".into();
-    }
-    let mut text = ", for:".to_owned();
-    for step in steps.iter().take(NAMED_STEPS) {
-        text.push_str(&format!("\n• {step}"));
-    }
-    if steps.len() > NAMED_STEPS {
-        let more = steps.len() - NAMED_STEPS;
-        text.push_str(&format!("\n• {more} more, marked in the details"));
-    }
-    text
-}
-
 /// Taken from the plan, because the refusal that follows has no code.
 fn restart(steps: &[Step], place: Place, asked: bool) -> Option<String> {
     let stops = steps.iter().any(|step| {
@@ -250,7 +291,7 @@ pub struct Work {
     pub operation: String,
     /// What it does and where, to follow "To": "create yard web on atlas".
     pub purpose: String,
-    /// What its administrator steps do.
+    /// What its administrator steps do, in words for the user.
     pub steps: Vec<String>,
 }
 impl Work {
@@ -264,11 +305,16 @@ impl Work {
 }
 fn administrator_steps(privilege: Option<&Privilege>, steps: &[Step]) -> Vec<String> {
     let named = privilege.map_or(&[][..], |privilege| &privilege.steps);
-    steps
+    let carried = steps
         .iter()
-        .filter(|step| step.decision() != "skip" && named.iter().any(|id| id == step.id()))
-        .map(|step| step.consequence().unwrap_or(step.desired()).to_owned())
-        .collect()
+        .filter(|step| step.decision() != "skip" && named.iter().any(|id| id == step.id()));
+    let mut told: Vec<String> = vec![];
+    for text in carried.map(whether) {
+        if !told.contains(&text) {
+            told.push(text);
+        }
+    }
+    told
 }
 
 /// The content of the one password dialog.
@@ -277,7 +323,7 @@ pub struct Dialog {
     pub title: &'static str,
     pub intro: String,
     pub steps: Vec<String>,
-    /// Another question of this computer than the one for the password, in its own words.
+    /// Another question of this computer than the one for the password, marked as its words.
     pub question: Option<String>,
     /// Of the one hidden field.
     pub label: String,
@@ -311,7 +357,9 @@ impl Dialog {
                 None => dialog.label,
                 Some(_) => "Answer for this computer".into(),
             },
-            question: other.filter(|text| !text.is_empty()),
+            question: other
+                .filter(|text| !text.is_empty())
+                .map(|text| asked(&text)),
             error: question
                 .repeated
                 .then_some("The answers were not accepted. Try again."),
@@ -643,7 +691,7 @@ pub fn ended(
         (true, "protected_value_refused" | "protected_value_invalid") => {
             format!("{} did not take the password.", place.first_word())
         }
-        _ => error.detail(),
+        _ => error.plain(),
     };
     // After a lost or unexplained end the state of the host comes before another try.
     let next = if unchanged {

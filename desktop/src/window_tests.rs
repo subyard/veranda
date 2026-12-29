@@ -3065,7 +3065,7 @@ fn raw_names_and_codes_stand_beside_the_words_only_with_advanced_details() {
             fixture.click("Details");
             fixture.wait("the missing function", || {
                 fixture.shows("Veranda cannot do this yet")
-                    && fixture.shows("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+                    && fixture.shows("This needs administrator rights on the host, and it did not get them.")
                     && fixture.shows("What helps, as Subyard says: “run yard init in an operator terminal on this host”")
             });
         },
@@ -4293,13 +4293,18 @@ impl Fixture {
 fn this_computer_asks_over_whatever_is_shown_until_an_answer_is_right() {
     let (right, wrong) = (invented(), invented());
     let fixture = Fixture::open(&["default", "web"]);
-    let code = "One-time password (OATH) for `tester':";
+    // It looks like a command and has a character that nobody sees.
+    let code = "One-time `yard code` --now, SSH_PORT:\u{202e}";
     fixture.asks(NEEDED, &[(PROMPT, &right), (code, "214365")]);
     fixture.set("hold-questions", "");
     fixture.plan("Stop…");
     // Before the confirmation: whether, when and for which steps.
-    assert!(fixture.shows("Needed. Veranda asks for it while the operation runs, for:"));
-    assert!(fixture.shows("• save yard profile selection"));
+    let fact =
+        "Needed. Veranda asks for it while the operation runs. What needs it is marked below.";
+    assert!(fixture.shows(fact));
+    let sentence = "Saves which environments the yard has.";
+    let mark = fixture.row(sentence).subtitle().unwrap();
+    assert_eq!(mark, "Needs administrator rights.");
     fixture.click("Stop yard");
     fixture.wait("the run", || {
         !fixture.reviewing() && fixture.is_open("Cancel")
@@ -4312,6 +4317,7 @@ fn this_computer_asks_over_whatever_is_shown_until_an_answer_is_right() {
     let label = "Administrator password of this computer";
     fixture.asked(label);
     assert!(fixture.shows("To stop yard default on this computer, Subyard will:"));
+    assert!(fixture.shows(sentence));
     assert!(fixture.shows("Waits for the administrator password."));
     assert_eq!(fixture.page(), "This computer / web");
     fixture.answer("");
@@ -4323,7 +4329,8 @@ fn this_computer_asks_over_whatever_is_shown_until_an_answer_is_right() {
     fixture.asked(label);
     fixture.answer(&right);
     // Another question of the computer has its own words.
-    fixture.wait("the code", || fixture.shows(code));
+    let marked = "This computer asks: “One-time `yard code` --now, SSH_PORT:‹U+202E›”";
+    fixture.wait("the code", || fixture.shows(marked));
     fixture.asked("Answer for this computer");
     fixture.answer("214365");
     fixture.wait("the running operation", || {
@@ -4403,11 +4410,12 @@ fn an_operation_ends_with_its_password_dialog_and_says_why() {
     fixture.wait("the end", || fixture.shows("Failed: Stop yard") && again());
     assert!(fixture.shows("The password was not accepted, or this account may not"));
     fixture.press_bar("Details");
-    fixture.wait("the details", || fixture.shows("Details for support"));
-    assert!(
-        !fixture.shows("does not offer yet"),
-        "no next step of the host"
-    );
+    fixture.wait("the details", || {
+        fixture.shows("This is what was reported.")
+    });
+    for other in ["What helps", "Veranda cannot do this yet"] {
+        assert!(!fixture.shows(other), "no next step of the host");
+    }
     fixture.leave();
     fixture.nowhere(&wrong);
     assert!(!fixture.stored("desktop").contains("unknown"));
@@ -4773,7 +4781,7 @@ fn the_password_dialog_fits_the_narrowest_window() {
     fixture.wait("its yard", || fixture.page().starts_with(server));
     fixture.asks(&privilege.to_string(), &[(PROMPT, &invented())]);
     fixture.plan("Stop…");
-    assert!(fixture.shows("• 3 more, marked in the details"));
+    assert!(fixture.shows("What needs it is marked below."));
     fixture.fits_folded("the plan");
     fixture.fits_large("the plan", 2);
     fixture.click("Stop yard");
@@ -4781,10 +4789,33 @@ fn the_password_dialog_fits_the_narrowest_window() {
     fixture.asked(&label);
     fixture.fits_folded("the password dialog");
     fixture.fits_large("the password dialog", 2);
-    // The field stays on the screen, however long the list above it is.
+    // The field stays on the screen, however long the list above it is, folded or not.
+    let window = fixture.window();
+    window.set_default_size(360, 640);
     let field = fixture.field();
-    let scroll = gtk::ScrolledWindow::static_type();
-    assert!(field.is_mapped() && field.ancestor(scroll).is_none());
+    let mut rows = fixture.widgets().into_iter();
+    let rest = rows.find_map(|row| {
+        let row = row.downcast::<adw::ExpanderRow>().ok()?;
+        (row.title() == "4 more steps").then_some(row)
+    });
+    let rest = rest.expect("the fold");
+    let last = || {
+        let text = "Subyard says: “set up part 6 of the network that all yards of this host share”";
+        fixture
+            .labels()
+            .iter()
+            .any(|label| label.text() == text && label.is_mapped())
+    };
+    for open in [false, true] {
+        rest.set_expanded(open);
+        fixture.pump(Duration::from_millis(500));
+        assert_eq!(last(), open);
+        let place = field.compute_bounds(&window).unwrap();
+        assert!(field.is_mapped() && place.height() > 0.0);
+        assert!(place.y() + place.height() <= window.height() as f32);
+        assert!(place.x() >= 0.0 && place.x() + place.width() <= 360.0);
+    }
+    window.set_default_size(1100, 780);
     fixture.leave_password();
     fixture.wait("the end", || fixture.shows("Cancelled: "));
     fixture.fits_folded("a cancelled password dialog");

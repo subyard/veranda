@@ -130,8 +130,7 @@ pub struct Step {
 }
 impl Step {
     fn new(step: &veranda_lib::client::Step, rights: bool) -> Self {
-        let said = step.consequence().map(wording::consequence);
-        let title = said.unwrap_or_else(|| "A step that Subyard does not describe".into());
+        let title = what(step);
         let (title, text) = match step.decision() {
             // Its other fields promise nothing.
             "skip" => ("A step that is skipped".into(), "It changes nothing."),
@@ -550,10 +549,11 @@ impl Operation<OperationPlan> {
                 ("Changes", Some(judgement.changes)),
                 (
                     "Administrator password",
-                    notice.map(|notice| notice.text.clone()),
+                    notice.map(|notice| notice.fact(&judgement.consequences)),
                 ),
             ],
             warnings: warnings.chain(restart).collect(),
+            rights: notice.map_or_else(Vec::new, |notice| notice.marked(&judgement.consequences)),
             consequences: judgement.consequences,
             said: judgement.said,
             confirm: self.task.confirm,
@@ -628,7 +628,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
             let same = (step.consequence(), step.decision());
             if !seen.contains(&same) {
                 seen.push(same);
-                consequences.extend(consequence(step));
+                consequences.extend(step.consequence().map(|_| whether(step)));
             }
         }
     }
@@ -673,14 +673,20 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
     }
 }
 
-/// What a step does that is not skipped.
-fn consequence(step: &veranda_lib::client::Step) -> Option<String> {
-    let text = wording::consequence(step.consequence()?);
-    Some(match step.decision() {
-        "conditional" => format!("Only if it is needed: {text}"),
-        _ => text,
-    })
+/// What a step does, in words for the user.
+fn what(step: &veranda_lib::client::Step) -> String {
+    let said = step.consequence().map(wording::consequence);
+    said.unwrap_or_else(|| "A step that Subyard does not describe".into())
 }
+/// The same for a step that is not skipped, where nothing stands beside it.
+pub(crate) fn whether(step: &veranda_lib::client::Step) -> String {
+    match step.decision() {
+        "conditional" => format!("{IF_NEEDED}{}", what(step)),
+        _ => what(step),
+    }
+}
+/// Before what may turn out to be unnecessary.
+pub(crate) const IF_NEEDED: &str = "Only if it is needed: ";
 
 /// Whether the plan leaves everything as it is. A step that is carried out goes before a word.
 fn changes_nothing(told: &Told) -> bool {
@@ -709,6 +715,8 @@ pub struct Review {
     pub warnings: Vec<String>,
     /// In words for the user, or marked as those of Subyard.
     pub consequences: Vec<String>,
+    /// Those of them that need administrator rights.
+    pub rights: Vec<String>,
     /// What else the host says about the plan, for the details.
     pub said: Vec<(String, String)>,
     pub confirm: &'static str,

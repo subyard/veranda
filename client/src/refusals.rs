@@ -13,7 +13,7 @@ const HOST_CODES: [&str; 2] = ["config-git-auth", "yard-ssh-active"];
 /// Stands with every other step.
 pub const NO_STEP: &str = "It needs a step on the host that Veranda cannot do yet.";
 pub const NEEDS_ROOT: &str =
-    "This needs administrator rights on the host, and Veranda cannot ask for the password yet.";
+    "This needs administrator rights on the host, and it did not get them.";
 
 /// One independent owner refusal and its next step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

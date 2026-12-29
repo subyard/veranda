@@ -214,13 +214,17 @@ values refuse nothing. A restart of the host is read from the `desired` text of 
 because the contract has no code for it. `Dialog` is the content of the password dialog and `Queue` keeps one of them
 in front; its `Reply` is the only way of a typed value, so no event or command of the window carries it.
 
+The steps are the sentences of the plan (`wording::consequence()`), each once. The review marks those that it
+shows anyway and lists only the others. `folded()` keeps the first three of a long list open. A question other
+than the one for the password is a quotation made by `words::asked()`: `This computer asks: “…”`.
+
 [`desktop/src/window/password.rs`](../desktop/src/window/password.rs) shows that front dialog over any page. The
 field is new for every question. GTK hands the text of a hidden field, and every change of it, to accessibility
 clients (4.18 for `AdwPasswordEntryRow`, 4.14 also for `GtkText`), so the field holds only dots and what is typed
 goes to `Typed`, which refuses an edit that is longer than the answer may be. Only the button that shows the
-password puts it into the field, without a copy that stays in memory; GTK keeps its own as it does for any field. The outcome of a stream arrives as
-an ordinary operation event. The intent of a server operation is saved at the confirmation and removed again when
-its dialog ends without an answer, because then nothing was sent.
+password puts it into the field, without a copy that stays in memory; GTK keeps its own as it does for any field.
+The outcome of a stream arrives as an ordinary operation event. The intent of a server operation is saved at the
+confirmation and removed again when its dialog ends without an answer, because then nothing was sent.
 
 Measured with Subyard 0.43.0 on Ubuntu 24.04:
 

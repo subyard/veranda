@@ -84,7 +84,8 @@ One row per check: state, sentence, detail, and the section it opens.
 Sizes, type, icons, states and colours are in the section "Design system" of the
 [mockup](mockup/index.html). State is told by shape, then label, then colour. The window folds its
 navigator below 640 px; every page and dialog fits 360 px. A label that is cut there has all of its text in
-the tooltip.
+the tooltip. Both fold points, this one and the 900 px of the sections, are in scaled pixels: with larger text the
+window folds earlier.
 
 ## Widgets
 

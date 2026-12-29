@@ -111,8 +111,18 @@ impl PasswordDialog {
     fn set(&self, dialog: &Dialog, limit: usize) -> adw::PasswordEntryRow {
         set_text(&self.title, dialog.title);
         set_text(&self.intro, &dialog.intro);
-        let steps = dialog.steps.iter();
-        fill(&self.steps, steps.map(|step| (step.clone(), String::new())));
+        let (first, more) = password::folded(&dialog.steps);
+        let line = |step: &String| (step.clone(), String::new());
+        fill(&self.steps, first.iter().map(line));
+        if !more.is_empty() {
+            let rest = expander(&format!("{} more steps", more.len()));
+            for step in more {
+                let row = row();
+                set_row(&row, step, "");
+                rest.add_row(&row);
+            }
+            self.steps.append(&rest);
+        }
         self.steps.set_visible(!dialog.steps.is_empty());
         let question = dialog.question.as_deref().unwrap_or_default();
         set_text(&self.question, question);

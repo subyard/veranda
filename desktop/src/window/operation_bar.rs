@@ -324,11 +324,12 @@ impl PlanDialog {
             }
             set_text(&self.warning, &review.warnings.join("\n"));
             self.warning.set_visible(!review.warnings.is_empty());
-            let consequences = review.consequences.iter();
-            fill(
-                &self.consequences,
-                consequences.map(|text| (text.clone(), String::new())),
-            );
+            let consequences = review.consequences.iter().map(|text| {
+                let rights = review.rights.contains(text);
+                let mark = rights.then_some("Needs administrator rights.");
+                (text.clone(), mark.unwrap_or_default().to_owned())
+            });
+            fill(&self.consequences, consequences);
             for old in self.inside.take() {
                 self.details.remove(&old);
             }

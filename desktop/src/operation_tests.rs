@@ -548,7 +548,7 @@ fn what_only_a_command_does_is_named_as_missing_and_nothing_else_is() {
     );
     assert_eq!(
         shown.missing,
-        Some("This needs administrator rights on the host, and Veranda cannot ask for the password yet.")
+        Some("This needs administrator rights on the host, and it did not get them.")
     );
     let shown = with(json!({"source": "config", "code": "x", "text": "t"}));
     assert_eq!((shown.rows[0].1.as_ref(), shown.missing), (None, None));
@@ -663,6 +663,7 @@ fn a_blocked_plan_cannot_be_confirmed_whoever_presses_the_button() {
     let notice = |obstacle: Option<&str>| {
         Some(Notice {
             text: "Needed.".into(),
+            asked_for: vec![],
             steps: vec![],
             restart: None,
             obstacle: obstacle.map(str::to_owned),
@@ -763,6 +764,7 @@ fn an_unexplained_stop_after_a_restart_notice_says_what_to_do() {
         op.root.asking = false;
         op.root.notice = Some(Notice {
             text: "Needed.".into(),
+            asked_for: vec![],
             steps: vec![],
             restart: restart.then(String::new),
             obstacle: None,

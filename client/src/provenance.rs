@@ -48,7 +48,7 @@ pub(crate) enum Refused {
 #[derive(Debug)]
 pub(crate) struct Digests(BTreeMap<String, String>);
 impl Digests {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn unsigned(files: &[(&str, &[u8])]) -> Self {
         let digest = |(name, bytes): &(&str, &[u8])| (name.to_string(), sha256(bytes));
         Self(files.iter().map(digest).collect())
@@ -208,6 +208,10 @@ fn statement(bundle: &Bundle) -> Result<Digests, Refused> {
     };
     let statement: Value =
         serde_json::from_slice(envelope.payload.as_bytes()).map_err(not_original)?;
+    subjects(&statement)
+}
+
+fn subjects(statement: &Value) -> Result<Digests, Refused> {
     if statement["predicateType"] != PREDICATE {
         return Err(Refused::NotOriginal(format!(
             "statement {}",
@@ -246,6 +250,18 @@ fn refused(error: Error) -> Refused {
 }
 fn not_original(error: impl std::fmt::Display) -> Refused {
     Refused::NotOriginal(error.to_string())
+}
+
+/// Return only a tagged build of Veranda. The disposable fixture supplies the tag
+/// and statement directly, keeping subject and version checks in the normal path.
+pub(crate) fn veranda(bytes: &[u8], digest: &str) -> Result<(Version, Digests), Refused> {
+    let bundle: Value = serde_json::from_slice(bytes).map_err(not_original)?;
+    #[cfg(feature = "test-origin")]
+    if let Some(reference) = bundle["VERANDA_UNSIGNED_TEST_ORIGIN"].as_str() {
+        return Ok((tag(reference)?, subjects(&bundle)?));
+    }
+    let (version, files) = verify(&bundle, digest, &VERANDA)?;
+    Ok((version.ok_or_else(|| not_original("missing tag"))?, files))
 }
 
 #[cfg(test)]

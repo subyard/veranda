@@ -87,7 +87,12 @@ impl Source<'_> {
         // A proxy address can hold a password, so it is not an argument.
         let settings = proxy_setting((self.proxy)(address))?;
         let mut command = Command::new(self.curl);
-        command.args(arguments(get)).arg("--").arg(address);
+        command.args(arguments(get));
+        #[cfg(feature = "test-origin")]
+        if address.starts_with("http://127.0.0.1:") {
+            command.args(["--proto", "=http"]);
+        }
+        command.arg("--").arg(address);
         command.env("LC_ALL", "C");
         let (mut head, mut start, mut body, mut excess) = (None, Vec::new(), Vec::new(), false);
         let mut output = |piece: &[u8]| {

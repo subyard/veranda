@@ -32,6 +32,7 @@ pub mod sessions;
 pub mod shared;
 pub mod ssh;
 pub mod transport;
+pub mod update;
 pub mod validation;
 pub mod vocabulary;
 pub mod words;

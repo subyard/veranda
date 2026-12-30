@@ -10,5 +10,5 @@ contract, locally or over SSH.
 - [UX contract](docs/veranda/README.md)
 - [Decisions](docs/decisions.md)
 - [CI and repository checks](docs/ci.md)
-- [Tasks](docs/tasks/README.md)
+- [Design notes and mockup](docs/tasks/design/README.md)
 - [Security policy](SECURITY.md)

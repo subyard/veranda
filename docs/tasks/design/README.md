@@ -1,8 +1,8 @@
-# Design of the open tasks
+# Design
 
-What the tasks in this directory need beyond their own files: the mockup, the rules of the window and
-the flows. A task file wins over these notes, and both win over the mockup. The last task that uses
-this folder deletes it; rules that stay valid move to [docs/veranda/](../../veranda/README.md) before.
+The mockup, the rules of the window and the flows of what is not built yet. These notes win over the
+mockup. When everything here is built, the folder is deleted; rules that stay valid move to
+[docs/veranda/](../../veranda/README.md) before.
 
 - [window.md](window.md): sections, checks, plans, wording, sizes, widgets, source files.
 - [apps.md](apps.md): Herdr, Orca and VS Code of a yard: states, checks, connecting.
@@ -23,17 +23,17 @@ on "Show advanced details". The notes under the window explain the scene.
   number come from the engine.
 - Texts are proposals for the wording. Values, times and lists are examples.
 
-| Task | Scenes |
+| Part | Scenes |
 | --- | --- |
 | [Window](window.md) (built) | `hosts` `large` `host` `yard` `search` `settings` `setting-edit` `host-settings` `envs` `repo` `repo-connect` `trust` `trust-revoke` `subyard-add` `network` `yard-invalid` `add-project` `op-fail` `op-plan` `op-run` `op-unknown` `connect` `connect-key` `connect-done` `err-key` `err-unreachable` `err-missing` |
 | [Wording](window.md#wording) (built) | `setting-file` `no-subyard`; any scene with `x=0` and `x=1` |
 | [Administrator password](../../development.md#administrator-password) (built) | `op-password` `op-password-wrong` `fr-password` `fr-server-password` |
 | [Apps](apps.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
-| [p2-apps-connect](../p2-apps-connect.md) | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
-| [p3-first-run](../p3-first-run.md) | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
-| [p3-secrets-and-github](../p3-secrets-and-github.md) | `secret` `github` `trust` |
+| Connecting apps | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
+| First run | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
+| Secrets and GitHub | `secret` `github` `trust` |
 | [Shared settings](shared-settings.md) (built) | all other `sh-*`; `repo-diverged` |
-| [p3-start-shared-settings](../p3-start-shared-settings.md) | `sh-first-setup` `sh-join` |
+| Starting shared settings | `sh-first-setup` `sh-join` |
 
 The scenes of the shared settings that are marked "not built" show one review for several hosts. Veranda changes one
 host at a time ([shared-settings.md](shared-settings.md)); they stay only for the look of the pages.

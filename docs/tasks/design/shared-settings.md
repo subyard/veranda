@@ -99,7 +99,7 @@ replaces another.
 ## Setting up and joining
 
 Built is the way from this page to a host and its dialog for the address of a repository that has a list already. The
-rest is [p3-start-shared-settings](../p3-start-shared-settings.md).
+rest is not built yet.
 
 - **No repository yet:** the address of an empty private repository that the user creates at the Git service, and the hosts.
   The first host starts the list, the others connect. No value changes.

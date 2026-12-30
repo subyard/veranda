@@ -9,21 +9,26 @@ Accepted decisions are in [docs/decisions.md](docs/decisions.md).
 Everything here is in English. `bash dev/check.sh` enforces the public content rules, including a
 GitHub noreply address as commit author and committer e-mail ([docs/ci.md](docs/ci.md)).
 
-## Local overlay
+## Private overlay
 
-An operator may keep local rules and notes in `private/`, which is gitignored and never committed.
-If `private/AGENTS.md` exists, read and follow it as well. `private/leak-patterns.txt` lists fixed
-strings (names, hosts, addresses) that the repository and commit checks reject. Never copy overlay
-content into tracked files, and never link to it.
+An operator may keep private rules, task plans and notes in `private/`, a separate repository
+ignored here. If `private/AGENTS.md` exists, read and follow it in addition to this file.
+The operator runs [private-sync](.agents/skills/private-sync/SKILL.md) manually to sync
+`private/`; agents must never invoke it on their own.
+If the overlay is missing and no other instructions say where task plans and notes live,
+ask the operator.
+
+`private/leak-patterns.txt` lists fixed strings (names, hosts, addresses) that the repository and
+commit checks reject. Never copy overlay content into tracked files, and never link to it.
+
+@private/AGENTS.md
 
 ## Development workflow
 
 Develop with the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) skill. If it is not
 loaded, stop and ask the operator. Parameters:
 
-- **Tasks:** public task files in [docs/tasks/](docs/tasks/README.md), changed in the pull request
-  that does the work.
-- **Operator questions:** [docs/tasks/questions.md](docs/tasks/questions.md).
+- **Tasks and instructions:** the private overlay above, tasks in `private/tasks/`.
 - **Commits:** the coordinator commits the accepted candidate, pushes its branch and opens the pull
   request.
 - **Checks:**

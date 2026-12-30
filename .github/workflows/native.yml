@@ -188,6 +188,7 @@ jobs:
             a_page_does_not_wait_for_its_slow_checks \
             an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
             every_icon_is_drawn_and_known_to_the_check_of_the_package \
+            veranda_update_waits_for_a_choice_and_remembers_it \
             an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
             an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
             a_finished_operation_is_read_without_live_updates_and_the_open_yard \

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Disposable VM only. Run as root with two production DEBs and a test-origin
-# veranda-update binary built from the same commit, in that order.
+# Disposable VM only. Supply both production DEBs, the test-origin helper
+# and both test-origin desktops, oldest first, built from this checkout.
 set -euo pipefail
-[[ $EUID = 0 && $# = 3 && -f /run/veranda-disposable ]]
+[[ $EUID = 0 && $# = 5 && -f /run/veranda-disposable ]]
+source_tree=$(realpath "$(dirname "$0")/../..")
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 root=/opt/veranda-update
 mkdir "$root"
 cp "$1" "$root/old.deb"
 cp "$2" "$root/new.deb"
 cp "$3" "$root/fixture"
+cp "$4" "$root/gui-old"
+cp "$5" "$root/gui-new"
 cd "$root"
 helper=/usr/libexec/subyard-veranda/update
 rule=/etc/polkit-1/rules.d/00-veranda-test.rules
@@ -233,4 +236,24 @@ status 0.1.1
 echo 'outlived caller'
 expect previous ok </dev/null
 status 0.1.0
+for v in old new; do
+    grep -aq VERANDA_UNSIGNED_TEST_ORIGIN "gui-$v"
+    install -m755 "gui-$v" "$v/usr/bin/subyard-veranda"
+    dpkg-deb -Zgzip -b "$v" "gui-$v.deb"
+done
+install -m755 /usr/bin/false new/usr/bin/subyard-veranda
+dpkg-deb -Zgzip -b new broken.deb
+dpkg --install gui-old.deb
+for case in gui-new retry restore broken; do
+    if [[ $case = retry || $case = restore ]]; then
+        dpkg --unpack gui-new.deb
+    fi
+    runuser -u veranda-test -- env GDK_BACKEND=x11 GSK_RENDERER=cairo \
+        dbus-run-session -- xvfb-run -a python3 "$source_tree/dev/e2e/veranda-update.py" "$case" "$source_tree"
+    if [[ $case = broken || $case = restore ]]; then
+        status 0.1.0
+    else
+        cmp gui-new /usr/bin/subyard-veranda
+    fi
+done
 echo 'update lane passed'

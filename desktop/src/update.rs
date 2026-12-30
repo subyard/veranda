@@ -48,12 +48,19 @@ pub fn check(proxy: &Proxy, skipped: Option<String>) -> Result<Option<Offer>, Fa
     if version <= running() || skipped == Some(version.to_string()) {
         return Ok(None);
     }
+    offer(&source, version).map(Some)
+}
+pub fn again(proxy: &Proxy, version: &str) -> Result<Offer, Failure> {
+    let cancel = AtomicBool::new(false);
+    offer(&source(proxy, &cancel), Version::parse(version).unwrap())
+}
+fn offer(source: &Releases<'_>, version: Version) -> Result<Offer, Failure> {
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         "amd64"
     };
-    source.offer(version, arch).map(Some)
+    source.offer(version, arch)
 }
 
 #[test]
@@ -79,9 +86,14 @@ pub fn fetch(
     proxy: &Proxy,
     cancel: &AtomicBool,
     offer: Offer,
+    old: Option<String>,
     mut progress: impl FnMut(u64),
 ) -> Result<Frame, Failure> {
-    source(proxy, cancel).fetch(offer, running(), &mut |n, _| progress(n))
+    source(proxy, cancel).fetch(
+        offer,
+        old.and_then(|s| Version::parse(&s)).unwrap_or_else(running),
+        &mut |n, _| progress(n),
+    )
 }
 
 pub struct ResultLine {
@@ -138,7 +150,13 @@ pub fn install(frame: Option<Frame>, stage: impl Fn(&str)) -> ResultLine {
             String::from_utf8_lossy(&out.stderr[out.stderr.len().saturating_sub(2048)..])
                 .into_owned();
         if let Some(code) = authorization(Ok(out.status)) {
-            result.code = code;
+            result.code = if code == Code::Unauthorized
+                && result.detail.contains("No authentication agent found")
+            {
+                Code::NoAgent
+            } else {
+                code
+            };
         } else if !out.status.success() && result.code == Code::Ok {
             result.code = Code::System;
         }
@@ -171,4 +189,60 @@ pub fn restart(version: &str) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     false
+}
+
+pub fn installed(version: &str) -> bool {
+    Command::new("/usr/bin/dpkg-query")
+        .env_clear()
+        .args(["-W", "-f=${Version} ${db:Status-Status}", "subyard-veranda"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && out.stdout == format!("{version} installed").as_bytes()
+        })
+}
+
+impl ResultLine {
+    pub fn reason(&self) -> String {
+        match self.code {
+            Code::Dismissed | Code::Unauthorized => format!(
+                "Nothing was installed. Veranda {} keeps running.",
+                product_version()
+            ),
+            Code::Busy => "The system installs other software. Try again.".into(),
+            Code::NoAgent => "No program can ask for the administrator password.".into(),
+            Code::CannotCheck => "This Veranda cannot check the new release.".into(),
+            Code::NotOriginal | Code::NotNewer | Code::Input => {
+                "This is not the original release.".into()
+            }
+            Code::Backup => "Could not save the current version. Nothing was installed.".into(),
+            _ => {
+                let what = if self.code == Code::Space {
+                    "Not enough space for Veranda in /var/cache or on the system disk."
+                } else {
+                    "The installation did not finish."
+                };
+                format!(
+                    "{what} Veranda {}.\n{}",
+                    self.installed,
+                    veranda_lib::words::visible(&self.detail)
+                )
+            }
+        }
+    }
+}
+
+pub fn restore(
+    copy: &veranda_lib::connections::BeforeRestart,
+    root: std::path::PathBuf,
+    failed: &str,
+    old: &str,
+) -> Result<(), veranda_lib::local_fleet::NativeError> {
+    use crate::state::AppState;
+    copy.restore()?;
+    let store = veranda_lib::connections::ConnectionStore::new(root);
+    let bytes = store.desktop_document()?;
+    let mut state = AppState::decode(&bytes)?;
+    state.update.skipped = Some(failed.into());
+    state.update.pending = Some((failed.into(), old.into()));
+    store.save_desktop_document(&bytes, &state.encode()?)
 }

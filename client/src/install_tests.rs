@@ -648,12 +648,12 @@ fn the_report_decides_before_the_user_is_asked() {
         failure(tools),
         Failure::MissingTools(vec!["flock".into(), "tar".into()])
     );
-    let refusal = json!([{"code": "unsafe-runtime-root", "text": "not \u{202e}yours\n"}]);
+    let refusal = json!([{"code": "unsafe-runtime-root", "text": "not \u{202e}yours\n\u{180e}\u{200c}\u{200d}"}]);
     assert_eq!(
         failure(json!({"refusals": refusal, "missingTools": ["tar"]})),
         Failure::Refused(vec![Refusal {
             code: "unsafe-runtime-root".into(),
-            text: "not \u{fffd}yours\u{fffd}".into()
+            text: "not \u{fffd}yours\u{fffd}\u{fffd}\u{200c}\u{200d}".into()
         }])
     );
     for change in [

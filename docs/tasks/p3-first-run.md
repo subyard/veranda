@@ -2,8 +2,8 @@
 
 **Goal:** a user who installed only Veranda gets a yard that is visible in their app, without a
 terminal.
-**Status:** The client library verifies, installs and updates Subyard locally and over pinned SSH.
-The first page and dialogs remain.
+**Status:** in progress: the client library verifies, installs and updates Subyard locally and over
+pinned SSH. The first page and dialogs remain.
 
 ## Facts
 - Design: [design/first-run.md](design/first-run.md), scenes in [design/README.md](design/README.md#mockup).
@@ -30,6 +30,9 @@ The first page and dialogs remain.
    selected, connect. It continues after a restart.
 4. [ ] Create an SSH key for this computer; Veranda starts the system tools and never reads the
    private key.
+5. [ ] Include installations in the window’s close check. `Client::executing()` does not cover an
+   installation, so the window can close without asking.
+6. [ ] Run `dev/e2e/veranda-install.sh` on disposable machines in CI. No workflow runs it yet.
 
 ## Acceptance
 - On clean disposable VMs with Ubuntu 24.04 and Debian 13 the assistant ends with a working yard, on

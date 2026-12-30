@@ -154,8 +154,8 @@ impl Failure {
             Self::NotDelivered(_) => "The files did not arrive. Nothing was installed.",
             Self::Busy => "Another installation is running there. Try again when it has ended.",
             Self::NeedsAdministrator => {
-                "This update needs the administrator password. The installed version stays in use. \
-                 To update, run this in a terminal on that computer: yard update"
+                "This update needs the administrator password. Veranda cannot ask for it here yet. \
+                 The installed version stays in use."
             }
             Self::Installer(_) => {
                 "The installer stopped with an error. Check again what is installed."
@@ -673,13 +673,15 @@ fn lines(output: &[u8]) -> Vec<String> {
 }
 /// Text of another computer: short, on one line and in its written order.
 fn shown(text: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
     text.chars()
         .take(TEXT_LIMIT)
-        .map(|c| if hidden(c) { '\u{fffd}' } else { c })
+        .map(|c| {
+            if c.is_control() || crate::words::hidden(c) {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 

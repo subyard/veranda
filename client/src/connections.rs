@@ -263,12 +263,22 @@ impl ConsentedConnection {
         step: ssh::InstallStep,
         version: crate::download::Version,
     ) -> Result<Command, NativeError> {
+        // A navigation save can briefly hold the same lock. Retry only contention,
+        // always checking the registration against the key the user reviewed.
+        if let Some(record) = &self.repair {
+            let store = ConnectionStore::new(self.root.clone());
+            let deadline = self
+                .expires
+                .min(Instant::now() + Duration::from_millis(250));
+            while let Err(error) = store.require_registered(record) {
+                if error.code != "connection_store_busy" || Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         if Instant::now() >= self.expires {
             return Err(expired_installation());
-        }
-        // The user agreed to install under the key that this registration has.
-        if let Some(record) = &self.repair {
-            ConnectionStore::new(self.root.clone()).require_registered(record)?;
         }
         self.verify_pin(&self.pin_file)?;
         ssh::install_command(
@@ -2169,6 +2179,28 @@ mod tests {
         fixture.store.remove(&removal.token, true).unwrap();
         assert_eq!(install(&removed).err().unwrap().code, "connection_changed");
     }
+    #[test]
+    fn an_installation_waits_for_a_brief_store_write() {
+        let mut fixture = Fixture::new();
+        let record = fixture.register();
+        let session = fixture.store.registered_installation(&record.id).unwrap();
+        let lock = StoreLock::acquire(&fixture.store.root).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(lock);
+        });
+        let result = session.install_command(ssh::InstallStep::Check, crate::download::OLDEST);
+        writer.join().unwrap();
+        result.unwrap();
+
+        // A persistent lock still prevents the command from starting.
+        let _lock = StoreLock::acquire(&fixture.store.root).unwrap();
+        let error = session
+            .install_command(ssh::InstallStep::Check, crate::download::OLDEST)
+            .unwrap_err();
+        assert_eq!(error.code, "connection_store_busy");
+    }
+
     #[test]
     fn an_installation_session_ends_after_its_hour() {
         let mut fixture = Fixture::new();

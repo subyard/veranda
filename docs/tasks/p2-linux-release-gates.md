@@ -45,5 +45,21 @@ Windows and macOS platform acceptance are deferred.
 10. [ ] Release workflow: a version tag builds the packages for amd64 and arm64, signs their origin and publishes
    them with what [p2-self-update.md](p2-self-update.md) needs. The operator starts each release.
 
+## Release contract for installed copies
+
+- Protect `v*` tag creation. Use a new stable `vMAJOR.MINOR.PATCH` above every earlier release.
+  The package version is the tag without the v. Build on a GitHub-hosted runner in
+  `subyard/veranda/.github/workflows/release.yml` at that tag.
+- Attach `subyard-veranda_VERSION_amd64.deb` and `subyard-veranda_VERSION_arm64.deb` (each at
+  most 40 MiB) and `update.json` (at most 64 KiB). Its form is
+  `{"schema":1,"version":"0.1.0","notes":"Plain text","size":{"amd64":123,"arm64":456}}`,
+  with actual package sizes in bytes.
+- Attach `subyard-veranda_VERSION.sigstore.json` (at most 256 KiB), the public Sigstore bundle
+  from actions/attest with one SLSA v1 build statement naming all three files and their SHA-256.
+  Keep these names, schema, tag form and workflow path stable for installed clients.
+- Before publishing the complete draft as an immutable release selected by `releases/latest`,
+  run the new package's unprivileged `update check` against the files on each architecture.
+  From the second release on, require the previous release's helper to accept them too.
+
 ## Acceptance
 - Every gate passes on the same release candidate on X11 and Wayland.

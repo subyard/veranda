@@ -51,9 +51,10 @@ Current decisions only. Change an entry in place when a decision changes.
   owner authorizes the computer's key by a reviewed plan, and the SSH connection goes through the
   owner. Tailscale is only for phones and other computers.
 - The administrator password is entered in a Veranda dialog and passed to `sudo` through its helper
-  mechanism. It is never stored, logged or sent as an RPC parameter. No permanent root helper is
-  installed.
-- That helper is a small program of the package without GTK, owned by root:
+  mechanism. It is never stored, logged or sent as an RPC parameter. Veranda installs no service that runs as
+  root. Its package has one program that root runs for an update of Veranda, after the system asked
+  for the password.
+- The password helper is a small program of the package without GTK, owned by root:
   `/usr/libexec/subyard-veranda/askpass`. It passes the question to the open window over a private
   socket and prints the answer. It has no dialog of its own: without the window nobody is asked and the
   step fails. A helper that others could change is not used, and Veranda says so.
@@ -112,6 +113,28 @@ Current decisions only. Change an entry in place when a decision changes.
 - First installation needs no administrator password. The standalone installer cannot use the
   password dialog of an RPC session. If an update requires a password before it can proceed, the
   client reports `NeedsAdministrator` and the installed version stays in use.
+
+## Updating Veranda
+
+- The desktop checks for a stable release and asks before downloading the package. Only an installed
+  Linux DEB can update itself. Other installations offer the release page.
+- Each polkit authorization permits one action of the package's update helper, either installing a
+  newer Veranda or restoring the one previous package that root made from the installed files.
+  The helper takes no path, version or digest from the caller. It checks its own bounded copy again
+  before any package tool reads it. Failure to make a backup stops the update.
+- The program fixes the addresses, file names and signer. Both processes verify SHA-256 subjects,
+  SLSA build provenance, certificate and public log offline against the compiled Sigstore roots.
+  Only GitHub-hosted builds of `.github/workflows/release.yml` in `subyard/veranda` at
+  `refs/tags/vVERSION` count. Repository and owner IDs must also match. GitHub controls who can
+  sign through the workflow. Protected tags and immutable releases matter for that reason.
+- A hidden release delays an update. A withdrawn signature remains valid, so a correction needs
+  a higher version. When the installed roots no longer recognize the signing keys, one manual
+  installation from the release page is necessary.
+- Until package management begins, failures leave the installation alone. Veranda never interrupts
+  the package manager and reports the version and state that dpkg actually records.
+  The old process stays alive until the new window appears and can restore the package and saved
+  state if startup fails. If the old process also dies during that interval, recovery can require
+  a manual installation.
 
 ## Protected streams
 

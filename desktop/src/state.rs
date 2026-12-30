@@ -75,6 +75,8 @@ impl Appearance {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "crate::update::Preferences::empty")]
+    pub update: crate::update::Preferences,
     schema: u32,
     /// Left out at its default, so that an earlier Veranda still reads the document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +95,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
+            update: Default::default(),
             appearance: None,
             advanced: false,
             drafts: vec![],

@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod shared_page;
 mod sharing;
+mod update;
 use action::{Action, Callback};
 use add_project::AddProjectDialog;
 use adw::prelude::*;
@@ -94,6 +95,7 @@ enum Front {
 }
 
 struct Window {
+    updates: update::Updates,
     probe: Probe,
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
@@ -1495,6 +1497,7 @@ impl Window {
                 }
                 model.initialize(selection.map(|selection| *selection));
                 *self.model.borrow_mut() = model;
+                self.start_updates();
                 self.answered();
                 self.events();
                 let missing = self.model.borrow_mut().load_missing();
@@ -1705,7 +1708,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         window.present();
         return;
     }
-    let (worker, updates) = Worker::start(root, probe.clone());
+    let (worker, replies) = Worker::start(root, probe.clone());
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Subyard Veranda")
@@ -1721,7 +1724,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     navigator.list.set_sensitive(false);
     let menu = gtk::MenuButton::builder()
         .icon_name("veranda-menu-symbolic")
-        .menu_model(&menu::main_menu())
+        .menu_model(&menu::main_menu(0))
         .primary(true)
         .tooltip_text(names::MENU)
         .build();
@@ -1818,6 +1821,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     shared_tabs.set_visible(false);
     shared_narrow.set_visible(false);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
+    let updates = update::Updates::new(menu);
+    workspace_content.append(&updates.banner);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
     workspace_content.append(&storage);
@@ -1906,6 +1911,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("object", Some(&actions));
     let view = Rc::new(Window {
+        updates,
         probe,
         settings,
         environments,
@@ -1987,7 +1993,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     view.connect_signals();
     glib::spawn_future_local(async move {
         let mut started = false;
-        while let Ok(update) = updates.recv().await {
+        while let Ok(update) = replies.recv().await {
             if matches!(update, Update::Closed) {
                 view.closed.set(true);
                 view.window.close();
@@ -2250,6 +2256,7 @@ impl Window {
 
     fn connect_menu(&self) {
         let global = gio::SimpleActionGroup::new();
+        self.connect_updates(&global);
         for (name, open) in [
             ("about", menu::about as fn(&ApplicationWindow)),
             ("shortcuts", menu::shortcuts),

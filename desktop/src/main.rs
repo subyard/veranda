@@ -1,5 +1,6 @@
 mod icons;
 mod placeholder;
+mod proxy;
 mod window;
 use adw::prelude::*;
 use adw::Application;

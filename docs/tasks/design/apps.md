@@ -47,11 +47,11 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 
 ## Create yard
 
-Show the apps found here that the host offers, switched on by default. Explain that the yard is
-created first. If it is stopped, offer a separate Start yard review. Wait for a running yard,
-then ask for confirmation of each available app. List skipped choices above the rows on Apps
-and explain the reason in each row. Clear the notice when dismissed or when the apps run. Keep an unchecked choice across a temporary loss of the profile list and
-carry the selection into a renewed review for the same creation. Never resume after leaving, discarding a review or a failed operation.
+Show the apps found here that the host offers, selected by default. Keep choices across a
+temporary loss of the profile list and a renewed creation review. After creation, open Apps
+once if the user stayed. List the chosen apps until they run or the user dismisses the notice.
+Include unsupported apps and explain why in their rows. A stopped yard offers Start yard.
+Only the user opens a review, through the ordinary button or switch.
 
 ## Turning on and off
 

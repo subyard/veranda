@@ -352,7 +352,7 @@ impl Tries {
         let pause = Duration::from_secs(*PAUSES.get(self.made(cause))?);
         Some(Again { cause, pause })
     }
-    pub fn after_change(&self, ended: Instant) -> Option<Again> {
+    pub(crate) fn after_change(&self, ended: Instant) -> Option<Again> {
         self.next(Cause::Ended(ended))
     }
     fn given_up(&self, cause: Option<Cause>) -> bool {
@@ -1375,26 +1375,6 @@ pub fn matches_change(apps: &YardApps, command: &str, arguments: &[String]) -> O
         }
         _ => None,
     }
-}
-
-/// Only the newly created yard can say which of the chosen apps it can start.
-pub fn start(apps: &YardApps, profile: &str) -> Option<Plan> {
-    let list = apps.resources.value().ok()?;
-    let resource = list.resources.iter().find(|r| r.profile == profile)?;
-    if !list.running
-        || !resource.unsupported.is_empty()
-        || position(resource) != Some(false)
-        || !resource.plans(&resource.bring_up)
-    {
-        return None;
-    }
-    Some(Plan {
-        yard: (apps.connection.clone(), apps.yard.clone()),
-        command: resource.command.clone(),
-        arguments: vec![resource.bring_up.clone()],
-        ends: None,
-        app_change: true,
-    })
 }
 
 #[cfg(test)]

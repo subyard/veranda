@@ -890,7 +890,8 @@ impl Window {
         if !operation.verified(request, result.as_deref()) {
             return;
         }
-        if !operation.next_apps.is_empty() {
+        let creation = !operation.next_apps.is_empty();
+        if creation {
             self.verified_apps(operation, result.as_deref().ok());
         }
         let finished =
@@ -902,7 +903,11 @@ impl Window {
         });
         let settled = operation.settled;
         drop(operations);
-        self.continue_apps();
+        if creation {
+            // The new yard may already be open when verification completes.
+            self.render_pages();
+            self.arrive();
+        }
         if settled {
             self.save_state();
         }
@@ -1121,7 +1126,6 @@ impl Window {
     }
 
     pub(super) fn discard_operation(&self) {
-        self.leave_chain();
         let mut operations = self.operation.borrow_mut();
         let Some(operation) = operations.as_mut() else {
             return;

@@ -29,14 +29,14 @@ allow five further reads after 0, 5, 15, 30 and 60 seconds. A later reading can 
 while it is displayed. Refresh in the result bar waits for a new read. Reopening Apps starts a new
 read and labels earlier results.
 
-The creation plan sends one preset. App choices stay in memory. Only after a completed creation
-and a matching host, name and new yard ID can Veranda ask for an app plan. The new yard's
-resource list determines which choices can run. A stopped yard gets a Start yard review first.
-Wait for confirmation and a running yard before offering an app. Each plan needs its own review.
-The page names skipped apps above the list until they run, the notice is dismissed or the window
-closes. The notice belongs to that yard identity and connection. Navigation,
-discard, failure or a contradicted result ends the sequence. A confirmed result allows the next
-review, as does a state still unknown after the final check. See the [Apps design](tasks/design/apps.md).
+The creation plan sends one preset. Chosen apps stay with that review in memory until a
+completed creation is confirmed by host, yard name and new yard ID. A failed read leaves
+the choices available for Refresh state. Once confirmed, they belong to the connection,
+host and yard identity. If the user stayed, open Apps once when the yard appears in the
+navigator. The user starts the yard or turns on an app through its ordinary control and
+review. Only a current reading showing an app running removes it from the notice.
+Dismiss notice clears the remaining choices for that yard. Closing the window clears all
+choices. See the [Apps design](tasks/design/apps.md).
 
 ## Native client checks
 

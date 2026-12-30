@@ -1393,24 +1393,6 @@ fn an_app_that_cannot_run_here_has_a_switch_only_to_turn_it_off() {
 }
 
 #[test]
-fn the_next_review_only_starts_an_offered_app_that_is_off() {
-    let mut yard = Yard::new(&[machine()]);
-    assert!(start(&yard.apps(), "orca").is_none());
-    assert!(start(&yard.apps(), "herdr").is_none());
-    yard.resources[0]["state"] = json!("unknown");
-    assert!(start(&yard.apps(), "herdr").is_none());
-    yard.resources[0]["selected"] = json!(false);
-    let plan = start(&yard.apps(), "herdr").unwrap();
-    assert_eq!(words(&plan), "herdr up");
-    assert_eq!(plan.yard().1, Some(yard.yard.key()));
-    yard.resources[0]["plannable"] = json!([]);
-    assert!(start(&yard.apps(), "herdr").is_none());
-    yard.resources[0]["plannable"] = json!(["up"]);
-    yard.resources[0]["unsupported"] = json!([{"code":"policy-disabled","text":"Unavailable."}]);
-    assert!(start(&yard.apps(), "herdr").is_none());
-}
-
-#[test]
 fn a_repair_is_not_a_switch_even_when_both_ask_for_the_same_verb() {
     let repair = Yard::with(machine(), |y| y.found(&["linger"])).row();
     let start = Yard::with(machine(), |y| {

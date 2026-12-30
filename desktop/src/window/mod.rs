@@ -676,7 +676,7 @@ impl Window {
         self.finder.follow(|query| self.find(query));
         self.keep_focus(focus);
         self.rendering.set(false);
-        self.continue_apps();
+        self.arrive();
     }
 
     fn render_navigation(&self, model: &Model, selection: &NavKey) {
@@ -1001,7 +1001,6 @@ impl Window {
 
     /// Opens an object that the user chose in the navigator or on a page.
     fn choose(&self, connection: Option<String>, yard: Option<YardKey>) {
-        self.leave_chain();
         self.apps.reset();
         let finished = |flow: &Flow| flow.phase == Phase::Done;
         if self.flow.borrow().as_ref().is_some_and(finished) {
@@ -1062,7 +1061,6 @@ impl Window {
     }
     /// Puts a page about all hosts before the selected object. The caller renders it.
     fn leave_object(&self, front: Front) {
-        self.leave_chain();
         self.apps.reset();
         let finished = |flow: &Flow| flow.phase == Phase::Done;
         if self.flow.borrow().as_ref().is_some_and(finished) {
@@ -2042,7 +2040,7 @@ impl Window {
             let weak = view.weak.borrow().clone();
             glib::idle_add_local_once(move || {
                 if let Some(view) = weak.upgrade() {
-                    view.continue_apps();
+                    view.arrive();
                 }
             });
         });
@@ -2177,7 +2175,6 @@ impl Window {
             };
             if let Some(tab) = stack.visible_child_name() {
                 if view.model.borrow_mut().select_tab(tab.to_string()) {
-                    view.leave_chain();
                     view.render_pages();
                     view.worker
                         .borrow()

@@ -216,21 +216,15 @@ for check in \
   apps_of_a_yard_stay_in_environments_without_a_resource_list \
   apps_of_a_yard_keep_focus_checks_and_read_again_on_return \
   apps_of_a_yard_follow_creation_after_enter_password \
-  apps_of_a_yard_stop_the_chain_when_the_first_app_is_denied \
   apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up \
   apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt \
   apps_of_a_yard_stop_showing_a_read_after_the_host_fails \
-  apps_of_a_yard_wait_for_the_last_unknown_result_before_the_next_review \
   apps_of_a_yard_start_before_one_app \
-  apps_of_a_yard_start_before_two_apps \
-  apps_of_a_yard_stop_when_start_is_discarded \
-  apps_of_a_yard_wait_for_running_resources \
   apps_of_a_yard_name_skipped_apps \
   apps_of_a_yard_explain_unreadable_apps \
-  apps_of_a_yard_end_on_connect \
-  apps_of_a_yard_skip_an_app_without_a_plan \
-  apps_of_a_yard_limit_the_wait_for_a_running_yard \
-  apps_of_a_yard_explain_a_failed_start \
+  apps_of_a_yard_keep_choices_after_refreshing_creation \
+  apps_of_a_yard_keep_choices_after_a_refused_plan \
+  apps_of_a_yard_keep_choices_after_dismissing_creation \
   apps_of_a_yard_renew_between_on_and_off \
   apps_of_a_yard_resume_checks_after_dismiss \
   apps_of_a_yard_verify_a_switch_once_after_leaving \

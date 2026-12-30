@@ -6311,27 +6311,13 @@ fn apps_of_a_yard_follow_the_service_and_review_the_loss() {
         .any(|w| w.is::<gtk::Switch>() && w.widget_name().ends_with(" Herdr")));
     f.app_picture("unknown");
 }
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_are_reviewed_separately_after_creation() {
-    creation_reviews("up");
-}
 
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_stop_the_chain_when_the_first_app_is_denied() {
-    creation_reviews("down");
-}
+const CREATE_APPS: &str =
+    "After the yard is created, its page Apps lists them. Turn on each app there.";
+const CHOSEN_APPS: &str = "Chosen for this yard, not turned on yet: Herdr, Orca.";
+const CHOSEN_HERDR: &str = "Chosen for this yard, not turned on yet: Herdr.";
 
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_wait_for_the_last_unknown_result_before_the_next_review() {
-    creation_reviews("unknown");
-}
-fn creation_reviews(state: &str) {
-    if state == "connect" {
-        std::env::set_var("VERANDA_SLOW_RETRY", "1");
-    }
+fn created_yard(state: &str) -> Fixture {
     let f = Fixture::open(&["default"]);
     for file in ["herdr-app", "orca-ide"] {
         f.set(file, "#!/bin/sh\nexit 1\n");
@@ -6346,12 +6332,10 @@ fn creation_reviews(state: &str) {
     f.refresh();
     f.set("requests", "");
     ActionRowExt::activate(&f.row("Create yard…"));
-    f.wait("detected", || {
-        f.shows("confirm starting the yard if needed, then each app is shown")
-    });
+    f.wait("detected", || f.shows(CREATE_APPS));
     assert!(f.app_switch("Herdr").is_active() && f.app_switch("Orca").is_active());
     f.find::<adw::EntryRow>().set_text("other");
-    if state == "one" {
+    if state == "renew" {
         f.app_picture("create");
     }
     f.app_switch("Orca").set_active(false);
@@ -6366,150 +6350,128 @@ fn creation_reviews(state: &str) {
     f.wait("Orca offered again", || f.shows("Orca"));
     assert!(!f.app_switch("Orca").is_active());
     f.app_switch("Orca").set_active(true);
-    let stopped = matches!(
-        state,
-        "one" | "two" | "discard" | "delayed" | "timeout" | "failed"
-    );
-    if state == "one" {
+
+    let stopped = state == "stopped";
+    if stopped {
         f.app_switch("Orca").set_active(false);
     }
-    f.set("plan-seconds", "2");
+    let renew = state == "renew";
+    if renew {
+        f.set("plan-seconds", "2");
+    }
     f.click("Review plan");
     f.wait("creation", || {
         f.shows("Create yard other on this computer?")
     });
     assert_eq!(f.requested("operation.plan"), 1);
-    f.unset("plan-seconds");
-    f.wait("expiry", || f.button("Review again").is_some());
-    f.click("Review again");
-    f.wait("renewed", || {
-        f.button("Create yard").is_some_and(|b| b.is_sensitive())
-    });
+    if renew {
+        f.unset("plan-seconds");
+        f.wait("expiry", || f.button("Review again").is_some());
+        f.click("Review again");
+        f.wait("renewed", || f.is_open("Create yard"));
+    }
     f.click("Create yard");
     f.wait("sent", || f.requested("operation.execute") == 1);
     let mut yard = yard_id('2');
-    if stopped {
-        f.services("stopped");
-        yard.insert_str(1, r#""state":"STOPPED","#);
-    } else if state == "vm" {
-        f.services("new-vm");
-        yard.insert_str(1, r#""kind":"vm","#);
-    } else if state == "no-plan" {
-        let mut apps: serde_json::Value =
-            serde_json::from_slice(&fs::read(f.root.join("apps")).unwrap()).unwrap();
-        apps["resources"][0]["plannable"] = serde_json::json!([]);
-        f.set("apps", &apps.to_string());
-    } else if state == "missing" {
-        f.set("apps", "{}");
+    match state {
+        "stopped" => {
+            f.services("stopped");
+            yard.insert_str(1, r#""state":"STOPPED","#);
+        }
+        "vm" => {
+            f.services("new-vm");
+            yard.insert_str(1, r#""kind":"vm","#);
+        }
+        "missing" => f.set("apps", "{}"),
+        "unread" => f.set("unloaded", ""),
+        _ => {}
     }
     f.yards_with("yards", &[("default", "{}".into()), ("other", yard)]);
     f.set("finish", "");
-    if stopped {
-        f.wait("start review", || {
-            f.shows("Start yard other on this computer?")
+    if state == "unread" {
+        f.wait("unread creation", || {
+            f.shows("Not confirmed") && f.shows("could not be read")
         });
-        assert_eq!(f.requested("operation.execute"), 1);
-        if state == "discard" {
-            f.click("Discard");
-            f.wait("closed", || f.dialogs() == 0);
-            f.refresh();
-            assert_eq!(f.requested("operation.plan"), 3);
-            return;
-        }
-        if state == "one" {
-            f.app_picture("create-stopped");
-        }
-        if state == "failed" {
-            f.set("fail-send", "");
-        }
-        if state != "delayed" && state != "timeout" {
-            f.services("off");
-        }
-        let before = f.requested("resource.list");
-        f.buttons("Start yard")
-            .into_iter()
-            .find(|b| b.ancestor(adw::Dialog::static_type()).is_some())
-            .unwrap()
-            .emit_clicked();
-        if state == "timeout" || state == "failed" {
-            f.wait("choices", || f.shows("Not set up: Herdr, Orca"));
-            assert_eq!(f.requested("operation.plan"), 3);
-            return;
-        }
-        if state == "delayed" {
-            f.wait("another read", || {
-                f.requested("resource.list") >= before + 2
-            });
-            f.services("off");
-        }
+        assert!(!f.shows(CHOSEN_APPS));
+        f.unset("unloaded");
+        f.click("Refresh state");
     }
-    if matches!(state, "vm" | "missing" | "no-plan") {
-        f.wait("notice", || f.shows("Not set up: Herdr"));
-        if state != "missing" {
-            f.wait("remaining app", || f.shows("Set up and start Orca"));
-            f.click("Discard");
-            f.wait("closed", || f.dialogs() == 0);
-            if state == "vm" {
-                f.app_picture("notice");
-            }
-            f.services("up");
-            f.click("Check again");
-            f.wait("resolved", || !f.shows("Not set up: Herdr"));
-        } else {
-            assert!(f.shows("Herdr, Orca"));
-            f.click("Dismiss notice");
-            f.refresh();
-            assert!(!f.shows("Not set up: Herdr"));
-        }
-        return;
-    }
-    f.wait("first app", || f.shows("Set up and start Herdr"));
-    let completed = if stopped { 2 } else { 1 };
-    assert_eq!(f.requested("operation.execute"), completed);
-    f.services(if stopped {
-        "up"
-    } else if state == "connect" {
-        "unknown"
-    } else {
-        state
+    let notice = if stopped { CHOSEN_HERDR } else { CHOSEN_APPS };
+    f.wait("chosen apps", || {
+        f.dialogs() == 0 && f.shows(notice) && f.requested("resource.list") > 0
     });
-    let before = f.requested("resource.list");
+    assert_eq!(f.requested("operation.plan"), if renew { 2 } else { 1 });
+    assert_eq!(f.requested("operation.execute"), 1);
+    f
+}
+fn ask_for_herdr(f: &Fixture) {
+    f.wait("switch", || {
+        f.shows("Not set up in this yard.")
+            && f.app_switch("Herdr").is_mapped()
+            && f.app_switch("Herdr").is_sensitive()
+    });
+    f.app_switch("Herdr").activate();
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_are_reviewed_separately_after_creation() {
+    let f = created_yard("renew");
+    f.wait("running", || f.shows("Not set up in this yard."));
+    f.app_picture("notice");
+    ask_for_herdr(&f);
+    f.wait("review", || f.is_open("Set up and start Herdr"));
+    assert_eq!(f.requested("operation.plan"), 3);
+    assert_eq!(f.requested("operation.execute"), 1);
+    f.services("up");
     f.click("Set up and start Herdr");
-    if state == "one" {
-        f.wait("done", || f.shows("Turned on Herdr in yard"));
-        assert_eq!(f.requested("operation.plan"), 4);
-        return;
-    }
-    if state == "connect" {
-        f.wait("waiting", || {
-            f.requested("resource.list") > before && f.shows("Checking the result")
-        });
-        f.click("Connect a server");
-        f.wait("address", || f.shows("Server address"));
-        f.click("Cancel");
-        f.wait("back", || !f.shows("Server address"));
-        f.services("up");
-        f.click("Check again");
-        f.wait("confirmed", || f.shows("Turned on Herdr in yard"));
-        f.pump(Duration::from_millis(500));
-        assert_eq!(f.requested("operation.plan"), 3);
-        return;
-    }
-    if state == "down" {
-        f.wait("denied", || f.shows("Not confirmed"));
-        assert!(f.shows("Not set up: Herdr, Orca"));
-        assert!(!f.shows("Set up and start Orca"));
-        assert_eq!(f.requested("operation.plan"), 3);
-        return;
-    }
-    f.wait("second app", || f.shows("Set up and start Orca"));
-    if state == "unknown" {
-        assert!(f.requested("resource.list") >= before + 6);
-    }
-    f.click("Discard");
-    f.wait("discard", || f.dialogs() == 0);
+    f.wait("only Orca left", || {
+        f.shows("Chosen for this yard, not turned on yet: Orca.")
+            && f.shows("Turned on Herdr in yard")
+    });
+    assert_eq!(f.requested("operation.plan"), 3);
+    f.click("Dismiss notice");
     f.refresh();
-    assert_eq!(f.requested("operation.execute"), completed + 1);
+    assert!(!f.shows("Chosen for this yard"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_choices_after_refreshing_creation() {
+    let f = created_yard("unread");
+    assert!(f.shows("Created yard other"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_choices_after_a_refused_plan() {
+    let f = created_yard("running");
+    f.set("refuse-plan", r#"{"code":"plan_stale","message":"stale"}"#);
+    ask_for_herdr(&f);
+    f.wait("refusal", || f.is_open("Review again"));
+    assert!(f.shows(CHOSEN_APPS) && !f.app_switch("Orca").is_active());
+    f.unset("refuse-plan");
+    f.click("Review again");
+    f.wait("another review", || f.is_open("Set up and start Herdr"));
+    f.discard();
+    f.refresh();
+    f.wait("unchanged", || {
+        f.dialogs() == 0 && f.shows(CHOSEN_APPS) && f.app_switch("Orca").is_sensitive()
+    });
+    assert!(!f.app_switch("Orca").is_active());
+    assert_eq!(f.requested("operation.execute"), 1);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_choices_after_dismissing_creation() {
+    let f = created_yard("running");
+    assert!(f.shows("Created yard other"));
+    f.wait("ready", || f.shows("Not set up in this yard."));
+    f.press_bar("Dismiss");
+    f.refresh();
+    assert!(f.shows(CHOSEN_APPS));
+    assert_eq!(f.requested("operation.plan"), 1);
 }
 
 #[test]
@@ -6524,9 +6486,7 @@ fn apps_of_a_yard_never_open_after_leaving_creation() {
     f.refresh();
     f.set("requests", "");
     ActionRowExt::activate(&f.row("Create yard…"));
-    f.wait("detected", || {
-        f.shows("confirm starting the yard if needed, then each app is shown")
-    });
+    f.wait("detected", || f.shows(CREATE_APPS));
     f.find::<adw::EntryRow>().set_text("other");
     f.click("Review plan");
     f.wait("creation", || {
@@ -6535,16 +6495,27 @@ fn apps_of_a_yard_never_open_after_leaving_creation() {
     f.click("Create yard");
     f.wait("sent", || f.requested("operation.execute") == 1);
     f.select(1);
-    f.select(0);
     f.yards_with(
         "yards",
-        &[("default", "{}".into()), ("other", yard_id('2'))],
+        &[
+            ("default", "{}".into()),
+            ("other", yard_id('2').replacen('{', r#"{"projects":[],"#, 1)),
+        ],
     );
     f.set("finish", "");
     f.wait("created", || f.shows("The host shows the result."));
     f.refresh();
     assert_eq!(f.requested("operation.plan"), 1);
     assert_eq!(f.dialogs(), 0);
+    f.stack().set_visible_child_name("Apps");
+    f.wait("original yard", || f.shows("Not set up in this yard."));
+    assert!(!f.shows(CHOSEN_HERDR));
+    f.select(2);
+    f.stack().set_visible_child_name("Apps");
+    f.wait("choices on return", || {
+        f.shows(CHOSEN_HERDR) && f.dialogs() == 0
+    });
+    assert_eq!(f.requested("operation.plan"), 1);
 }
 
 #[test]
@@ -6637,7 +6608,7 @@ fn apps_of_a_yard_follow_creation_after_enter_password() {
     f.asks(NO_HELPER, &[(PROMPT, &right)]);
     f.unset("privilege");
     ActionRowExt::activate(&f.row("Create yard…"));
-    f.wait("choices", || f.shows("each app is shown"));
+    f.wait("choices", || f.shows(CREATE_APPS));
     f.find::<adw::EntryRow>().set_text("other");
     f.click("Review plan");
     f.click("Create yard");
@@ -6653,7 +6624,7 @@ fn apps_of_a_yard_follow_creation_after_enter_password() {
     );
     f.set("finish", "");
     f.answer(&right);
-    f.wait("app review", || f.shows("Set up and start Herdr"));
+    f.wait("chosen app", || f.shows(CHOSEN_HERDR) && f.dialogs() == 0);
 }
 
 #[test]
@@ -6758,43 +6729,36 @@ fn apps_of_a_yard_stop_showing_a_read_after_the_host_fails() {
 #[test]
 #[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_start_before_one_app() {
-    creation_reviews("one");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_start_before_two_apps() {
-    creation_reviews("two");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_stop_when_start_is_discarded() {
-    creation_reviews("discard");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_wait_for_running_resources() {
-    creation_reviews("delayed");
+    let f = created_yard("stopped");
+    f.wait("manual start", || {
+        f.shows("Start the yard to see its apps.") && f.is_open("Start yard")
+    });
+    assert_eq!(f.requested("operation.plan"), 1);
+    assert!(f.shows(CHOSEN_HERDR));
+    f.app_picture("create-stopped");
 }
 
 #[test]
 #[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_name_skipped_apps() {
-    creation_reviews("vm");
+    let f = created_yard("vm");
+    f.wait("unsupported", || {
+        f.shows("Herdr works with container yards only.")
+    });
+    assert_eq!(f.requested("operation.plan"), 1);
+    assert!(f.shows(CHOSEN_APPS));
+    f.app_picture("notice-vm");
 }
 
 #[test]
 #[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_explain_unreadable_apps() {
-    creation_reviews("missing");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_end_on_connect() {
-    creation_reviews("connect");
+    let f = created_yard("missing");
+    f.wait("unreadable list", || {
+        f.shows("does not understand the answer")
+    });
+    assert!(f.shows(CHOSEN_APPS));
+    assert_eq!(f.requested("operation.plan"), 1);
 }
 
 #[test]
@@ -6852,22 +6816,4 @@ fn apps_of_a_yard_resume_checks_after_dismiss() {
     let before = f.requested("yard.readiness");
     f.click("Dismiss");
     f.wait("page check", || f.requested("yard.readiness") > before);
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_skip_an_app_without_a_plan() {
-    creation_reviews("no-plan");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_limit_the_wait_for_a_running_yard() {
-    creation_reviews("timeout");
-}
-
-#[test]
-#[ignore = "requires a private X11 display"]
-fn apps_of_a_yard_explain_a_failed_start() {
-    creation_reviews("failed");
 }

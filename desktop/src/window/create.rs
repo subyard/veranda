@@ -252,7 +252,7 @@ impl CreateDialog {
         );
         self.apps.set_visible(!found.is_empty());
         let title = heading("title-3");
-        title.set_text("Turn on in the new yard");
+        title.set_text("Apps for the new yard");
         self.apps.append(&title);
         let list = boxed();
         for profile in found {
@@ -270,7 +270,7 @@ impl CreateDialog {
         }
         self.apps.append(&list);
         self.apps.append(&quiet_text(
-            "After creation, you confirm starting the yard if needed, then each app is shown for confirmation.",
+            "After the yard is created, its page Apps lists them. Turn on each app there.",
         ));
     }
     pub fn present(&self, parent: &impl IsA<gtk::Widget>) {

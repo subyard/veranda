@@ -316,7 +316,6 @@ impl Window {
         if repair && id.is_none() {
             return;
         }
-        self.leave_chain();
         let next = self
             .next_flow
             .get()

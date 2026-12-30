@@ -13,15 +13,11 @@ enum Read {
     Services(Basis),
     Readiness(Basis),
     Result(u64),
-    Creation(Basis),
 }
 type Reply = Result<YardApps, NativeError>;
-struct Chain {
-    waiting: apps::Tries,
-    since: Instant,
+struct Arrive {
     request: u64,
     key: StateKey,
-    profiles: Vec<String>,
     opened: subyard_veranda::operation::Opened,
 }
 pub(super) struct Apps {
@@ -46,8 +42,8 @@ pub(super) struct Apps {
     pub(super) answer: RefCell<Option<(Basis, Reply)>>,
     timer: RefCell<Option<(Again, Read, glib::SourceId)>>,
     checking: RefCell<Option<(u64, Option<Basis>)>>,
-    chain: RefCell<Option<Chain>>,
-    skipped: Rc<RefCell<Vec<(StateKey, String)>>>,
+    arrival: RefCell<Option<Arrive>>,
+    wanted: Rc<RefCell<Vec<(StateKey, String)>>>,
     showing: Rc<RefCell<Option<StateKey>>>,
     notice: gtk::Box,
     missing: gtk::Label,
@@ -67,9 +63,9 @@ impl Apps {
         notice.append(&dismiss);
         notice.set_visible(false);
         page.append(&notice);
-        let skipped = Rc::new(RefCell::new(Vec::<(StateKey, String)>::new()));
+        let wanted = Rc::new(RefCell::new(Vec::<(StateKey, String)>::new()));
         let showing = Rc::new(RefCell::new(None));
-        let (items, key, panel) = (skipped.clone(), showing.clone(), notice.downgrade());
+        let (items, key, panel) = (wanted.clone(), showing.clone(), notice.downgrade());
         dismiss.connect_clicked(move |_| {
             items
                 .borrow_mut()
@@ -144,25 +140,16 @@ impl Apps {
             answer: RefCell::default(),
             timer: RefCell::default(),
             checking: RefCell::default(),
-            chain: RefCell::default(),
-            skipped,
+            arrival: RefCell::default(),
+            wanted,
             showing,
             notice,
             missing,
         }
     }
-    fn skip(&self, key: &StateKey, profiles: impl IntoIterator<Item = String>) {
-        let mut items = self.skipped.borrow_mut();
-        for profile in profiles {
-            let item = (key.clone(), profile);
-            if !items.contains(&item) {
-                items.push(item);
-            }
-        }
-    }
     fn show_notice(&self, key: Option<StateKey>) {
-        let skipped = self.skipped.borrow();
-        let names = skipped
+        let wanted = self.wanted.borrow();
+        let names = wanted
             .iter()
             .filter(|(k, _)| Some(k) == key.as_ref())
             .map(|(_, profile)| match profile.as_str() {
@@ -173,15 +160,12 @@ impl Apps {
             .collect::<Vec<_>>();
         self.showing.replace(key);
         self.notice.set_visible(!names.is_empty());
-        rows::set_text(&self.missing, &format!("Not set up: {}.", names.join(", ")));
-    }
-    fn failed(&self, op: &mut Operation) {
-        self.skip(
-            &op.key,
-            op.chosen_app
-                .take()
-                .into_iter()
-                .chain(std::mem::take(&mut op.next_apps)),
+        rows::set_text(
+            &self.missing,
+            &format!(
+                "Chosen for this yard, not turned on yet: {}.",
+                names.join(", ")
+            ),
         );
     }
     pub fn reset(&self) {
@@ -190,10 +174,12 @@ impl Apps {
         self.clear();
     }
     fn cancel_timer(&self) {
-        if !self.timer.borrow().as_ref().is_some_and(|(_, read, _)| {
-            matches!(read, Read::Result(_))
-                || matches!(read, Read::Creation(_)) && self.chain.borrow().is_some()
-        }) {
+        if !self
+            .timer
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, read, _)| matches!(read, Read::Result(_)))
+        {
             self.stop_timer();
         }
     }
@@ -322,7 +308,7 @@ impl Window {
         };
         if basis.as_ref() == Some(b) && !view.pending.get() && !checking {
             if let Ok(list) = apps.resources.value() {
-                view.skipped.borrow_mut().retain(|(key, profile)| {
+                view.wanted.borrow_mut().retain(|(key, profile)| {
                     apps.host != key.host
                         || apps.connection != key.connection
                         || apps.yard != key.yard
@@ -424,24 +410,6 @@ impl Window {
     }
 
     pub(super) fn schedule_app_result(&self) {
-        use subyard_veranda::operation::Outcome;
-        if let Some(op) = self.operation.borrow_mut().as_mut().filter(|op| {
-            op.command != "init"
-                && (op.chosen_app.is_some() || !op.next_apps.is_empty())
-                && matches!(
-                    op.outcome,
-                    Some(
-                        Outcome::Failed(_)
-                            | Outcome::Unknown
-                            | Outcome::NotPlanned(_)
-                            | Outcome::ReviewEnded
-                            | Outcome::NotSubmitted(_)
-                    )
-                )
-        }) {
-            self.apps.failed(op);
-            self.apps.show_notice(self.model.borrow().state_key());
-        }
         let next = self
             .operation
             .borrow()
@@ -468,11 +436,8 @@ impl Window {
             .as_ref()
             .is_some_and(|(waiting, target, _)| {
                 (*waiting == again && *target == read)
-                    || matches!(target, Read::Creation(_))
-                        && !matches!(read, Read::Creation(_))
-                        && self.apps.chain.borrow().is_some()
                     || matches!(target, Read::Result(_))
-                        && !matches!(read, Read::Result(_) | Read::Creation(_))
+                        && !matches!(read, Read::Result(_))
                         && self
                             .operation
                             .borrow()
@@ -487,7 +452,7 @@ impl Window {
         let target = read.clone();
         let pause = again.pause;
         #[cfg(test)]
-        let pause = if matches!(read, Read::Result(_) | Read::Creation(_)) {
+        let pause = if matches!(read, Read::Result(_)) {
             std::time::Duration::from_millis(if std::env::var_os("VERANDA_SLOW_RETRY").is_some() {
                 1800
             } else {
@@ -503,20 +468,6 @@ impl Window {
                 return;
             }
             let (basis, list) = match target {
-                Read::Creation(basis) => {
-                    let mut chain = view.apps.chain.borrow_mut();
-                    if let Some(chain) = chain
-                        .as_mut()
-                        .filter(|_| view.model.borrow().standing(&basis) == Standing::Current)
-                    {
-                        chain.waiting.begin(&again);
-                    } else {
-                        return;
-                    }
-                    drop(chain);
-                    view.read(true);
-                    return;
-                }
                 Read::Services(basis) => (basis, true),
                 Read::Readiness(basis) => (basis, false),
                 Read::Result(request) => {
@@ -565,26 +516,7 @@ impl Window {
         let Some((_, time)) = ended.as_ref().filter(|(key, _)| key == &op.key) else {
             return false;
         };
-        if !op.apps_read(*time, apps) {
-            return false;
-        }
-        if op.app_retry.is_none() {
-            if op.finding == Some(Finding::Denied) {
-                self.apps.failed(op);
-                self.apps.chain.take();
-            } else if !op.next_apps.is_empty() && op.from == self.model.borrow().opened() {
-                self.apps.chain.replace(Some(Chain {
-                    waiting: Default::default(),
-                    since: Instant::now(),
-                    request: op.request,
-                    key: op.key.clone(),
-                    profiles: std::mem::take(&mut op.next_apps),
-                    opened: op.from.clone(),
-                }));
-            }
-            op.chosen_app = None;
-        }
-        true
+        op.apps_read(*time, apps)
     }
 
     pub(super) fn app_result(&self, request: u64, answer: Reply) {
@@ -605,7 +537,6 @@ impl Window {
                 .is_ok_and(|apps| self.observe_apps(op, apps));
             if !accepted && op.finding.is_none() {
                 op.finding = Some(Finding::Unread);
-                self.apps.failed(op);
             }
             if let Some(b) = basis.filter(|b| {
                 accepted && self.apps_open() && self.model.borrow().standing(b) == Standing::Current
@@ -669,29 +600,17 @@ impl Window {
             false,
         )?;
         if let Some(op) = self.operation.borrow_mut().as_mut() {
-            op.chosen_app = None;
-            op.next_apps.clear();
             op.app_change = plan.app_change;
             op.ends = plan.ends().map(Into::into);
         }
         Ok(())
     }
-    pub(super) fn leave_chain(&self) {
-        self.apps.chain.take();
-        if let Some(op) = self.operation.borrow_mut().as_mut() {
-            op.chosen_app = None;
-            op.next_apps.clear();
-        }
-    }
-    // Carry choices forward only from a completed operation verified on the same host.
+    // Until the host confirms the new identity, Refresh can still settle this creation.
     pub(super) fn verified_apps(&self, op: &mut Operation, verified: Option<&Verified>) {
-        let profiles = std::mem::take(&mut op.next_apps);
-        if op.command == "start" && op.finding != Some(Finding::Confirmed) {
-            self.apps.skip(&op.key, profiles);
-            self.apps.show_notice(self.model.borrow().state_key());
+        if op.command != "init" || op.finding != Some(Finding::Confirmed) {
             return;
         }
-        let Some(now) = verified else {
+        let Some(now) = verified.filter(|now| now.fleet.owner.id == op.key.host) else {
             return;
         };
         let Some(yard) = op
@@ -699,206 +618,69 @@ impl Window {
             .yard
             .as_deref()
             .and_then(|name| now.fleet.owner.yard(name))
+            .filter(|yard| yard.id.is_some())
         else {
             return;
         };
-        if yard.id.is_none()
-            || op.key.host != now.fleet.owner.id
-            || op.from != self.model.borrow().opened()
-        {
-            return;
-        }
         let mut key = op.key.clone();
-        if op.command == "start" && op.key.yard != Some(yard.key()) {
-            self.apps.skip(&op.key, profiles);
-            return;
-        }
-        if !matches!(op.command.as_str(), "init" | "start")
-            || op.finding != Some(Finding::Confirmed)
-        {
-            return;
-        }
         key.yard = Some(yard.key());
-        self.apps.chain.replace(Some(Chain {
-            waiting: Default::default(),
-            since: Instant::now(),
-            request: op.request,
-            key,
-            profiles,
-            opened: op.from.clone(),
-        }));
+        self.apps
+            .wanted
+            .borrow_mut()
+            .extend(op.next_apps.drain(..).map(|name| (key.clone(), name)));
+        if op.from == self.model.borrow().opened() {
+            self.apps.arrival.replace(Some(Arrive {
+                request: op.request,
+                key,
+                opened: op.from.clone(),
+            }));
+        }
     }
-    // Verification and the navigator refresh are independent. Wait for both, then use
-    // the same plan path and focus rule as a press on a switch.
-    pub(super) fn continue_apps(&self) {
-        let Some(mut chain) = self.apps.chain.take() else {
+
+    // Verification and the navigator refresh can finish in either order. Only navigation
+    // depends on the user staying here. The choices already belong to the new yard.
+    pub(super) fn arrive(&self) {
+        let Some(arrival) = self.apps.arrival.take() else {
             return;
         };
         if self.closing.get()
             || self.front.get() != Front::Object
             || self.flow.borrow().is_some()
-            || self.model.borrow().opened() != chain.opened
+            || self.model.borrow().opened() != arrival.opened
             || !self
                 .operation
                 .borrow()
                 .as_ref()
-                .is_some_and(|op| op.request == chain.request)
+                .is_some_and(|op| op.request == arrival.request)
         {
-            return;
-        }
-        if self
-            .operation
-            .borrow()
-            .as_ref()
-            .is_some_and(|op| op.app_retry.is_some() || op.verifying())
-        {
-            self.apps.chain.replace(Some(chain));
             return;
         }
         if let Some(dialog) = self.window.visible_dialog() {
-            // A fast operation can finish during the previous review's closing animation.
-            // Only that review can defer the next one. Any other dialog ends the sequence.
+            // The creation review may still be closing.
             if dialog == *self.plan.dialog && !self.plan.open() {
-                self.apps.chain.replace(Some(chain));
+                self.apps.arrival.replace(Some(arrival));
             }
             return;
         }
-        if chain.opened.1.as_ref() != Some(&chain.key) {
-            let found = self.model.borrow().find(&chain.key).is_some();
-            if !found {
-                let model = self.model.borrow();
-                let waiting = self.apps.ended.borrow().as_ref().is_some_and(|(_, time)| {
-                    model
-                        .host()
-                        .snapshot
-                        .as_ref()
-                        .is_none_or(|snapshot| !snapshot.read.since(*time))
-                });
-                if waiting && model.host().error().is_none() {
-                    self.apps.chain.replace(Some(chain));
-                } else {
-                    self.skip_chain(chain);
-                }
-                return;
-            }
-            self.choose(chain.key.connection.clone(), chain.key.yard.clone());
-            self.stack.set_visible_child_name("Apps");
-            chain.opened = self.model.borrow().opened();
-            self.apps.chain.replace(Some(chain));
-            return;
-        }
-        if !self.apps_open() {
-            return;
-        }
-        let Some(basis) = self.model.borrow().basis() else {
-            if failure(self.model.borrow().host()).is_none() {
-                self.apps.chain.replace(Some(chain));
-            } else {
-                self.skip_chain(chain);
-            }
-            return;
-        };
-        let answer = self.apps.answer.borrow();
-        let Some((_, result)) = answer.as_ref().filter(|(b, _)| b == &basis) else {
-            self.apps.chain.replace(Some(chain));
-            return;
-        };
-        let Ok(apps) = result else {
-            drop(answer);
-            self.skip_chain(chain);
-            return;
-        };
-        if self.apps.pending.get() || self.checking_here(&self.model.borrow()) {
-            self.apps.chain.replace(Some(chain));
-            return;
-        }
-        if apps.host != chain.key.host
-            || apps.yard != chain.key.yard
-            || apps.connection != chain.key.connection
-        {
-            self.skip_chain(chain);
-            return;
-        }
-        if self
-            .apps
-            .ended
-            .borrow()
-            .as_ref()
-            .is_some_and(|(key, time)| key == &chain.key && !apps.read.since(*time))
-        {
-            self.apps.chain.replace(Some(chain));
-            return;
-        }
-        let Ok(list) = apps.resources.value() else {
-            drop(answer);
-            self.skip_chain(chain);
-            return;
-        };
-        use subyard_veranda::status::{yard_state, YardState};
-        let state = self.model.borrow().yard().map(|y| yard_state(y, None));
-        let started = self
-            .operation
-            .borrow()
-            .as_ref()
-            .is_some_and(|op| op.command == "start");
-        if state == Some(YardState::Stopped) && !list.running && !started {
-            drop(answer);
-            if self
-                .request_plan(
-                    Some(&basis),
-                    self.scope(),
-                    ("start".into(), vec![], None),
-                    false,
-                )
-                .is_ok()
+        if self.model.borrow().find(&arrival.key).is_none() {
+            let model = self.model.borrow();
+            let waiting = self.apps.ended.borrow().as_ref().is_some_and(|(_, time)| {
+                model
+                    .host()
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|snapshot| !snapshot.read.since(*time))
+            });
+            // Refresh keeps the previous error visible while it reads the host.
+            if model.host().phase == subyard_veranda::model::Phase::Reading
+                || waiting && model.host().error().is_none()
             {
-                self.operation.borrow_mut().as_mut().unwrap().next_apps = chain.profiles;
-            } else {
-                self.skip_chain(chain);
+                self.apps.arrival.replace(Some(arrival));
             }
             return;
         }
-        if !list.running || state != Some(YardState::Running) {
-            drop(answer);
-            if let Some(again) = chain.waiting.after_change(chain.since) {
-                self.apps.chain.replace(Some(chain));
-                self.again(again, Read::Creation(basis));
-            } else {
-                self.skip_chain(chain);
-            }
-            return;
-        }
-        let mut profiles = chain.profiles.into_iter();
-        let plan = profiles.find_map(|profile| {
-            if let Some(plan) = apps::start(apps, &profile) {
-                return Some((profile, plan));
-            }
-            if !list
-                .resources
-                .iter()
-                .any(|r| r.profile == profile && apps::position(r) == Some(true))
-            {
-                self.apps.skip(&chain.key, [profile]);
-            }
-            None
-        });
-        drop(answer);
-        if let Some((profile, plan)) = plan {
-            if self.app_plan(Some(&basis), &plan).is_ok() {
-                let mut operations = self.operation.borrow_mut();
-                let op = operations.as_mut().unwrap();
-                op.chosen_app = Some(profile);
-                op.next_apps = profiles.collect();
-            } else {
-                self.apps
-                    .skip(&chain.key, std::iter::once(profile).chain(profiles));
-            }
-        }
-        self.apps.show_notice(self.model.borrow().state_key());
-    }
-    fn skip_chain(&self, chain: Chain) {
-        self.apps.skip(&chain.key, chain.profiles);
-        self.apps.show_notice(self.model.borrow().state_key());
+        self.choose(arrival.key.connection, arrival.key.yard);
+        self.stack.set_visible_child_name("Apps");
     }
 }
 

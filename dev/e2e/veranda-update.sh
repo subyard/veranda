@@ -2,6 +2,7 @@
 # Disposable VM only. Supply both production DEBs, the test-origin helper
 # and both test-origin desktops, oldest first, built from this checkout.
 set -euo pipefail
+umask 022
 [[ $EUID = 0 && $# = 5 && -f /run/veranda-disposable ]]
 source_tree=$(realpath "$(dirname "$0")/../..")
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive

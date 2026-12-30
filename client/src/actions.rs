@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::fmt;
 
 const MAX_ADDRESS: usize = 2048;
-/// The longest name that Subyard 0.42.1 and 0.43.0 accept for a new project. Their contract gives
+/// The longest name that Subyard 0.43.0 and 0.44.0 accept for a new project. Their contract gives
 /// no limit, so this one is for the form only and never for what a host lists.
 const MAX_PROJECT: usize = 50;
 /// Names of transports, which are no hosts before a single colon.

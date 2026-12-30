@@ -2935,7 +2935,7 @@ pub struct ProfileLevel {
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     name: String,
-    /// Empty from owners before contract revision 7 and for a profile no level names.
+    /// Empty for a profile no level names.
     #[serde(default)]
     provenance: Vec<ProfileLevel>,
     #[serde(default)]

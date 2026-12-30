@@ -20,8 +20,8 @@ fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 fn unavailable<T>(function: Function) -> Part<T> {
-    let old = Subyard::new("0.42.1", CONTRACT_REVISION - 1, vec![]);
-    Part::Unavailable(old.offers(function).unwrap_err())
+    let owner = Subyard::new("0.43.0", CONTRACT_REVISION, vec![]);
+    Part::Unavailable(owner.offers(function).unwrap_err())
 }
 /// Offers what a repair needs.
 fn complete() -> Subyard {
@@ -144,7 +144,7 @@ fn only_a_current_check_without_unknown_answers_is_in_order() {
 }
 
 #[test]
-fn an_older_subyard_still_gives_the_number_of_problems() {
+fn an_owner_without_detailed_checks_still_gives_the_number_of_problems() {
     let part = unavailable(Function::YardChecks);
     let known = yard(Some(
         json!({"freshness":"current","observedAt":"T","findings":2,"unknown":0,"securityFail":true}),
@@ -157,7 +157,7 @@ fn an_older_subyard_still_gives_the_number_of_problems() {
     );
     assert_eq!(
         rows[0].detail.as_deref(),
-        Some("To see them: Needs Subyard 0.43.0 or newer. This server has 0.42.1.")
+        Some("To see them: This server does not offer this.")
     );
     assert_eq!(problem_count(&known), 3);
     // Without a number of its own, the row says what is missing.
@@ -607,11 +607,9 @@ fn a_problem_has_the_button_that_the_host_offers_only_while_it_is_current() {
 
 #[test]
 fn an_unfinished_update_is_said_and_has_its_way_out() {
-    let changes = |revision| {
-        let needs = Function::Changes.needs().iter();
-        let needs = needs.map(|need| need.as_str().to_owned()).collect();
-        Subyard::new("0.43.0", revision, needs)
-    };
+    let needs = Function::Changes.needs().iter();
+    let needs = needs.map(|need| need.as_str().to_owned()).collect();
+    let current = Subyard::new("0.43.0", CONTRACT_REVISION, needs);
     let row = |subyard: &Subyard, release: Known<Release>| {
         let checks = host_checks(&HostFacts {
             look: None,
@@ -625,19 +623,17 @@ fn an_unfinished_update_is_said_and_has_its_way_out() {
         });
         checks[1].clone()
     };
-    let current = changes(CONTRACT_REVISION);
     let state = |status: &str| {
         let release = read(json!({"status": status, "next": "yard migrate"}));
         row(&current, now(Some(&release)))
     };
-    // What an older Subyard cannot tell is said, with the way to it.
-    let old = changes(CONTRACT_REVISION - 1);
+    // The owner can still report its version when its release state is unavailable.
     let answer = unavailable(Function::ReleaseState);
-    let unknown = row(&old, now(Some(&answer)));
+    let unknown = row(&current, now(Some(&answer)));
     assert_eq!(unknown.state, CheckState::Ok);
     let detail = unknown.detail.unwrap();
     assert!(
-        detail.contains("cannot be read") && detail.contains("Needs Subyard"),
+        detail.contains("cannot be read") && detail.contains("does not offer this"),
         "{detail}"
     );
     for (status, shown, text) in [
@@ -670,10 +666,6 @@ fn an_unfinished_update_is_said_and_has_its_way_out() {
     }
     let button = |check: Check| check.offer.unwrap().action().button();
     assert_eq!(button(state("recovering")), "Finish update");
-    // An older Subyard cannot be asked for that alone.
-    let release = read(json!({"status": "migration-required"}));
-    let old = row(&changes(CONTRACT_REVISION - 1), now(Some(&release)));
-    assert_eq!(button(old), "Update Subyard");
     // Nothing is concluded without an answer.
     let waits = Known {
         asked: true,

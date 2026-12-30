@@ -98,7 +98,7 @@ impl Client {
         session: &Session,
         yard: &str,
     ) -> Result<Result<BTreeMap<String, Reading>, String>, NativeError> {
-        // The yard of the session needs no parameter, which the previous release does not have.
+        // The session's own yard needs no parameter, even if the owner lacks yard selection.
         let (function, parameters) = if yard == session.current_yard {
             (Function::Settings, json!({}))
         } else {

@@ -1442,18 +1442,18 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     fixture.leave();
     tab("Overview");
 
-    // Older: the settings, sessions and live updates wait for Subyard, the rest works.
-    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
-    install("0.42.1 6 settings-list-v1 session-prepare-v1 ordered-events");
+    // With settings, sessions and live updates missing, the rest works.
+    let missing = "This computer does not offer this.";
+    install("0.43.0 7 settings-list-v1 session-prepare-v1 ordered-events");
     settled("Stop…");
     assert_eq!(tabs(), 3);
-    assert!(fixture.menu().contains(old));
+    assert!(fixture.menu().contains(missing));
     assert_eq!(
         reason("Open default-one in VS Code"),
-        (false, Some(old.into()))
+        (false, Some(missing.into()))
     );
     tab("Settings");
-    fixture.wait("the placeholder", || fixture.shows(old));
+    fixture.wait("the placeholder", || fixture.shows(missing));
     assert!(!fixture.shows(PORT));
     tab("Environments");
     fixture.wait("the reason", || {
@@ -1467,7 +1467,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     // without one has the value of now.
     fixture.set("persist", "changed meanwhile");
     let new = "This computer has a newer Subyard that works differently. Update Veranda.";
-    install("0.44.0 8 operation-steps-v1");
+    install("future 8 operation-steps-v1");
     settled("Open default-one in VS Code");
     assert_eq!(reason("Stop…"), (false, Some(new.into())));
     assert_eq!(tabs(), 3);
@@ -1490,7 +1490,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     });
 
     // Newer without a difference is no problem.
-    install("0.44.0 8");
+    install("future 8");
     fixture.wait("the row for new yards", || {
         fixture.connected() && !fixture.shows(new)
     });
@@ -1502,8 +1502,8 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
     assert!(!fixture.shows("Update Veranda") && !fixture.shows("Needs Subyard"));
 
     // Refused: the host stays, and its page is the answer for all of it.
-    install("0.38.0 5");
-    let refused = "Needs Subyard 0.42.1 or newer. This computer has 0.38.0.";
+    install("0.42.1 6");
+    let refused = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
     fixture.wait("the refusal", || fixture.shows(refused));
     for row in 0..2 {
         assert_eq!(fixture.rows().len(), 2);
@@ -1522,7 +1522,7 @@ fn an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update() {
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
     let fixture = Fixture::open(&["default", "work"]);
-    fixture.install("0.42.1 6 ordered-events cancellation");
+    fixture.install("0.43.0 7 ordered-events cancellation");
     fixture.wait("the connection", || fixture.connected());
     fixture.select(2);
     fixture.wait("the yard", || fixture.page() == "This computer / work");
@@ -1534,8 +1534,8 @@ fn a_finished_operation_is_read_without_live_updates_and_the_open_yard() {
             .contains("operation.execute")
     });
     let cancel = fixture.button("Cancel").unwrap();
-    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
-    assert_eq!(cancel.tooltip_text().as_deref(), Some(old));
+    let missing = "This computer does not offer this.";
+    assert_eq!(cancel.tooltip_text().as_deref(), Some(missing));
     fixture.pump(Duration::from_millis(200));
     assert!(!cancel.is_sensitive());
 
@@ -1581,7 +1581,7 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     };
     select(2, "work");
     fixture.execute();
-    replace_owner("0.42.1 6 cancellation");
+    replace_owner("0.43.0 7 cancellation");
     assert_eq!(cancel(), (true, None));
     fixture.click("Cancel");
     fixture.wait("the outcome", || fixture.shows("Cancelled: Stop yard"));
@@ -1591,8 +1591,8 @@ fn cancellation_depends_on_the_session_that_runs_the_operation() {
     fixture.click("Stop yard");
     fixture.wait("the operation", || fixture.shows("Stopping yard lab"));
     replace_owner("0.43.0 7");
-    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
-    assert_eq!(cancel(), (false, Some(old.into())));
+    let missing = "This computer does not offer this.";
+    assert_eq!(cancel(), (false, Some(missing.into())));
     fixture.set("finish", "");
     fixture.wait("the outcome", || fixture.shows(DONE));
 }
@@ -2308,18 +2308,18 @@ fn keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page() {
         !page("Network").is_visible() && stack.visible_child_name().as_deref() == Some("Overview")
     });
 
-    // What an older Subyard does not offer keeps its place and says so.
+    // What Subyard does not offer keeps its place and says so.
     fixture.yards("yards", &["default", "other"]);
     fixture.set("sync", IN_ORDER);
-    fixture.install("0.42.1 6 network-status-v1 host-list-v1 host-sync-history-v1");
-    let old = "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.";
+    fixture.install("0.43.0 7 network-status-v1 host-list-v1 host-sync-history-v1");
+    let missing = "This computer does not offer this.";
     for name in ["Repository", "Keys and secrets", "Network"] {
         fixture.wait(name, || page(name).is_visible() && fixture.connected());
         stack.set_visible_child_name(name);
-        fixture.wait("the reason", || fixture.shows(old));
+        fixture.wait("the reason", || fixture.shows(missing));
         let look = fixture.button("Refresh from the Git server");
         assert!(look.is_none_or(|look| {
-            !look.is_sensitive() && look.tooltip_text().as_deref() == Some(old)
+            !look.is_sensitive() && look.tooltip_text().as_deref() == Some(missing)
         }));
     }
 }
@@ -5614,18 +5614,19 @@ fn the_menus_offer_what_the_host_can_plan() {
         assert!(fixture.shows(said));
         fixture.discard();
     }
-    // An old Subyard says what it lacks. This computer asks for the password by the helper of Veranda.
-    fixture.install("0.42.1 6 host-list-v1");
-    fixture.wait("the old one", || {
-        fixture.connected() && menu().contains("Needs Subyard 0.43.0 or newer.")
+    // The previous release asks for the password by the helper of Veranda.
+    fixture.install("0.43.0 7");
+    fixture.wait("the previous release", || {
+        fixture.connected() && fixture.shows("Subyard 0.43.0: works with this Veranda")
     });
     fixture.set(
         "privilege",
         r#"{"root": "required", "authorization": "prompt"}"#,
     );
     fixture.act("update");
-    fixture.wait("the plan", || fixture.button("Update Subyard").is_some());
-    assert!(fixture.shows("Needed. Veranda asks for it while the operation runs."));
+    fixture.wait("the plan that needs a password", || {
+        fixture.shows("Needed. Veranda asks for it while the operation runs.")
+    });
     assert!(fixture.is_open("Update Subyard"));
     fixture.fits_folded("a plan that needs a password");
     fixture.discard();
@@ -5712,18 +5713,18 @@ fn an_update_says_the_version_that_is_there_afterwards() {
     fixture.wait("the host", || {
         fixture.page() == "This computer" && fixture.connected()
     });
-    fixture.install("0.42.1 6");
-    fixture.wait("the old one", || {
-        fixture.connected() && fixture.shows("Subyard 0.42.1: works with this Veranda")
+    fixture.install("0.43.0 7");
+    fixture.wait("the previous release", || {
+        fixture.connected() && fixture.shows("Subyard 0.43.0: works with this Veranda")
     });
     // Subyard only puts itself in order first.
-    fixture.set("activates", "0.42.1");
+    fixture.set("activates", "0.43.0");
     fixture.act("update");
     fixture.reviews("Update Subyard");
     fixture.set("finish", "");
     fixture.click("Update Subyard");
     fixture.wait("the repair", || {
-        fixture.shows("Repaired Subyard 0.42.1 on this computer")
+        fixture.shows("Repaired Subyard 0.43.0 on this computer")
     });
     fixture.unset("finish");
     assert!(fixture.shows("The update can be started now.") && !fixture.shows("Updated Subyard"));

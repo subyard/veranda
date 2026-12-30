@@ -1,8 +1,6 @@
 //! Synthetic owner subprocesses exercise the actual framed transport, without
 //! personal SSH files, owner state, network access, or runtime dependencies.
 use super::*;
-#[cfg(target_os = "linux")]
-use crate::functions::Reason;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -73,7 +71,7 @@ result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'hos
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
 elif mode == 'revision-too-old':
-    result['contractRevision'] = 5
+    result['contractRevision'] = 6
 elif mode == 'wire-mismatch':
     result['version'] = 2
     result['protocolMin'] = 2
@@ -96,15 +94,18 @@ elif mode == 'capability-missing':
 elif mode == 'settings-unloaded':
     # The settings of the host itself: it offers no inventory and tells why.
     result['capabilities'].remove('owner-inventory-v1')
+elif mode == 'manager-shared-without-history-or-applied':
+    result['capabilities'] = [name for name in result['capabilities']
+                              if name not in ('host-sync-history-v1', 'settings-applied-v1')]
 elif mode.startswith('manager-revision-'):
     # manager-revision-REVISION-CAPABILITY: an owner of that revision without the capability.
     revision, missing = mode.removeprefix('manager-revision-').removesuffix('-slow-unwind').split('-', 1)
     result['contractRevision'] = int(revision)
+    result['capabilities'].append('config-set-pull-v1')
     if missing != 'complete': result['capabilities'].remove(missing)
 elif mode.startswith('manager-root-'):
     # manager-root-JSON: what the plan says about root and how the operation is refused.
     root = json.loads(mode.removeprefix('manager-root-'))
-    result['contractRevision'] = root.get('revision', 7)
     result['capabilities'] += root['capabilities']
 elif mode.startswith('manager-answers-'):
     # manager-answers-REVISION-FAULT-METHOD: one answer that does not follow the contract.
@@ -687,43 +688,13 @@ fn released_engines_negotiate_with_native_rust_client() {
             .env_remove("YARD_ENGINE_PATH");
         let client = RpcClient::open(command, PRODUCT_VERSION, Arc::new(|_| {})).unwrap();
         assert_eq!(client.subyard.version(), version);
-        // Subyard 0.43.0 added these functions; a page that needs one says so on an older host.
-        let missing: Vec<_> = Function::ALL
-            .iter()
-            .copied()
-            .filter_map(|function| {
-                let answer = client.subyard.offers(function).err()?;
-                Some((function, answer.reason, answer.text))
-            })
-            .collect();
-        let added = |function: &Function| {
-            matches!(
-                function,
-                Function::YardChecks
-                    | Function::Network
-                    | Function::SettingsHistory
-                    | Function::KnownHosts
-                    | Function::SettingsReview
-                    | Function::FinishMigration
-                    | Function::Credentials
-                    | Function::ProfileConnection
-                    | Function::PairingLinks
-                    | Function::PasswordNotice
-                    | Function::RootPassword
-                    | Function::YardSettings
-                    | Function::SettingsApplied
-                    | Function::ReceiveAndSave
-                    | Function::TakeShared
-            )
-        };
-        let text = format!("Needs Subyard 0.43.0 or newer. This server has {version}.");
-        let expected: Vec<_> = Function::ALL
-            .iter()
-            .copied()
-            .filter(|function| version.starts_with("0.42.") && added(function))
-            .map(|function| (function, Reason::UpdateSubyard, text.clone()))
-            .collect();
-        assert_eq!(missing, expected, "{version}");
+        for &function in Function::ALL {
+            assert_eq!(
+                client.subyard.offers(function),
+                Ok(()),
+                "{version}: {function:?}"
+            );
+        }
         let context = client
             .call("context.get", "", json!({}), Duration::from_secs(5))
             .unwrap();

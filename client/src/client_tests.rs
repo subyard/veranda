@@ -2763,18 +2763,10 @@ fn a_failed_operation_keeps_its_refusals_and_their_repair() {
 }
 
 #[test]
-fn an_unfixed_migration_is_not_even_planned() {
-    let old = ManagerFixture::new("manager-revision-6-complete");
-    let plan = |command: &str| {
-        let refused = old.client.plan(None, None, command.into(), vec![]);
-        refused.err().map(|error| error.message)
-    };
-    let refused = plan("migrate").unwrap();
-    assert!(refused.contains("Needs Subyard 0.43.0"), "{refused}");
-    assert_eq!(old.stats()["discards"], 0);
-    // Only the migration is held back.
-    let update = plan("update");
-    assert!(!update.is_some_and(|text| text.contains("Needs Subyard")));
+fn an_admitted_owner_can_plan_to_finish_an_update() {
+    let owner = ManagerFixture::new("manager-revision-7-complete");
+    let plan = owner.client.plan(None, None, "migrate".into(), vec![]);
+    assert!(plan.is_ok(), "{:?}", plan.err());
 }
 
 #[test]
@@ -3608,12 +3600,8 @@ fn page_parts(client: &Arc<Client>) -> [(&'static str, String); 12] {
 }
 
 #[test]
-fn a_missing_capability_names_the_side_to_update_and_leaves_the_other_parts() {
+fn a_missing_capability_explains_the_gap_and_leaves_the_other_parts() {
     for (revision, text) in [
-        (
-            CONTRACT_REVISION - 1,
-            "Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.",
-        ),
         (CONTRACT_REVISION, "This server does not offer this."),
         (
             CONTRACT_REVISION + 1,
@@ -3798,6 +3786,12 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
     };
     let set = || config(&["set", "SSH_PORT", "2223"]);
     let pull = || config(&["sync", "pull"]);
+    let receive_and_save = || {
+        config(&[
+            "set", "SSH_PORT", "2223", "--scope", "shared", "--git", "--pull",
+        ])
+    };
+    let take_shared = || config(&["sync", "pull", "--set-aside"]);
     let keys = || ("keys", None, vec!["sync".into(), "--all".into()]);
     // A profile can have the name of a command.
     let provision = || ("provision", None, vec!["sync".into()]);
@@ -3805,12 +3799,24 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
         ("operation-steps-v1", vec![set(), pull(), create()], vec![]),
         ("yard-bootstrap-v1", vec![create()], vec![set(), pull()]),
         (
+            "config-set-pull-v1",
+            vec![receive_and_save()],
+            vec![take_shared()],
+        ),
+        (
+            "yard-readiness-detail-v1",
+            vec![take_shared()],
+            vec![receive_and_save()],
+        ),
+        (
             "host-sync-status-v1",
             vec![pull(), keys()],
             vec![set(), create(), provision()],
         ),
     ] {
-        let manager = ManagerFixture::new(&format!("manager-revision-6-{capability}"));
+        let manager = ManagerFixture::new(&format!(
+            "manager-revision-{CONTRACT_REVISION}-{capability}"
+        ));
         for (plans, offered) in [(refused, false), (accepted, true)] {
             for (command, yard, arguments) in plans {
                 let plan = manager.client.plan(None, yard, command.into(), arguments);
@@ -3819,7 +3825,7 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
                     Err(error) => {
                         assert!(!offered, "{capability} {command}: {error:?}");
                         assert_eq!(error.code, "capability_missing");
-                        assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+                        assert!(error.message.contains("This server does not offer this."));
                     }
                 }
             }
@@ -3830,6 +3836,28 @@ fn a_plan_or_session_that_the_owner_does_not_offer_is_never_requested() {
     let manager = ManagerFixture::new("manager-revision-7-session-prepare-v1");
     let launch = manager.client.launch(None, None, None, "shell".into());
     assert_eq!(launch.err().unwrap().code, "capability_missing");
+}
+
+#[test]
+fn shared_host_says_when_settings_history_and_applied_settings_are_unavailable() {
+    use crate::shared::state::{AppliedRead, Link, Server};
+
+    let manager = ManagerFixture::new("manager-shared-without-history-or-applied");
+    let read = manager
+        .client
+        .shared_host(
+            None,
+            AlsoAsk {
+                server: true,
+                applied: true,
+                unsent: false,
+            },
+        )
+        .unwrap();
+    assert!(matches!(read.link, Ok(Link::Connected(_))));
+    let unavailable = "This server does not offer this.";
+    assert!(matches!(read.server, Server::Unavailable(why) if why == unavailable));
+    assert!(matches!(read.applied, AppliedRead::Unavailable(why) if why == unavailable));
 }
 
 /// A session of its own for a named yard, which nothing tells about changes.
@@ -3907,10 +3935,7 @@ fn a_finished_operation_invalidates_its_owner_after_its_yard_session_left_the_ca
 #[test]
 fn an_owner_without_cancellation_gets_no_cancel_frame() {
     for (missing, offered) in [("complete", true), ("cancellation", false)] {
-        let mode = format!(
-            "manager-revision-{}-{missing}-slow-unwind",
-            CONTRACT_REVISION - 1
-        );
+        let mode = format!("manager-revision-{CONTRACT_REVISION}-{missing}-slow-unwind");
         let manager = ManagerFixture::new(&mode);
         assert_eq!(manager.plan().cancellation().is_none(), offered);
         let operation = start(&manager, None);
@@ -3919,7 +3944,7 @@ fn an_owner_without_cancellation_gets_no_cancel_frame() {
             Err(error) => {
                 assert!(!offered);
                 assert_eq!(error.code, "capability_missing");
-                assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+                assert!(error.message.contains("This server does not offer this."));
             }
         }
         // Neither does a session that ends: the end of input cancels its operation.
@@ -4006,8 +4031,7 @@ fn protected_request(fixture: &ManagerFixture, kind: protected::Kind) -> protect
 #[test]
 fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
     use protected::Kind;
-    let older = CONTRACT_REVISION - 1;
-    let fixture = ManagerFixture::new(&format!("manager-revision-{older}-complete"));
+    let fixture = ManagerFixture::new(&format!("manager-revision-{CONTRACT_REVISION}-complete"));
     for (kind, name) in [
         (Kind::Credential, "New credentials"),
         (Kind::ProfileSetup, "Profile connection"),
@@ -4022,7 +4046,7 @@ fn a_protected_stream_starts_only_for_an_owner_that_offers_it() {
         assert_eq!(refused.code, "capability_missing");
         assert_eq!(
             refused.message,
-            format!("{name}: Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev.")
+            format!("{name}: This server does not offer this.")
         );
     }
     assert_eq!(fixture.client.processes.tracked_count_for_test(), 1);
@@ -4200,37 +4224,26 @@ fn the_end_of_a_stream_is_told_before_a_new_connection_with_what_is_left_to_do()
 
 #[test]
 fn a_stream_plans_nothing_that_a_session_of_the_same_host_must_not() {
-    // Everything but the revision is there: no capability tells that `migrate` breaks it.
-    let previous = root_owner(true, BOTH, json!({"revision": CONTRACT_REVISION - 1}));
-    let connection = previous.session.key.connection.clone();
-    for (command, words) in [
-        ("migrate", vec![]),
-        (
-            "config",
-            vec![
-                "set".to_string(),
-                "SSH_PORT".into(),
-                "2223".into(),
-                "--pull".into(),
-            ],
-        ),
-    ] {
-        let session = previous
-            .client
-            .plan(connection.clone(), None, command.into(), words.clone());
-        let request = protected::Request {
-            command: command.into(),
-            arguments: words,
-            ..protected_request(&previous, protected::Kind::RootPassword)
-        };
-        let stream = previous.client.plan_protected(request, &Default::default());
-        let (session, stream) = (session.err().unwrap(), stream.err().unwrap());
-        assert_eq!(session.code, "capability_missing", "{command}");
-        assert_eq!(
-            (stream.code, stream.message),
-            (session.code, session.message)
-        );
-    }
+    let owner = root_owner(true, BOTH, json!({}));
+    let arguments = ["set", "SSH_PORT", "2223", "--pull"].map(String::from);
+    let session = owner.client.plan(
+        owner.session.key.connection.clone(),
+        None,
+        "config".into(),
+        arguments.to_vec(),
+    );
+    let request = protected::Request {
+        command: "config".into(),
+        arguments: arguments.into(),
+        ..protected_request(&owner, protected::Kind::RootPassword)
+    };
+    let stream = owner.client.plan_protected(request, &Default::default());
+    let (session, stream) = (session.err().unwrap(), stream.err().unwrap());
+    assert_eq!(session.code, "capability_missing");
+    assert_eq!(
+        (stream.code, stream.message),
+        (session.code, session.message)
+    );
 }
 
 #[test]

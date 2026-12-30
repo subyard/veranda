@@ -791,7 +791,7 @@ pub(crate) mod tests {
                 min: 1,
                 max: 1,
             };
-            admit("test", "0.38.0", protocol, &[], Some(revision)).unwrap_err()
+            admit("test", "0.42.1", protocol, &[], Some(revision)).unwrap_err()
         };
         let mut model = Model::new(vec![remote()]);
         model.update(&None, Ok(fleet(None)));
@@ -799,12 +799,12 @@ pub(crate) mod tests {
         let connection = Some("remote".to_owned());
         model.update(&connection, Ok(fleet(connection.clone())));
         model.select(connection.clone(), Some("default".into()));
-        model.update(&connection, Err(refusal(5)));
+        model.update(&connection, Err(refusal(6)));
         // The host and its last known yards stay in the navigator, and so does the selection.
         assert_eq!(model.host().connection, connection);
         assert!(model.yard().is_some());
         let text = |model: &Model| model.host().refused().map(|answer| answer.text.clone());
-        let old = "Needs Subyard 0.42.1 or newer. This server has 0.38.0.";
+        let old = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
         assert_eq!(text(&model).as_deref(), Some(old));
         assert_eq!(state(&model), HostState::Incompatible);
         model.link(&connection, Link::Reconnecting);
@@ -817,7 +817,7 @@ pub(crate) mod tests {
         assert_eq!(text(&model), None);
         assert_eq!(state(&model), HostState::Unreachable);
         assert_eq!(cause(&model), "disconnected: Lost.");
-        model.update(&connection, Err(refusal(5)));
+        model.update(&connection, Err(refusal(6)));
         model.update(&connection, Ok(fleet(connection.clone())));
         assert_eq!(text(&model), None);
         assert_eq!(state(&model), HostState::Connected);

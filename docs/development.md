@@ -238,7 +238,7 @@ Measured with Subyard 0.43.0 on Ubuntu 24.04:
 - After a cancel Subyard ends the helper a few milliseconds before the operation. A helper kept alive on purpose
   outlives the operation. An operation confirmed in between then asks with its own helper and has all its tries.
   Subyard refuses an operation that was planned before or during another one that still runs.
-- Subyard ends an unanswered question after two minutes. Subyard 0.42.1 never asks.
+- Subyard ends an unanswered question after two minutes.
 - The first `init` on a computer with NetworkManager stops and needs a reboot, then a second plan and password.
   Subyard reports only `operation_failed` for its stage `incus`; `/var/lib/subyard/nm-guard-state` then ends
   with `unread init`. Whether an operation was cancelled before makes no difference.
@@ -290,12 +290,11 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
   range does not contain its `version` is an invalid response;
 - it advertises every required capability (`requiredCapabilities`); feature capabilities
   (`featureCapabilities`) only enable [functions](#functions-and-versions);
-- it reports `contractRevision` at least `contract.minimumRevision` (6, that of the previous
+- it reports `contractRevision` at least `contract.minimumRevision` (7, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-The refusal of a lower revision names `contract.minimumRelease` (0.42.1), the previous release, which
-is the oldest supported one and the oldest in `dev/engines.json`. An earlier release with the minimum
-revision, 0.39.0 or newer, is admitted all the same.
+The refusal of a lower revision names `contract.minimumRelease` (0.43.0), the previous release, which
+is the oldest supported one and the oldest in `dev/engines.json`.
 
 The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
 admitted stays in the navigator, and its page says which side needs the update.
@@ -369,7 +368,7 @@ answers for one name and a plan that is irreversible all the same mean that they
 confirmation policy of a plan is no evidence. Where something is deleted, "Can be undone" says no, also if
 the host calls the plan reversible: that is about its own records.
 
-Subyard 0.42.1 and 0.43.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
+Subyard 0.43.0 and 0.44.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
 start with `-`, and take `Demo` and `demo` for the same name. The contract allows any text of 8192 characters,
 so the inventory is read with every such name; what cannot be shown is replaced, and such a project is
 not removed from Veranda. A form always sends the name: one that Subyard chose itself would be known only
@@ -382,8 +381,8 @@ that there is nothing to clean up, not that Subyard is old. With a cause it is s
 An open connection to a yard, from any computer, makes `stop`, `teardown` and `cleanup --hard` fail. Veranda
 says so before the plan and in it.
 
-Subyard of contract revision 6 cannot take the administrator password from Veranda. A plan that needs it
-cannot be confirmed there; the review says who has to do the step.
+If the owner lacks the function for taking an administrator password from Veranda, a plan that needs it
+cannot be confirmed there. The review says who has to do the step.
 
 Follow-ups of an operation ([`desktop/src/follow_ups.rs`](../desktop/src/follow_ups.rs)) are saved by their
 kind, without any text of the host. They arrive with the end of an operation, also of a
@@ -428,8 +427,9 @@ confirmation-request default, step decisions, schema/stepSchema and result schem
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-The oldest and newest locked releases serve the previous and current GUI lanes: 0.42.1 and
-0.43.0, the supported releases. `refusedEngine` is 0.38.0, whose contract revision is 5.
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.43.0 and
+0.44.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
+whose contract revision is 6.
 
 ## Functions and versions
 

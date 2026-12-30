@@ -1245,8 +1245,8 @@ fn a_result_that_the_host_does_not_show_is_not_claimed() {
     assert!(!op.verified(op.request, Err(&failed)), "nobody asked again");
     for (finding, title, button) in [
         (
-            Finding::Repaired("0.42.1".into()),
-            "Repaired Subyard 0.42.1 on atlas",
+            Finding::Repaired("0.43.0".into()),
+            "Repaired Subyard 0.43.0 on atlas",
             Button::Update,
         ),
         (
@@ -1266,7 +1266,7 @@ fn a_result_that_the_host_does_not_show_is_not_claimed() {
         assert_ne!(bar.icon, Icon::Ok);
         assert_eq!(buttons(&op), [button, Button::Dismiss]);
     }
-    op.finding = Some(Finding::Repaired("0.42.1".into()));
+    op.finding = Some(Finding::Repaired("0.43.0".into()));
     let bar = op.bar(false).unwrap();
     assert_eq!(bar.detail, "The update can be started now.");
     let mut op = planned("migrate", &[]);

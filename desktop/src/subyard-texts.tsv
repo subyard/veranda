@@ -1,4 +1,4 @@
-# Texts of plans and refusals as Subyard 0.44.0, 0.43.0 and 0.42.1 sent them, with invented names.
+# Texts of plans and refusals that Subyard 0.43.0 and 0.44.0 send, with invented names.
 # A text with a sentence after the tab is translated. One without is shown word for word,
 # as “Subyard says”: Veranda has no function for it, or only its true words help.
 # Settings
@@ -72,6 +72,7 @@ Reconcile same-host yard network policy (may restart affected running yards when
 Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled); if the host is then without a saved network policy or any Incus instance, enable yard network isolation, as yard init does on a new host	Applies the network rules between the yards of this host. Running yards that it affects may restart if the separation of the yards is on. If the host is then without saved network rules or any instance in Incus, the separation of the yards is turned on, as on a new host.
 Import desired-power state for registered local yards	Takes over for the known yards of this host whether they should run.
 Create the yard instance (+ /srv volume)	Creates the yard and its lasting storage for /srv.
+Create the yard instance (+ /srv volume). yard default: starts the stopped yard for this init, then stops it again	Sets up the yard and its lasting storage for /srv. Starts yard default to apply these settings, then stops it again.
 Create host dirs under /srv/subyard and mount them	Creates folders on the host under /srv/subyard and opens them to the yard.
 Provision the yard. If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed	Installs the tools of the yard. If the sandbox of the developer needs AppArmor rules, or if the rules that Subyard manages for the yard need repair, the two AppArmor profiles for Bubblewrap that the distribution ships are loaded on the host, and their loading at every start of the host is turned on where needed.
 Keep the nested VM test backend disabled	Leaves test machines off.
@@ -130,6 +131,8 @@ remove the Herdr proxy and SSH drop-in and stop all Herdr terminals, including a
 # Updates and migrations
 activate and verify release 0.43.0-0123456789ab	Switches to Subyard 0.43.0 and checks it.
 publish immutable release 0.43.0-0123456789ab	Puts Subyard 0.43.0 on the host.
+activate and verify release 0.44.0-a3393ca5ae45	Switches to Subyard 0.44.0 and checks it.
+publish immutable release 0.44.0-a3393ca5ae45	Puts Subyard 0.44.0 on the host.
 switch the active release	Switches to the new Subyard.
 apply the exact typed migration and release activation plan	Brings the saved settings up to date and switches to the new Subyard.
 canonicalize activation runtime activation.host-power to converged	Brings the start of the yards with the host up to date.
@@ -163,6 +166,7 @@ retain only the nonsecret coordination epoch beside the shared lock; completed u
 revoke the captured yard SSH signing grant
 synchronously stop and remove subyard-keys-sync.timer, subyard-keys-sync.service before their data
 # Refusals and what helps. They are always the words of Subyard.
+yard c is missing its Incus project subyard-c; its network address 10.80.0.12 stays reserved until yard -Y c teardown removes it
 a step needs root on the host, and this session cannot ask for it
 run yard init in an operator terminal on this host
 An SSH connection into the yard is still active.

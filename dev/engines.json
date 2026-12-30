@@ -2,29 +2,29 @@
   "schemaVersion": 1,
   "repository": "subyard/subyard",
   "contract": {
-    "ref": "v0.43.0"
+    "ref": "v0.44.0"
   },
   "engines": [
-    {
-      "version": "0.42.1",
-      "sha256": {
-        "linux-amd64": "2caefc103d976ff6af1ca02826653da137c3a30c0a3d5f3a1d121985cb1caf74",
-        "linux-arm64": "c712c5a5b938bb36816f316753d79b38a336f009ad422b87df925e842e23a88e"
-      }
-    },
     {
       "version": "0.43.0",
       "sha256": {
         "linux-amd64": "c1eb3c3cb0e96335576040c813f7b94817c1b9a1f5968eae694e639aa5fe5c8b",
         "linux-arm64": "5e6d0d6eb705a3776c4f26fe3999c7bc594d6dae5fe2fb36942624c6dcb1016a"
       }
+    },
+    {
+      "version": "0.44.0",
+      "sha256": {
+        "linux-amd64": "a3393ca5ae456532164085902d36aadb09dc0a49c105acf468aed621ce39bdf5",
+        "linux-arm64": "a7ac83603c5f38d1b830dc71e5cc00cb01e330b186d1b2ae93d8cffb484e00e8"
+      }
     }
   ],
   "refusedEngine": {
-    "version": "0.38.0",
+    "version": "0.42.1",
     "sha256": {
-      "linux-amd64": "eca20736bb3e33547ebce6ed72b80b18216c368a129d1567a232b3fff47ab39f",
-      "linux-arm64": "5889520622c301fd5a89e33970fd14d99de36512297b022ef369fb8988ed4ba3"
+      "linux-amd64": "2caefc103d976ff6af1ca02826653da137c3a30c0a3d5f3a1d121985cb1caf74",
+      "linux-arm64": "c712c5a5b938bb36816f316753d79b38a336f009ad422b87df925e842e23a88e"
     }
   }
 }

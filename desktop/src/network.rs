@@ -1,6 +1,6 @@
 //! What the yards of a host may reach.
 use crate::checks::CheckState;
-use crate::wording::list;
+use crate::wording::{list, said};
 use veranda_lib::network::Network;
 use veranda_lib::protocol::NetworkConvergence;
 
@@ -17,20 +17,37 @@ pub fn shown(yards: usize, network: Option<&Network>) -> bool {
 
 /// Why the network is not known to be as it is set; `None` if it is.
 pub fn fault(network: &Network) -> Option<(CheckState, &'static str, Option<String>)> {
+    let unread = || {
+        let mut names: Vec<_> = network
+            .unread
+            .iter()
+            .map(|yard| yard.yard.as_str())
+            .collect();
+        names.dedup();
+        (!names.is_empty()).then(|| format!("{} could not be read", list(&names)))
+    };
     match &network.convergence {
         NetworkConvergence::Converged => None,
-        NetworkConvergence::Drifted => Some((
-            CheckState::Attention,
-            "is not as it is set for the yards of this host",
-            Some("Something else changed it, or a change is not applied yet".into()),
-        )),
-        _ => {
-            let mut unread: Vec<_> = network.unread.iter().map(|yard| &*yard.yard).collect();
-            unread.dedup();
-            let detail =
-                (!unread.is_empty()).then(|| format!("{} could not be read", list(&unread)));
-            Some((CheckState::Unknown, "could not be compared", detail))
+        NetworkConvergence::Drifted => {
+            let mut detail = network
+                .diagnostic
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .map_or_else(
+                    || "Something else changed it, or a change is not applied yet".into(),
+                    said,
+                );
+            if let Some(unread) = unread() {
+                detail.push('\n');
+                detail.push_str(&unread);
+            }
+            Some((
+                CheckState::Attention,
+                "is not as it is set for the yards of this host",
+                Some(detail),
+            ))
         }
+        _ => Some((CheckState::Unknown, "could not be compared", unread())),
     }
 }
 
@@ -152,6 +169,40 @@ mod tests {
                 answer["convergence"] = json!("drifted");
             }))
         ));
+    }
+
+    #[test]
+    fn a_missing_project_explains_why_its_network_address_stays_reserved() {
+        let diagnostic = "yard c is missing its Incus project subyard-c; its network address 10.80.0.12 stays reserved until yard -Y c teardown removes it";
+        let found = network(|answer| {
+            answer["convergence"] = json!("drifted");
+            answer["diagnostic"] = json!(diagnostic);
+            answer["unread"] = json!([]);
+        });
+        let (state, _, detail) = fault(&found).unwrap();
+        assert_eq!(state, CheckState::Attention);
+        assert_eq!(detail, Some(format!("Subyard says: “{diagnostic}”")));
+    }
+
+    #[test]
+    fn drifted_network_also_names_the_unread_yards() {
+        let diagnostic = "the network settings of yard alpha are not converged; repair the yards that could not be checked, then run yard network reconcile";
+        let found = network(|answer| {
+            answer["convergence"] = json!("drifted");
+            answer["diagnostic"] = json!(diagnostic);
+            answer["unread"] = json!([
+                {"yard": "beta", "reason": "unread"},
+                {"yard": "gamma", "reason": "unread"}
+            ]);
+        });
+        let (state, _, detail) = fault(&found).unwrap();
+        assert_eq!(state, CheckState::Attention);
+        assert_eq!(
+            detail,
+            Some(format!(
+                "Subyard says: “{diagnostic}”\nbeta and gamma could not be read"
+            ))
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@
   [design/README.md](design/README.md#mockup).
 - The page Repository of a host connects it to a repository that has a list of settings already. For an empty
   one Subyard refuses the plan and names `--init`, without a typed reason.
-- `config sync connect ADDRESS --init --host-id ID` over RPC works with Subyard 0.42.1 and 0.43.0; the tests of the
+- `config sync connect ADDRESS --init --host-id ID` over RPC works with Subyard 0.43.0 and 0.44.0; the tests of the
   client with the released engines start their repository with it.
 - The host needs a Git identity (`user.name`, `user.email`). The refusal has no typed reason, and no plan sets it.
 - A host that joins keeps its own values, which hide the shared ones. Subyard has no plan that shows this before.

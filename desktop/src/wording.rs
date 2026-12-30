@@ -207,7 +207,7 @@ pub fn raw(error: &NativeError) -> Vec<(String, String)> {
     facts
 }
 
-/// Texts of plans that Subyard 0.44.0, 0.43.0 and 0.42.1 send, and what they mean for the user. A name in
+/// Texts of plans that Subyard 0.43.0 and 0.44.0 send, and what they mean for the user. A name in
 /// braces stands for what differs; `shown` knows what it can be. A text that is not here as a
 /// whole is shown in the words of Subyard, so nothing that is added to a known one gets lost.
 /// `subyard-texts.tsv` has the texts as they were received.
@@ -353,6 +353,10 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     (
         "Create the yard instance (+ /srv volume)",
         "Creates the yard and its lasting storage for /srv.",
+    ),
+    (
+        "Create the yard instance (+ /srv volume). yard {yard}: starts the stopped yard for this init, then stops it again",
+        "Sets up the yard and its lasting storage for /srv. Starts yard {yard} to apply these settings, then stops it again.",
     ),
     (
         "Create host dirs under {path} and mount them",

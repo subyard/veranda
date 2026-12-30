@@ -115,12 +115,20 @@ fn waits(read: &mut HostRead, setting: Option<&str>) {
     copy(read).settle(&news);
     read.server = Server::Answered(news);
 }
-fn older(read: &mut HostRead) {
-    let known = Capability::ALL.iter().filter(|has| has.since() < 7);
+fn missing_functions(read: &mut HostRead) {
+    let known = Capability::ALL.iter().filter(|has| {
+        !matches!(
+            has,
+            Capability::ConfigSetPullV1
+                | Capability::YardReadinessDetailV1
+                | Capability::HostSyncHistoryV1
+                | Capability::SettingsAppliedV1
+        )
+    });
     let names = known.map(|has| has.as_str().to_owned());
-    read.subyard = Subyard::new("0.42.1", 6, names.collect());
-    read.server = Server::Unavailable("Needs Subyard 0.43.0 or newer.".into());
-    read.applied = AppliedRead::Unavailable("Needs Subyard 0.43.0 or newer.".into());
+    read.subyard = Subyard::new("0.43.0", 7, names.collect());
+    read.server = Server::Unavailable("This server does not offer this.".into());
+    read.applied = AppliedRead::Unavailable("This server does not offer this.".into());
 }
 fn row(read: HostRead) -> Cell {
     cell(NAME, &host("local", read)).unwrap()
@@ -347,20 +355,20 @@ fn each_state_has_its_evidence_and_its_action() {
     ] {
         assert_eq!(is(change, &own), (State::OwnValue, none()));
     }
-    // The previous release has neither `--pull` nor the repair. It cannot tell what waits, so it receives
+    // This host lacks both `--pull` and the repair. It cannot tell what waits, so it receives
     // before its own values are removed.
     for (layers, stuck) in [(&exception, false), (&own, true)] {
         let mut read = one(layers);
-        older(&mut read);
+        missing_functions(&mut read);
         read.server = Server::Received;
         copy(&mut read).stuck = stuck.then_some(Stuck::Diverged);
         let Some(Action::Update(why)) = row(read).action else {
             panic!()
         };
-        assert!(why.contains("0.43.0"), "{why}");
+        assert_eq!(why, "This server does not offer this.");
     }
     let mut read = one(&own);
-    older(&mut read);
+    missing_functions(&mut read);
     assert_eq!(row(read.clone()).action, Some(Action::Receive));
     read.server = Server::Received;
     assert!(matches!(row(read).action, Some(Action::Remove(..))));
@@ -503,12 +511,12 @@ fn a_host_that_shows_a_part_is_not_compared_in_any_state() {
     assert!(!SettingValue::same(hidden, hidden));
 }
 
-/// The previous release, or any host while the Git server cannot be asked.
+/// A host without settings history, or one whose Git server cannot be asked.
 #[test]
 fn a_host_that_cannot_tell_is_offered_to_receive_and_not_called_behind() {
     let own = [(Place::Shared, "x"), (Place::SavedForHost, "y")];
     let failed = |read: &mut HostRead| read.server = Server::Failed(Cause::Network);
-    for change in [older as Change, failed] {
+    for change in [missing_functions as Change, failed] {
         let mut free = one(&[(Place::Default, "off")]);
         change(&mut free);
         let row = row(free.clone());
@@ -734,7 +742,7 @@ fn applied_is_said_only_with_evidence_of_the_same_answer() {
 #[test]
 fn the_next_row_is_one_that_can_be_done_here() {
     let mut old = one(&[(Place::Shared, "x")]);
-    older(&mut old);
+    missing_functions(&mut old);
     copy(&mut old).stuck = Some(Stuck::Diverged);
     let mut behind = shared();
     waits(&mut behind, Some(NAME));
@@ -810,7 +818,7 @@ fn a_value_is_kept_only_if_that_changes_no_yard() {
     };
     let offered = |change| matches!(kept(change), Keep::Offered(_));
     assert!(offered(|_| {}));
-    assert!(offered(older));
+    assert!(offered(missing_functions));
     assert!(offered(|it| {
         copy(it).behind = 0;
         copy(it).stuck = Some(Stuck::Changed);

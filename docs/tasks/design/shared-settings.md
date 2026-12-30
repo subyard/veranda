@@ -34,8 +34,7 @@ The page shows all hosts together. Every change is one plan of one host, opened 
 Three things are kept apart in a row: whether its value can be compared with other hosts, what is outstanding, and the one
 action that is suggested. What is not sent goes before removing a value in the way and before applying.
 
-**Cannot tell whether newer settings wait:** the host has no fresh answer of the Git server (Subyard 0.42.1, or the server
-could not be asked) and knew of nothing at its last look. The row says this sentence, not that the host is behind, and
+**Cannot tell whether newer settings wait:** the host has no fresh answer of the Git server and knew of nothing at its last look. The row says this sentence, not that the host is behind, and
 has "Receive…". A value in the way is offered for removal only after a receive, also one that had nothing to do. That
 holds until the page is refreshed or Veranda changes the shared settings on another host.
 
@@ -89,8 +88,6 @@ replaces another.
 
 ## Limits
 
-- Subyard 0.42.1 cannot receive and save in one plan, set changes aside, list what arrives by setting or say what is
-  applied. The row names the update.
 - What a host knows of the Git server without a fresh look can be old. "As of the last look" says so, or the
   time of an earlier look. Such an answer ends with any operation on the host, with any change on its Git server,
   and when the host names another repository or host ID.

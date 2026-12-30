@@ -293,14 +293,14 @@ mod tests {
                 read.subyard = Subyard::new(version, 7, vec![]);
             })
         };
-        let (old, new) = ("0.42.1", "0.44.0");
+        let (old, new) = ("0.43.0", "0.44.0");
         assert_eq!(after(&target(old, new), new), Finding::Updated(new.into()));
         assert_eq!(after(&target(old, old), old), Finding::Repaired(old.into()));
         // The version stayed, although another one was planned.
         assert_eq!(after(&target(old, new), old), Finding::Denied);
         // A third version, and a plan whose target nobody knows.
         for planned in [new, old] {
-            assert_eq!(after(&target(old, planned), "0.43.0"), Finding::Silent);
+            assert_eq!(after(&target(old, planned), "0.45.0"), Finding::Silent);
         }
         let mut unnamed = target(old, new);
         unnamed.release = None;

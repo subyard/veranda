@@ -826,9 +826,9 @@ def refusal_text(root, engine, revision=None, place='This computer'):
 
 def refusal_self_test():
     root = Path(__file__).resolve().parents[2]
-    for revision in [None, 3, 5]:
-        assert refusal_text(root, 'test', revision) == 'Needs Subyard 0.42.1 or newer. This computer has test.'
-    for revision in [6, 7]:
+    for revision in [None, 3, 6]:
+        assert refusal_text(root, '0.42.1', revision) == 'Needs Subyard 0.43.0 or newer. This computer has 0.42.1.'
+    for revision in [7, 8]:
         assert refusal_text(root, 'test', revision) is None
 
 

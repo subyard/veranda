@@ -26,8 +26,8 @@ Only a finding from the host explains an unexpected stop.
 | `unknown`, or a kind Veranda does not know | Veranda cannot tell the state of this app. | none |
 
 Check again refreshes the page. Save report writes the checks to a file.
-Connect, Open, pairing a second device and disconnecting this computer belong to the
-[connection task](../p2-apps-connect.md). Hide those actions until available.
+Connect, Open, pairing a second device and disconnecting this computer are not
+built yet. Hide those actions until available.
 
 ## Checks
 

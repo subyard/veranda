@@ -10,6 +10,8 @@ desktop/tests/*        tests
 dev/*                  tools
 .github/*              tools
 .gitignore             tools
+.agents/*              tools
+.claude/*              tools
 rust-toolchain.toml    tools
 *.md                   documentation
 docs/*                 documentation

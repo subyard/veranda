@@ -231,6 +231,9 @@ for check in \
   apps_of_a_yard_renew_between_on_and_off \
   apps_of_a_yard_resume_checks_after_dismiss \
   apps_of_a_yard_hold_their_places_during_refresh \
+  apps_of_a_yard_place_actions_and_details_in_the_wide_rows \
+  apps_of_a_yard_keep_button_focus_across_the_breakpoint \
+  apps_of_a_yard_stay_in_place_while_starting \
   apps_of_a_yard_keep_choices_when_another_plan_replaces_creation \
   apps_of_a_yard_wait_for_a_fresh_list_after_dismissal \
   apps_of_a_yard_keep_choices_in_an_unknown_yard_state \

@@ -97,7 +97,7 @@ struct Window {
     probe: Probe,
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
-    apps: apps::Apps,
+    apps: Rc<apps::Apps>,
     repository: RepositoryPage,
     keys: KeysPage,
     network: NetworkPage,
@@ -1770,7 +1770,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     );
     let settings = SettingsPage::new();
     let environments = EnvironmentsPage::new();
-    let apps = apps::Apps::new();
+    let apps = Rc::new(apps::Apps::new());
     let (repository, keys, network) = (RepositoryPage::new(), KeysPage::new(), NetworkPage::new());
     let pages_of: [(_, &gtk::Widget); 6] = [
         (Section::Apps, apps.root.upcast_ref()),
@@ -1894,6 +1894,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         }
         if folds {
             point.add_setter(&split, "collapsed", Some(&true.to_value()));
+            apps.fold(&point);
             overview.fold(&point);
             repository.fold(&point);
             settings.fold(&point);

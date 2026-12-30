@@ -46,9 +46,22 @@ impl Fix {
             });
         }
     }
-    fn below(&self, list: &gtk::ListBox) -> gtk::ListBoxRow {
+}
+
+// Keep a slot before the switch even when the action is below the text.
+struct RowFix {
+    fix: Fix,
+    beside: gtk::Box,
+    below: gtk::Box,
+    line: gtk::ListBoxRow,
+}
+impl RowFix {
+    fn new(sender: &Sender, list: &gtk::ListBox, row: &adw::ActionRow) -> Self {
+        let beside = gtk::Box::new(Orientation::Horizontal, 0);
+        row.add_suffix(&beside);
+        let fix = Fix::new(sender);
+        beside.append(&fix.button);
         let (buttons, _) = bottom::buttons(6, true);
-        buttons.append(&self.button);
         buttons.set_margin_end(12);
         buttons.set_margin_top(6);
         buttons.set_margin_bottom(6);
@@ -58,7 +71,32 @@ impl Fix {
             .focusable(false)
             .build();
         list.append(&line);
-        line
+        Self {
+            fix,
+            beside,
+            below: buttons,
+            line,
+        }
+    }
+    fn set(&self, name: &str, action: Option<&apps::Button>, controls: Controls, narrow: bool) {
+        self.fix.set(name, action, controls);
+        let button = &self.fix.button;
+        let (from, to) = if narrow {
+            (&self.beside, &self.below)
+        } else {
+            (&self.below, &self.beside)
+        };
+        let moving = button.is_ancestor(from);
+        let focus = moving && button.has_focus();
+        self.line.set_visible(narrow && button.get_visible());
+        self.beside.set_visible(!narrow && button.get_visible());
+        if moving {
+            from.remove(button);
+            to.append(button);
+            if focus {
+                button.grab_focus();
+            }
+        }
     }
 }
 
@@ -74,8 +112,7 @@ impl Row for SwitchLine {
     }
 }
 impl SwitchLine {
-    pub fn new(sender: &Sender) -> Self {
-        let line = row();
+    pub fn new(sender: &Sender, line: adw::ActionRow) -> Self {
         let toggle = gtk::Switch::builder().valign(gtk::Align::Center).build();
         let change = Rc::new(RefCell::new(None::<apps::Switch>));
         let current = change.clone();
@@ -145,8 +182,7 @@ struct Check {
     group: adw::ActionRow,
     line: adw::ActionRow,
     icon: gtk::Image,
-    fix: Fix,
-    buttons: gtk::ListBoxRow,
+    fix: RowFix,
 }
 impl Row for Check {
     fn root(&self) -> &gtk::Widget {
@@ -164,15 +200,13 @@ impl Check {
         line.add_prefix(&icon);
         list.append(&group);
         list.append(&line);
-        let fix = Fix::new(sender);
-        let buttons = fix.below(&list);
+        let fix = RowFix::new(sender, &list, &line);
         Self {
             list,
             group,
             line,
             icon,
             fix,
-            buttons,
         }
     }
 }
@@ -181,8 +215,7 @@ pub(super) struct Service {
     main: SwitchLine,
     icon: gtk::Image,
     note: adw::ActionRow,
-    fix: Fix,
-    buttons: gtk::ListBoxRow,
+    fix: RowFix,
     checks: adw::ExpanderRow,
     inside: gtk::Box,
     items: RefCell<Rows<String, Check>>,
@@ -195,14 +228,14 @@ impl Row for Service {
 impl Service {
     pub fn new(sender: &Sender) -> Self {
         let list = boxed();
-        let main = SwitchLine::new(sender);
+        let line = row();
         let icon = rows::image(Icon::Unknown);
-        main.line.add_prefix(&icon);
-        list.append(&main.line);
+        line.add_prefix(&icon);
+        list.append(&line);
         let note = row();
         list.append(&note);
-        let fix = Fix::new(sender);
-        let buttons = fix.below(&list);
+        let fix = RowFix::new(sender, &list, &line);
+        let main = SwitchLine::new(sender, line);
         let checks = rows::expander("Checks");
         let inside = gtk::Box::new(Orientation::Vertical, 0);
         checks.add_row(&inside);
@@ -213,25 +246,45 @@ impl Service {
             icon,
             note,
             fix,
-            buttons,
             checks,
             inside,
             items: RefCell::default(),
         }
     }
-    pub fn set(&self, app: &apps::Row, sender: &Sender, controls: Controls, report: &mut String) {
-        self.main
-            .set(&app.name, &app.sentence, app.switch.as_ref(), controls);
+    pub fn set(
+        &self,
+        app: &apps::Row,
+        sender: &Sender,
+        controls: Controls,
+        narrow: bool,
+        report: &mut String,
+    ) {
+        if narrow {
+            self.main.line.remove_css_class("app-wide");
+        } else {
+            self.main.line.add_css_class("app-wide");
+        }
+        let combined = app
+            .detail
+            .as_ref()
+            .filter(|_| !narrow)
+            .map(|note| format!("{}\n{note}", app.sentence));
+        self.main.set(
+            &app.name,
+            combined.as_deref().unwrap_or(&app.sentence),
+            app.switch.as_ref(),
+            controls,
+        );
         rows::set_icon(&self.icon, app.state.icon());
         rows::describe(&self.main.line, app.state.label());
         report.push_str(&format!("\n{} — {}\n", app.name, app.sentence));
-        self.note.set_visible(app.detail.is_some());
+        self.note.set_visible(narrow && app.detail.is_some());
         if let Some(note) = &app.detail {
             set_row(&self.note, note, "");
             report.push_str(&format!("{note}\n"));
         }
-        self.fix.set(&app.name, app.button.as_ref(), controls);
-        self.buttons.set_visible(self.fix.button.get_visible());
+        self.fix
+            .set(&app.name, app.button.as_ref(), controls, narrow);
         self.checks
             .set_title(app.summary.as_deref().unwrap_or("Checks"));
         rows::describe(&self.checks, &format!("Checks for {}", app.name));
@@ -267,8 +320,7 @@ impl Service {
                 .button
                 .as_ref()
                 .filter(|b| check.answer == Answer::Failed && Some(*b) != app.button.as_ref());
-            item.fix.set(&app.name, fix, controls);
-            item.buttons.set_visible(item.fix.button.get_visible());
+            item.fix.set(&app.name, fix, controls, narrow);
         }
         self.checks.set_visible(group.is_some());
     }

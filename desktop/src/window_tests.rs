@@ -6985,6 +6985,168 @@ fn apps_of_a_yard_resume_checks_after_dismiss() {
     f.wait("page check", || f.requested("yard.readiness") > before);
 }
 
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_place_actions_and_details_in_the_wide_rows() {
+    let f = created_yard("running");
+    let window = f.window();
+    window.set_default_size(1080, 780);
+    f.wait("details", || {
+        f.shows("Orca needs a server") && f.shows("Get VS Code")
+    });
+    f.pump(Duration::from_millis(300));
+    let notice = f
+        .labels()
+        .into_iter()
+        .find(|l| l.text() == CHOSEN_APPS)
+        .unwrap()
+        .compute_bounds(&window)
+        .unwrap();
+    let dismiss = f
+        .button("Dismiss notice")
+        .unwrap()
+        .compute_bounds(&window)
+        .unwrap();
+    assert!(
+        notice.x() + notice.width() <= dismiss.x() && dismiss.y() < notice.y() + notice.height()
+    );
+    assert!(f
+        .row("Orca")
+        .subtitle()
+        .unwrap()
+        .contains("\nOrca needs a server"));
+    assert!(f
+        .button("Get VS Code")
+        .unwrap()
+        .is_ancestor(&f.row("VS Code")));
+}
+
+// X11 without a compositor includes the frame in the requested size.
+fn window_frame(window: &gtk::Window) -> i32 {
+    window.default_size().0
+        - window
+            .first_child()
+            .unwrap()
+            .compute_bounds(window)
+            .unwrap()
+            .width() as i32
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_button_focus_across_the_breakpoint() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.set("readiness",r#"[{"kind":"resource","profile":"herdr","name":"herdr","state":"drift","findings":[{"id":"linger","reason":"raw","repair":{"command":"herdr","arguments":["up"],"yard":"default"}}]}]"#);
+    let window = f.window();
+    window.set_default_size(1080, 780);
+    f.stack().set_visible_child_name("Apps");
+    f.refresh();
+    f.wait("repair", || f.is_open("Repair Herdr"));
+    let checks = f
+        .widgets()
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
+        .find(|r| r.title().contains("problems"))
+        .unwrap();
+    checks.set_expanded(true);
+    f.wait("check action", || f.is_open("Get Herdr"));
+    let switch = f.app_switch("Herdr");
+    let split = f.find::<adw::NavigationSplitView>();
+    let frame = window_frame(&window);
+    let settings = gtk::Settings::default().unwrap();
+    let usual = settings.gtk_xft_dpi();
+    for (name, title) in [
+        ("Repair Herdr", "Herdr"),
+        ("Get Herdr", "Herdr on this computer"),
+    ] {
+        let button = f.button(name).unwrap();
+        let row = f.row(title);
+        assert!(button.grab_focus());
+        for (width, large) in [
+            (640, false),
+            (641, false),
+            (641, true),
+            (360, false),
+            (1080, false),
+        ] {
+            settings.set_gtk_xft_dpi(if large { 2 * 96 * 1024 } else { usual });
+            let narrow = width <= 640 || large;
+            window.set_default_size(width + frame, 780);
+            f.wait("breakpoint", || split.is_collapsed() == narrow);
+            f.pump(Duration::from_millis(300));
+            assert_eq!(
+                f.focus(),
+                Some(button.clone().upcast()),
+                "{name} at {width}"
+            );
+            assert_eq!(button.widget_name(), name);
+            assert_eq!(button.is_ancestor(&row), !narrow);
+            assert_eq!(switch.widget_name(), "Turn off Herdr");
+            if width == 641 {
+                row.set_title(&"Long application name ".repeat(6));
+                row.set_subtitle(&"A long explanation that wraps. ".repeat(5));
+                f.pump(Duration::from_millis(250));
+                if !large {
+                    f.fits("long app row");
+                }
+                for part in [button.upcast_ref::<gtk::Widget>(), switch.upcast_ref()] {
+                    let rect = part.compute_bounds(&split).unwrap();
+                    assert!(rect.x() >= 0. && rect.x() + rect.width() <= split.width() as f32);
+                    assert!(
+                        rect.width() >= part.measure(gtk::Orientation::Horizontal, -1).0 as f32
+                    );
+                }
+                if !narrow && title == "Herdr" {
+                    let place = button.compute_bounds(&row).unwrap();
+                    assert!(place.x() + place.width() <= switch.compute_bounds(&row).unwrap().x());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_stay_in_place_while_starting() {
+    let f = Fixture::open(&["default"]);
+    f.window().set_default_size(1080, 780);
+    f.services("stopped");
+    f.yards_with("yards", &[("default", r#"{"state":"STOPPED"}"#.into())]);
+    f.refresh();
+    f.stack().set_visible_child_name("Apps");
+    f.wait("start", || {
+        f.buttons("Start yard").len() == 3 && f.is_open("Start yard")
+    });
+    let window = f.window();
+    let frame = window_frame(&window);
+    let positions = || {
+        [641, 1080].map(|width| {
+            window.set_default_size(width + frame, 780);
+            f.pump(Duration::from_millis(300));
+            assert!(!f.find::<adw::NavigationSplitView>().is_collapsed());
+            ["Herdr", "Orca", "VS Code", "Lathe"].map(|name| {
+                let row = f.row(name);
+                let scroll = row.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+                row.compute_bounds(&scroll).unwrap().y().round() as i32
+            })
+        })
+    };
+    let before = positions();
+    f.click("Start yard");
+    let confirm = || {
+        f.buttons("Start yard")
+            .into_iter()
+            .find(|b| b.ancestor(adw::Dialog::static_type()).is_some() && b.is_sensitive())
+    };
+    f.wait("start review", || confirm().is_some());
+    confirm().unwrap().emit_clicked();
+    f.wait("starting", || {
+        f.dialogs() == 0 && f.shows("The yard is starting…")
+    });
+    assert_eq!(before, positions());
+    assert!(f.buttons("Start yard").is_empty());
+}
 fn app_positions(f: &Fixture) -> [i32; 3] {
     ["Herdr", "Orca", "Lathe"].map(|name| {
         let switch = f.app_switch(name);

@@ -53,6 +53,7 @@ pub(super) struct Apps {
     arrival: RefCell<Option<Arrive>>,
     wanted: Rc<RefCell<Vec<(StateKey, String)>>>,
     showing: Rc<RefCell<Option<StateKey>>>,
+    narrow: Cell<bool>,
     notice: gtk::Box,
     missing: gtk::Label,
 }
@@ -75,11 +76,13 @@ impl Apps {
         page.append(&head);
         let content = gtk::Box::new(Orientation::Vertical, 16);
         let message = quiet_text("");
-        let notice = gtk::Box::new(Orientation::Vertical, 6);
+        let notice = gtk::Box::new(Orientation::Horizontal, 6);
         let missing = quiet_text("");
+        missing.set_hexpand(true);
         notice.append(&missing);
         let dismiss = gtk::Button::with_label("Dismiss notice");
         dismiss.set_halign(gtk::Align::Start);
+        dismiss.set_valign(gtk::Align::Center);
         notice.append(&dismiss);
         notice.set_visible(false);
         page.append(&notice);
@@ -179,6 +182,7 @@ impl Apps {
             arrival: RefCell::default(),
             wanted,
             showing,
+            narrow: Cell::default(),
             notice,
             missing,
         }
@@ -312,6 +316,27 @@ impl Apps {
         rows::set_text(&self.message, message);
         self.message.set_visible(!message.is_empty());
     }
+    pub fn fold(self: &Rc<Self>, point: &adw::Breakpoint) {
+        point.add_setter(
+            &self.notice,
+            "orientation",
+            Some(&Orientation::Vertical.to_value()),
+        );
+        let fold = |narrow| {
+            let view = Rc::downgrade(self);
+            move |_: &adw::Breakpoint| {
+                if let Some(view) = view.upgrade() {
+                    view.narrow.set(narrow);
+                    if let Some((_, controls, page)) = view.drawn.borrow().as_ref() {
+                        view.draw(page, *controls);
+                    }
+                }
+            }
+        };
+        point.connect_apply(fold(true));
+        point.connect_unapply(fold(false));
+    }
+
     fn draw(&self, page: &apps::Page, controls: Controls) {
         let mut report = page.unread.clone().unwrap_or_default();
         self.say(&report);
@@ -322,14 +347,14 @@ impl Apps {
             |_| Service::new(&self.sender),
         );
         for ((_, line), app) in services.iter().zip(&page.apps) {
-            line.set(app, &self.sender, controls, &mut report);
+            line.set(app, &self.sender, controls, self.narrow.get(), &mut report);
         }
         let tools = page.tools.as_deref().unwrap_or_default();
         let mut switches = self.switches.borrow_mut();
         switches.update(
             &self.tools,
             tools.iter().map(|t| t.name.clone()).collect(),
-            |_| SwitchLine::new(&self.sender),
+            |_| SwitchLine::new(&self.sender, rows::row()),
         );
         for ((_, line), tool) in switches.iter().zip(tools) {
             let name = veranda_lib::actions::ToolId::parse(&tool.name)

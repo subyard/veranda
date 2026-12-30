@@ -246,3 +246,33 @@ pub fn restore(
     state.update.pending = Some((failed.into(), old.into()));
     store.save_desktop_document(&bytes, &state.encode()?)
 }
+
+#[cfg(target_os = "linux")]
+pub fn packaged() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::env::current_exe().is_ok_and(|path| path == std::path::Path::new(PROGRAM))
+        && [
+            (PROGRAM, 0o111),
+            (AUTH, 0o4111),
+            (HELPER, 0o111),
+            (
+                "/usr/share/polkit-1/actions/org.subyard.Veranda.policy",
+                0o444,
+            ),
+        ]
+        .iter()
+        .all(|(path, bits)| {
+            std::fs::symlink_metadata(path).is_ok_and(|m| {
+                m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.mode() & bits == *bits
+            })
+        })
+}
+#[cfg(not(target_os = "linux"))]
+pub fn packaged() -> bool {
+    false
+}
+
+#[test]
+fn the_test_executable_cannot_install_updates() {
+    assert!(!packaged());
+}

@@ -125,8 +125,8 @@ else:
 assert first.wait(timeout=10) == 0
 time.sleep(1)
 state = json.loads((store/'desktop.json').read_text())
-assert state['advanced'] and state['drafts'] == drafts and not state['update']['pending']
-assert (state['update']['skipped'] == '0.1.1') == (case == 'broken')
+assert state['advanced'] and state['drafts'] == drafts and not state.get('update', {}).get('pending')
+assert (state.get('update', {}).get('skipped') == '0.1.1') == (case == 'broken')
 assert json.loads((store/'connections.json').read_text()) == servers
 assert json.loads((store/'navigation.json').read_text())['tab'] == 'Settings'
 print(case, 'replacement kept the page, servers, settings and drafts')

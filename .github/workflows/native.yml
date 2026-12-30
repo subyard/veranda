@@ -293,6 +293,21 @@ jobs:
           bash dev/e2e/veranda-package.sh \
             "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${BASELINE_VERSION}_amd64.deb" \
             "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${CANDIDATE_VERSION}_amd64.deb"
+      - name: Test Veranda updating itself on the disposable hosted runner
+        if: runner.environment == 'github-hosted'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          for version in "$BASELINE_VERSION" "$CANDIDATE_VERSION"; do
+            VERANDA_PRODUCT_VERSION="$version" cargo build --locked --manifest-path desktop/Cargo.toml \
+              --features test-origin --bin veranda --bin veranda-update
+            strip "$CARGO_TARGET_DIR/debug/veranda" -o ".build/gui-$version"
+          done
+          strip "$CARGO_TARGET_DIR/debug/veranda-update" -o .build/fixture
+          sudo -n touch /run/veranda-disposable
+          time sudo -n bash dev/e2e/veranda-update.sh .build/veranda-package/release/*.deb \
+            .build/fixture ".build/gui-$BASELINE_VERSION" ".build/gui-$CANDIDATE_VERSION"
       # Only the fixture's top-level logs and package snapshots: its private home, data and
       # runtime directories hold sockets and app state, and no file in it holds a secret.
       - name: Upload the failed package fixture logs

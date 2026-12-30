@@ -7,6 +7,8 @@ source_tree=$(realpath "$(dirname "$0")/../..")
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 root=/opt/veranda-update
 mkdir "$root"
+(cd "$source_tree" && cp -r --parents desktop/src/window_tests.rs client/src/vocabulary.rs contract/yard-rpc/v1/fixtures dev/e2e/veranda-update.py "$root")
+source_tree=$root
 cp "$1" "$root/old.deb"
 cp "$2" "$root/new.deb"
 cp "$3" "$root/fixture"

@@ -7230,6 +7230,13 @@ fn veranda_update_waits_for_a_choice_and_remembers_it() {
     fixture.wait("automatic checks off", || {
         fixture.stored("desktop").contains("\"disabled\":true")
     });
+    press("window.unpackaged");
+    fixture.wait("manual update", || {
+        fixture.button("Open the release page").is_some()
+    });
+    assert!(fixture.button("Download and install").is_none());
+    fixture.click("Later");
+    fixture.wait("page closed", || fixture.button("Later").is_none());
     press("window.example");
     fixture.fits_folded("update question");
     fixture.click("Later");

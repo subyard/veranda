@@ -43,7 +43,7 @@ Windows and macOS platform acceptance are deferred.
    installed 40/80 MiB.
 
 10. [ ] Release workflow: a version tag builds the packages for amd64 and arm64, signs their origin and publishes
-   them with what [p2-self-update.md](p2-self-update.md) needs. The operator starts each release.
+   them under the release contract below. The operator starts each release.
 
 ## Release contract for installed copies
 

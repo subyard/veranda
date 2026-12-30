@@ -1,4 +1,5 @@
 use super::*;
+use crate::proxy::proxy;
 use std::sync::atomic::{AtomicBool, Ordering};
 use subyard_veranda::update;
 use veranda_lib::install::Failure;
@@ -17,13 +18,32 @@ pub(super) struct Updates {
     check: gio::SimpleAction,
     automatic: gio::SimpleAction,
     offer: RefCell<Option<Offer>>,
+    can_install: Cell<bool>,
 }
 
 fn now() -> i64 {
     glib::DateTime::now_utc().unwrap().to_unix()
 }
 
-use crate::proxy::proxy;
+fn release_link(page: &str) -> gtk::LinkButton {
+    gtk::LinkButton::with_label(
+        &format!("https://github.com/subyard/veranda/releases/{page}"),
+        "Open the release page",
+    )
+}
+
+fn release_help(view: &Window, message: &str) {
+    view.updates.line("", None);
+    let content = gtk::Box::new(Orientation::Vertical, 12);
+    let text = rows::text("");
+    text.set_label(message);
+    content.append(&text);
+    let (dialog, _, buttons) = operation_bar::noted("Update Veranda", &content, "dim-label");
+    let link = release_link("latest");
+    buttons.append(&link);
+    dialog.present_on(&view.window, &link);
+}
+
 impl Updates {
     pub fn new(menu: gtk::MenuButton, root: PathBuf) -> Self {
         let check = gio::SimpleAction::new("check", None);
@@ -40,6 +60,7 @@ impl Updates {
             check,
             automatic: gio::SimpleAction::new_stateful("automatic", None, &true.to_variant()),
             offer: Default::default(),
+            can_install: Cell::new(false),
         }
     }
     fn line(&self, text: &str, button: Option<&str>) {
@@ -54,16 +75,19 @@ impl Window {
         let u = &self.updates;
         #[cfg(test)]
         {
-            let question = gio::SimpleAction::new("example", None);
-            let weak = self.weak.borrow().clone();
-            question.connect_activate(move |_, _| {
-                weak.upgrade().unwrap().question(
-                    "1.2.3",
-                    "Save settings for several yards at once.",
-                    12_400_000,
-                )
-            });
-            group.add_action(&question);
+            for (name, install) in [("example", true), ("unpackaged", false)] {
+                let question = gio::SimpleAction::new(name, None);
+                let weak = self.weak.borrow().clone();
+                question.connect_activate(move |_, _| {
+                    weak.upgrade().unwrap().question(
+                        "1.2.3",
+                        "Save settings for several yards at once.",
+                        12_400_000,
+                        install,
+                    )
+                });
+                group.add_action(&question);
+            }
         }
         group.add_action(&u.check);
         group.add_action(&u.automatic);
@@ -117,10 +141,18 @@ impl Window {
             u.check.set_enabled(false);
             let weak = self.weak.borrow().clone();
             glib::spawn_future_local(async move {
-                let ok = gio::spawn_blocking(|| update::installed(product_version()))
-                    .await
-                    .unwrap();
+                let (packaged, ok) = gio::spawn_blocking(|| {
+                    (update::packaged(), update::installed(product_version()))
+                })
+                .await
+                .unwrap();
                 if let Some(view) = weak.upgrade() {
+                    if !packaged {
+                        view.state.borrow_mut().update.pending = None;
+                        view.updates.check.set_enabled(true);
+                        view.check_updates(false);
+                        return;
+                    }
                     if ok && target == product_version() {
                         let note = if view.state.borrow().update.skipped.as_ref() == Some(&old) {
                             format!(" Veranda {old} did not start on this computer.")
@@ -153,7 +185,7 @@ impl Window {
 
     fn check_updates(&self, manual: bool) {
         let u = &self.updates;
-        if self.closing.get() || !u.check.is_enabled() {
+        if self.closing.get() || !u.check.is_enabled() || self.window.visible_dialog().is_some() {
             return;
         }
         let mut state = self.state.borrow_mut();
@@ -172,9 +204,15 @@ impl Window {
         }
         let weak = self.weak.borrow().clone();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || update::check(&proxy, skipped))
-                .await
-                .unwrap();
+            let (result, can_install) = gio::spawn_blocking(move || {
+                let found = update::check(&proxy, skipped);
+                let can_install = matches!(found, Ok(Some(_)))
+                    && update::packaged()
+                    && update::installed(product_version());
+                (found, can_install)
+            })
+            .await
+            .unwrap();
             let Some(view) = weak.upgrade().filter(|v| !v.closing.get()) else {
                 return;
             };
@@ -191,18 +229,21 @@ impl Window {
                         &format!("Veranda {} is available.", offer.version),
                         Some("Review update"),
                     );
+                    u.can_install.set(can_install);
                     u.offer.replace(Some(offer));
                 }
                 Ok(None) if manual => {
                     u.line("", None);
                     view.show_toast("Veranda is up to date.", 5);
                 }
+                Err(Failure::CannotCheck(_)) if manual => {
+                    release_help(&view, "This Veranda cannot check the new release.")
+                }
                 Err(e) if manual => {
                     u.line("", None);
                     view.trouble(match e {
                         Failure::Limited { .. } => "Too many update checks. Try again later.",
                         Failure::NotOriginal(_) => "This is not the original release.",
-                        Failure::CannotCheck(_) => "This Veranda cannot check the new release.",
                         _ => "Could not check for updates. Check your connection and try again.",
                     });
                 }
@@ -216,13 +257,22 @@ impl Window {
         let Some(offer) = binding.as_ref() else {
             return;
         };
-        self.question(&offer.version.to_string(), &offer.notes, offer.size);
+        self.question(
+            &offer.version.to_string(),
+            &offer.notes,
+            offer.size,
+            self.updates.can_install.get(),
+        );
     }
 
-    fn question(&self, version: &str, notes: &str, size: u64) {
+    fn question(&self, version: &str, notes: &str, size: u64, can_install: bool) {
         let content = gtk::Box::new(Orientation::Vertical, 12);
         let title = rows::heading("title-2");
-        title.set_label(&format!("Update to Veranda {version}?"));
+        title.set_label(&if can_install {
+            format!("Update to Veranda {version}?")
+        } else {
+            format!("Veranda {version} is available")
+        });
         content.append(&title);
         let change = rows::text("");
         change.set_label(&format!(
@@ -230,7 +280,9 @@ impl Window {
             size as f64 / 1e6,
             product_version()
         ));
-        content.append(&change);
+        if can_install {
+            content.append(&change);
+        }
         let heading = rows::heading("heading");
         heading.set_label("What’s new");
         content.append(&heading);
@@ -242,15 +294,33 @@ impl Window {
         let skip = gtk::Button::with_label("Skip this version");
         let install = gtk::Button::with_label("Download and install");
         install.add_css_class("suggested-action");
-        for button in [&later, &skip, &install] {
+        for button in [&later, &skip] {
             buttons.append(button);
             let close = dialog.closer();
             button.connect_clicked(move |_| close());
         }
+        if can_install {
+            buttons.append(&install);
+        } else {
+            buttons.append(&release_link(&format!("tag/v{version}")));
+        }
+        let expected = version.to_string();
+        let close = dialog.closer();
         let weak = self.weak.borrow().clone();
         install.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                view.download();
+                close();
+                if view
+                    .updates
+                    .offer
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|o| o.version.to_string() == expected)
+                {
+                    view.download();
+                } else {
+                    view.check_updates(true)
+                }
             }
         });
         let version = version.to_string();
@@ -334,6 +404,11 @@ impl Window {
             let u = &view.updates;
             let frame = match result {
                 Ok(frame) => frame,
+                Err(Failure::CannotCheck(_)) => {
+                    view.resume("");
+                    release_help(&view, "This Veranda cannot check the new release.");
+                    return;
+                }
                 Err(e) => {
                     view.resume(match e {
                         Failure::Cancelled => "",
@@ -376,7 +451,10 @@ impl Window {
                     1600
                 }))
                 .await;
-                if cancel.load(Ordering::Relaxed) || view.closing.get() {
+                if view.closing.get() {
+                    return;
+                }
+                if cancel.load(Ordering::Relaxed) {
                     view.resume("");
                     return;
                 }
@@ -444,7 +522,12 @@ impl Window {
                     view.state.borrow_mut().update.pending = None;
                     view.save_state();
                 }
-                view.resume(&result.reason());
+                if matches!(result.code, Code::NoAgent | Code::CannotCheck) {
+                    view.resume("");
+                    release_help(&view, &result.reason());
+                } else {
+                    view.resume(&result.reason());
+                }
             }
         });
     }

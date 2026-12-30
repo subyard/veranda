@@ -122,6 +122,12 @@ Current decisions only. Change an entry in place when a decision changes.
   newer Veranda or restoring the one previous package that root made from the installed files.
   The helper takes no path, version or digest from the caller. It checks its own bounded copy again
   before any package tool reads it. Failure to make a backup stops the update.
+- For both update and restore, apt satisfies only the dependencies declared by the local package.
+  Giving apt the package path can select a repository build of the same version. Only dpkg
+  installs the local file. Success requires the expected installed version and state and a clean
+  file verification by dpkg. When dpkg reports Veranda half-installed after an interruption,
+  restore uses dpkg directly with existing dependencies. Even a dependency request can otherwise
+  make apt fetch a repository copy of Veranda for repair.
 - The program fixes the addresses, file names and signer. Both processes verify SHA-256 subjects,
   SLSA build provenance, certificate and public log offline against the compiled Sigstore roots.
   Only GitHub-hosted builds of `.github/workflows/release.yml` in `subyard/veranda` at

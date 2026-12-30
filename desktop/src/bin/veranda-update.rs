@@ -16,7 +16,7 @@ mod linux {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use veranda_lib::download::Version;
     use veranda_lib::install::Failure;
     use veranda_lib::update::{Code, Frame};
@@ -53,17 +53,20 @@ mod linux {
         if !out.status.success() {
             let _ = io::stderr().write_all(&out.stdout);
             let error = String::from_utf8_lossy(&out.stderr);
-            return Err(
-                if error.contains("Could not get lock")
-                    || error.contains("Unable to acquire the dpkg")
-                {
-                    Code::Busy
-                } else if error.contains("No space left") {
-                    Code::Space
-                } else {
-                    Code::System
-                },
-            );
+            // Debian names the lock holder. Ubuntu says "another process".
+            let locked = if command.get_program() == "/usr/bin/dpkg" {
+                error.starts_with("dpkg: error: dpkg frontend lock was locked by ")
+                    || error.starts_with("dpkg: error: dpkg database lock was locked by ")
+            } else {
+                error.contains("Could not get lock") || error.contains("Unable to acquire the dpkg")
+            };
+            return Err(if locked {
+                Code::Busy
+            } else if error.contains("No space left") {
+                Code::Space
+            } else {
+                Code::System
+            });
         }
         String::from_utf8(out.stdout).map_err(|_| Code::System)
     }
@@ -247,29 +250,58 @@ mod linux {
         {
             output(tool("/usr/bin/dpkg").args(["--configure", "-a"]))?;
         }
-        let mut apt = tool("/usr/bin/apt-get");
-        apt.args([
-            "install",
-            "-y",
-            "--no-install-recommends",
-            "--no-remove",
-            "-o",
-            "DPkg::Lock::Timeout=60",
-        ]);
-        if previous {
-            apt.args(["--allow-downgrades", "--reinstall"]);
+        // After a power cut even "satisfy" fetches a repository copy to
+        // repair a half-installed Veranda. Only previous can reach this
+        // state. Let dpkg restore the backup with the existing dependencies.
+        install(&file, state == "half-installed")
+    }
+
+    fn install(file: &Path, half_installed: bool) -> Result<()> {
+        let field = |name: &str| output(tool("/usr/bin/dpkg-deb").arg("-f").arg(file).arg(name));
+        let expected = field("Version")?;
+        let pre = field("Pre-Depends")?;
+        let depends = field("Depends")?;
+        let requirements = [pre.trim(), depends.trim()]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        // apt can substitute a repository build even for an absolute file argument.
+        // Give it only dependency expressions. Only dpkg gets the local package.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        if !half_installed && !requirements.is_empty() {
+            let text = output(tool("/usr/bin/apt-get").args([
+                "satisfy",
+                "-y",
+                "--no-install-recommends",
+                "--no-remove",
+                "-o",
+                "DPkg::Lock::Timeout=60",
+                "--",
+                &requirements,
+            ]))?;
+            let _ = io::stderr().write_all(text.as_bytes());
         }
-        let expected = output(
-            tool("/usr/bin/dpkg-deb")
-                .arg("-f")
-                .arg(&file)
-                .arg("Version"),
-        )?;
-        let text = output(apt.arg(file))?;
-        let _ = io::stderr().write_all(text.as_bytes());
-        // apt can exit successfully with the old version still half-installed.
+        loop {
+            match output(tool("/usr/bin/dpkg").arg("--install").arg(file)) {
+                Err(Code::Busy) if Instant::now() < deadline => {
+                    std::thread::sleep(
+                        Duration::from_secs(1)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                }
+                result => {
+                    let _ = io::stderr().write_all(result?.as_bytes());
+                    break;
+                }
+            }
+        }
         let (actual, state) = installed()?;
-        if state != "installed" || actual.to_string() != expected.trim() {
+        if state != "installed"
+            || actual.to_string() != expected.trim()
+            || !output(tool("/usr/bin/dpkg").args(["--verify", PACKAGE]))?.is_empty()
+        {
             return Err(Code::Interrupted);
         }
         Ok(())

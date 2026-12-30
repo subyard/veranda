@@ -19,6 +19,22 @@ for v in old new; do
     dpkg-deb -Zgzip -b "$v" "test-$v.deb"
 done
 apt-get install -y --no-install-recommends "$root/test-old.deb"
+# A trusted repository offers both versions with the same control fields but
+# different payloads. A matching version alone cannot prove which file won.
+mkdir repo
+for v in old new; do
+    mkdir -p "$v-twin/DEBIAN" "$v-twin/opt"
+    cp "$v/DEBIAN/control" "$v-twin/DEBIAN/control"
+    echo "$v" >"$v-twin/opt/veranda-repository-payload"
+    dpkg-deb -b "$v-twin" "repo/$v.deb"
+done
+(cd repo && dpkg-scanpackages --multiversion . >Packages)
+echo "deb [trusted=yes] file:$root/repo ./" >/etc/apt/sources.list.d/veranda-test.list
+apt-get update -qq
+apt-cache madison subyard-veranda | tee versions
+for version in 0.1.0 0.1.1; do
+    grep -F "$version" versions | grep -F "$root/repo"
+done
 [[ $(stat -c '%u:%g:%a' "$helper") = 0:0:755 ]]
 [[ $(stat -c '%u:%g:%a' /usr/share/polkit-1/actions/org.subyard.Veranda.policy) = 0:0:644 ]]
 pkaction --action-id org.subyard.Veranda.install --verbose
@@ -41,6 +57,11 @@ RULE
 }
 status() {
     echo "expected $1"
+    test ! -e /opt/veranda-repository-payload
+    local tree=old
+    if [[ $1 = 0.1.1 ]]; then tree=new; fi
+    cmp "$tree/usr/bin/subyard-veranda" /usr/bin/subyard-veranda
+    cmp fixture "$helper"
     test "$(dpkg-query -W -f='${Version} ${db:Status-Status}' subyard-veranda)" = "$1 installed"
     test "$(runuser -u veranda-test -- /usr/bin/subyard-veranda --version)" = "Subyard Veranda $1"
 }
@@ -88,11 +109,56 @@ mount -t tmpfs -o size=1M,mode=755 tmpfs /var/cache/subyard-veranda
 expect install space <good
 umount /var/cache/subyard-veranda
 status 0.1.0
+cp -a new missing
+echo 'Pre-Depends: veranda-absent-fixture' >>missing/DEBIAN/control
+dpkg-deb -Zgzip -b missing missing.deb
+frame missing.deb 0.1.1 >missing.frame
+expect install system <missing.frame
+status 0.1.0
+echo 'missing dependency left Veranda untouched'
+# Leave room for the original programs but too little for dpkg's incoming copy.
+programs=/usr/libexec/subyard-veranda
+mount -t tmpfs -o "size=$(($(du -sb "old$programs" | cut -f1) + 1048576)),mode=755" tmpfs "$programs"
+cp -a "old$programs/." "$programs/"
+expect install space <good
+status 0.1.0
+umount "$programs"
+echo 'failed unpack kept old programs'
+# Without dependencies the lock is encountered by dpkg itself. Release it
+# after its first refusal. A wrong payload checksum must still fail the update.
+cp -a new mismatch
+sed -i '/^Depends:/d' mismatch/DEBIAN/control
+echo '00000000000000000000000000000000  usr/bin/subyard-veranda' >mismatch/DEBIAN/md5sums
+dpkg-deb -Zgzip -b mismatch mismatch.deb
+frame mismatch.deb 0.1.1 >mismatch.frame
+touch retry-errors
+python3 - <<'PY' &
+import fcntl, pathlib, time
+with open('/var/lib/dpkg/lock-frontend','r+') as lock:
+    fcntl.lockf(lock,fcntl.LOCK_EX)
+    pathlib.Path('retry-lock').touch()
+    for _ in range(600):
+        if 'frontend lock was locked by' in pathlib.Path('retry-errors').read_text():
+            break
+        time.sleep(.1)
+    else:
+        raise SystemExit('dpkg did not report its lock')
+PY
+retry_locker=$!
+for _ in {1..100}; do [[ -e retry-lock ]] && break; sleep .1; done
+test -e retry-lock
+expect install interrupted <mismatch.frame 2>retry-errors
+wait "$retry_locker"
+cat retry-errors
+dpkg --verify subyard-veranda | grep -F /usr/bin/subyard-veranda
+expect previous ok </dev/null
+status 0.1.0
+echo 'dpkg retried and rejected the checksum mismatch'
 time expect install ok <good
 status 0.1.1
 expect previous ok </dev/null
 status 0.1.0
-echo 'round trip passed'
+echo 'local bytes won both repository collisions'
 code=0
 runuser -u veranda-test -- timeout 5s xvfb-run -a /usr/bin/subyard-veranda || code=$?
 test "$code" = 124

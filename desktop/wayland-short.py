@@ -40,6 +40,11 @@ latency = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(latency)
 
 
+# Total limit of one apt call. A slow hosted runner got less than 10 MB in 300 seconds, and the X11
+# lane needs 29 MB. Apt itself drops a connection that sends nothing for 30 seconds.
+APT_TIMEOUT = 1500
+
+
 def run(command, env, log, timeout=30):
     with fixture.private_log(log) as output:
         result = subprocess.run(command, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=timeout)
@@ -349,13 +354,13 @@ def main():
                     result['screenshots'].update(ime_failure_images)
             stack.callback(retain_evidence)
             env = dict(os.environ, DEBIAN_FRONTEND= "noninteractive")
-            run(["sudo", "-n", "apt-get", "update", "-qq"], env, state / "apt-update.log", 180)
+            run(["sudo", "-n", "apt-get", "update", "-qq"], env, state / "apt-update.log", APT_TIMEOUT)
             display_packages = ["xvfb", "openbox", "xdotool", "libx11-6"] if args.x11 else ["labwc", "wlrctl", "wlr-randr", "wayland-utils", "wtype", "grim"]
             run(["sudo", "-n", "apt-get", "install", "-y", "--no-install-recommends", *display_packages,
                  *(["libglib2.0-bin", "ibus", "ibus-hangul", "ibus-gtk4", "fonts-noto-cjk"] if args.ime else []),
                  # What the package of Veranda depends on.
                  "libgtk-4-1", "libadwaita-1-0", "librsvg2-common",
-                 "dbus", "at-spi2-core", "python3-gi", "gir1.2-atspi-2.0", "openssh-server"], env, state / "apt-install.log", 300)
+                 "dbus", "at-spi2-core", "python3-gi", "gir1.2-atspi-2.0", "openssh-server"], env, state / "apt-install.log", APT_TIMEOUT)
             result["stage"] = "platform"
             stack.enter_context(fixture.prepared_platform(state, args.engine, prepared_assets=args.prepared_assets)
                                 if args.prepared_assets is not None else fixture.prepared_platform(state, args.engine))
@@ -547,6 +552,8 @@ def main():
         result.update(original_exit_code=0, fixture_cleanup="passed", stage="completed")
     except BaseException as error:
         result["failure_type"] = type(error).__name__
+        if isinstance(error, subprocess.TimeoutExpired):
+            result["failure_command"] = f"{shlex.join(map(str, error.cmd))[:160]} (limit {error.timeout:g} s)"
     result["duration_seconds"] = time.monotonic() - started
     print("VERANDA_GTK_SHORT " + json.dumps(result), flush=True)
     return result["original_exit_code"]

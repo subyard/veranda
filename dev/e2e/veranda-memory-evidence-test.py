@@ -1461,6 +1461,24 @@ class EvidenceChecks(unittest.TestCase):
                                           ('libglib2.0-bin', 'ibus', 'ibus-hangul', 'ibus-gtk4', 'fonts-noto-cjk')], base)
             self.assertNotIn('libglib2.0-bin', observed[False])
 
+    def test_short_result_names_the_command_that_timed_out(self):
+        spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
+        short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)
+        with tempfile.TemporaryDirectory(prefix='veranda-short-timeout-', dir='/tmp') as temporary:
+            state = Path(temporary); state.chmod(0o700)
+            (state / 'gui').write_bytes(b'host-free input')
+            engine = self.staged_engine(state)
+            def run(command, env, log, timeout):
+                if command[3] == 'install': raise subprocess.TimeoutExpired(command, timeout)
+            with patch.object(short.sys, 'argv', ['short', str(state / 'gui'), str(engine)]), \
+                 patch.dict(short.os.environ, {'SUBYARD_E2E_VM': '1'}), \
+                 patch.object(short.fixture, 'recorded_state', return_value=contextlib.nullcontext(state)), \
+                 patch.object(short, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(short.main(), 1)
+            result = json.loads(output.getvalue().removeprefix('VERANDA_GTK_SHORT '))
+            self.assertEqual((result['stage'], result['failure_type']), ('packages', 'TimeoutExpired'))
+            self.assertRegex(result['failure_command'], r'^sudo -n apt-get install .* \(limit %d s\)$' % short.APT_TIMEOUT)
+
     def test_ime_settings_provenance_matches_executed_package_tool_not_completion_basename(self):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'desktop/wayland-short.py')
         short = importlib.util.module_from_spec(spec); spec.loader.exec_module(short)

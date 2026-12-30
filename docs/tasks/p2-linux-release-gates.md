@@ -61,5 +61,9 @@ Windows and macOS platform acceptance are deferred.
   run the new package's unprivileged `update check` against the files on each architecture.
   From the second release on, require the previous release's helper to accept them too.
 
+- Preserve the restart protocol between releases. The previous version starts the
+  replacement with `--gapplication-replace`. Once its first window is visible, the
+  replacement writes one line, `started VERSION`, to standard output within 30 seconds.
+
 ## Acceptance
 - Every gate passes on the same release candidate on X11 and Wayland.

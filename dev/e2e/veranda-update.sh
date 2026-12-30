@@ -246,13 +246,15 @@ done
 install -m755 /usr/bin/false new/usr/bin/subyard-veranda
 dpkg-deb -Zgzip -b new broken.deb
 dpkg --install gui-old.deb
-for case in gui-new retry restore broken; do
+for case in refused gui-new retry restore broken; do
+    if [[ $case = refused ]]; then authorize NO; fi
     if [[ $case = retry || $case = restore ]]; then
         dpkg --unpack gui-new.deb
     fi
     runuser -u veranda-test -- env GDK_BACKEND=x11 GSK_RENDERER=cairo \
         dbus-run-session -- xvfb-run -a python3 "$source_tree/dev/e2e/veranda-update.py" "$case" "$source_tree"
-    if [[ $case = broken || $case = restore ]]; then
+    if [[ $case = refused ]]; then authorize YES; fi
+    if [[ $case = refused || $case = broken || $case = restore ]]; then
         status 0.1.0
     else
         cmp gui-new /usr/bin/subyard-veranda

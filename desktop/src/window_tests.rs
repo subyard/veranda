@@ -7248,3 +7248,22 @@ fn veranda_update_waits_for_a_choice_and_remembers_it() {
         fixture.stored("desktop").contains("1.2.3")
     });
 }
+
+pub(crate) fn update_examples(
+    group: &gio::SimpleActionGroup,
+    show: impl Fn(&str, &str, u64, bool) + 'static + Clone,
+) {
+    for (name, install) in [("example", true), ("unpackaged", false)] {
+        let action = gio::SimpleAction::new(name, None);
+        let show = show.clone();
+        action.connect_activate(move |_, _| {
+            show(
+                "1.2.3",
+                "Save settings for several yards at once.",
+                12_400_000,
+                install,
+            )
+        });
+        group.add_action(&action);
+    }
+}

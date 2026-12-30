@@ -8,6 +8,7 @@ use veranda_lib::update::{Code, Frame};
 
 pub(super) struct Updates {
     pub banner: adw::Banner,
+    pub dismiss: gtk::Button,
     pub(super) restart: RefCell<Option<String>>,
     pub(super) waiting: Cell<bool>,
     pub(super) locked: Cell<bool>,
@@ -33,7 +34,9 @@ fn release_link(page: &str) -> gtk::LinkButton {
 }
 
 fn release_help(view: &Window, message: &str) {
-    view.updates.line("", None);
+    if !view.updates.waiting.get() && view.state.borrow().update.pending.is_none() {
+        view.updates.line("", None);
+    }
     let content = gtk::Box::new(Orientation::Vertical, 12);
     let text = rows::text("");
     text.set_label(message);
@@ -45,11 +48,18 @@ fn release_help(view: &Window, message: &str) {
 }
 
 impl Updates {
+    pub(super) fn cancel_transfer(&self) {
+        if let Some(cancel) = self.cancel.borrow().as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn new(menu: gtk::MenuButton, root: PathBuf) -> Self {
         let check = gio::SimpleAction::new("check", None);
         check.set_enabled(false);
         Self {
             banner: rows::banner(),
+            dismiss: icon_button("window-close-symbolic", "Dismiss update message"),
             root,
             restart: Default::default(),
             waiting: Cell::new(false),
@@ -64,6 +74,8 @@ impl Updates {
         }
     }
     fn line(&self, text: &str, button: Option<&str>) {
+        self.dismiss
+            .set_visible(button == Some("Try again") && !self.locked.get());
         rows::set_banner(&self.banner, text);
         self.banner.set_button_label(button);
         reveal(&self.banner, !text.is_empty());
@@ -73,22 +85,20 @@ impl Updates {
 impl Window {
     pub(super) fn connect_updates(&self, group: &gio::SimpleActionGroup) {
         let u = &self.updates;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         {
-            for (name, install) in [("example", true), ("unpackaged", false)] {
-                let question = gio::SimpleAction::new(name, None);
-                let weak = self.weak.borrow().clone();
-                question.connect_activate(move |_, _| {
-                    weak.upgrade().unwrap().question(
-                        "1.2.3",
-                        "Save settings for several yards at once.",
-                        12_400_000,
-                        install,
-                    )
-                });
-                group.add_action(&question);
-            }
+            let weak = self.weak.borrow().clone();
+            crate::window_tests::update_examples(group, move |v, n, s, i| {
+                weak.upgrade().unwrap().question(v, n, s, i)
+            });
         }
+        u.dismiss.set_visible(false);
+        let weak = self.weak.borrow().clone();
+        u.dismiss.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.updates.line("", None)
+            }
+        });
         group.add_action(&u.check);
         group.add_action(&u.automatic);
         u.automatic.set_enabled(false);
@@ -137,7 +147,7 @@ impl Window {
         u.automatic
             .set_state(&(!self.state.borrow().update.disabled).to_variant());
         let pending = self.state.borrow().update.pending.clone();
-        if let Some((old, target)) = pending {
+        if let Some((old, _)) = pending {
             u.check.set_enabled(false);
             let weak = self.weak.borrow().clone();
             glib::spawn_future_local(async move {
@@ -153,7 +163,8 @@ impl Window {
                         view.check_updates(false);
                         return;
                     }
-                    if ok && target == product_version() {
+                    if ok && old != product_version() {
+                        let target = product_version();
                         let note = if view.state.borrow().update.skipped.as_ref() == Some(&old) {
                             format!(" Veranda {old} did not start on this computer.")
                         } else {
@@ -198,14 +209,18 @@ impl Window {
         drop(state);
         self.save_state();
         u.check.set_enabled(false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        u.cancel.replace(Some(cancel.clone()));
         if manual {
             u.offer.take();
             u.line("Checking for Veranda updates…", None);
         }
         let weak = self.weak.borrow().clone();
+        let hold = self.window.application().map(|app| app.hold());
         glib::spawn_future_local(async move {
+            let _hold = hold;
             let (result, can_install) = gio::spawn_blocking(move || {
-                let found = update::check(&proxy, skipped);
+                let found = update::check(&proxy, skipped, &cancel);
                 let can_install = matches!(found, Ok(Some(_)))
                     && update::packaged()
                     && update::installed(product_version());
@@ -218,10 +233,14 @@ impl Window {
             };
             let u = &view.updates;
             u.check.set_enabled(true);
+            u.cancel.take();
             if result.is_ok() {
                 view.state.borrow_mut().update.checked = now();
                 u.menu.set_menu_model(Some(&menu::main_menu(now())));
                 view.save_state();
+            }
+            if !manual && u.dismiss.is_visible() {
+                return;
             }
             match result {
                 Ok(Some(offer)) => {
@@ -240,12 +259,16 @@ impl Window {
                     release_help(&view, "This Veranda cannot check the new release.")
                 }
                 Err(e) if manual => {
-                    u.line("", None);
-                    view.trouble(match e {
-                        Failure::Limited { .. } => "Too many update checks. Try again later.",
-                        Failure::NotOriginal(_) => "This is not the original release.",
-                        _ => "Could not check for updates. Check your connection and try again.",
-                    });
+                    u.line(
+                        match e {
+                            Failure::Limited { .. } => "Too many update checks. Try again later.",
+                            Failure::NotOriginal(_) => "This is not the original release.",
+                            _ => {
+                                "Could not check for updates. Check your connection and try again."
+                            }
+                        },
+                        Some("Try again"),
+                    );
                 }
                 _ => {}
             }
@@ -329,7 +352,9 @@ impl Window {
             if let Some(view) = weak.upgrade() {
                 view.state.borrow_mut().update.skipped = Some(version.clone());
                 view.save_state();
-                view.updates.line("", None);
+                if !view.updates.waiting.get() && view.state.borrow().update.pending.is_none() {
+                    view.updates.line("", None);
+                }
                 view.updates.offer.take();
             }
         });
@@ -345,6 +370,8 @@ impl Window {
 impl Window {
     fn update_busy(&self) -> bool {
         self.executing()
+            || self.removing.get()
+            || self.shared.borrow().again()
             || self
                 .operation
                 .borrow()
@@ -485,14 +512,14 @@ impl Window {
         self.split.set_sensitive(true);
         u.check.set_enabled(true);
         if self.state.borrow().update.pending.is_some() {
-            self.interrupted()
-        } else if message.is_empty() {
-            u.line("", None)
+            u.check.set_enabled(false);
+            if message.is_empty() {
+                self.interrupted()
+            } else {
+                u.line(message, Some("Review"))
+            }
         } else {
-            u.line("Update stopped.", Some("Try again"))
-        }
-        if !message.is_empty() {
-            self.trouble(message);
+            u.line(message, (!message.is_empty()).then_some("Try again"))
         }
         self.render();
     }
@@ -511,22 +538,22 @@ impl Window {
         let view = self.weak.borrow().upgrade().unwrap();
         glib::spawn_future_local(async move {
             let result = view.authorize(Some(frame)).await;
+            if view.closing.get() {
+                return;
+            }
             if result.code == Code::Ok {
                 let (_, target) = view.state.borrow().update.pending.clone().unwrap();
                 view.start_version(target);
             } else {
-                if result.code != Code::Interrupted
-                    && (result.installed.is_empty()
-                        || result.installed == format!("{} (installed)", product_version()))
-                {
+                if result.unchanged() {
                     view.state.borrow_mut().update.pending = None;
                     view.save_state();
                 }
                 if matches!(result.code, Code::NoAgent | Code::CannotCheck) {
                     view.resume("");
-                    release_help(&view, &result.reason());
+                    release_help(&view, &result.reason(false));
                 } else {
-                    view.resume(&result.reason());
+                    view.resume(&result.reason(false));
                 }
             }
         });
@@ -592,6 +619,7 @@ impl Window {
                 }
                 let old = old.clone();
                 let target = target.clone();
+                view.updates.waiting.set(true);
                 view.updates.locked.set(true);
                 view.split.set_sensitive(false);
                 view.updates.line("Checking the installed version…", None);
@@ -605,9 +633,15 @@ impl Window {
                         if result.code != Code::Ok
                             || result.installed != format!("{old} (installed)")
                         {
-                            view.resume(&result.reason());
+                            view.resume(&result.reason(true));
+                            if matches!(result.code, Code::Backup | Code::NoAgent) {
+                                release_help(&view, &result.reason(true));
+                            }
                             return;
                         }
+                    }
+                    if view.closing.get() {
+                        return;
                     }
                     if retry {
                         view.updates.line("Checking the release…", None);
@@ -619,7 +653,7 @@ impl Window {
                             view.updates.offer.replace(Some(offer));
                             view.download();
                         } else {
-                            view.trouble("Could not check the release. Try again.")
+                            view.resume("Could not check the release. Try again.")
                         }
                     } else {
                         view.state.borrow_mut().update.pending = Some((target, old.clone()));
@@ -632,64 +666,83 @@ impl Window {
         dialog.present_on(&self.window, &buttons);
     }
 
-    pub(super) async fn restart(&self, target: String) {
-        use veranda_lib::connections::BeforeRestart;
-        self.updates
-            .line(&format!("Starting Veranda {target}…"), None);
-        let root = self.updates.root.clone();
-        let wanted = target.clone();
-        let (copy, started) = gio::spawn_blocking(move || {
-            let copy = BeforeRestart::copy(root);
-            let started = copy.is_ok() && update::restart(&wanted);
-            (copy, started)
-        })
-        .await
-        .unwrap();
-        if !started {
-            let old = self
-                .state
-                .borrow()
-                .update
-                .pending
-                .as_ref()
+    async fn retry_start(&self, reason: &str, button: &str) {
+        self.updates.line(reason, Some(button));
+        let (send, recv) = async_channel::bounded(1);
+        let handler = self.updates.banner.connect_button_clicked(move |_| {
+            let _ = send.try_send(());
+        });
+        let _ = recv.recv().await;
+        self.updates.banner.disconnect(handler);
+    }
+
+    pub(super) async fn restart(&self, mut target: String) {
+        use veranda_lib::{connections::BeforeRestart, download::Version};
+        let old = self
+            .state
+            .borrow()
+            .update
+            .pending
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        let copy = loop {
+            let root = self.updates.root.clone();
+            if let Ok(saved) = gio::spawn_blocking(move || BeforeRestart::copy(root))
+                .await
                 .unwrap()
-                .0
-                .clone();
-            let (send, recv) = async_channel::bounded(1);
-            let handler = self.updates.banner.connect_button_clicked(move |_| {
-                let _ = send.try_send(());
-            });
-            let copy = copy.ok().map(Arc::new);
+            {
+                break Arc::new(saved);
+            }
+            self.retry_start(
+                "Could not copy your settings before restarting.",
+                "Try again",
+            )
+            .await;
+        };
+        loop {
+            self.updates
+                .line(&format!("Starting Veranda {target}…"), None);
+            let wanted = target.clone();
+            if gio::spawn_blocking(move || update::restart(&wanted))
+                .await
+                .unwrap()
+            {
+                break;
+            }
+            let mut reason = format!("Veranda {target} does not start on this computer.");
+            if Version::parse(&old) >= Version::parse(&target) {
+                self.retry_start(&reason, "Try again").await;
+                continue;
+            }
             loop {
-                let reason = if copy.is_some() {
-                    format!("Veranda {target} does not start on this computer.")
-                } else {
-                    "Could not copy your settings before restarting.".into()
-                };
-                self.updates
-                    .line(&reason, Some(&format!("Go back to {old}")));
-                let _ = recv.recv().await;
+                self.retry_start(&reason, &format!("Go back to {old}"))
+                    .await;
                 let result = self.authorize(None).await;
-                if result.code != Code::Ok || result.installed != format!("{old} (installed)") {
-                    self.trouble(&result.reason());
-                    continue;
+                if result.code == Code::Ok && result.installed == format!("{old} (installed)") {
+                    break;
                 }
-                self.updates.line(&format!("Starting Veranda {old}…"), None);
+                reason = result.reason(true);
+                if matches!(result.code, Code::Backup | Code::NoAgent) {
+                    release_help(self, &reason);
+                }
+            }
+            loop {
                 let root = self.updates.root.clone();
-                let (copy, failed, version) = (copy.clone(), target.clone(), old.clone());
+                let (saved, failed, version) = (copy.clone(), target.clone(), old.clone());
                 if gio::spawn_blocking(move || {
-                    copy.is_none_or(|saved| {
-                        update::restore(&saved, root, &failed, &version).is_ok()
-                    }) && update::restart(&version)
+                    update::restore(&saved, root, &failed, &version).is_ok()
                 })
                 .await
                 .unwrap()
                 {
                     break;
                 }
-                self.trouble("Could not restore the previous version.");
+                self.retry_start("Could not restore your settings.", "Try again")
+                    .await;
             }
-            self.updates.banner.disconnect(handler);
+            target = old.clone();
         }
         self.closed.set(true);
         self.window.close();

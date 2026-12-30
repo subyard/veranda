@@ -115,6 +115,15 @@ else:
     wait('Save settings for several yards')
     assert not any(f.endswith('.deb') for f in downloads)
     wait('Download and install', True)
+if case == 'refused':
+    wait('Nothing was installed. Veranda 0.1.0 keeps running.')
+    wait('Try again', True)
+    wait('Review update', True)
+    wait('Later', True)
+    assert first.poll() is None
+    assert not json.loads((store/'desktop.json').read_text())['update']['pending']
+    print('refused authorization kept the window usable and cleared the marker')
+    sys.exit(0)
 if case == 'broken':
     wait('Go back to 0.1.0', True)
     wait('did not start on this computer')

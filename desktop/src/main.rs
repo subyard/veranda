@@ -58,7 +58,6 @@ fn main() -> glib::ExitCode {
         .application_id("org.subyard.Veranda")
         .resource_base_path(RESOURCES)
         .build();
-    app.connect_name_lost(|_| true);
     let run = probe.clone();
     app.connect_activate(move |app| build_ui(app, root.clone(), run.clone()));
     let code = app.run();

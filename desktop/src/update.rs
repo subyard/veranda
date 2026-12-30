@@ -41,9 +41,12 @@ fn source<'a>(proxy: &'a Proxy, cancel: &'a AtomicBool) -> Releases<'a> {
     source
 }
 
-pub fn check(proxy: &Proxy, skipped: Option<String>) -> Result<Option<Offer>, Failure> {
-    let cancel = AtomicBool::new(false);
-    let source = source(proxy, &cancel);
+pub fn check(
+    proxy: &Proxy,
+    skipped: Option<String>,
+    cancel: &AtomicBool,
+) -> Result<Option<Offer>, Failure> {
+    let source = source(proxy, cancel);
     let version = source.newest()?;
     if version <= running() || skipped == Some(version.to_string()) {
         return Ok(None);
@@ -202,32 +205,88 @@ pub fn installed(version: &str) -> bool {
 }
 
 impl ResultLine {
-    pub fn reason(&self) -> String {
+    pub fn unchanged(&self) -> bool {
+        if self.installed.is_empty() {
+            return matches!(
+                self.code,
+                Code::Dismissed | Code::Unauthorized | Code::NoAgent
+            );
+        }
+        self.code != Code::Interrupted
+            && self.installed == format!("{} (installed)", product_version())
+    }
+    pub fn reason(&self, previous: bool) -> String {
+        let running = format!("Veranda {} keeps running.", product_version());
         match self.code {
-            Code::Dismissed | Code::Unauthorized => format!(
-                "Nothing was installed. Veranda {} keeps running.",
-                product_version()
-            ),
-            Code::Busy => "The system installs other software. Try again.".into(),
-            Code::NoAgent => "No program can ask for the administrator password.".into(),
-            Code::CannotCheck => "This Veranda cannot check the new release.".into(),
-            Code::NotOriginal | Code::NotNewer | Code::Input => {
-                "This is not the original release.".into()
+            Code::Backup if previous => {
+                "The previous version is no longer on this computer.".into()
             }
+            Code::NoAgent => "No program can ask for the administrator password.".into(),
+            Code::Busy => "The system installs other software. Try again.".into(),
+            Code::Space if self.unchanged() => {
+                format!("Not enough space in /var/cache or on the system disk. {running}")
+            }
+            Code::CannotCheck => "This Veranda cannot check the new release.".into(),
+            Code::NotNewer => "This version or a newer one is already installed.".into(),
+            Code::NotOriginal | Code::Input => "This is not the original release.".into(),
             Code::Backup => "Could not save the current version. Nothing was installed.".into(),
+            _ if previous => "Veranda was not put back.".into(),
+            Code::Dismissed | Code::Unauthorized => format!("Nothing was installed. {running}"),
             _ => {
                 let what = if self.code == Code::Space {
-                    "Not enough space for Veranda in /var/cache or on the system disk."
+                    "Not enough space in /var/cache or on the system disk."
                 } else {
                     "The installation did not finish."
                 };
+                let status = match self.installed.split_once(' ') {
+                    _ if self.unchanged() => running,
+                    Some((v, "(installed)")) => format!("Veranda {v} is installed."),
+                    Some((v, _)) if v != "-" => format!("Veranda {v} is not fully installed."),
+                    _ => "The installed version is unknown.".into(),
+                };
                 format!(
-                    "{what} Veranda {}.\n{}",
-                    self.installed,
+                    "{what} {status} {}",
                     veranda_lib::words::visible(&self.detail)
                 )
+                .trim_end()
+                .into()
             }
         }
+    }
+}
+
+#[test]
+fn the_reason_depends_on_what_was_attempted() {
+    use Code::*;
+    for (code, previous, part) in [
+        (Dismissed, false, "Nothing was installed"),
+        (Unauthorized, true, "not put back"),
+        (Backup, false, "save the current"),
+        (Backup, true, "no longer"),
+        (NotNewer, false, "already installed"),
+        (NoAgent, false, "administrator password"),
+        (Busy, false, "other software"),
+        (Space, false, "/var/cache"),
+        (System, false, "did not finish"),
+        (Interrupted, false, "did not finish"),
+        (NotOriginal, false, "original release"),
+        (CannotCheck, false, "cannot check"),
+    ] {
+        let mut line = ResultLine {
+            code,
+            installed: String::new(),
+            detail: String::new(),
+        };
+        assert_eq!(
+            line.unchanged(),
+            matches!(code, Dismissed | Unauthorized | NoAgent)
+        );
+        line.installed = format!("{} (installed)", product_version());
+        let message = line.reason(previous);
+        assert!(
+            message.contains(part) && !message.contains("(installed)"),
+            "{message}"
+        );
     }
 }
 

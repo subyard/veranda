@@ -236,6 +236,7 @@ impl Window {
             && self.flow.borrow().is_none()
             && !self.removing.get()
             && !self.closing.get()
+            && !self.updates.waiting.get()
     }
 
     pub(super) fn render_remote_actions(&self, model: &Model) {
@@ -301,7 +302,11 @@ impl Window {
 
     pub(super) fn open_remote(&self, repair: bool) {
         // The page or the question that has to be finished first is on the screen.
-        if self.flow.borrow().is_some() || self.removing.get() || !self.model.borrow().initialized {
+        if self.updates.waiting.get()
+            || self.flow.borrow().is_some()
+            || self.removing.get()
+            || !self.model.borrow().initialized
+        {
             return;
         }
         let (id, destination) = if repair {

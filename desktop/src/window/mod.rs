@@ -1107,7 +1107,7 @@ impl Window {
         // Another dialog has a question of its own, and a server that is being connected as well.
         let other = self.window.visible_dialog();
         let other = other.filter(|dialog| !self.finder.is(dialog));
-        if !self.can_search(&self.model.borrow()) || other.is_some() {
+        if self.updates.locked.get() || !self.can_search(&self.model.borrow()) || other.is_some() {
             return;
         }
         self.finder.present(&self.window, self.find(""));
@@ -1260,6 +1260,7 @@ impl Window {
     }
 
     fn close(&self) {
+        self.updates.cancel_transfer();
         if self.closing.replace(true) {
             return;
         }
@@ -1874,7 +1875,11 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .max_sidebar_width(264.0)
         .build();
     let frame = gtk::Box::new(Orientation::Vertical, 0);
-    frame.append(&updates.banner);
+    let notice = gtk::Box::new(Orientation::Horizontal, 0);
+    updates.banner.set_hexpand(true);
+    notice.append(&updates.banner);
+    notice.append(&updates.dismiss);
+    frame.append(&notice);
     split.set_vexpand(true);
     frame.append(&split);
     window.set_content(Some(&frame));
@@ -1991,6 +1996,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     });
     *view.weak.borrow_mut() = Rc::downgrade(&view);
     *shared.borrow_mut() = Rc::downgrade(&view);
+    let weak = Rc::downgrade(&view);
+    app.connect_name_lost(move |_| weak.upgrade().is_some_and(|view| view.updates.locked.get()));
     view.connect_signals();
     glib::spawn_future_local(async move {
         let mut started = false;
@@ -2018,7 +2025,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     window.present();
     if crate::asks_for("--gapplication-replace", std::env::args_os().skip(1)) {
         window.add_tick_callback(|_, _| {
-            println!("started {}", product_version());
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "started {}", product_version());
             glib::ControlFlow::Break
         });
     }
@@ -2245,8 +2253,8 @@ impl Window {
             if view.closed.get() {
                 return glib::Propagation::Proceed;
             }
-            if view.updates.locked.get() {
-                return glib::Propagation::Stop;
+            if view.closing.get() && view.updates.locked.get() {
+                return glib::Propagation::Proceed;
             }
             if !view.closing.get() && view.executing() {
                 view.ask_to_close();

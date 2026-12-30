@@ -6907,6 +6907,11 @@ fn apps_of_a_yard_hold_their_places_during_refresh() {
     f.pump(Duration::from_millis(300));
     assert_eq!(before, app_positions(&f));
     assert!(f.shows("Get Herdr") && !f.app_switch("Herdr").is_sensitive());
+    assert!(!f.button("Get Herdr").unwrap().is_sensitive());
+    assert!(f
+        .labels()
+        .iter()
+        .any(|label| label.text().contains("Orca needs a server") && label.is_sensitive()));
     f.unset("hold-apps");
     f.wait("ready", || !f.shows("earlier results"));
     f.pump(Duration::from_millis(250));

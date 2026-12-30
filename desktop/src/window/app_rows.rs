@@ -5,6 +5,13 @@ use super::*;
 use subyard_veranda::apps::{self, Answer};
 use subyard_veranda::status::Icon;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Controls {
+    Earlier,
+    ReadOnly,
+    Open,
+}
+
 struct Fix {
     button: gtk::Button,
     action: Rc<RefCell<Option<apps::Action>>>,
@@ -23,7 +30,7 @@ impl Fix {
         });
         Self { button, action }
     }
-    fn set(&self, name: &str, fix: Option<&apps::Button>, enabled: bool) {
+    fn set(&self, name: &str, fix: Option<&apps::Button>, controls: Controls) {
         let fix = fix.filter(|b| b.shown());
         self.button.set_visible(fix.is_some());
         self.action.replace(fix.map(|b| b.action.clone()));
@@ -32,8 +39,11 @@ impl Fix {
             if matches!(b.label.as_str(), "Repair" | "Turn off") {
                 set_name(&self.button, &format!("{} {name}", b.label));
             }
-            self.button
-                .set_sensitive(enabled || !matches!(b.action, apps::Action::Plan(_)));
+            self.button.set_sensitive(match controls {
+                Controls::Earlier => false,
+                Controls::ReadOnly => !matches!(b.action, apps::Action::Plan(_)),
+                Controls::Open => true,
+            });
         }
     }
     fn below(&self, list: &gtk::ListBox) -> gtk::ListBoxRow {
@@ -103,7 +113,7 @@ impl SwitchLine {
             off,
         }
     }
-    pub fn set(&self, name: &str, text: &str, change: Option<&apps::Switch>, enabled: bool) {
+    pub fn set(&self, name: &str, text: &str, change: Option<&apps::Switch>, controls: Controls) {
         set_row(&self.line, name, text);
         self.change.take();
         let on = change.and_then(|c| c.on);
@@ -115,13 +125,14 @@ impl SwitchLine {
                 label: "Turn off".into(),
                 action: apps::Action::Plan(plan.clone()),
             });
-        self.off.set(name, off.as_ref(), enabled);
+        self.off.set(name, off.as_ref(), controls);
         if let (Some(active), Some(change)) = (on, change) {
             self.toggle.set_active(active);
             self.toggle.set_state(active);
             let verb = if active { "Turn off" } else { "Turn on" };
             set_name(&self.toggle, &format!("{verb} {name}"));
-            self.toggle.set_sensitive(enabled && change.change.is_ok());
+            self.toggle
+                .set_sensitive(controls == Controls::Open && change.change.is_ok());
             let why = change.change.as_ref().err().map(String::as_str);
             set_tooltip(&self.toggle, why);
             rows::describe(&self.toggle, why.unwrap_or_default());
@@ -208,9 +219,9 @@ impl Service {
             items: RefCell::default(),
         }
     }
-    pub fn set(&self, app: &apps::Row, sender: &Sender, enabled: bool, report: &mut String) {
+    pub fn set(&self, app: &apps::Row, sender: &Sender, controls: Controls, report: &mut String) {
         self.main
-            .set(&app.name, &app.sentence, app.switch.as_ref(), enabled);
+            .set(&app.name, &app.sentence, app.switch.as_ref(), controls);
         rows::set_icon(&self.icon, app.state.icon());
         rows::describe(&self.main.line, app.state.label());
         report.push_str(&format!("\n{} — {}\n", app.name, app.sentence));
@@ -219,7 +230,7 @@ impl Service {
             set_row(&self.note, note, "");
             report.push_str(&format!("{note}\n"));
         }
-        self.fix.set(&app.name, app.button.as_ref(), enabled);
+        self.fix.set(&app.name, app.button.as_ref(), controls);
         self.buttons.set_visible(self.fix.button.get_visible());
         self.checks
             .set_title(app.summary.as_deref().unwrap_or("Checks"));
@@ -256,7 +267,7 @@ impl Service {
                 .button
                 .as_ref()
                 .filter(|b| check.answer == Answer::Failed && Some(*b) != app.button.as_ref());
-            item.fix.set(&app.name, fix, enabled);
+            item.fix.set(&app.name, fix, controls);
             item.buttons.set_visible(item.fix.button.get_visible());
         }
         self.checks.set_visible(group.is_some());

@@ -1,5 +1,5 @@
 //! Reads belong to the open yard or to the switch being checked. Local detection is shared.
-use super::app_rows::{Service, SwitchLine};
+use super::app_rows::{Controls, Service, SwitchLine};
 use super::rows::{boxed, heading, quiet_text};
 use super::*;
 use std::time::Instant;
@@ -41,7 +41,7 @@ pub(super) struct Apps {
     save: gtk::Button,
     pending: Cell<bool>,
     serial: Cell<u64>,
-    drawn: RefCell<Option<(Basis, bool, apps::Page)>>,
+    drawn: RefCell<Option<(Basis, Controls, apps::Page)>>,
     pub installed: Cell<Option<Installed>>,
     pub detecting: Cell<bool>,
     pub ended: RefCell<Option<(StateKey, Instant)>>,
@@ -298,7 +298,7 @@ impl Apps {
         rows::set_text(&self.message, message);
         self.message.set_visible(!message.is_empty());
     }
-    fn draw(&self, page: &apps::Page, enabled: bool) {
+    fn draw(&self, page: &apps::Page, controls: Controls) {
         let mut report = page.unread.clone().unwrap_or_default();
         self.say(&report);
         let mut services = self.services.borrow_mut();
@@ -308,7 +308,7 @@ impl Apps {
             |_| Service::new(&self.sender),
         );
         for ((_, line), app) in services.iter().zip(&page.apps) {
-            line.set(app, &self.sender, enabled, &mut report);
+            line.set(app, &self.sender, controls, &mut report);
         }
         let tools = page.tools.as_deref().unwrap_or_default();
         let mut switches = self.switches.borrow_mut();
@@ -320,7 +320,7 @@ impl Apps {
         for ((_, line), tool) in switches.iter().zip(tools) {
             let name = veranda_lib::actions::ToolId::parse(&tool.name)
                 .map_or_else(|_| tool.name.clone(), |id| id.name());
-            line.set(&name, tool.sentence, Some(&tool.switch), enabled);
+            line.set(&name, tool.sentence, Some(&tool.switch), controls);
             report.push_str(&format!("\n{name} — {}", tool.sentence));
         }
         let note = match &page.tools {
@@ -459,21 +459,29 @@ impl Window {
         } else {
             "earlier"
         });
-        view.content.set_sensitive(!stale);
-        view.tools.set_sensitive(!stale);
-        let enabled = !stale && self.gates(model).changes.open;
+        let controls = if stale {
+            Controls::Earlier
+        } else if self.gates(model).changes.open {
+            Controls::Open
+        } else {
+            Controls::ReadOnly
+        };
         let again = page.outdated.or(page.unchecked);
         let list = page.outdated.is_some();
-        let same = view
-            .drawn
-            .borrow()
-            .as_ref()
-            .is_some_and(|(old, open, shown)| {
-                old == b && (stale || *open == enabled && shown == &page)
-            });
-        if !same {
-            view.draw(&page, enabled);
-            view.drawn.replace(Some((b.clone(), enabled, page)));
+        let mut drawn = view.drawn.borrow_mut();
+        match drawn.as_mut() {
+            Some((old, mode, shown)) if old == b && stale => {
+                // Keep all the previous lines, including checks that can still be expanded.
+                if *mode != controls {
+                    view.draw(shown, controls);
+                    *mode = controls;
+                }
+            }
+            Some((old, mode, shown)) if old == b && *mode == controls && *shown == page => {}
+            _ => {
+                view.draw(&page, controls);
+                *drawn = Some((b.clone(), controls, page));
+            }
         }
         if !current {
             view.cancel_timer();

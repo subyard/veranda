@@ -295,7 +295,7 @@ impl Window {
         let snapshot = model.host().snapshot.as_ref();
         let now = Moment {
             fresh: model.basis().is_some(),
-            taken: self.flow.borrow().is_some() || self.closing.get(),
+            taken: self.flow.borrow().is_some() || self.closing.get() || self.updates.waiting.get(),
             writable: self.state_writable.get(),
         };
         Gates::new(snapshot.map(|read| &read.subyard), now)
@@ -1623,10 +1623,8 @@ impl Window {
                     self.render();
                 }
             }
-            Update::StateSaved {
-                revision: _,
-                result,
-            } => {
+            Update::StateSaved { revision, result } => {
+                self.update_saved(revision, result.is_ok());
                 if let Err(error) = result {
                     if !veranda_lib::client::retryable_not_submitted(&error) {
                         self.state_writable.set(false);
@@ -1708,7 +1706,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         window.present();
         return;
     }
-    let (worker, replies) = Worker::start(root, probe.clone());
+    let (worker, replies) = Worker::start(root.clone(), probe.clone());
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Subyard Veranda")
@@ -1821,8 +1819,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     shared_tabs.set_visible(false);
     shared_narrow.set_visible(false);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
-    let updates = update::Updates::new(menu);
-    workspace_content.append(&updates.banner);
+    let updates = update::Updates::new(menu, root);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
     workspace_content.append(&storage);
@@ -1876,7 +1873,11 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .min_sidebar_width(264.0)
         .max_sidebar_width(264.0)
         .build();
-    window.set_content(Some(&split));
+    let frame = gtk::Box::new(Orientation::Vertical, 0);
+    frame.append(&updates.banner);
+    split.set_vexpand(true);
+    frame.append(&split);
+    window.set_content(Some(&frame));
     // Two sides beside each other leave no room for three buttons beside the text of the bar.
     for (width, folds) in [(900, false), (720, false), (640, true)] {
         let condition = adw::BreakpointCondition::new_length(
@@ -1995,6 +1996,10 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         let mut started = false;
         while let Ok(update) = replies.recv().await {
             if matches!(update, Update::Closed) {
+                if let Some(target) = view.updates.restart.take() {
+                    view.restart(target).await;
+                    break;
+                }
                 view.closed.set(true);
                 view.window.close();
                 break;
@@ -2011,6 +2016,12 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         }
     });
     window.present();
+    if crate::asks_for("--gapplication-replace", std::env::args_os().skip(1)) {
+        window.add_tick_callback(|_, _| {
+            println!("started {}", product_version());
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 impl Window {
@@ -2233,6 +2244,9 @@ impl Window {
             };
             if view.closed.get() {
                 return glib::Propagation::Proceed;
+            }
+            if view.updates.locked.get() {
+                return glib::Propagation::Stop;
             }
             if !view.closing.get() && view.executing() {
                 view.ask_to_close();

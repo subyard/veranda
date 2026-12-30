@@ -206,7 +206,17 @@ impl AppState {
         Ok(state)
     }
     fn validate(&self) -> Result<(), NativeError> {
-        if self.schema != SCHEMA || self.drafts.len() > 128 || self.operations.len() > 32 {
+        if self
+            .update
+            .pending
+            .iter()
+            .flat_map(|(a, b)| [a, b])
+            .chain(&self.update.skipped)
+            .any(|s| veranda_lib::download::Version::parse(s).is_none())
+            || self.schema != SCHEMA
+            || self.drafts.len() > 128
+            || self.operations.len() > 32
+        {
             return Err(invalid());
         }
         for (index, draft) in self.drafts.iter().enumerate() {

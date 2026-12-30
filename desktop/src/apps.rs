@@ -216,6 +216,7 @@ pub struct Row {
     pub name: String,
     pub state: CheckState,
     pub sentence: String,
+    in_progress: bool,
     pub detail: Option<String>,
     pub button: Option<Button>,
     /// None if nothing runs in the yard for the app, or nothing can.
@@ -233,6 +234,7 @@ impl Row {
             name: name.into(),
             state: CheckState::Unknown,
             sentence: UNKNOWN.into(),
+            in_progress: false,
             detail: None,
             button: None,
             switch: None,
@@ -377,6 +379,31 @@ pub struct Page {
     /// Why the apps of the yard are missing in the list.
     pub unread: Option<String>,
     pub tools: Result<Vec<Tool>, String>,
+}
+
+impl Page {
+    /// Keep the last positions and layout until a new list arrives, but retire progress text.
+    pub fn finish_change(&mut self) -> bool {
+        const UNCHECKED: &str = "State not checked.";
+        let mut changed = false;
+        for row in &mut self.apps {
+            if std::mem::take(&mut row.in_progress) {
+                row.sentence = UNCHECKED.into();
+                if let Some(switch) = &mut row.switch {
+                    switch.change = Err(UNCHECKED.into());
+                }
+                changed = true;
+            }
+        }
+        for tool in self.tools.iter_mut().flatten() {
+            if std::mem::take(&mut tool.in_progress) {
+                tool.sentence = UNCHECKED;
+                tool.switch.change = Err(UNCHECKED.into());
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// None if the answer is for another yard, because the user has selected this one since.
@@ -605,6 +632,8 @@ fn not_running(facts: &Facts, power: Power, row: &mut Row) -> bool {
     };
     let start = (power == Power::Stopped)
         .then(|| Button::new("Start yard", Action::Plan(Plan::new(facts, "start", &[]))));
+    row.in_progress =
+        facts.operation.is_some() && matches!(power, Power::Changing | Power::Starting);
     row.says(state, sentence, start);
     true
 }
@@ -687,6 +716,7 @@ fn service(facts: &Facts, resource: &Resource) -> Row {
             format!("Changing {name} in this yard…")
         };
         let details = Button::new("Details", Action::ShowOperation);
+        row.in_progress = true;
         row.says(CheckState::Info, what, Some(details));
         row.switch = Some(Switch::blocked(position(resource), CHANGING));
         return row;
@@ -1248,6 +1278,7 @@ pub struct Tool {
     /// Its name, as the host has it.
     pub name: String,
     pub sentence: &'static str,
+    in_progress: bool,
     pub switch: Switch,
 }
 
@@ -1320,6 +1351,8 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
     Tool {
         name: name.into(),
         sentence,
+        in_progress: changing
+            || facts.operation.is_some() && matches!(power, Power::Changing | Power::Starting),
         switch: blocked.map_or_else(
             || Switch {
                 on: Some(on),

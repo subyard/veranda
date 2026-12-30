@@ -6791,6 +6791,108 @@ fn apps_of_a_yard_stop_showing_a_read_after_the_host_fails() {
     });
 }
 
+fn earlier_after_completion(stop: bool) {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.stack().set_visible_child_name("Apps");
+    f.wait("ready", || f.shows("Ready in this yard."));
+    let progress = if stop {
+        f.stack().set_visible_child_name("Overview");
+        f.execute();
+        f.stack().set_visible_child_name("Apps");
+        "Changing…"
+    } else {
+        f.wait("enabled", || {
+            let switch = f.app_switch("Herdr");
+            switch.is_active() && switch.is_sensitive()
+        });
+        // Send the change directly, without waiting for the switch animation.
+        f.app_switch("Herdr").set_active(false);
+        f.click("Turn off");
+        "Turning Herdr off in this yard…"
+    };
+    f.wait("operation", || {
+        f.shows(progress) && !f.shows("earlier results") && f.dialogs() == 0
+    });
+    f.pump(Duration::from_millis(300));
+    let switches = || {
+        f.widgets()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Switch>().ok())
+            .map(|switch| {
+                let scroll = switch.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+                (
+                    switch.widget_name(),
+                    switch.is_active(),
+                    switch.compute_bounds(&scroll).unwrap().y().round() as i32,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = switches();
+    assert!(!before.is_empty());
+    f.set("unloaded", "");
+    f.set("finish", "");
+    f.wait("failed inventory", || {
+        f.shows("This is what was last seen.") && f.shows("Not confirmed")
+    });
+    f.pump(Duration::from_millis(350));
+    assert!(f.shows("These are earlier results."));
+    assert!(
+        !f.shows("Checking again") && !f.shows(progress),
+        "{}",
+        f.text()
+    );
+    assert!(f.shows("State not checked."));
+    assert_eq!(before, switches());
+    assert!(f
+        .widgets()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Switch>().ok())
+        .all(|switch| !switch.is_sensitive()));
+    f.unset("unloaded");
+    f.refresh();
+    f.wait("new reading", || {
+        f.shows("Ready in this yard.")
+            && !f.shows("earlier results")
+            && !f.shows("State not checked.")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_finish_turning_off_even_if_inventory_fails() {
+    earlier_after_completion(false);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_finish_changing_even_if_inventory_fails() {
+    earlier_after_completion(true);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_label_earlier_results_in_the_saved_report() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.stack().set_visible_child_name("Apps");
+    f.wait("ready", || f.shows("Ready in this yard."));
+    f.set("hold-apps", "");
+    f.button("Check again").unwrap().emit_clicked();
+    let status = "These are earlier results. Checking again…";
+    f.wait("checking", || f.shows(status));
+    let path = f.root.join("apps.txt");
+    std::env::set_var("VERANDA_TEST_APP_REPORT", &path);
+    f.click("Save report");
+    f.wait("saved report", || {
+        fs::read_to_string(&path).is_ok_and(|s| s.contains("Herdr"))
+    });
+    f.unset("hold-apps");
+    let report = fs::read_to_string(path).unwrap();
+    assert_eq!(report.lines().next(), Some(status));
+}
+
 #[test]
 #[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_start_before_one_app() {

@@ -112,12 +112,21 @@ impl Apps {
         buttons.append(&again);
         let save = gtk::Button::with_label("Save report");
         let text = report.clone();
+        let heading = status.clone();
         save.connect_clicked(move |button| {
             let parent = button.root().and_downcast::<gtk::Window>();
             let chooser = gtk::FileDialog::builder().initial_name("apps.txt").build();
-            let bytes = visible(&text.borrow()).into_owned().into_bytes();
+            let mut body = text.borrow().clone();
+            if let Some(name @ ("checking" | "earlier")) = heading.visible_child_name().as_deref() {
+                body = format!(
+                    "{}\n{}",
+                    earlier(name == "checking"),
+                    body.trim_start_matches('\n')
+                );
+            }
+            let bytes = visible(&body).into_owned().into_bytes();
             let weak = button.downgrade();
-            chooser.save(parent.as_ref(), gio::Cancellable::NONE, move |answer| {
+            let write = move |answer: Result<gio::File, glib::Error>| {
                 if let Ok(file) = answer {
                     file.replace_contents_async(
                         bytes,
@@ -134,7 +143,12 @@ impl Apps {
                         },
                     );
                 }
-            });
+            };
+            #[cfg(test)]
+            if let Some(path) = std::env::var_os("VERANDA_TEST_APP_REPORT") {
+                return write(Ok(gio::File::for_path(path)));
+            }
+            chooser.save(parent.as_ref(), gio::Cancellable::NONE, write);
         });
         buttons.append(&save);
         page.append(&buttons);
@@ -450,9 +464,8 @@ impl Window {
         let stale = !current || ended.is_some_and(|time| !apps.read.since(time));
         view.status.set_visible_child_name(if !stale {
             "about"
-        } else if checking
-            || view.pending.get()
-            || page.outdated.is_some()
+        } else if basis.is_some() && (checking || view.pending.get())
+            || current && page.outdated.is_some()
             || model.host().phase != subyard_veranda::model::Phase::Idle
         {
             "checking"
@@ -472,7 +485,8 @@ impl Window {
         match drawn.as_mut() {
             Some((old, mode, shown)) if old == b && stale => {
                 // Keep all the previous lines, including checks that can still be expanded.
-                if *mode != controls {
+                let finished = running.is_none() && ended.is_some() && shown.finish_change();
+                if finished || *mode != controls {
                     view.draw(shown, controls);
                     *mode = controls;
                 }

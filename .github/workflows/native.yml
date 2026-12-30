@@ -147,6 +147,9 @@ jobs:
             apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up \
             apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt \
             apps_of_a_yard_stop_showing_a_read_after_the_host_fails \
+            apps_of_a_yard_finish_turning_off_even_if_inventory_fails \
+            apps_of_a_yard_finish_changing_even_if_inventory_fails \
+            apps_of_a_yard_label_earlier_results_in_the_saved_report \
             apps_of_a_yard_start_before_one_app \
             apps_of_a_yard_name_skipped_apps \
             apps_of_a_yard_explain_unreadable_apps \

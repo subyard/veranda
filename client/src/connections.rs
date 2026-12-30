@@ -10,6 +10,41 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+/// A replacement may migrate the store before it shows a window. Only the
+/// running predecessor holds these bytes, and only until that first window.
+pub struct BeforeRestart {
+    root: PathBuf,
+    files: Vec<(&'static str, Vec<u8>)>,
+}
+
+impl BeforeRestart {
+    pub fn copy(root: PathBuf) -> Result<Self, NativeError> {
+        let _lock = StoreLock::acquire(&root)?;
+        let mut files = Vec::new();
+        for name in [STORE_FILE, NAVIGATION_FILE, DESKTOP_FILE] {
+            let bytes = read_private_store_file(&root, name, STORE_LIMIT as u64)?;
+            files.push((name, bytes));
+        }
+        Ok(Self { root, files })
+    }
+
+    pub fn restore(&self) -> Result<(), NativeError> {
+        let _lock = StoreLock::acquire(&self.root)?;
+        for (name, bytes) in &self.files {
+            let path = self.root.join(name);
+            if bytes.is_empty() {
+                match fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(store_io()),
+                    _ => {}
+                }
+            } else {
+                atomic_private_replace(&path, bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 const STORE_LIMIT: usize = 1024 * 1024;
 const CONNECTION_LIMIT: usize = 128;
 const ASSESSMENT_LIMIT: usize = 32;

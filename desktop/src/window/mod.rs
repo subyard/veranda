@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod shared_page;
 mod sharing;
+mod update;
 use action::{Action, Callback};
 use add_project::AddProjectDialog;
 use adw::prelude::*;
@@ -94,6 +95,7 @@ enum Front {
 }
 
 struct Window {
+    updates: update::Updates,
     probe: Probe,
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
@@ -293,7 +295,7 @@ impl Window {
         let snapshot = model.host().snapshot.as_ref();
         let now = Moment {
             fresh: model.basis().is_some(),
-            taken: self.flow.borrow().is_some() || self.closing.get(),
+            taken: self.flow.borrow().is_some() || self.closing.get() || self.updates.waiting.get(),
             writable: self.state_writable.get(),
         };
         Gates::new(snapshot.map(|read| &read.subyard), now)
@@ -1105,7 +1107,7 @@ impl Window {
         // Another dialog has a question of its own, and a server that is being connected as well.
         let other = self.window.visible_dialog();
         let other = other.filter(|dialog| !self.finder.is(dialog));
-        if !self.can_search(&self.model.borrow()) || other.is_some() {
+        if self.updates.locked.get() || !self.can_search(&self.model.borrow()) || other.is_some() {
             return;
         }
         self.finder.present(&self.window, self.find(""));
@@ -1258,6 +1260,7 @@ impl Window {
     }
 
     fn close(&self) {
+        self.updates.cancel_transfer();
         if self.closing.replace(true) {
             return;
         }
@@ -1495,6 +1498,7 @@ impl Window {
                 }
                 model.initialize(selection.map(|selection| *selection));
                 *self.model.borrow_mut() = model;
+                self.start_updates();
                 self.answered();
                 self.events();
                 let missing = self.model.borrow_mut().load_missing();
@@ -1620,10 +1624,8 @@ impl Window {
                     self.render();
                 }
             }
-            Update::StateSaved {
-                revision: _,
-                result,
-            } => {
+            Update::StateSaved { revision, result } => {
+                self.update_saved(revision, result.is_ok());
                 if let Err(error) = result {
                     if !veranda_lib::client::retryable_not_submitted(&error) {
                         self.state_writable.set(false);
@@ -1705,7 +1707,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         window.present();
         return;
     }
-    let (worker, updates) = Worker::start(root, probe.clone());
+    let (worker, replies) = Worker::start(root.clone(), probe.clone());
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Subyard Veranda")
@@ -1721,7 +1723,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     navigator.list.set_sensitive(false);
     let menu = gtk::MenuButton::builder()
         .icon_name("veranda-menu-symbolic")
-        .menu_model(&menu::main_menu())
+        .menu_model(&menu::main_menu(0))
         .primary(true)
         .tooltip_text(names::MENU)
         .build();
@@ -1818,6 +1820,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     shared_tabs.set_visible(false);
     shared_narrow.set_visible(false);
     let workspace_content = gtk::Box::new(Orientation::Vertical, 0);
+    let updates = update::Updates::new(menu, root);
     let storage = rows::banner();
     storage.set_title(operations::NOT_SAVED);
     workspace_content.append(&storage);
@@ -1871,7 +1874,17 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         .min_sidebar_width(264.0)
         .max_sidebar_width(264.0)
         .build();
-    window.set_content(Some(&split));
+    let frame = gtk::Box::new(Orientation::Vertical, 0);
+    let notice = gtk::Box::new(Orientation::Horizontal, 0);
+    updates.banner.set_hexpand(true);
+    notice.append(&updates.banner);
+    notice.add_css_class("update-notice");
+    notice.append(&updates.details);
+    notice.append(&updates.dismiss);
+    frame.append(&notice);
+    split.set_vexpand(true);
+    frame.append(&split);
+    window.set_content(Some(&frame));
     // Two sides beside each other leave no room for three buttons beside the text of the bar.
     for (width, folds) in [(900, false), (720, false), (640, true)] {
         let condition = adw::BreakpointCondition::new_length(
@@ -1906,6 +1919,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("object", Some(&actions));
     let view = Rc::new(Window {
+        updates,
         probe,
         settings,
         environments,
@@ -1984,11 +1998,17 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     });
     *view.weak.borrow_mut() = Rc::downgrade(&view);
     *shared.borrow_mut() = Rc::downgrade(&view);
+    let weak = Rc::downgrade(&view);
+    app.connect_name_lost(move |_| weak.upgrade().is_some_and(|view| view.updates.locked.get()));
     view.connect_signals();
     glib::spawn_future_local(async move {
         let mut started = false;
-        while let Ok(update) = updates.recv().await {
+        while let Ok(update) = replies.recv().await {
             if matches!(update, Update::Closed) {
+                if let Some(target) = view.updates.restart.take() {
+                    view.restart(target).await;
+                    break;
+                }
                 view.closed.set(true);
                 view.window.close();
                 break;
@@ -2005,6 +2025,13 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         }
     });
     window.present();
+    if crate::asks_for("--gapplication-replace", std::env::args_os().skip(1)) {
+        window.add_tick_callback(|_, _| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "started {}", product_version());
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 impl Window {
@@ -2228,6 +2255,13 @@ impl Window {
             if view.closed.get() {
                 return glib::Propagation::Proceed;
             }
+            if view.updates.locked.get() {
+                return if view.updates.banner.button_label().is_some() {
+                    glib::Propagation::Proceed
+                } else {
+                    glib::Propagation::Stop
+                };
+            }
             if !view.closing.get() && view.executing() {
                 view.ask_to_close();
             } else {
@@ -2250,6 +2284,7 @@ impl Window {
 
     fn connect_menu(&self) {
         let global = gio::SimpleActionGroup::new();
+        self.connect_updates(&global);
         for (name, open) in [
             ("about", menu::about as fn(&ApplicationWindow)),
             ("shortcuts", menu::shortcuts),

@@ -7219,3 +7219,51 @@ fn apps_of_a_yard_are_not_offered_at_creation_without_the_function() {
     f.pump(Duration::from_millis(400));
     assert!(!f.shows(CREATE_APPS) && !f.shows("Apps for the new yard") && !f.shows("Herdr"));
 }
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn veranda_update_waits_for_a_choice_and_remembers_it() {
+    let fixture = Fixture::open(&["default"]);
+    let window = fixture.window();
+    let press = |action| WidgetExt::activate_action(&window, action, None).unwrap();
+    press("window.automatic");
+    fixture.wait("automatic checks off", || {
+        fixture.stored("desktop").contains("\"disabled\":true")
+    });
+    press("window.unpackaged");
+    fixture.wait("manual update", || {
+        fixture.button("Open the release page").is_some()
+    });
+    assert!(fixture.button("Download and install").is_none());
+    fixture.click("Later");
+    fixture.wait("page closed", || fixture.button("Later").is_none());
+    press("window.example");
+    fixture.fits_folded("update question");
+    fixture.click("Later");
+    fixture.wait("question closed", || fixture.button("Later").is_none());
+    assert!(!fixture.stored("desktop").contains("1.2.3"));
+    press("window.example");
+    fixture.click("Skip this version");
+    fixture.wait("the skipped version", || {
+        fixture.stored("desktop").contains("1.2.3")
+    });
+}
+
+pub(crate) fn update_examples(
+    group: &gio::SimpleActionGroup,
+    show: impl Fn(&str, &str, u64, bool) + 'static + Clone,
+) {
+    for (name, install) in [("example", true), ("unpackaged", false)] {
+        let action = gio::SimpleAction::new(name, None);
+        let show = show.clone();
+        action.connect_activate(move |_, _| {
+            show(
+                "1.2.3",
+                "Save settings for several yards at once.",
+                12_400_000,
+                install,
+            )
+        });
+        group.add_action(&action);
+    }
+}

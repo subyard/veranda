@@ -16,7 +16,7 @@ fn genuine() -> Value {
 fn changed(change: impl FnOnce(&mut Value)) -> Result<Digests, Refused> {
     let mut bundle = genuine();
     change(&mut bundle);
-    verify(&bundle, ARCHIVE, DIGEST)
+    archive_digests(&bundle, ARCHIVE, DIGEST)
 }
 #[track_caller]
 fn not_original(result: Result<Digests, Refused>, reason: &str) {
@@ -35,7 +35,7 @@ fn cannot_check(result: Result<Digests, Refused>, reason: &str) {
 
 #[test]
 fn the_real_release_gives_the_digest_of_every_file() {
-    let digests = verify(&genuine(), ARCHIVE, DIGEST).unwrap();
+    let digests = archive_digests(&genuine(), ARCHIVE, DIGEST).unwrap();
     assert_eq!(digests.of(ARCHIVE).unwrap(), DIGEST);
     assert_eq!(
         digests.of("subyard-install.sh").unwrap(),
@@ -48,7 +48,10 @@ fn the_real_release_gives_the_digest_of_every_file() {
 #[test]
 fn another_file_or_version_is_refused() {
     let other = DIGEST.replacen('c', "d", 1);
-    not_original(verify(&genuine(), ARCHIVE, &other), "does not match");
+    not_original(
+        archive_digests(&genuine(), ARCHIVE, &other),
+        "does not match",
+    );
     // A genuine older release under the name of the newer one.
     let current = serde_json::from_str(include_str!(
         "fixtures/provenance/subyard-0.44.0-build.json"
@@ -56,7 +59,7 @@ fn another_file_or_version_is_refused() {
     .unwrap();
     let archive = "subyard-0.44.0-linux-amd64.tar.gz";
     let digest = "a3393ca5ae456532164085902d36aadb09dc0a49c105acf468aed621ce39bdf5";
-    let digests = verify(&current, archive, digest).unwrap();
+    let digests = archive_digests(&current, archive, digest).unwrap();
     let version = crate::download::Version::parse("0.44.0").unwrap();
     for arch in [crate::download::Arch::Amd64, crate::download::Arch::Arm64] {
         for file in crate::download::files(version, arch) {
@@ -65,12 +68,15 @@ fn another_file_or_version_is_refused() {
     }
     digests.of(crate::download::INSTALLER).unwrap();
     not_original(
-        verify(&genuine(), archive, DIGEST),
+        archive_digests(&genuine(), archive, DIGEST),
         "not part of the release",
     );
     // A genuine file of the release in the place of the archive.
     let script = "6766e26bef63953923a9228f5c0eeab7d571b67e525c022b340af9d83c7018e3";
-    not_original(verify(&genuine(), ARCHIVE, script), "another digest");
+    not_original(
+        archive_digests(&genuine(), ARCHIVE, script),
+        "another digest",
+    );
 }
 
 #[test]
@@ -78,7 +84,7 @@ fn genuine_attestations_of_others_are_refused() {
     let cli = serde_json::from_str(include_str!("fixtures/provenance/cli-build.json")).unwrap();
     let digest = "83d5c2ccad5498f58bf6368acb1ab32588cf43ab3a4b1c301bf36328b1c8bd60";
     not_original(
-        verify(&cli, "gh_2.96.0_linux_amd64.tar.gz", digest),
+        archive_digests(&cli, "gh_2.96.0_linux_amd64.tar.gz", digest),
         "cli/cli",
     );
     // The release workflow of Subyard itself, run from a branch that anyone with a push may name.
@@ -88,7 +94,7 @@ fn genuine_attestations_of_others_are_refused() {
     .unwrap();
     let digest = "d59dbf6dfaf8944c2599ab05ae934951f2f7ab2bf0d009b1d52aadcce21bde00";
     not_original(
-        verify(&branch, "subyard-0.39.0-linux-amd64.tar.gz", digest),
+        archive_digests(&branch, "subyard-0.39.0-linux-amd64.tar.gz", digest),
         "branch refs/heads/",
     );
     // GitHub's own statement about the release has another authority and no public log.
@@ -96,21 +102,22 @@ fn genuine_attestations_of_others_are_refused() {
         "fixtures/provenance/subyard-0.43.0-release.json"
     ))
     .unwrap();
-    assert!(verify(&release, ARCHIVE, DIGEST).is_err());
+    assert!(archive_digests(&release, ARCHIVE, DIGEST).is_err());
 }
 
 #[test]
 fn every_claim_about_the_signer_counts() {
     let bundle = Bundle::from_json(&genuine().to_string()).unwrap();
     let certificate = parse_certificate_info(bundle.signing_certificate().unwrap()).unwrap();
-    release_workflow(&certificate).unwrap();
+    release_workflow(&certificate, &SUBYARD).unwrap();
     let some = |text: &str| Some(text.to_owned());
     let refused = |change: &dyn Fn(&mut CertificateInfo)| {
         let mut certificate = certificate.clone();
         change(&mut certificate);
-        release_workflow(&certificate).is_err()
+        release_workflow(&certificate, &SUBYARD).is_err()
     };
-    let signer = |workflow: &str, branch: &str| format!("{REPOSITORY}/{workflow}@{branch}");
+    let signer =
+        |workflow: &str, branch: &str| format!("{}/{workflow}@{branch}", SUBYARD.repository);
     assert!(refused(
         &|c| c.issuer = some("https://accounts.example.test")
     ));
@@ -142,7 +149,7 @@ fn every_claim_about_the_signer_counts() {
         certificate.ci_claims.source_repository_ref = some(branch);
         certificate.ci_claims.build_signer_uri = Some(signer.clone());
         certificate.identity = Some(SubjectAltName::Uri(signer));
-        release_workflow(&certificate).is_ok()
+        release_workflow(&certificate, &SUBYARD).is_ok()
     };
     assert!(on("refs/heads/master"));
     for branch in [
@@ -235,7 +242,7 @@ fn unknown_keys_and_forms_ask_for_an_update_of_veranda() {
         "v0.4",
     );
     // GitHub sends old bundles only as a link.
-    cannot_check(verify(&Value::Null, ARCHIVE, DIGEST), "null");
+    cannot_check(archive_digests(&Value::Null, ARCHIVE, DIGEST), "null");
     // Trust that ended before the release was signed stands for keys that began after this Veranda.
     for list in ["certificateAuthorities", "tlogs"] {
         let mut root: Value = serde_json::from_str(SIGSTORE_PRODUCTION_TRUSTED_ROOT).unwrap();
@@ -248,8 +255,41 @@ fn unknown_keys_and_forms_ask_for_an_update_of_veranda() {
             item["validFor"]["end"] = json!("2026-12-01T00:00:00Z");
         }
         cannot_check(
-            verify_with(&genuine(), ARCHIVE, DIGEST, &root.to_string()),
+            verify_with(&genuine(), DIGEST, &SUBYARD, &root.to_string()).map(|(_, files)| files),
             "valid at",
         );
+    }
+}
+
+#[test]
+fn veranda_requires_its_own_tagged_workflow() {
+    assert!(matches!(
+        verify(&genuine(), DIGEST, &VERANDA),
+        Err(Refused::NotOriginal(_))
+    ));
+    let bundle = Bundle::from_json(&genuine().to_string()).unwrap();
+    let mut cert = parse_certificate_info(bundle.signing_certificate().unwrap()).unwrap();
+    cert.ci_claims.source_repository_uri = Some("https://github.com/subyard/veranda".into());
+    cert.ci_claims.source_repository_identifier = Some("1460617497".into());
+    let mut on = |branch: &str, workflow: &str| {
+        let signer =
+            format!("https://github.com/subyard/veranda/.github/workflows/{workflow}@{branch}");
+        cert.ci_claims.source_repository_ref = Some(branch.into());
+        cert.ci_claims.build_signer_uri = Some(signer.clone());
+        cert.identity = Some(SubjectAltName::Uri(signer));
+        release_workflow(&cert, &VERANDA)
+    };
+    assert_eq!(
+        on("refs/tags/v1.2.3", "release.yml").unwrap(),
+        Version::parse("1.2.3")
+    );
+    assert!(on("refs/tags/v1.2.3", "other.yml").is_err());
+    for branch in [
+        "refs/heads/master",
+        "refs/heads/release/x",
+        "refs/tags/1.2.3",
+        "refs/tags/v1.2.3-rc",
+    ] {
+        assert!(on(branch, "release.yml").is_err());
     }
 }

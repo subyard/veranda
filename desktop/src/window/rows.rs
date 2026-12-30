@@ -398,7 +398,7 @@ pub fn reveal(banner: &adw::Banner, shown: bool) {
 pub fn toast(text: &str) -> adw::Toast {
     let label = gtk::Label::builder()
         .label(&*visible(text))
-        .wrap(true)
+        .wrap(text.chars().count() > 26)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.0)
         .build();

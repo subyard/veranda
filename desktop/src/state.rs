@@ -75,6 +75,8 @@ impl Appearance {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "crate::update::Preferences::empty")]
+    pub update: crate::update::Preferences,
     schema: u32,
     /// Left out at its default, so that an earlier Veranda still reads the document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +95,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
+            update: Default::default(),
             appearance: None,
             advanced: false,
             drafts: vec![],
@@ -203,7 +206,17 @@ impl AppState {
         Ok(state)
     }
     fn validate(&self) -> Result<(), NativeError> {
-        if self.schema != SCHEMA || self.drafts.len() > 128 || self.operations.len() > 32 {
+        if self
+            .update
+            .pending
+            .iter()
+            .flat_map(|(a, b)| [a, b])
+            .chain(&self.update.skipped)
+            .any(|s| veranda_lib::download::Version::parse(s).is_none())
+            || self.schema != SCHEMA
+            || self.drafts.len() > 128
+            || self.operations.len() > 32
+        {
             return Err(invalid());
         }
         for (index, draft) in self.drafts.iter().enumerate() {

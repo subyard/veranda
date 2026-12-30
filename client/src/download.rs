@@ -32,7 +32,7 @@ impl Version {
         Self::parse(MINIMUM_RELEASE).expect("minimum supported release is a stable version")
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let mut numbers = text.split('.').map(|part| {
             let plain = !part.is_empty()
                 && part.bytes().all(|byte| byte.is_ascii_digit())
@@ -68,7 +68,7 @@ impl Arch {
             _ => None,
         }
     }
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Amd64 => "amd64",
             Self::Arm64 => "arm64",
@@ -244,7 +244,7 @@ impl Source<'_> {
             .map(|(_, body)| body)
     }
 
-    fn get(
+    pub(crate) fn get(
         &self,
         address: &str,
         get: Get,
@@ -257,7 +257,12 @@ impl Source<'_> {
         // A proxy address can hold a password, so it is not an argument.
         let settings = proxy_setting((self.proxy)(address))?;
         let mut command = Command::new(self.curl);
-        command.args(arguments(get)).arg("--").arg(address);
+        command.args(arguments(get));
+        #[cfg(feature = "test-origin")]
+        if address.starts_with("http://127.0.0.1:") {
+            command.args(["--proto", "=http"]);
+        }
+        command.arg("--").arg(address);
         command.env("LC_ALL", "C");
         let (mut head, mut start, mut body, mut excess) = (None, Vec::new(), Vec::new(), false);
         let mut output = |piece: &[u8]| {
@@ -318,7 +323,7 @@ impl Source<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum Get {
+pub(crate) enum Get {
     /// The headers of every answer on the way.
     Head,
     Body(u64),
@@ -382,10 +387,10 @@ fn hexadecimal(byte: u8) -> bool {
 }
 
 #[derive(Debug, Default)]
-struct Head {
+pub(crate) struct Head {
     status: u16,
     length: Option<u64>,
-    location: Option<String>,
+    pub(crate) location: Option<String>,
     remaining: Option<String>,
     reset: Option<u64>,
     retry_after: Option<u64>,

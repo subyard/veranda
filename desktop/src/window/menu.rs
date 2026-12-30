@@ -6,7 +6,7 @@ use gtk::gio;
 use subyard_veranda::state::Appearance;
 use veranda_lib::client::product_version;
 
-pub fn main_menu() -> gio::Menu {
+pub fn main_menu(checked: i64) -> gio::Menu {
     let menu = gio::Menu::new();
     let colours = gio::Menu::new();
     for (title, choice) in [
@@ -21,6 +21,15 @@ pub fn main_menu() -> gio::Menu {
     let details = gio::Menu::new();
     details.append(Some("Show _advanced details"), Some("window.advanced"));
     menu.append_section(None, &details);
+    let updates = gio::Menu::new();
+    updates.append(Some("Check for updates"), Some("window.check"));
+    updates.append(Some("Check automatically"), Some("window.automatic"));
+    let heading = if checked == 0 {
+        "Veranda".into()
+    } else {
+        format!("Checked {}", unix_moment(checked))
+    };
+    menu.append_section(Some(&heading), &updates);
     let more = gio::Menu::new();
     more.append(Some("_Keyboard shortcuts"), Some("window.shortcuts"));
     more.append(Some("_About Veranda"), Some("window.about"));

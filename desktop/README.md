@@ -260,6 +260,7 @@ for check in \
   a_page_does_not_wait_for_its_slow_checks \
   an_answer_on_its_way_concludes_nothing_and_ends_on_any_yard \
   every_icon_is_drawn_and_known_to_the_check_of_the_package \
+  veranda_update_waits_for_a_choice_and_remembers_it \
   an_update_outside_the_window_reconnects_once_and_repeats_no_plan \
   an_older_or_newer_subyard_keeps_the_page_and_names_the_side_to_update \
   a_finished_operation_is_read_without_live_updates_and_the_open_yard \
@@ -575,12 +576,17 @@ A crate that contains no license text stops the build. `dev/crate-licenses/` hol
 such crates, and `sources.json` records where each one is from. An entry serves only its exact crate and
 version: for a new version, look for the text at the new revision before changing the entry.
 
-The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/askpass`
-(mode 0755, linked to the C runtime only), `org.subyard.Veranda` desktop/icon/AppStream assets,
+The DEB contains the GUI, the helpers `/usr/libexec/subyard-veranda/askpass` and
+`/usr/libexec/subyard-veranda/update` (mode 0755, linked to the C runtime only), the polkit
+policy for update and restore, `org.subyard.Veranda` desktop/icon/AppStream assets,
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport
-and agent tools, and curl downloads Subyard releases. The icons of Veranda and most icons of
+and agent tools, and curl downloads releases. The update helper runs through pkexec and uses
+dpkg-repack to save the previous version. For updates and restores, apt-get satisfy handles
+dependencies and dpkg installs the local file directly. A half-installed Veranda is restored
+with dpkg alone so apt cannot fetch a replacement for it. The helper checks the resulting
+version, state and files before reporting success. The icons of Veranda and most icons of
 libadwaita are SVG files, so the package
 also depends on their loader, librsvg2-common, which GTK only recommends, and on
 adwaita-icon-theme. `subyard-veranda --check-icons` says whether every icon can be drawn; the

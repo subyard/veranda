@@ -1,5 +1,6 @@
 mod icons;
 mod placeholder;
+mod proxy;
 mod window;
 use adw::prelude::*;
 use adw::Application;
@@ -53,6 +54,7 @@ fn main() -> glib::ExitCode {
     };
     register_resources();
     let app = Application::builder()
+        .flags(gio::ApplicationFlags::ALLOW_REPLACEMENT)
         .application_id("org.subyard.Veranda")
         .resource_base_path(RESOURCES)
         .build();

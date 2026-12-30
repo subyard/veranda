@@ -23,6 +23,7 @@ libc = "0.2"
 
 [features]
 default = ["desktop"]
+test-origin = ["subyard-veranda-client/test-origin"]
 desktop = ["dep:gtk", "dep:adw", "dep:glib-build-tools"]
 # Performance measurement. No shipped build has it.
 measurement = ["desktop", "dep:subyard-veranda-measurement"]

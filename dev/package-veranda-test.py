@@ -163,7 +163,7 @@ class PackageBoundaryTest(unittest.TestCase):
             with patch.object(checker.subprocess,'check_output',return_value=data.getvalue()):
                 with self.assertRaises(ValueError):checker.checked_archive(Path('fixture.deb'),'fsys')
 
-    def test_both_programs_of_the_archive_are_executable_and_nothing_else(self):
+    def test_only_the_programs_of_the_archive_are_executable_and_nothing_else(self):
         def archive(modes):
             data=io.BytesIO()
             with tarfile.open(fileobj=data,mode='w') as target:
@@ -171,9 +171,9 @@ class PackageBoundaryTest(unittest.TestCase):
                     member=tarfile.TarInfo('./'+name);member.mode=mode;member.size=7;target.addfile(member,io.BytesIO(b'fixture'))
             return patch.object(checker.subprocess,'check_output',return_value=data.getvalue())
         self.assertEqual((checker.GUI,checker.HELPER),(package.GUI,package.HELPER))
-        good={checker.GUI:0o755,checker.HELPER:0o755,'usr/share/doc/file':0o644}
+        good={checker.GUI:0o755,checker.HELPER:0o755,checker.UPDATE:0o755,checker.POLICY:0o644,'usr/share/doc/file':0o644}
         with archive(good):self.assertEqual(set(checker.checked_archive(Path('fixture.deb'),'fsys')),set(good))
-        for name,mode in [(checker.HELPER,0o775),(checker.HELPER,0o4755),(checker.HELPER,0o644),('usr/libexec/subyard-veranda/other',0o755)]:
+        for name,mode in [(checker.UPDATE,0o4755),(checker.UPDATE,0o775),(checker.POLICY,0o755),(checker.HELPER,0o775),(checker.HELPER,0o4755),(checker.HELPER,0o644),('usr/libexec/subyard-veranda/other',0o755)]:
             with self.subTest(name=name,mode=oct(mode)),archive({**good,name:mode}):
                 with self.assertRaises(ValueError):checker.checked_archive(Path('fixture.deb'),'fsys')
 

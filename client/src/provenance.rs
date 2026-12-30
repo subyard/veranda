@@ -1,7 +1,7 @@
-//! Which files are the original Subyard release: the only user of the signature library.
+//! Which files are the original release: the only user of the signature library.
 //!
 //! The build provenance is one signed statement about every file of a release. It is accepted only from
-//! the release workflow of the Subyard repository. The roots of trust are compiled into the library.
+//! the release workflow of the selected repository. The roots of trust are compiled into the library.
 use serde_json::Value;
 use sigstore_verify::crypto::CertificateInfo;
 use sigstore_verify::trust_root::{TrustedRoot, SIGSTORE_PRODUCTION_TRUSTED_ROOT};
@@ -12,8 +12,23 @@ use sigstore_verify::{
 use std::collections::BTreeMap;
 
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
-const REPOSITORY: &str = "https://github.com/subyard/subyard";
-const REPOSITORY_ID: &str = "1274849155";
+use crate::download::Version;
+
+pub(crate) struct Origin {
+    repository: &'static str,
+    id: &'static str,
+    tagged: bool,
+}
+pub(crate) const SUBYARD: Origin = Origin {
+    repository: "https://github.com/subyard/subyard",
+    id: "1274849155",
+    tagged: false,
+};
+pub(crate) const VERANDA: Origin = Origin {
+    repository: "https://github.com/subyard/veranda",
+    id: "1460617497",
+    tagged: true,
+};
 const OWNER_ID: &str = "309112661";
 const WORKFLOW: &str = ".github/workflows/release.yml";
 const RUNNER: &str = "github-hosted";
@@ -33,7 +48,7 @@ pub(crate) enum Refused {
 #[derive(Debug)]
 pub(crate) struct Digests(BTreeMap<String, String>);
 impl Digests {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn unsigned(files: &[(&str, &[u8])]) -> Self {
         let digest = |(name, bytes): &(&str, &[u8])| (name.to_string(), sha256(bytes));
         Self(files.iter().map(digest).collect())
@@ -62,7 +77,7 @@ pub(crate) fn release(answer: &[u8], archive: &str, digest: &str) -> Result<Dige
         if predicate(&attestation["bundle"]).is_some_and(|kind| kind != PREDICATE) {
             continue;
         }
-        match verify(&attestation["bundle"], archive, digest) {
+        match archive_digests(&attestation["bundle"], archive, digest) {
             Ok(digests) => return Ok(digests),
             Err(error) => refused = error,
         }
@@ -86,16 +101,30 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 }
 
 /// `archive` names the version; `digest` is what the caller believes its SHA-256 to be.
-fn verify(bundle: &Value, archive: &str, digest: &str) -> Result<Digests, Refused> {
-    verify_with(bundle, archive, digest, SIGSTORE_PRODUCTION_TRUSTED_ROOT)
+fn archive_digests(bundle: &Value, archive: &str, digest: &str) -> Result<Digests, Refused> {
+    let (_, digests) = verify(bundle, digest, &SUBYARD)?;
+    if digests.of(archive)? != digest {
+        return Err(Refused::NotOriginal(format!(
+            "another digest for {archive}"
+        )));
+    }
+    Ok(digests)
+}
+
+pub(crate) fn verify(
+    bundle: &Value,
+    digest: &str,
+    origin: &Origin,
+) -> Result<(Option<Version>, Digests), Refused> {
+    verify_with(bundle, digest, origin, SIGSTORE_PRODUCTION_TRUSTED_ROOT)
 }
 
 fn verify_with(
     bundle: &Value,
-    archive: &str,
     digest: &str,
+    origin: &Origin,
     root: &str,
-) -> Result<Digests, Refused> {
+) -> Result<(Option<Version>, Digests), Refused> {
     if bundle["mediaType"] != BUNDLE {
         return Err(Refused::CannotCheck(format!(
             "bundle form {}",
@@ -115,33 +144,29 @@ fn verify_with(
     let certificate = result
         .certificate()
         .ok_or_else(|| Refused::NotOriginal("no certificate".into()))?;
-    release_workflow(certificate)?;
-    let digests = statement(&bundle)?;
-    if digests.of(archive)? != digest {
-        return Err(Refused::NotOriginal(format!(
-            "another digest for {archive}"
-        )));
-    }
-    Ok(digests)
+    Ok((release_workflow(certificate, origin)?, statement(&bundle)?))
 }
 
 /// The numbers stay when a repository or its owner is renamed and another one takes the name.
-fn release_workflow(certificate: &CertificateInfo) -> Result<(), Refused> {
+fn release_workflow(
+    certificate: &CertificateInfo,
+    origin: &Origin,
+) -> Result<Option<Version>, Refused> {
     let claims = &certificate.ci_claims;
     let branch = claims.source_repository_ref.as_deref().unwrap_or_default();
-    let signer = format!("{REPOSITORY}/{WORKFLOW}@{branch}");
+    let signer = format!("{}/{WORKFLOW}@{branch}", origin.repository);
     let identity = certificate.identity.as_ref().map(|name| name.as_str());
     for (name, found, expected) in [
         ("issuer", certificate.issuer.as_deref(), ISSUER),
         (
             "repository",
             claims.source_repository_uri.as_deref(),
-            REPOSITORY,
+            origin.repository,
         ),
         (
             "repository ID",
             claims.source_repository_identifier.as_deref(),
-            REPOSITORY_ID,
+            origin.id,
         ),
         (
             "owner ID",
@@ -156,6 +181,9 @@ fn release_workflow(certificate: &CertificateInfo) -> Result<(), Refused> {
             return Err(Refused::NotOriginal(format!("{name} {found:?}")));
         }
     }
+    if origin.tagged {
+        return tag(branch).map(Some);
+    }
     if branch != "refs/heads/master"
         && !branch
             .strip_prefix("refs/heads/release/")
@@ -163,7 +191,14 @@ fn release_workflow(certificate: &CertificateInfo) -> Result<(), Refused> {
     {
         return Err(Refused::NotOriginal(format!("branch {branch}")));
     }
-    Ok(())
+    Ok(None)
+}
+
+fn tag(branch: &str) -> Result<Version, Refused> {
+    branch
+        .strip_prefix("refs/tags/v")
+        .and_then(Version::parse)
+        .ok_or_else(|| Refused::NotOriginal(format!("tag {branch}")))
 }
 
 /// Reads the signed text; call it only after its signature was verified.
@@ -173,6 +208,10 @@ fn statement(bundle: &Bundle) -> Result<Digests, Refused> {
     };
     let statement: Value =
         serde_json::from_slice(envelope.payload.as_bytes()).map_err(not_original)?;
+    subjects(&statement)
+}
+
+fn subjects(statement: &Value) -> Result<Digests, Refused> {
     if statement["predicateType"] != PREDICATE {
         return Err(Refused::NotOriginal(format!(
             "statement {}",
@@ -211,6 +250,18 @@ fn refused(error: Error) -> Refused {
 }
 fn not_original(error: impl std::fmt::Display) -> Refused {
     Refused::NotOriginal(error.to_string())
+}
+
+/// Return only a tagged build of Veranda. The disposable fixture supplies the tag
+/// and statement directly, keeping subject and version checks in the normal path.
+pub(crate) fn veranda(bytes: &[u8], digest: &str) -> Result<(Version, Digests), Refused> {
+    let bundle: Value = serde_json::from_slice(bytes).map_err(not_original)?;
+    #[cfg(feature = "test-origin")]
+    if let Some(reference) = bundle["VERANDA_UNSIGNED_TEST_ORIGIN"].as_str() {
+        return Ok((tag(reference)?, subjects(&bundle)?));
+    }
+    let (version, files) = verify(&bundle, digest, &VERANDA)?;
+    Ok((version.ok_or_else(|| not_original("missing tag"))?, files))
 }
 
 #[cfg(test)]

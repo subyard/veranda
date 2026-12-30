@@ -25,7 +25,10 @@ impl Window {
     /// What the controls of the page depend on besides the hosts.
     fn shared_moment(&self) -> Moment {
         Moment {
-            taken: self.flow.borrow().is_some() || self.closing.get() || !self.state_writable.get(),
+            taken: self.updates.waiting.get()
+                || self.flow.borrow().is_some()
+                || self.closing.get()
+                || !self.state_writable.get(),
             advanced: self.advanced(),
         }
     }

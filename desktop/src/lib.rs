@@ -21,5 +21,6 @@ pub mod shared;
 pub mod state;
 pub mod status;
 pub mod task;
+pub mod update;
 pub mod wording;
 pub mod worker;

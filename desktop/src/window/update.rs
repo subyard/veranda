@@ -108,9 +108,10 @@ impl Window {
             text.set_selectable(true);
             text.set_label(value.unwrap().str().unwrap());
             content.append(&text);
+            content.set_focusable(true);
             operation_bar::dialog("Package manager output", &content)
                 .0
-                .present(&view.window);
+                .present_on(&view.window, &content);
         });
         group.add_action(&output);
         u.details.set_action_target_value(Some(&"".to_variant()));

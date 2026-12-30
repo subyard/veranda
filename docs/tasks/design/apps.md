@@ -7,7 +7,9 @@ this yard: agent workspaces and editors on your computer."
 
 Name and switch; one sentence with at most one main button; a line that opens the checks. The switch is the
 service in the yard. VS Code has none, because nothing runs in the yard for it. The sentence is the first
-thing that is wrong, or the success.
+thing that is wrong, or the success. While a change is being checked, keep previously known
+switch positions visible and disable the switches. Clean readiness can predate a service stopping.
+Only a finding from the host explains an unexpected stop.
 
 | State | Sentence | Button |
 | --- | --- | --- |
@@ -15,23 +17,27 @@ thing that is wrong, or the success.
 | Yard stopped | Start the yard to see its apps. | Start yard |
 | Off (not `selected`) | Not set up in this yard. | the switch |
 | Being set up | Setting up Herdr in this yard… | Details |
-| Turned on, `down` | Herdr is turned on but not running. | Start Herdr |
+| Selected, `down`, cause unknown | Not running in this yard. | the switch |
+| The host reports an unexpected stop | Herdr stopped by itself. | Start Herdr |
 | A finding | the text of the first finding | Repair, when it has a `repair` |
 | `up`, app not on this computer | Ready in this yard. Herdr is not installed on this computer. | Get Herdr |
 | `up`, not connected | Ready in this yard. Not connected to Herdr on this computer yet. | Connect |
 | Connected | Connected as "NAME" · 3 projects. | Open Herdr |
 | `unknown`, or a kind Veranda does not know | Veranda cannot tell the state of this app. | none |
 
-Row menu: connect a phone or another computer, disconnect this computer, remove from this yard. Page: "Check
-again" re-reads everything; "Save report".
+Check again refreshes the page. Save report writes the checks to a file.
+Connect, Open, pairing a second device and disconnecting this computer belong to the
+[connection task](../p2-apps-connect.md). Hide those actions until available.
 
 ## Checks
 
-Fixed order for every app. A passed check of the yard is not listed; a check that could not be made says so.
+Checks use neutral titles, an icon and a result in words. Each failed check offers its available
+fix unless the first problem already has that button above the checks. Passed yard checks stay
+hidden. An unavailable check says so. The groups appear in the same order for every app.
 
 | Group | Check | Fix | Source |
 | --- | --- | --- | --- |
-| This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda: `hc` in `~/.local/bin` or on `PATH`, Orca Desktop, `code` |
+| This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda checks for each desktop app separately from its command line tools |
 | Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
 | Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer… | `access.list` |
@@ -39,13 +45,22 @@ Fixed order for every app. A passed check of the yard is not listed; a check tha
 | In the app | Herdr lists the yard; Orca is paired | Connect | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
 
+## Create yard
+
+Show the apps found here that the host offers, selected by default. Keep choices across a
+temporary loss of the profile list and a renewed creation review. After creation, open Apps
+once if the user stayed. List the chosen apps until they run or the user dismisses the notice.
+Include unsupported apps and explain why in their rows. A stopped yard offers Start yard.
+Only the user opens a review, through the ordinary button or switch.
+
 ## Turning on and off
 
 - On: a plan for the `bringUp` verb. It normally needs no administrator password in a ready container yard.
 - Off: a plan for `shutdown`. It ends the sessions inside Herdr or the agents of Orca; the plan says so and
   the safe button has the focus.
 - Offer only verbs in `plannable`.
-- Herdr and Orca do not appear under Environments: one thing has one switch.
+- Keep Herdr and Orca under Environments if the host lacks the resource list. When the yard
+  lists them as apps, their switches are on Apps alone.
 - Coding tools are the second group of the page: a switch for each, state from `integration.status`.
   Signing in to a tool happens in the app, not in Veranda.
 

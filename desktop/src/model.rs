@@ -647,6 +647,7 @@ pub(crate) mod tests {
     use veranda_lib::local_fleet::{LocalOwnerHost, LocalProject};
     pub(crate) fn fleet(connection: Option<String>) -> LocalFleetSnapshot {
         LocalFleetSnapshot {
+            read: veranda_lib::read_start::ReadStart::before(|| ()).0,
             engine_version: "test".into(),
             observed_at: "now".into(),
             current_yard_name: "default".into(),
@@ -982,7 +983,7 @@ pub(crate) mod tests {
         for (yard, tabs) in [
             (
                 Some("default"),
-                vec!["Overview", "Settings", "Environments"],
+                vec!["Overview", "Apps", "Settings", "Environments"],
             ),
             (None, vec!["Overview", "Settings", "Repository"]),
         ] {

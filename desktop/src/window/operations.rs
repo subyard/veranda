@@ -147,7 +147,27 @@ impl Window {
                 self.stack.set_visible_child_name(section.title());
             }
             Action::Select(yard) => self.choose(self.scope().connection, Some(yard)),
-            Action::Create => self.creation.present(&self.window),
+            Action::Create => {
+                self.detect_apps();
+                self.creation.present(&self.window);
+            }
+            Action::CheckApps => {
+                self.apps.invalidate();
+                self.detect_apps();
+                self.read(true);
+            }
+            Action::App(action) => self.app_action(made_from, *action),
+            Action::CreateWith(scope, preset, apps) => {
+                match self.request_plan(
+                    made_from,
+                    scope,
+                    ("init".into(), vec!["--profile".into(), preset], None),
+                    false,
+                ) {
+                    Ok(()) => self.operation.borrow_mut().as_mut().unwrap().next_apps = apps,
+                    Err(reason) => self.notice(&reason),
+                }
+            }
             Action::AddProject => self.adding.present(&self.window),
             Action::RemoveProject(id) => {
                 let scope = self.scope();
@@ -317,6 +337,10 @@ impl Window {
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
+        if let Some(previous) = self.operation.borrow_mut().as_mut() {
+            operation.renew_apps(previous);
+            self.apps.retire(previous, &self.model.borrow());
+        }
         self.plan_focus.set(self.focus().as_ref());
         // While hosts are compared its button cannot be pressed, and for a frame nothing has the
         // focus.
@@ -613,14 +637,17 @@ impl Window {
                 }
             }
             Button::Dismiss => {
-                let ended = self.operation.borrow_mut().take();
+                let mut ended = self.operation.borrow_mut().take();
+                if let Some(op) = ended.as_mut() {
+                    self.apps.retire(op, &self.model.borrow());
+                }
                 // It stood for the saved note too.
                 let unknown = ended.filter(Operation::tells_unknown);
                 if let Some(id) = unknown.and_then(|operation| operation.operation_id) {
                     self.state.borrow_mut().dismiss(&id);
                     self.save_state();
                 }
-                self.render_operation();
+                self.render();
                 self.refresh.grab_focus();
             }
         }
@@ -714,7 +741,7 @@ impl Window {
         }
     }
 
-    fn show_operation(&self) {
+    pub(super) fn show_operation(&self) {
         let operation = self.operation.borrow();
         let Some(operation) = operation.as_ref() else {
             return;
@@ -786,7 +813,11 @@ impl Window {
         };
         if self.model.borrow().knows(&key.connection) {
             if let Some(operation) = self.operation.borrow_mut().as_mut() {
-                operation.finding = None;
+                if operation.app_change {
+                    operation.check_apps(Instant::now());
+                } else {
+                    operation.finding = None;
+                }
             }
             self.verify();
             self.render_operation();
@@ -844,6 +875,10 @@ impl Window {
     pub(super) fn verify(&self) {
         let operation = self.operation.borrow();
         if let Some(operation) = operation.as_ref().filter(|operation| operation.verifying()) {
+            if operation.app_change {
+                self.read_app_result(operation);
+                return;
+            }
             let connection = operation.key.connection.clone();
             let release = operation.command == "migrate";
             let worker = self.worker.borrow();
@@ -859,6 +894,10 @@ impl Window {
         if !operation.verified(request, result.as_deref()) {
             return;
         }
+        let creation = !operation.next_apps.is_empty();
+        if creation {
+            self.verified_apps(operation, result.as_deref().ok());
+        }
         let finished =
             operation.command == "migrate" && operation.finding == Some(Finding::Confirmed);
         let release = operation.target.release.as_ref().filter(|_| finished);
@@ -868,6 +907,11 @@ impl Window {
         });
         let settled = operation.settled;
         drop(operations);
+        if creation {
+            // The new yard may already be open when verification completes.
+            self.render_pages();
+            self.arrive();
+        }
         if settled {
             self.save_state();
         }
@@ -877,6 +921,7 @@ impl Window {
     /// The bar, the plan under review and the unknown outcomes.
     pub(super) fn render_operation(&self) {
         self.settle_operation();
+        self.schedule_app_result();
         let focus = self.focus();
         let unknown = self.render_outcomes();
         let running;

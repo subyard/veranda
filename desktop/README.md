@@ -37,13 +37,21 @@ goes when Veranda sees that it is done. Only where nothing tells that, as for th
 ## Owner pages and operation review
 
 The sections of a host are Overview, Settings, Repository, Keys and secrets, and Network; those of a yard
-are Overview, Settings and Environments. Network is there while the host has several yards or something
+are Overview, Apps, Settings and Environments. Network is there while the host has several yards or something
 to say about their network. Overview has the checks, the yards with Start and Stop, the projects
 with buttons for VS Code and a terminal, and the technical details. `More actions` has Apply
 settings, a terminal, its command with advanced details, and the monitor of the host. They use native typed session
 descriptors; a missing htop returns an error of the host, and its terminal remains available.
 Start, Stop, Apply settings and the creation of a yard from a preset prepare plans of the host.
 Creation targets a connected host; selecting an unknown yard never creates it.
+
+Apps shows the first problem and the available action for each app, with checks below.
+Only services in the yard have a switch. VS Code opens from a project on Overview.
+A repair uses the same checked action as Overview. Coding tools have their own switches.
+Reopening Apps reads the yard again. Check again also repeats local detection. Refreshes keep
+the rows and expanded checks. A host without the resource list keeps app profiles under Environments.
+Save report writes the visible checks to a file.
+Connecting this computer to Herdr or Orca is still pending.
 
 Settings lists the changed values first and finds the others by name, description or value. A row opens a
 dialog with the levels that the value comes from, the winning one on top, and an editor that fits its type.
@@ -205,6 +213,35 @@ for check in \
   a_dialog_has_the_height_that_its_width_and_its_note_need \
   a_look_at_the_git_server_happens_only_when_asked_and_counts_until_something_changes \
   a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it \
+  apps_of_a_yard_stay_in_environments_without_a_resource_list \
+  apps_of_a_yard_keep_focus_checks_and_read_again_on_return \
+  apps_of_a_yard_follow_creation_after_enter_password \
+  apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up \
+  apps_of_a_yard_refresh_a_denied_start_after_the_last_attempt \
+  apps_of_a_yard_stop_showing_a_read_after_the_host_fails \
+  apps_of_a_yard_finish_turning_off_even_if_inventory_fails \
+  apps_of_a_yard_finish_changing_even_if_inventory_fails \
+  apps_of_a_yard_label_earlier_results_in_the_saved_report \
+  apps_of_a_yard_start_before_one_app \
+  apps_of_a_yard_name_skipped_apps \
+  apps_of_a_yard_explain_unreadable_apps \
+  apps_of_a_yard_keep_choices_after_refreshing_creation \
+  apps_of_a_yard_keep_choices_after_a_refused_plan \
+  apps_of_a_yard_keep_choices_after_dismissing_creation \
+  apps_of_a_yard_renew_between_on_and_off \
+  apps_of_a_yard_resume_checks_after_dismiss \
+  apps_of_a_yard_hold_their_places_during_refresh \
+  apps_of_a_yard_place_actions_and_details_in_the_wide_rows \
+  apps_of_a_yard_keep_button_focus_across_the_breakpoint \
+  apps_of_a_yard_stay_in_place_while_starting \
+  apps_of_a_yard_keep_choices_when_another_plan_replaces_creation \
+  apps_of_a_yard_wait_for_a_fresh_list_after_dismissal \
+  apps_of_a_yard_keep_choices_in_an_unknown_yard_state \
+  apps_of_a_yard_are_not_offered_at_creation_without_the_function \
+  apps_of_a_yard_verify_a_switch_once_after_leaving \
+  apps_of_a_yard_follow_the_service_and_review_the_loss \
+  apps_of_a_yard_are_reviewed_separately_after_creation \
+  apps_of_a_yard_never_open_after_leaving_creation \
   a_new_yard_has_a_free_name_and_a_choice_that_the_host_still_offers \
   saved_servers_are_read_in_the_background_and_what_is_open_stays \
   keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \

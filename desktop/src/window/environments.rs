@@ -199,6 +199,7 @@ impl EnvironmentsPage {
         object: &Object<'_>,
         known: Known<'_, Profiles>,
         settings: Option<&Part<Vec<Setting>>>,
+        resources: Option<&Part<veranda_lib::resources::Resources>>,
         callback: Callback,
     ) {
         self.sender.set(callback);
@@ -228,7 +229,8 @@ impl EnvironmentsPage {
             object.state,
             key,
         );
-        let shown = rows(&list.profiles, &form, known.current);
+        let mut shown = rows(&list.profiles, &form, known.current);
+        shown.retain(|row| subyard_veranda::apps::in_environments(&row.name, subyard, resources));
         let keys = shown.iter().map(|row| row.name.clone()).collect();
         let mut notes: Vec<_> = form.blocked().map(str::to_owned).into_iter().collect();
         notes.extend(hidden_choices(&list.profiles));

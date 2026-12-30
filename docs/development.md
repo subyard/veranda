@@ -13,6 +13,35 @@ Connect/trust, typed sessions, owner exact-plan review and nonsecret persistent 
 Its implementation notes describe the precise scope and remaining checks; native
 UI delivery and acceptance remain incomplete.
 
+## Apps of the open yard
+
+The worker reads `resource.list`, `integration.status` and `access.list` for the open Apps page.
+The page shares the yard's settings and readiness reads. Local app detection is independent of
+the host. Keep unknown answers separate from absence, including when a reader times out.
+
+A switch or service start uses the newest reading begun after completion for the same host,
+connection and yard. A repair keeps the normal operation checks even if it uses the start verb.
+Disabling a tool removes the request for it. A dependency can keep the tool effective.
+
+The operation shares its read with the open Apps page and can finish checking after navigation.
+The same timer and retry schedule serve the page and the operation. While a change is unconfirmed,
+allow five further reads after 0, 5, 15, 30 and 60 seconds. A later reading can revise the result
+while it is displayed. Refresh in the result bar waits for a new read. Reopening Apps starts a new
+read. During a refresh the heading marks earlier results while the rows retain their last
+lines with controls disabled.
+
+Create yard offers apps only when the host supports Apps. The creation plan sends one preset.
+Chosen apps stay in memory with the creation until a read confirms the host, yard name
+and new yard ID. A failed read leaves
+the choices available for Refresh state. If another plan replaces the result or the result
+is dismissed, use the first available host list read since completion to identify the yard.
+An unknown power state does not prevent identification. The choices then belong to the
+connection, host and yard identity. If the user stayed, open Apps once when the yard appears in the
+navigator. The user starts the yard or turns on an app through its ordinary control and
+review. Only a current reading showing an app running removes it from the notice.
+Dismiss notice clears the remaining choices for that yard. Closing the window clears all
+choices. See the [Apps design](tasks/design/apps.md).
+
 ## Native client checks
 
 Host-free checks require Python 3 and stable Rust with Clippy/rustfmt (selected by
@@ -435,8 +464,11 @@ an update is unfinished (`migration-required`, `recovering`); the page of the ho
 update`, or `Update Subyard` where that is not offered. The saved note of an update has its release, so a
 finished update settles the unknown outcome of the same one and of no other.
 
-A session plans with the settings that it opened with. After a change of settings or coding tools the client
-therefore opens the sessions of that host again, as after an update.
+A session plans with the settings that it opened with. The client opens new sessions
+after settings, integration and resource commands, yard initialization, provisioning, teardown,
+updates and migrations. Even a failed or uncertain operation can have written settings. An
+execution refused with `plan_stale` also retires the sessions. The user must ask for another
+plan and confirm it before anything runs again.
 
 The host needs seconds for `profile.list` with a turned-on environment and for `release.readiness`, so both have a
 limit of 15 seconds (`LOOKUP_TIMEOUT`) and are asked once more after it.

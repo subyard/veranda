@@ -52,8 +52,17 @@ pub(crate) fn parse(result: &Value) -> Vec<FollowUp> {
 /// on this computer only the user can log in again. The engine of a session stays the one of the
 /// release that opened it, and Subyard does not say so after an update. It also plans with the
 /// settings that it opened with, and does not say so after a change of them.
-pub(crate) fn renews(command: &str, follow_ups: &[FollowUp], server: bool) -> bool {
-    matches!(command, "update" | "migrate" | "config" | "integration")
+pub(crate) fn renews(
+    command: &str,
+    argument_count: usize,
+    follow_ups: &[FollowUp],
+    server: bool,
+) -> bool {
+    // A resource plan takes its verb as its only argument. Starting it can select its profile.
+    matches!(
+        command,
+        "update" | "migrate" | "config" | "integration" | "init" | "provision" | "teardown"
+    ) || (argument_count == 1 && !crate::actions::COMMANDS.contains(&command))
         || follow_ups.contains(&FollowUp::Reconnect)
         || (server && follow_ups.contains(&FollowUp::NewLogin))
 }
@@ -146,11 +155,23 @@ mod tests {
     #[test]
     fn a_new_login_is_a_new_connection_only_on_a_server() {
         let login = [FollowUp::NewLogin];
-        assert!(renews("init", &login, true) && !renews("init", &login, false));
-        assert!(renews("init", &[FollowUp::Reconnect], false));
-        assert!(!renews("init", &[FollowUp::RestartHost], true));
-        for command in ["update", "migrate", "config", "integration"] {
-            assert!(renews(command, &[], false), "{command}");
+        assert!(renews("start", 0, &login, true) && !renews("start", 0, &login, false));
+        assert!(renews("start", 0, &[FollowUp::Reconnect], false));
+        assert!(!renews("start", 0, &[FollowUp::RestartHost], true));
+        assert!(!renews("config.set", 2, &[], false));
+        for command in [
+            "update",
+            "migrate",
+            "config",
+            "integration",
+            "init",
+            "teardown",
+            "provision",
+            "herdr",
+            "orca",
+            "another-resource",
+        ] {
+            assert!(renews(command, 1, &[], false), "{command}");
         }
         let server = Place::Server("harbor");
         assert!(login[0].needs_user(Place::Here) && !login[0].needs_user(server));

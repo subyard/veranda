@@ -13,6 +13,8 @@ viewswitcherbar viewswitcher button > stack > box.narrow label { padding-left: 0
 viewswitcherbar actionbar > revealer > box { border-spacing: 0; }
 /* With large text the title leaves room for all buttons of a narrow window. */
 headerbar windowtitle .title { padding-left: 3px; padding-right: 3px; }
+/* Allow a second line beside Start yard without moving the next app when it disappears. */
+row.app-wide { min-height: 4.8em; }
 .operation { padding: 8px 12px; }
 
 .badge {

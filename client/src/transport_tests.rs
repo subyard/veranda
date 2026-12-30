@@ -66,7 +66,7 @@ if mode == 'negotiation-blocked':
 result = fixture('negotiate')['result']
 # The published golden is illustrative and keeps an older revision.
 result['contractRevision'] = CONTRACT_REVISION
-result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1',
+result['capabilities'] += ['yard-readiness-detail-v1', 'network-status-v1','resource-list-v1','yard-access-v1', 'host-list-v1', 'host-sync-history-v1',
                            'settings-review-v1', 'release-readiness-v1']
 if mode == 'revision-missing':
     result.pop('contractRevision', None)
@@ -339,6 +339,9 @@ while True:
             exact = plans.pop(operation)
             exact['plan']['confirmed'] = True
             result = {'status':'ok'}
+            if mode == 'manager-stale-execution':
+                reply(request, error='plan_stale')
+                continue
             if mode == 'manager-refused-execution':
                 error = fixture('error-yard-ssh-active')['error']
                 send({'version':1, 'type':'response', 'id':request['id'],
@@ -430,20 +433,27 @@ while True:
              'profile.list':'profile-list', 'settings.list':'settings-list',
              'host.sync.status':'host-sync-status', 'operation.plan':'operation-exact',
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
+             'resource.list':'resource-list','access.list':'access-list',
              'host.list':'host-list', 'host.sync.history':'host-sync-history',
              'settings.validate':'settings-validate'}
+    # The published contract has no fixture of this answer.
+    tools = {'yard':'default', 'observed':'unknown', 'observed_scope':'yard',
+             'selection':{'requested':['lathe'], 'effective':['lathe', 'plumb'],
+                          'allows_coding_tools':True, 'suppressed':False}}
+    def answer(method):
+        return tools if method == 'integration.status' else fixture(names[method])['result']
     if method == 'release.readiness':
         # It has no golden answer.
         asked = mode.startswith('manager-answers-') and method == answer_method
         reply(request, ({} if answer_fault == 'shape' else {'status':''}) if asked else {'status':'ready'})
         continue
     if mode.startswith('manager-answers-') and method == answer_method:
-        result = fixture(names[method])['result']
+        result = answer(method)
         if answer_fault == 'schema': result['schemaVersion'] = 2
         elif answer_fault == 'shape':
             result.pop({'profile.list':'selection', 'settings.list':'settings',
                         'host.sync.status':'credentials', 'yard.status':'facts',
-                        'yard.readiness':'records',
+                        'yard.readiness':'records','resource.list':'resources','integration.status':'selection','access.list':'computers',
                         'network.status':'links', 'host.list':'hosts',
                         'host.sync.history':'commits'}[method])
         elif method == 'profile.list': result['profiles'][0]['name'] = '../escape'
@@ -451,23 +461,27 @@ while True:
         elif method == 'host.sync.status': result['offline'] = False
         elif method == 'yard.readiness': result['records'][1]['findings'][0]['id'] = ''
         elif method == 'network.status': result['ports'][0]['port'] = 0
+        elif method == 'resource.list': result['resources'][0]['command'] = ''
+        elif method == 'integration.status': result['selection']['effective'] = ['--yes']
+        elif method == 'access.list': result['computers'][0]['fingerprint'] = 'SHA256:short'
         elif method == 'host.list': result['hosts'][0]['endpoint'] = ''
         elif method == 'host.sync.history': result['commits'][0]['id'] = ''
         else: result['state'] = ''
         reply(request, result)
         continue
     if mode in ('manager-foreign-' + method, 'manager-unreadable-foreign-' + method):
-        result = fixture(names[method])['result']
-        if method == 'yard.status': result['context']['yardName'] = 'another'
+        result = answer(method)
+        if method in ('integration.status','access.list'): result['yard']='another'
+        elif method == 'yard.status': result['context']['yardName'] = 'another'
         else: result.update(yardName='another', hostId='another')
         if 'unreadable' in mode:
             result.pop({'profile.list':'selection', 'settings.list':'settings',
-                        'host.sync.status':'credentials', 'yard.status':'facts', 'host.list':'hosts'}[method])
+                        'host.sync.status':'credentials', 'yard.status':'facts', 'host.list':'hosts','resource.list':'resources','integration.status':'selection','access.list':'computers'}[method])
         reply(request, result)
         continue
     if method == 'host.sync.history':
         # Each list says how it was asked for.
-        result = fixture(names[method])['result']
+        result = answer(method)
         asked = request['params']
         result['commits'][0]['subject'] = '%s %s' % (asked['range'], asked.get('refresh', False))
         if asked.get('refresh'):
@@ -480,7 +494,12 @@ while True:
         result['profiles'][0].update(eligible=False, eligibility=mode.removeprefix('manager-profile-'))
         reply(request, result)
         continue
-    reply(request, fixture(names[method])['result'] if method in names else {'pong':True})
+    if method == 'integration.status' and request['params'] != {'id':''}:
+        reply(request, error='invalid_params')
+        continue
+    known = method in names or method == 'integration.status'
+    reply(request, answer(method) if known else {'pong':True})
+
 "#;
 
 pub(crate) struct OwnerFixture {
@@ -719,6 +738,22 @@ fn released_engines_negotiate_with_native_rust_client() {
                 assert_eq!(known, Some(summary), "{version}: {name}");
             }
         }
+        // It answers without a yard, and its form is the one that the mirror has no fixture of.
+        let tools: crate::integrations::Integrations = client
+            .decode(
+                "integration.status",
+                client
+                    .call(
+                        "integration.status",
+                        "",
+                        json!({"id": ""}),
+                        Duration::from_secs(5),
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+        let tools = tools.accept("default").unwrap();
+        assert!(!tools.effective().is_empty(), "{version}");
         client.close();
         assert!(client.engine.child.lock().unwrap().is_none());
     }

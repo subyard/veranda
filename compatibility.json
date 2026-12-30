@@ -34,6 +34,15 @@
     "yardChecks": [
       "yard-readiness-detail-v1"
     ],
+    "apps": [
+      "resource-list-v1"
+    ],
+    "toolStatus": [
+      "context"
+    ],
+    "access": [
+      "yard-access-v1"
+    ],
     "network": [
       "network-status-v1"
     ],

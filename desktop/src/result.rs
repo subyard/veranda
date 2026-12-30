@@ -77,8 +77,15 @@ pub fn find(asked: &Asked, now: &Verified) -> Finding {
             shows(matches!(state, YardState::Running | YardState::Waiting))
         }
         ("stop", _, Some(state)) => shows(state == YardState::Stopped),
-        // That its settings are applied is seen nowhere.
+        // Creation can be confirmed by identity. The applied settings remain unknown.
         ("init", _, Some(YardState::NotCreated)) => Finding::Denied,
+        ("init", [flag, _], Some(YardState::Running | YardState::Waiting | YardState::Stopped))
+            if flag == "--profile"
+                && matches!(asked.key.yard, Some(YardKey::Name(_)))
+                && yard.is_some_and(|yard| yard.id.is_some()) =>
+        {
+            Finding::Confirmed
+        }
         ("clone", [_, name], _) => {
             shows(yard.is_some_and(|yard| yard.projects.iter().any(|has| has.name == *name)))
         }
@@ -284,6 +291,15 @@ mod tests {
         now.fleet.owner.yards[0].state = "RUNNING".into();
         assert_eq!(find(&asked("init"), &now), Finding::Silent);
         assert_eq!(find(&asked("start"), &now), Finding::Denied);
+        let create = Asked {
+            arguments: &["--profile".into(), "small".into()],
+            ..asked("init")
+        };
+        assert_eq!(find(&create, &now), Finding::Confirmed);
+        now.fleet.owner.yards[0].id = None;
+        assert_eq!(find(&create, &now), Finding::Silent);
+        now.fleet.owner.id = "different".into();
+        assert_eq!(find(&create, &now), Finding::Unread);
     }
 
     #[test]

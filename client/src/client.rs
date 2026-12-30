@@ -26,6 +26,9 @@ use crate::ssh::RpcMode;
 use crate::transport::{self, Processes, RpcClient};
 use crate::validation::name_yards;
 use crate::vocabulary::ErrorCode;
+use crate::{
+    access::Access, integrations::Integrations, read_start::ReadStart, resources::Resources,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -178,6 +181,7 @@ struct HeldPlan {
     /// With the name of its yard.
     chosen: Option<(Option<String>, Chosen)>,
     command: String,
+    argument_count: usize,
     plan: OperationPlan,
     expires: Instant,
     epoch: u64,
@@ -528,10 +532,11 @@ impl Client {
             Some(&attempt.processes),
             Some(self.diagnostics.clone()),
         )?;
+        let (read, answer) =
+            ReadStart::before(|| rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT));
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
-                .map_err(|error| name_yards(&rpc, error))?,
+            answer.map_err(|error| name_yards(&rpc, error))?,
         )?;
         let context: CurrentContext = rpc.decode(
             "context.get",
@@ -539,7 +544,7 @@ impl Client {
         )?;
         context.validate(None)?;
         let snapshot =
-            inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name)?;
+            inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name, read)?;
         rpc.close();
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
@@ -786,13 +791,17 @@ impl Client {
         let inventory_epoch = epoch.load(Ordering::Acquire);
         let outcomes = self.outcomes.load(Ordering::Acquire);
         let changes = self.changed(&key.connection);
+        let (read, answer) =
+            ReadStart::before(|| rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT));
         let inventory: OwnerInventory = rpc.decode(
             "owner.inventory",
-            rpc.call("owner.inventory", "", json!({}), QUERY_TIMEOUT)
-                .map_err(|error| name_yards(&rpc, error))?,
+            answer.map_err(|error| name_yards(&rpc, error))?,
         )?;
-        let snapshot =
-            inventory.into_snapshot(rpc.subyard.version().to_owned(), context.yard_name.clone())?;
+        let snapshot = inventory.into_snapshot(
+            rpc.subyard.version().to_owned(),
+            context.yard_name.clone(),
+            read,
+        )?;
         if let Some(id) = &key.connection {
             let expected = self
                 .connections()?
@@ -1632,6 +1641,51 @@ impl Client {
             subyard: session.rpc.subyard.clone(),
         })
     }
+    /// What the page Apps of a yard shows. The host looks into the yard for it, so it is read only
+    /// when that page opens or the user asks again.
+    pub fn apps(&self, connection: Option<String>, yard: String) -> Result<YardApps, NativeError> {
+        let session = self.session(SessionKey {
+            connection,
+            yard: Some(yard),
+        })?;
+        let yard = &session.current_yard;
+        let (read, resources) = ReadStart::before(|| {
+            self.part(
+                &session,
+                Function::Apps,
+                "resource.list",
+                ("/yardName", yard),
+                |list: Resources| list.accept(yard),
+            )
+        });
+        Ok(YardApps {
+            host: session.host_id.clone(),
+            subyard: session.rpc.subyard.clone(),
+            connection: session.key.connection.clone(),
+            yard: session.yard_key.clone(),
+            read,
+            resources: resources?,
+            tools: self.part_of(
+                &session,
+                Function::ToolStatus,
+                (
+                    "integration.status",
+                    // The answer for all tools.
+                    json!({"id": ""}),
+                    QUERY_TIMEOUT,
+                ),
+                ("/yard", yard),
+                |tools: Integrations| tools.accept(yard),
+            )?,
+            access: self.part(
+                &session,
+                Function::Access,
+                "access.list",
+                ("/yard", yard),
+                |access: Access| access.accept(yard),
+            )?,
+        })
+    }
     /// The parts of a page that the owner has to look up first, so they can take seconds.
     pub fn slow_parts(
         &self,
@@ -1640,7 +1694,7 @@ impl Client {
     ) -> Result<SlowParts, NativeError> {
         let of_yard = yard.is_some();
         let session = self.session(SessionKey { connection, yard })?;
-        let readiness = match of_yard {
+        let (read, readiness) = ReadStart::before(|| match of_yard {
             false => None,
             true => Some(self.part(
                 &session,
@@ -1648,8 +1702,9 @@ impl Client {
                 "yard.readiness",
                 ("", ""),
                 Readiness::accept,
-            )?),
-        };
+            )),
+        });
+        let readiness = readiness.transpose()?;
         let known_hosts = match of_yard {
             true => None,
             false => Some(self.part(
@@ -1665,6 +1720,7 @@ impl Client {
             false => Some(self.history_part(&session, false)?),
         };
         Ok(SlowParts {
+            read,
             readiness,
             known_hosts,
             history,
@@ -1887,6 +1943,7 @@ impl Client {
                 session,
                 chosen: chosen.map(|chosen| (named, chosen)),
                 command,
+                argument_count: arguments.len(),
                 plan: plan.clone(),
                 expires,
                 epoch,
@@ -2006,6 +2063,7 @@ impl Client {
         let epoch = session.epoch.load(Ordering::Acquire);
         let (bound, planned) = (session.clone(), session.clone());
         let ran = request.command.clone();
+        let argument_count = request.arguments.len();
         let chosen = request.chosen.clone().map(|chosen| (request.yard, chosen));
         let held = chosen.clone();
         let plan = protected::Opening {
@@ -2029,10 +2087,15 @@ impl Client {
             }),
             // In the order of `execute_reviewed`: nobody is to hear of a new connection before the
             // end of the operation, and nobody asks for its result in an outdated session.
-            finished: Box::new(move |follow_ups| {
+            finished: Box::new(move |follow_ups, error| {
                 let answered = Instant::now();
-                let outdated =
-                    follow_ups::renews(&ran, &follow_ups, session.key.connection.is_some());
+                let outdated = error.is_some_and(execute_refused)
+                    || follow_ups::renews(
+                        &ran,
+                        argument_count,
+                        &follow_ups,
+                        session.key.connection.is_some(),
+                    );
                 session.dirty.store(true, Ordering::Release);
                 let client = finishing.upgrade();
                 if let Some(client) = &client {
@@ -2216,7 +2279,7 @@ impl Client {
             let result = held.session.rpc.wait(call, Duration::from_secs(3600));
             let answered = Instant::now();
             let server = held.session.key.connection.is_some();
-            let refused = result.as_ref().err().is_some_and(context_changed);
+            let refused = result.as_ref().err().is_some_and(execute_refused);
             let (mut follow_ups, mut failure) = (vec![], None);
             let (state, message) = match result {
                 Ok(value) => match validate_execution(&value, &held.plan.operation_id) {
@@ -2241,8 +2304,9 @@ impl Client {
                     ("failed", message)
                 }
             };
-            // Also after a failure: the other release can be active by then.
-            let outdated = refused || follow_ups::renews(&held.command, &follow_ups, server);
+            // Even a failed operation may have changed the settings or active release.
+            let outdated = refused
+                || follow_ups::renews(&held.command, held.argument_count, &follow_ups, server);
             if let Ok(mut running) = client.running.lock() {
                 running.remove(&held.plan.operation_id);
             }
@@ -2574,11 +2638,13 @@ fn state_event(
     }
 }
 fn inventory(session: &Session) -> Result<LocalFleetSnapshot, NativeError> {
-    let inventory: OwnerInventory =
-        query(session, "owner.inventory").map_err(|error| name_yards(&session.rpc, error))?;
+    let (read, inventory) =
+        ReadStart::before(|| query::<OwnerInventory>(session, "owner.inventory"));
+    let inventory = inventory.map_err(|error| name_yards(&session.rpc, error))?;
     let snapshot = inventory.into_snapshot(
         session.rpc.subyard.version().to_owned(),
         session.current_yard.clone(),
+        read,
     )?;
     if snapshot.owner.id != session.host_id {
         return Err(transport::invalid());
@@ -2754,6 +2820,10 @@ pub(crate) fn required(value: &str, limit: usize) -> bool {
 /// store failures, such as a busy lock, leave the session open for retry.
 fn retires_session(error: &NativeError) -> bool {
     error.code == "connection_changed"
+}
+// A plan can be stale because its session opened with settings that no longer apply.
+fn execute_refused(error: &NativeError) -> bool {
+    context_changed(error) || error.code == ErrorCode::PlanStale.as_str()
 }
 fn context_changed(error: &NativeError) -> bool {
     error.code == ErrorCode::OwnerContextChanged.as_str()
@@ -3290,6 +3360,18 @@ pub struct Profiles {
     pub profiles: Vec<Profile>,
     pub selection: Selection,
 }
+pub struct YardApps {
+    pub host: String,
+    pub subyard: Subyard,
+    /// Whose answer this is; the user may have selected another yard since the request.
+    pub connection: Option<String>,
+    pub yard: Option<YardKey>,
+    /// When the read began: what changed later may be missing.
+    pub read: ReadStart,
+    pub resources: Part<Resources>,
+    pub tools: Part<Integrations>,
+    pub access: Part<Access>,
+}
 pub struct YardDetails {
     profiles: Part<Profiles>,
     settings: Part<Vec<Setting>>,
@@ -3298,6 +3380,7 @@ pub struct YardDetails {
 }
 /// What [`Client::slow_parts`] read.
 pub struct SlowParts {
+    pub read: ReadStart,
     /// Only for a yard.
     pub readiness: Option<Part<Readiness>>,
     pub network: Part<Network>,
@@ -3318,6 +3401,7 @@ impl SlowParts {
     /// All parts could not be read for the same reason.
     pub fn failed(yard: bool, error: &NativeError) -> Self {
         Self {
+            read: ReadStart::before(|| ()).0,
             readiness: yard.then(|| Part::Failed(error.clone())),
             network: Part::Failed(error.clone()),
             known_hosts: (!yard).then(|| Part::Failed(error.clone())),
@@ -3695,7 +3779,11 @@ mod tests {
             .unwrap();
         decode::<OwnerInventory>(fixture("owner-inventory"))
             .unwrap()
-            .into_snapshot("0.41.0".into(), "default".into())
+            .into_snapshot(
+                "0.41.0".into(),
+                "default".into(),
+                crate::read_start::ReadStart::before(|| ()).0,
+            )
             .unwrap();
         validate_execution(&fixture("operation-execute"), "selection-1").unwrap();
         assert!(follow_ups::parse(&fixture("operation-execute")).is_empty());

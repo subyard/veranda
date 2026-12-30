@@ -166,6 +166,19 @@ impl Task {
                 // A folder that is used in place cannot be added from here.
                 NO_WAY_BACK,
             ),
+            (app, ["down"]) => {
+                let name = ToolId::parse(app).map_or("the app".into(), |id| id.name());
+                (
+                    say(
+                        format!("Turn off {name} in {object}"),
+                        format!("Turning off {name} in {object}"),
+                        format!("Turned off {name} in {object}"),
+                    ),
+                    "Turn off",
+                    this.into(),
+                    "You can turn the app on again, but ended sessions cannot be restored.",
+                )
+            }
             ("integration", [turn @ ("enable" | "disable"), id]) => {
                 let tool = ToolId::parse(id).map_or("a tool".into(), |tool| tool.name());
                 let on = *turn == "enable";
@@ -331,7 +344,13 @@ impl Task {
         if let Some(action) = named.as_ref().filter(|_| confirm == OTHER) {
             title = format!("{}: {object}", action.button());
             doing = title.clone();
-            done = title.clone();
+            done = match (command, words.as_slice()) {
+                (profile @ ("herdr" | "orca"), ["up"]) => {
+                    let name = crate::wording::app(Some(profile));
+                    format!("Turned on {name} in {object}")
+                }
+                _ => title.clone(),
+            };
         }
         let preset = match (command, &words[..]) {
             ("init", ["--profile", name, ..]) => Some((*name).to_owned()),
@@ -462,6 +481,16 @@ mod tests {
         let arguments: Vec<_> = arguments.iter().map(|word| (*word).to_owned()).collect();
         let host = "atlas";
         Task::new(command, &arguments, Place { host, yard, new })
+    }
+
+    #[test]
+    fn confirmed_app_changes_name_the_result() {
+        for (command, verb, done) in [
+            ("herdr", "down", "Turned off Herdr in yard web on atlas"),
+            ("orca", "up", "Turned on Orca in yard web on atlas"),
+        ] {
+            assert_eq!(task(command, &[verb], Some("web"), false).done, done);
+        }
     }
 
     #[test]

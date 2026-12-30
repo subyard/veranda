@@ -20,6 +20,8 @@ APP_ID = 'org.subyard.Veranda'
 GUI = 'usr/bin/subyard-veranda'
 # The program looks for its askpass helper at this place.
 HELPER = 'usr/libexec/subyard-veranda/askpass'
+UPDATE = 'usr/libexec/subyard-veranda/update'
+POLICY = 'usr/share/polkit-1/actions/org.subyard.Veranda.policy'
 
 
 def stable_version(value):
@@ -328,11 +330,15 @@ def main():
     run(['cargo','+'+TOOLCHAIN,'build','--release','--locked','--target',target,'--manifest-path',str(ROOT/'desktop/Cargo.toml')],env=env,timeout=1800)
     executable=target_dir/target/'release/veranda'
     helper=target_dir/target/'release/veranda-askpass'
-    rust_inputs=sorted({name for elf in (executable,helper) for name in compiled_inputs(elf.with_suffix('.d'), source, target_dir, Path(env['CARGO_BUILD_BUILD_DIR']))})
+    updater=target_dir/target/'release/veranda-update'
+    programs=(executable,helper,updater)
+    rust_inputs=sorted({name for elf in programs for name in compiled_inputs(elf.with_suffix('.d'), source, target_dir, Path(env['CARGO_BUILD_BUILD_DIR']))})
     # Cargo legitimately hardlinks its generated executable to a hashed target.
     # Package staging below makes an independent copy; external inputs stay strict.
-    if not all(stat.S_ISREG(elf.lstat().st_mode) for elf in (executable,helper)):
+    if not all(stat.S_ISREG(elf.lstat().st_mode) for elf in programs):
         raise ValueError('generated GUI and helper must be regular ELF files')
+    if any(b'VERANDA_UNSIGNED_TEST_ORIGIN' in elf.read_bytes() for elf in programs):
+        raise ValueError('test origin in release build')
     # A private, empty HOME without display proves the version path opens no store/GTK.
     with tempfile.TemporaryDirectory(prefix='veranda-package-',dir='/tmp') as temporary:
         work=Path(temporary)
@@ -344,12 +350,15 @@ def main():
         package=work/'debian/subyard-veranda'; binary=package/GUI; askpass=package/HELPER
         write(binary,executable.read_bytes(),0o755)
         write(askpass,helper.read_bytes(),0o755)
+        update=package/UPDATE
+        write(update,updater.read_bytes(),0o755)
+        write(package/POLICY,(ROOT/'desktop/packaging'/Path(POLICY).name).read_bytes())
         doc=package/'usr/share/doc/subyard-veranda'
         write(doc/'copyright',(ROOT/'LICENSE').read_bytes())
         licenses=notices(metadata,doc)
-        dependencies,sdk_inputs=shared_dependencies([binary,askpass],work,args.sdk_debs.resolve() if args.sdk_debs else None)
+        dependencies,sdk_inputs=shared_dependencies([binary,askpass,update],work,args.sdk_debs.resolve() if args.sdk_debs else None)
         # The icons are SVG files: GTK only recommends their loader, and the theme has some of them.
-        dependencies += ', openssh-client, curl, librsvg2-common, adwaita-icon-theme'
+        dependencies += ', openssh-client, curl, pkexec, dpkg-repack, librsvg2-common, adwaita-icon-theme'
         needed=elf_metadata(binary)
         helper_needed=helper_metadata(askpass)
         write(package/f'usr/share/applications/{APP_ID}.desktop',(ROOT/f'desktop/packaging/{APP_ID}.desktop').read_bytes())
@@ -358,6 +367,7 @@ def main():
         appstream=(ROOT/f'desktop/packaging/{APP_ID}.metainfo.xml.in').read_text().replace('@VERSION@',args.version).replace('@DATE@',date)
         write(package/f'usr/share/metainfo/{APP_ID}.metainfo.xml',appstream.encode())
         build={'schemaVersion':1,'productVersion':args.version,'applicationId':APP_ID,'target':target,'rustToolchain':TOOLCHAIN,'profile':{'name':'release','optLevel':2,'strip':'symbols','lto':False,'codegenUnits':16,'incremental':False,'debugAssertions':False,'overflowChecks':False},'rustcVersion':subprocess.check_output([env['RUSTC'],'+'+TOOLCHAIN,'--version'],env=env,text=True,timeout=10).strip(),'gtkBuildVersion':subprocess.check_output(['pkg-config','--modversion','gtk4'],env=env,text=True,timeout=10).strip(),'elfSha256':sha(binary),'helperSha256':sha(askpass),'sourceInputsSha256':source_hash,'rustSourceInputs':rust_inputs,'runtimeDepends':dependencies,'dtNeeded':needed,'helperDtNeeded':helper_needed,'cargoLockSha256':sha(ROOT/'desktop/Cargo.lock'),'rustDependencyNoticesSha256':sha(doc/'rust-dependencies.json'),'rootLicenseSha256':sha(doc/'copyright')}
+        build.update(updateSha256=sha(update),updateDtNeeded=helper_metadata(update))
         write(doc/'build-info.json',encoded(build))
         files=[path for path in package.rglob('*') if path.is_file()]
         installed_bytes=sum(path.stat().st_size for path in files)

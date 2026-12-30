@@ -109,7 +109,10 @@ def main():
         return code
     code = rust_lint(env) or contract
     test_code = rust_check(env)
-    code = code or test_code
+    download_code = check("Release download", [
+        "cargo", "+stable", "test", "--manifest-path", "client/Cargo.toml",
+        "--locked", "--features", "test-origin", "update::"], env)
+    code = code or test_code or download_code
     if not code:
         print("Veranda native Rust checks passed" if args.rust_only else "Veranda host-free checks passed", flush=True)
     return code

@@ -148,18 +148,6 @@ impl<'a> Releases<'a> {
     }
 }
 
-/// Both sides hash the bytes they hold. Only a signed name derived from the
-/// certificate tag and the local architecture can identify the package.
-pub fn accept(
-    bundle: &[u8],
-    digest: &str,
-    installed: Version,
-    arch: &str,
-) -> Result<Version, Failure> {
-    let (version, files) = provenance::veranda(bundle, digest)?;
-    accepted(version, &files, digest, installed, arch)
-}
-
 fn accepted(
     version: Version,
     files: &Digests,
@@ -185,7 +173,9 @@ pub struct Frame {
 }
 impl Frame {
     pub fn accept(&self, installed: Version, arch: &str) -> Result<Version, Failure> {
-        accept(&self.bundle, &sha256(&self.package), installed, arch)
+        let digest = sha256(&self.package);
+        let (version, files) = provenance::veranda(&self.bundle, &digest)?;
+        accepted(version, &files, &digest, installed, arch)
     }
     pub fn package(&self) -> &[u8] {
         &self.package
@@ -197,7 +187,7 @@ impl Frame {
         out.write_all(&self.bundle)?;
         out.write_all(&self.package)
     }
-    pub fn read(mut input: impl Read, space: u64) -> io::Result<Self> {
+    pub fn read(mut input: impl Read) -> io::Result<Self> {
         let mut length = |limit| {
             let mut count = [0; 4];
             input.read_exact(&mut count)?;
@@ -209,9 +199,6 @@ impl Frame {
         };
         let a = length(BUNDLE)?;
         let b = length(PACKAGE)?;
-        if a + b > space {
-            return Err(io::ErrorKind::StorageFull.into());
-        }
         let mut bundle = vec![0; a as usize];
         let mut package = vec![0; b as usize];
         input.read_exact(&mut bundle)?;
@@ -316,20 +303,16 @@ mod tests {
         };
         let mut bytes = vec![];
         frame.write(&mut bytes).unwrap();
-        assert_eq!(Frame::read(&bytes[..], 3).unwrap().package(), [2, 3]);
-        assert_eq!(
-            Frame::read(&bytes[..], 2).unwrap_err().kind(),
-            io::ErrorKind::StorageFull
-        );
+        assert_eq!(Frame::read(&bytes[..]).unwrap().package(), [2, 3]);
         for n in 0..bytes.len() {
-            assert!(Frame::read(&bytes[..n], 3).is_err());
+            assert!(Frame::read(&bytes[..n]).is_err());
         }
         bytes.push(0);
-        assert!(Frame::read(&bytes[..], 3).is_err());
+        assert!(Frame::read(&bytes[..]).is_err());
         for (a, b) in [(0, 1), (1, 0), (BUNDLE + 1, 1), (1, PACKAGE + 1)] {
             let header = [(a as u32).to_be_bytes(), (b as u32).to_be_bytes()].concat();
             assert_eq!(
-                Frame::read(&header[..], u64::MAX).unwrap_err().kind(),
+                Frame::read(&header[..]).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
         }

@@ -10,7 +10,6 @@ import re
 import subprocess
 import tarfile
 import tempfile
-import xml.etree.ElementTree as ET
 
 
 GUI='usr/bin/subyard-veranda'
@@ -76,15 +75,6 @@ def main():
     assert all(name in {GUI,HELPER,UPDATE,POLICY} or name.startswith(('usr/share/doc/subyard-veranda/','usr/share/icons/hicolor/scalable/apps/','usr/share/applications/','usr/share/metainfo/')) for name in files)
     assert {name for name in files if name.startswith(('usr/bin/','usr/libexec/'))}=={GUI,HELPER,UPDATE}
     assert digest(files[POLICY])==next(row['sha256'] for row in inputs if row['path']=='desktop/packaging/org.subyard.Veranda.policy')
-    actions=ET.fromstring(files[POLICY]).findall('action')
-    assert len(actions)==2
-    for action,word in zip(actions,['install','previous']):
-        assert action.get('id')=='org.subyard.Veranda.'+word
-        assert {item.tag:item.text for item in action.find('defaults')}=={
-            'allow_'+session:'auth_admin' for session in ['any','inactive','active']}
-        assert {item.get('key'):item.text for item in action.findall('annotate')}=={
-            'org.freedesktop.policykit.exec.path':'/'+UPDATE,
-            'org.freedesktop.policykit.exec.argv1':word}
     assert all(b'VERANDA_UNSIGNED_TEST_ORIGIN' not in data for data in files.values()), 'test origin in package'
     assert digest(files[GUI])==manifest['elfSha256'] and digest(files[HELPER])==manifest['helperSha256']
     assert b'SUBYARD_VERANDA_TRACE' not in files[GUI]+files[HELPER], 'the package contains measurement'

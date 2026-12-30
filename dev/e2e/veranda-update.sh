@@ -95,6 +95,24 @@ for auth in missing NO; do
     test "$code" = 127
 done
 authorize YES
+# Neither a stalled caller nor a second local account can hold the transaction.
+runuser -u veranda-test -- python3 - <<'PY'
+import os, subprocess
+read, write = os.pipe()
+os.set_blocking(write, False)
+try:
+    while True:
+        os.write(write, b'x' * 4096)
+except BlockingIOError:
+    pass
+os.set_blocking(write, True)
+with open("/dev/null", "rb") as empty:
+    result = subprocess.run(["/usr/bin/pkexec", "--disable-internal-agent",
+        "/usr/libexec/subyard-veranda/update", "install"], stdin=empty,
+        stdout=write, stderr=write, timeout=10)
+assert result.returncode == 1
+PY
+test "$(stat -c '%u:%a' /run/subyard-veranda-update.lock)" = 0:600
 cp good bad
 printf 'x' >>bad
 expect install input <bad
@@ -159,6 +177,14 @@ status 0.1.1
 expect previous ok </dev/null
 status 0.1.0
 echo 'local bytes won both repository collisions'
+echo 'path-exclude=/usr/share/doc/*' >/etc/dpkg/dpkg.cfg.d/veranda-test
+expect install ok <good
+status 0.1.1
+dpkg --verify subyard-veranda | grep -E '^missing +/usr/share/doc/'
+expect previous ok </dev/null
+status 0.1.0
+: >/etc/dpkg/dpkg.cfg.d/veranda-test
+echo 'excluded documentation passed'
 code=0
 runuser -u veranda-test -- timeout 5s xvfb-run -a /usr/bin/subyard-veranda || code=$?
 test "$code" = 124

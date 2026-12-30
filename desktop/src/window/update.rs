@@ -276,7 +276,11 @@ impl Window {
                 return;
             }
             match result {
-                Ok(Some(offer)) => {
+                Ok(Some(offer))
+                    if manual
+                        || view.state.borrow().update.skipped
+                            != Some(offer.version.to_string()) =>
+                {
                     u.line(
                         &format!("Veranda {} is available.", offer.version),
                         Some("Review update"),
@@ -431,6 +435,7 @@ impl Window {
             .map(|p| p.0.clone());
         let installed = old.clone();
         let cancel = Arc::new(AtomicBool::new(false));
+        u.cancel_transfer();
         u.cancel.replace(Some(cancel.clone()));
         u.check.set_enabled(false);
         u.line("Downloading Veranda…", Some("Cancel"));
@@ -678,9 +683,14 @@ impl Window {
                     }
                     if retry {
                         view.updates.line("Checking the release…", None);
+                        // Nothing is being changed here, so the window can be closed.
+                        view.updates.locked.set(false);
                         let result = gio::spawn_blocking(move || update::again(&proxy, &target))
                             .await
                             .unwrap();
+                        if view.closing.get() {
+                            return;
+                        }
                         view.resume("");
                         if let Ok(offer) = result {
                             view.updates.offer.replace(Some(offer));

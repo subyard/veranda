@@ -44,6 +44,8 @@ def main(log, directory):
                f"backend {result.get('backend')}")
     if "failure_type" in result:
         summary += f", failure {result['failure_type']}"
+    if "failure_command" in result:
+        summary += f": {result['failure_command']}"
     print(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:

@@ -224,6 +224,18 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotIn("private_logs", result)
             self.assertNotIn("screenshots", result)
 
+    def test_summary_names_the_command_that_timed_out(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "short.log"
+            log.write_text("VERANDA_GTK_SHORT " + json.dumps({
+                "original_exit_code": 1, "stage": "packages", "backend": "wayland",
+                "failure_type": "TimeoutExpired", "failure_command": "apt-get update (limit 5 s)"}) + "\n")
+            with patch.dict(evidence.os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(evidence.main(log, Path(temporary)), 0)
+            self.assertEqual(output.getvalue(), "Result: exit 1, stage packages, backend wayland, "
+                                                "failure TimeoutExpired: apt-get update (limit 5 s)\n")
+
     def test_missing_result_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "short.log"

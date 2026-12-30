@@ -311,7 +311,9 @@ jobs:
         run: |
           bash dev/ci/apt-install.sh --no-install-recommends \
             xvfb xauth dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 \
-            polkitd pkexec dpkg-dev dpkg-repack
+            acl polkitd pkexec dpkg-dev dpkg-repack
+          # Default ACLs of the hosted image would open every new directory to all accounts.
+          sudo -n setfacl -k /home /opt
           sudo -n touch /run/veranda-disposable
           time sudo -n bash dev/e2e/veranda-update.sh .build/veranda-package/release/*.deb \
             .build/fixture ".build/gui-$BASELINE_VERSION" ".build/gui-$CANDIDATE_VERSION"

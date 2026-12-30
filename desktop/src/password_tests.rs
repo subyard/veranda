@@ -203,7 +203,7 @@ fn a_server_is_asked_after_the_confirmation_and_once() {
     }
     let without = not_asked(unavailable("no-sudo"));
     assert!(without.obstacle.unwrap().contains("atlas.example has no"));
-    let older = "Needs Subyard 0.43.0 or newer. This server has 0.42.1.";
+    let older = "Needs Subyard 0.44.0 or newer. This server has 0.42.1.";
     let closed = |privilege| noticed(privilege, SERVER, Way::Closed(older.into()));
     assert_eq!(closed(unavailable("no-helper")).obstacle.unwrap(), older);
     let may = closed(root("conditional", json!("unavailable"), Value::Null));
@@ -433,7 +433,7 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
         ..Known::default()
     };
     let older = Known {
-        closed: Some("Needs Subyard 0.43.0 or newer. This server has 0.42.1.".into()),
+        closed: Some("Needs Subyard 0.44.0 or newer. This server has 0.42.1.".into()),
         ..Known::default()
     };
     let again = Next::PlanAgain;
@@ -451,7 +451,7 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
             Unavailable,
             Place::Here,
             &older,
-            "Needs Subyard 0.43.0",
+            "Needs Subyard 0.44.0",
             again,
         ),
         (
@@ -468,7 +468,7 @@ fn every_refusal_has_plain_words_for_its_place_and_one_button() {
             "atlas.example has no sudo.",
             again,
         ),
-        (Unavailable, SERVER, &older, "Needs Subyard 0.43.0", again),
+        (Unavailable, SERVER, &older, "Needs Subyard 0.44.0", again),
         (
             Failed,
             Place::Here,

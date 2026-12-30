@@ -316,8 +316,9 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
 - it reports `contractRevision` at least `contract.minimumRevision` (7, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-The refusal of a lower revision names `contract.minimumRelease` (0.43.0), the previous release, which
-is the oldest supported one and the oldest in `dev/engines.json`.
+The refusal of an older protocol or a revision below the minimum names `contract.minimumRelease` (0.44.0), the previous release, which
+is the oldest supported one and the oldest in `dev/engines.json`. Subyard 0.43.0
+also reports revision 7 and is admitted if it meets the API requirements above.
 
 The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
 admitted stays in the navigator, and its page says which side needs the update.
@@ -377,7 +378,7 @@ The client looks again itself (`Chosen`): before and after the plan and right be
 must list this project under the name in this yard, no change of the owner may come between, and the folder
 that the plan names for the project must have its ID. Otherwise the plan is dropped. The contract takes no
 project ID, so a replacement between the last look and the check of the host itself cannot be excluded.
-Subyard 0.44.0 can take the name as the ID: a project that was removed and added again under its name may
+Subyard can take the name as the ID: a project that was removed and added again under its name may
 then look the same, and only a reported change tells.
 
 The window has no action for rebuilding a yard and for removing it with its data kept or together with
@@ -391,7 +392,7 @@ answers for one name and a plan that is irreversible all the same mean that they
 confirmation policy of a plan is no evidence. Where something is deleted, "Can be undone" says no, also if
 the host calls the plan reversible: that is about its own records.
 
-Subyard 0.43.0 and 0.44.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
+Subyard 0.44.0 and 0.45.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
 start with `-`, and take `Demo` and `demo` for the same name. The contract allows any text of 8192 characters,
 so the inventory is read with every such name; what cannot be shown is replaced, and such a project is
 not removed from Veranda. A form always sends the name: one that Subyard chose itself would be known only
@@ -450,8 +451,8 @@ confirmation-request default, step decisions, schema/stepSchema and result schem
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-The oldest and newest locked releases serve the previous and current GUI lanes: 0.43.0 and
-0.44.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.44.0 and
+0.45.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
 whose contract revision is 6.
 
 ## Functions and versions
@@ -473,8 +474,8 @@ The Subyard on this computer is told of as "This computer".
 
 X is the first release with the missing capability, found by its `since` in the contract. An
 engine whose revision should already have the capability is not helped by that release; X is then the
-first release of Veranda's own contract revision. The same release is named for an engine with an older
-Yard RPC version. Only for a host below the minimum contract revision X is the oldest supported release.
+first release of Veranda's own contract revision. X is raised to `MINIMUM_RELEASE` if that first release
+is older than Veranda's supported range. The installer uses the same floor when selecting the release to install.
 
 - `client.yard()` and `client.host()` read each part of a page on its own: a value, the answer above, or
   the error of that read. The whole read fails only if the session ended or the owner answered for

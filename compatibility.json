@@ -164,6 +164,6 @@
   "contract": {
     "revision": 7,
     "minimumRevision": 7,
-    "minimumRelease": "0.43.0"
+    "minimumRelease": "0.44.0"
   }
 }

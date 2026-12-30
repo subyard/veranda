@@ -2146,7 +2146,7 @@ mod tests {
     #[test]
     fn an_installation_keeps_the_key_of_its_review_and_ends_when_the_registration_changes() {
         let install = |session: &ConsentedConnection| {
-            let version = crate::download::OLDEST;
+            let version = crate::download::Version::minimum_supported();
             session.install_command(ssh::InstallStep::Check, version)
         };
         let mut fixture = Fixture::new();
@@ -2189,14 +2189,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(40));
             drop(lock);
         });
-        let result = session.install_command(ssh::InstallStep::Check, crate::download::OLDEST);
+        let result = session.install_command(
+            ssh::InstallStep::Check,
+            crate::download::Version::minimum_supported(),
+        );
         writer.join().unwrap();
         result.unwrap();
 
         // A persistent lock still prevents the command from starting.
         let _lock = StoreLock::acquire(&fixture.store.root).unwrap();
         let error = session
-            .install_command(ssh::InstallStep::Check, crate::download::OLDEST)
+            .install_command(
+                ssh::InstallStep::Check,
+                crate::download::Version::minimum_supported(),
+            )
             .unwrap_err();
         assert_eq!(error.code, "connection_store_busy");
     }
@@ -2212,7 +2218,7 @@ mod tests {
         let record = fixture.register();
         let saved = fixture.store.registered_installation(&record.id).unwrap();
         let step = ssh::InstallStep::Install { report: "c1eb" };
-        let version = crate::download::OLDEST;
+        let version = crate::download::Version::minimum_supported();
         for mut session in [new, saved] {
             let left = session.expires - Instant::now();
             assert!(left <= INSTALLATION_TTL && left > INSTALLATION_TTL - Duration::from_secs(60));

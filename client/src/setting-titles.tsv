@@ -46,9 +46,11 @@ ENVIRONMENT_PROFILES_ADD	Environment profiles that one level adds to the yard's 
 ENVIRONMENT_PROFILES_REMOVE	Environment profiles that one level removes from the yard's set	Excluded environments
 EXCLUSIVE_ENVIRONMENT_PROFILE	The only environment profile that the yard's preset permits	The only environment that the yard's preset permits
 FORWARD_SSH_AGENT	Whether the yard can use the keys in your SSH agent
+GITHUB_ACCESS_MODE	Whether the yard receives temporary GitHub tokens or sends its GitHub requests through the owner's broker	GitHub access mode
 GITHUB_GIT_MODE	Whether Git in the yard gets GitHub access from the broker, and in which order
 GIT_USER_EMAIL	Author email for Git commits made in the yard
 GIT_USER_NAME	Author name for Git commits made in the yard
+GRADLE_CACHE_RETENTION_DAYS	Days that unused Gradle build outputs stay in the yard's cache
 HERDR_ADVERTISE_HOST	Host name that clients use to reach Herdr
 HERDR_HOST_PORT	Host port for Herdr
 HERMES_DASHBOARD_ADVERTISE_HOST	Host name that clients use to open the Hermes dashboard

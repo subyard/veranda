@@ -2,6 +2,7 @@
 //!
 //! The addresses are fixed. `curl` downloads, so the system decides about certificates.
 use crate::child::{self, Input};
+use crate::compatibility::MINIMUM_RELEASE;
 use crate::connections::{atomic_private_replace, ensure_private_root, read_private_store_file};
 use crate::install::{Cause, Failure};
 use crate::provenance::{self, Digests, Refused};
@@ -24,11 +25,13 @@ const HEAD_LIMIT: usize = 64 * 1024;
 /// A stable release. Only the numbers decide which of two is newer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u64, u64, u64);
-/// Older installers cannot report what they would do.
-pub(crate) const OLDEST: Version = Version(0, 43, 0);
 /// Older engines have no direct update.
 pub(crate) const OLDEST_UPDATED: Version = Version(0, 36, 0);
 impl Version {
+    pub(crate) fn minimum_supported() -> Self {
+        Self::parse(MINIMUM_RELEASE).expect("minimum supported release is a stable version")
+    }
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let mut numbers = text.split('.').map(|part| {
             let plain = !part.is_empty()
@@ -125,7 +128,7 @@ impl Source<'_> {
             .strip_prefix(&format!("{RELEASES}/tag/v"))
             .and_then(Version::parse)
             .ok_or(Failure::Unreachable(Cause::Answer))?;
-        if version < OLDEST {
+        if version < Version::minimum_supported() {
             return Err(Failure::NoRelease);
         }
         Ok(version)

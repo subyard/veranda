@@ -403,9 +403,15 @@ def focus_matches(items, pid, name, atspi):
     return len(focused) == 1 and visible_owned(focused[0], pid, atspi) and focused[0].get_name() == name
 
 
+def menu_item_focused(node, pid, atspi):
+    return (node.get_state_set().contains(atspi.StateType.FOCUSED) and node.get_role() == atspi.Role.MENU_ITEM
+            and visible_owned(node, pid, atspi))
+
+
 def first_menu_item_focused(items, pid, atspi):
+    """Whether the focus is on the key of the server."""
     focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
-    if len(focused) != 1 or focused[0].get_role() != atspi.Role.MENU_ITEM or not visible_owned(focused[0], pid, atspi):
+    if len(focused) != 1 or not menu_item_focused(focused[0], pid, atspi):
         return False
     group = focused[0].get_parent()
     entries = [node for node in (group.get_child_at_index(index) for index in range(group.get_child_count()))
@@ -991,8 +997,10 @@ def main():
             to_navigator()
             focus('More actions')
             press('space')
-            # GTK 4.14 gives a menu item no name. The first one reviews the key; the page that opens proves it.
-            wait(lambda: nodes(lambda items: first_menu_item_focused(items, pid, Atspi), 'named-focus'))
+            # GTK 4.14 gives a menu item no name. The first one of its group reviews the key, below what updates
+            # Subyard; the page that opens proves it.
+            wait(lambda: nodes(lambda items: any(menu_item_focused(node, pid, Atspi) for node in items), 'named-focus'))
+            focus_control(lambda: nodes(lambda items: first_menu_item_focused(items, pid, Atspi), 'named-focus'), press, 'Down')
             keys('-k', 'Return')
             wait(lambda: repair_ready(names(), os.environ['VERANDA_GTK_FINGERPRINT'], os.environ['VERANDA_GTK_REPLACEMENT']))
             activate('Accept and connect')

@@ -288,12 +288,8 @@ jobs:
             python3 dev/check-veranda-package.py \
               ".build/veranda-package/release/subyard-veranda_${version}_amd64.deb" --runtime-version
           done
-      - name: Test package install, upgrade and rollback with GTK
-        run: |
-          bash dev/e2e/veranda-package.sh \
-            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${BASELINE_VERSION}_amd64.deb" \
-            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${CANDIDATE_VERSION}_amd64.deb"
-      - name: Test Veranda updating itself on the disposable hosted runner
+      # The lifecycle's icon test purges packages required by the GTK development files.
+      - name: Build the update fixtures while the GTK development files are installed
         if: runner.environment == 'github-hosted'
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
@@ -305,6 +301,17 @@ jobs:
             strip "$CARGO_TARGET_DIR/debug/veranda" -o ".build/gui-$version"
           done
           strip "$CARGO_TARGET_DIR/debug/veranda-update" -o .build/fixture
+      - name: Test package install, upgrade and rollback with GTK
+        run: |
+          bash dev/e2e/veranda-package.sh \
+            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${BASELINE_VERSION}_amd64.deb" \
+            "$GITHUB_WORKSPACE/.build/veranda-package/release/subyard-veranda_${CANDIDATE_VERSION}_amd64.deb"
+      - name: Test Veranda updating itself on the disposable hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          bash dev/ci/apt-install.sh --no-install-recommends \
+            xvfb xauth dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 \
+            polkitd pkexec dpkg-dev dpkg-repack
           sudo -n touch /run/veranda-disposable
           time sudo -n bash dev/e2e/veranda-update.sh .build/veranda-package/release/*.deb \
             .build/fixture ".build/gui-$BASELINE_VERSION" ".build/gui-$CANDIDATE_VERSION"

@@ -1,7 +1,9 @@
 //! A stand-in for `curl` serves the genuine small files of a release, whole or changed.
 use super::*;
+use crate::provenance::{Digests, Refused};
 use crate::transport::transport_tests::write_script;
 use std::cell::RefCell;
+use std::fs;
 
 const DIGEST: &str = "c1eb3c3cb0e96335576040c813f7b94817c1b9a1f5968eae694e639aa5fe5c8b";
 const RELEASE: Version = Version(0, 43, 0);

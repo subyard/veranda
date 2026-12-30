@@ -125,8 +125,8 @@ impl Window {
                     return;
                 }
                 let pending = view.state.borrow().update.pending.clone();
-                if let Some(cancel) = view.updates.cancel.borrow().as_ref() {
-                    cancel.store(true, Ordering::Relaxed);
+                if view.updates.cancel.borrow().is_some() {
+                    view.updates.cancel_transfer();
                 } else if let Some((old, target)) = pending {
                     view.recovery(old, target)
                 } else if view.updates.offer.borrow().is_some() {

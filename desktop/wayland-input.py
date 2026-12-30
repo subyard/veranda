@@ -234,7 +234,7 @@ def read_time(items, atspi):
 
 
 # The sections of a yard and of a host, by their tabs. Alt and the number of its place opens one.
-SECTIONS = ('Overview', 'Settings', 'Environments')
+SECTIONS = ('Overview', 'Apps', 'Settings', 'Environments')
 HOST_SECTIONS = ('Overview', 'Settings', 'Repository', 'Keys and secrets')
 
 
@@ -1094,7 +1094,7 @@ def main():
             result["visible_real_project_names"] = 10
             stage = "physical-section-tab"
             deadline = time.monotonic() + 20
-            overview, settings = ((Atspi.Role.PAGE_TAB, name) for name in ('Overview', 'Settings'))
+            overview, following = ((Atspi.Role.PAGE_TAB, name) for name in SECTIONS[:2])
             row = (Atspi.Role.LIST_ITEM, LOCAL_YARD)
             assert default_view(deadline)['focused'] == {row}, 'focus_target_unavailable'
             default_key('F6', deadline, row)
@@ -1113,7 +1113,7 @@ def main():
             assert focused == overview, 'focus_target_unavailable'
             def shown_section():
                 return observe_nodes(lambda items: selected_tab(items, Atspi), 'section')
-            for key, before_key, target in (('Right', overview, settings), ('Left', settings, overview)):
+            for key, before_key, target in (('Right', overview, following), ('Left', following, overview)):
                 deadline = time.monotonic() + 20
                 default_key(key, deadline, before_key)
                 wait(lambda: current_focus() == {target}, deadline=deadline)

@@ -1059,24 +1059,24 @@ class EvidenceChecks(unittest.TestCase):
         row, create, overview = (32, driver.LOCAL_YARD), (43, 'Create\u2026'), (37, 'Overview')
         switched = ['Right', 'space', 'Left', 'space']
         # Later GTK goes back to the selected section, GTK 4.14 through all of them.
-        near, far = [overview], [(37, 'Environments'), (37, 'Settings'), overview]
+        near, far = [overview], [(37, 'Environments'), (37, 'Settings'), (37, 'Apps'), overview]
         for start, after_f6, back, keys_sent in (
-                (row, create, near, ['F6', 'shift+Tab', *switched]), (row, create, far, ['F6', *['shift+Tab'] * 3, *switched]),
-                (row, create, [(43, 'Refresh')], ['F6', 'shift+Tab']), (row, create, far[:2] * 2, ['F6', *['shift+Tab'] * 3]),
+                (row, create, near, ['F6', 'shift+Tab', *switched]), (row, create, far, ['F6', *['shift+Tab'] * 4, *switched]),
+                (row, create, [(43, 'Refresh')], ['F6', 'shift+Tab']), (row, create, far[:3] * 2, ['F6', *['shift+Tab'] * 4]),
                 ((43, 'Stop\u2026'), create, near, []), (row, (43, 'Stop\u2026'), near, ['F6'])):
             with self.subTest(start=start, after_f6=after_f6, back=back):
                 back = iter(back)
                 at, section, keys, result = [start], ['Overview'], [], {}
                 def items():
                     tabs = [node(37, name, 'showing', *(['selected'] if section[0] == name else []))
-                            for name in ('Overview', 'Settings')]
+                            for name in ('Overview', 'Apps')]
                     return [node(32, driver.LOCAL_YARD, 'showing', 'selected'), node(98, 'default', 'showing'),
                             *tabs, node(*at[0], 'showing', 'focused')]
                 def key(value):
                     keys.append(value)
                     if value == 'F6': at[0] = after_f6
                     elif value == 'shift+Tab': at[0] = next(back)
-                    elif value == 'Right': at[0] = (37, 'Settings')
+                    elif value == 'Right': at[0] = (37, 'Apps')
                     elif value == 'Left': at[0] = overview
                     else: section[0] = at[0][1]
                 def view(deadline):

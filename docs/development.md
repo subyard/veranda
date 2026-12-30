@@ -27,12 +27,16 @@ The operation shares its read with the open Apps page and can finish checking af
 The same timer and retry schedule serve the page and the operation. While a change is unconfirmed,
 allow five further reads after 0, 5, 15, 30 and 60 seconds. A later reading can revise the result
 while it is displayed. Refresh in the result bar waits for a new read. Reopening Apps starts a new
-read and labels earlier results.
+read. During a refresh the heading marks earlier results while the rows retain their last
+lines with controls disabled.
 
-The creation plan sends one preset. Chosen apps stay with that review in memory until a
-completed creation is confirmed by host, yard name and new yard ID. A failed read leaves
-the choices available for Refresh state. Once confirmed, they belong to the connection,
-host and yard identity. If the user stayed, open Apps once when the yard appears in the
+Create yard offers apps only when the host supports Apps. The creation plan sends one preset.
+Chosen apps stay in memory with the creation until a read confirms the host, yard name
+and new yard ID. A failed read leaves
+the choices available for Refresh state. If another plan replaces the result or the result
+is dismissed, use the first available host list read since completion to identify the yard.
+An unknown power state does not prevent identification. The choices then belong to the
+connection, host and yard identity. If the user stayed, open Apps once when the yard appears in the
 navigator. The user starts the yard or turns on an app through its ordinary control and
 review. Only a current reading showing an app running removes it from the notice.
 Dismiss notice clears the remaining choices for that yard. Closing the window clears all

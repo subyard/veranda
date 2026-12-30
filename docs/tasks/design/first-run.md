@@ -11,8 +11,10 @@ restart of Veranda or the computer.
    lines. For a server first its address, the key of this computer if there is none, and the key of the server.
 3. **Checking.** `host.check` passes by itself and stops only at `fail`, with the cause and one button. `pending`
    is not a failure: the first yard adds it. Veranda words the findings by `key`.
-4. **Create your first yard.** Apps found on this computer are already chosen, otherwise the yard would not appear
-   in any of them. A missing app offers its download page. One confirmation for the yard and its apps.
+4. **Create your first yard.** When the host offers Apps, apps found on this computer are already
+   chosen. Confirm creation first. The new yard’s Apps page lists the choices. Start the yard
+   there if needed and review each app separately when turning it on. A missing app offers
+   its download page.
 5. **Administrator password**, only when the plan needs it.
 6. **Restart**, only after the follow-up `host-reboot-required`; `new-login-required` asks to sign in again.
 7. **Connect** the chosen app, then "Your yard is in Herdr" with Open Herdr and Add a project. Every button leads to

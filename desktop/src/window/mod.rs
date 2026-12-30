@@ -666,6 +666,7 @@ impl Window {
         if self.flow.borrow().is_none() && self.front.get() == Front::Object {
             self.probe.view_shown(model.generation, &selection);
         }
+        self.apps.settle_choices(&model);
         self.render_navigation(&model, &selection);
         self.render_remote_actions(&model);
         self.render_frame(&model);

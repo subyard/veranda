@@ -1,12 +1,13 @@
 //! Reads belong to the open yard or to the switch being checked. Local detection is shared.
 use super::app_rows::{Service, SwitchLine};
-use super::rows::{boxed, heading, page_head, quiet_text};
+use super::rows::{boxed, heading, quiet_text};
 use super::*;
 use std::time::Instant;
 use subyard_veranda::apps::{self, Again, Asked, Connections, Facts, Running};
 use subyard_veranda::result::Finding;
 use veranda_lib::client::{Verified, YardApps};
 use veranda_lib::installed::Installed;
+use veranda_lib::local_fleet::LocalFleetSnapshot;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Read {
@@ -20,7 +21,14 @@ struct Arrive {
     key: StateKey,
     opened: subyard_veranda::operation::Opened,
 }
+struct Creation {
+    key: StateKey,
+    ended: Instant,
+    profiles: Vec<String>,
+}
 pub(super) struct Apps {
+    unplaced: RefCell<Vec<Creation>>,
+    status: gtk::Stack,
     pub root: gtk::ScrolledWindow,
     message: gtk::Label,
     content: gtk::Box,
@@ -51,8 +59,20 @@ pub(super) struct Apps {
 impl Apps {
     pub fn new() -> Self {
         let page = gtk::Box::new(Orientation::Vertical, 18);
-        page_head(&page, "Apps")
-            .set_text("Apps that open this yard: agent workspaces and editors on your computer.");
+        let head = gtk::Box::new(Orientation::Vertical, 6);
+        let title = heading("title-1");
+        title.set_text("Apps");
+        head.append(&title);
+        // Reserve the same height for the explanation and both refresh messages.
+        let status = gtk::Stack::new();
+        status.add_named(
+            &quiet_text("Apps that open this yard: agent workspaces and editors on your computer."),
+            Some("about"),
+        );
+        status.add_named(&quiet_text(earlier(true)), Some("checking"));
+        status.add_named(&quiet_text(earlier(false)), Some("earlier"));
+        head.append(&status);
+        page.append(&head);
         let content = gtk::Box::new(Orientation::Vertical, 16);
         let message = quiet_text("");
         let notice = gtk::Box::new(Orientation::Vertical, 6);
@@ -120,6 +140,8 @@ impl Apps {
         page.append(&buttons);
         Self {
             root: clamped(&page),
+            unplaced: RefCell::default(),
+            status,
             content,
             services: RefCell::default(),
             tools,
@@ -147,6 +169,72 @@ impl Apps {
             missing,
         }
     }
+    fn assign(
+        &self,
+        key: &StateKey,
+        names: &mut Vec<String>,
+        fleet: &LocalFleetSnapshot,
+    ) -> Option<StateKey> {
+        if fleet.connection_id != key.connection || fleet.owner.id != key.host {
+            return None;
+        }
+        let YardKey::Name(name) = key.yard.as_ref()? else {
+            return None;
+        };
+        let yard = fleet.owner.yard(name).filter(|yard| yard.id.is_some())?;
+        let mut key = key.clone();
+        key.yard = Some(yard.key());
+        self.wanted
+            .borrow_mut()
+            .extend(names.drain(..).map(|name| (key.clone(), name)));
+        Some(key)
+    }
+
+    // The operation bar can be replaced before the navigator finishes reading the host.
+    pub(super) fn retire(&self, op: &mut Operation, model: &Model) {
+        if op.command != "init"
+            || op.outcome != Some(subyard_veranda::operation::Outcome::Completed)
+            || op.next_apps.is_empty()
+        {
+            return;
+        }
+        if let Some((_, ended)) = self
+            .ended
+            .borrow()
+            .as_ref()
+            .filter(|(key, _)| *key == op.key)
+        {
+            self.unplaced.borrow_mut().push(Creation {
+                key: op.key.clone(),
+                ended: *ended,
+                profiles: std::mem::take(&mut op.next_apps),
+            });
+            self.settle_choices(model);
+        }
+    }
+
+    pub(super) fn settle_choices(&self, model: &Model) {
+        self.unplaced.borrow_mut().retain_mut(|creation| {
+            let Some(host) = model
+                .hosts
+                .iter()
+                .find(|h| h.connection == creation.key.connection)
+            else {
+                return false;
+            };
+            let Some(fleet) = host
+                .snapshot
+                .as_ref()
+                .filter(|s| s.read.since(creation.ended))
+            else {
+                return true;
+            };
+            // Only the first fresh list can identify this creation. The name may be reused later.
+            self.assign(&creation.key, &mut creation.profiles, fleet);
+            false
+        });
+    }
+
     fn show_notice(&self, key: Option<StateKey>) {
         let wanted = self.wanted.borrow();
         let names = wanted
@@ -195,6 +283,7 @@ impl Apps {
         self.cancel_timer();
     }
     fn clear(&self) {
+        self.status.set_visible_child_name("about");
         self.drawn.take();
         self.services
             .borrow_mut()
@@ -352,30 +441,36 @@ impl Window {
             installed: &view.installed.get().unwrap_or_default(),
             connections: &Connections::default(),
         };
-        let Some(mut page) = apps::page(&facts).filter(|_| apps.host == snapshot.owner.id) else {
+        let Some(page) = apps::page(&facts).filter(|_| apps.host == snapshot.owner.id) else {
             view.clear();
             view.say("The yard changed. Refresh to check its apps.");
             return;
         };
         let current = basis.as_ref() == Some(b) && !view.pending.get() && !checking;
-        if !current {
-            page.unread = Some(
-                earlier(
-                    checking
-                        || view.pending.get()
-                        || model.host().phase != subyard_veranda::model::Phase::Idle,
-                )
-                .into(),
-            );
-        }
-        let enabled = current && self.gates(model).changes.open;
+        let stale = !current || ended.is_some_and(|time| !apps.read.since(time));
+        view.status.set_visible_child_name(if !stale {
+            "about"
+        } else if checking
+            || view.pending.get()
+            || page.outdated.is_some()
+            || model.host().phase != subyard_veranda::model::Phase::Idle
+        {
+            "checking"
+        } else {
+            "earlier"
+        });
+        view.content.set_sensitive(!stale);
+        view.tools.set_sensitive(!stale);
+        let enabled = !stale && self.gates(model).changes.open;
         let again = page.outdated.or(page.unchecked);
         let list = page.outdated.is_some();
         let same = view
             .drawn
             .borrow()
             .as_ref()
-            .is_some_and(|(old, open, shown)| old == b && *open == enabled && shown == &page);
+            .is_some_and(|(old, open, shown)| {
+                old == b && (stale || *open == enabled && shown == &page)
+            });
         if !same {
             view.draw(&page, enabled);
             view.drawn.replace(Some((b.clone(), enabled, page)));
@@ -607,27 +702,15 @@ impl Window {
     }
     // Until the host confirms the new identity, Refresh can still settle this creation.
     pub(super) fn verified_apps(&self, op: &mut Operation, verified: Option<&Verified>) {
-        if op.command != "init" || op.finding != Some(Finding::Confirmed) {
+        if op.command != "init" || !matches!(op.finding, Some(Finding::Confirmed | Finding::Silent))
+        {
             return;
         }
-        let Some(now) = verified.filter(|now| now.fleet.owner.id == op.key.host) else {
-            return;
-        };
-        let Some(yard) = op
-            .scope
-            .yard
-            .as_deref()
-            .and_then(|name| now.fleet.owner.yard(name))
-            .filter(|yard| yard.id.is_some())
+        let Some(key) =
+            verified.and_then(|now| self.apps.assign(&op.key, &mut op.next_apps, &now.fleet))
         else {
             return;
         };
-        let mut key = op.key.clone();
-        key.yard = Some(yard.key());
-        self.apps
-            .wanted
-            .borrow_mut()
-            .extend(op.next_apps.drain(..).map(|name| (key.clone(), name)));
         if op.from == self.model.borrow().opened() {
             self.apps.arrival.replace(Some(Arrive {
                 request: op.request,

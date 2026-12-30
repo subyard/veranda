@@ -227,6 +227,11 @@ for check in \
   apps_of_a_yard_keep_choices_after_dismissing_creation \
   apps_of_a_yard_renew_between_on_and_off \
   apps_of_a_yard_resume_checks_after_dismiss \
+  apps_of_a_yard_hold_their_places_during_refresh \
+  apps_of_a_yard_keep_choices_when_another_plan_replaces_creation \
+  apps_of_a_yard_wait_for_a_fresh_list_after_dismissal \
+  apps_of_a_yard_keep_choices_in_an_unknown_yard_state \
+  apps_of_a_yard_are_not_offered_at_creation_without_the_function \
   apps_of_a_yard_verify_a_switch_once_after_leaving \
   apps_of_a_yard_follow_the_service_and_review_the_loss \
   apps_of_a_yard_are_reviewed_separately_after_creation \

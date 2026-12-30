@@ -337,8 +337,9 @@ impl Window {
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
-        if let Some(previous) = self.operation.borrow().as_ref() {
+        if let Some(previous) = self.operation.borrow_mut().as_mut() {
             operation.renew_apps(previous);
+            self.apps.retire(previous, &self.model.borrow());
         }
         self.plan_focus.set(self.focus().as_ref());
         // While hosts are compared its button cannot be pressed, and for a frame nothing has the
@@ -636,7 +637,10 @@ impl Window {
                 }
             }
             Button::Dismiss => {
-                let ended = self.operation.borrow_mut().take();
+                let mut ended = self.operation.borrow_mut().take();
+                if let Some(op) = ended.as_mut() {
+                    self.apps.retire(op, &self.model.borrow());
+                }
                 // It stood for the saved note too.
                 let unknown = ended.filter(Operation::tells_unknown);
                 if let Some(id) = unknown.and_then(|operation| operation.operation_id) {

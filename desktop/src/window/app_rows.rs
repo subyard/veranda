@@ -78,7 +78,15 @@ impl SwitchLine {
             }) = change
             {
                 if value != on {
-                    toggle.set_active(on);
+                    // GTK publishes the requested accessible state after state-set returns.
+                    // Restore the slider and its checked state together after that, using
+                    // the latest confirmed position even if a read arrived meanwhile.
+                    let toggle = toggle.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(toggle) = toggle.upgrade() {
+                            toggle.set_active(toggle.state());
+                        }
+                    });
                     send.send(Action::App(Box::new(apps::Action::Plan(plan))));
                 }
                 return glib::Propagation::Stop;
@@ -113,8 +121,7 @@ impl SwitchLine {
             self.toggle.set_state(active);
             let verb = if active { "Turn off" } else { "Turn on" };
             set_name(&self.toggle, &format!("{verb} {name}"));
-            self.toggle
-                .set_sensitive((enabled || self.toggle.has_focus()) && change.change.is_ok());
+            self.toggle.set_sensitive(enabled && change.change.is_ok());
             let why = change.change.as_ref().err().map(String::as_str);
             set_tooltip(&self.toggle, why);
             rows::describe(&self.toggle, why.unwrap_or_default());

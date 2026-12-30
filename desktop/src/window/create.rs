@@ -12,6 +12,7 @@ use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::sections::Gate;
 use subyard_veranda::state::{Scope, CREATE_NAME, CREATE_PRESET};
 use veranda_lib::client::Profile;
+use veranda_lib::functions::Function;
 
 const CHOOSE: &str = "Choose…";
 
@@ -177,8 +178,12 @@ impl CreateDialog {
         let (profiles, missing) = known.split(object.state.advanced);
         // Nothing of another host is offered while the list of this one is still to come.
         let offered = profiles.into_iter().flatten();
+        let apps = object
+            .subyard
+            .is_some_and(|s| s.offers(Function::Apps).is_ok());
         let names = offered
             .clone()
+            .filter(|_| apps)
             .map(|p| p.name().to_owned())
             .collect::<Vec<_>>();
         if *self.offered.borrow() != names {

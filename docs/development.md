@@ -148,6 +148,29 @@ An engine that starts and ends before it answers is `disconnected`. The tests st
 temporary home, here and through each installed login shell. The [`remote` lane](#physical-lanes) does it
 with a released engine and a real `sshd`.
 
+## Installing Subyard
+
+`Client::review_installation` finds the newest release, verifies it and asks the computer. It leaves the
+installation unchanged. `Client::install` consumes that review. Both block. `install.rs` has the stages, the failures
+and their texts.
+
+| Module | Content |
+| --- | --- |
+| `provenance.rs` | the build statement of a release in, the digests of its files out; the only user of `sigstore-verify` |
+| `download.rs` | the newest version, `curl`, limits and the cache in `~/.cache/veranda/subyard` |
+| `install.rs` | the check, the delivery and the result |
+| `ssh.rs` | `InstallStep`: the two constant scripts, the same here and on a server |
+
+The files travel as one tar archive with an end mark on the input of the second script. It unpacks them
+into a new private directory, compares their digests, takes a lock on the home directory and lets the
+installer report again. Only the reviewed report starts the installer, with that directory as its source.
+The installer writes to a log file, so a lost connection does not end it. The exit trap removes the directory.
+
+`client/examples/install_check.rs` runs a whole installation. `dev/e2e/veranda-install.sh` uses it as
+root on a disposable machine. It covers local and SSH installs, a cut connection, concurrent installs
+and a stale review. With `--prepared` it checks refusal when a password is required and an update
+from an older engine when the account can proceed without a password.
+
 ## Protected streams
 
 [`client/src/transport/protected.rs`](../client/src/transport/protected.rs) carries secrets as the

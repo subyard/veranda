@@ -543,7 +543,8 @@ The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport
-and agent tools. The icons of Veranda and most icons of libadwaita are SVG files, so the package
+and agent tools, and curl downloads Subyard releases. The icons of Veranda and most icons of
+libadwaita are SVG files, so the package
 also depends on their loader, librsvg2-common, which GTK only recommends, and on
 adwaita-icon-theme. `subyard-veranda --check-icons` says whether every icon can be drawn; the
 package lifecycle runs it where only the dependencies are installed. GTK/GLib and their transitive OS packages are system dependencies,

@@ -14,6 +14,8 @@ const STORE_LIMIT: usize = 1024 * 1024;
 const CONNECTION_LIMIT: usize = 128;
 const ASSESSMENT_LIMIT: usize = 32;
 const ASSESSMENT_TTL: Duration = Duration::from_secs(120);
+/// For the review, the download and the installation.
+const INSTALLATION_TTL: Duration = Duration::from_secs(3600);
 const STORE_FILE: &str = "connections.json";
 const NAVIGATION_FILE: &str = "navigation.json";
 /// Version 2 records the yard ID. Older selections are discarded.
@@ -254,6 +256,28 @@ impl ConsentedConnection {
             &self.key.key,
             yard,
             mode,
+        )
+    }
+    pub(crate) fn install_command(
+        &self,
+        step: ssh::InstallStep,
+        version: crate::download::Version,
+    ) -> Result<Command, NativeError> {
+        if Instant::now() >= self.expires {
+            return Err(expired_installation());
+        }
+        // The user agreed to install under the key that this registration has.
+        if let Some(record) = &self.repair {
+            ConnectionStore::new(self.root.clone()).require_registered(record)?;
+        }
+        self.verify_pin(&self.pin_file)?;
+        ssh::install_command(
+            &self.endpoint,
+            &self.pin_file,
+            &self.alias,
+            &self.key.key,
+            step,
+            version,
         )
     }
     pub fn owner_command(
@@ -560,6 +584,35 @@ impl ConnectionStore {
         )
     }
 
+    /// An accepted key for the installation on a server that has no engine yet, so that it cannot be
+    /// saved. It lasts longer than an assessment and is never registered.
+    pub(crate) fn consented_installation(
+        &mut self,
+        token: &str,
+        fingerprint: &str,
+    ) -> Result<ConsentedConnection, NativeError> {
+        let mut session = self.consented_ssh_command(token, true, fingerprint)?;
+        session.expires = Instant::now() + INSTALLATION_TTL;
+        Ok(session)
+    }
+
+    /// The same for a saved connection, with a pin of its own: that of the registration changes when
+    /// it is repaired. A changed registration ends this session.
+    pub(crate) fn registered_installation(
+        &self,
+        id: &str,
+    ) -> Result<ConsentedConnection, NativeError> {
+        let saved = self.registered_ssh_command(id)?;
+        self.make_session(
+            saved.endpoint.clone(),
+            saved.key.clone(),
+            saved.baseline.clone(),
+            saved.repair.clone(),
+            Instant::now() + INSTALLATION_TTL,
+            true,
+        )
+    }
+
     /// Reconnect is a bounded session using an already stored pin; it never
     /// scans, accepts or updates host keys.
     pub fn registered_ssh_command(&self, id: &str) -> Result<ConsentedConnection, NativeError> {
@@ -580,7 +633,10 @@ impl ConnectionStore {
         &self,
         bound: &ConsentedConnection,
     ) -> Result<(), NativeError> {
-        let expected = self.bound_record(bound)?;
+        self.require_registered(self.bound_record(bound)?)
+    }
+
+    fn require_registered(&self, expected: &Record) -> Result<(), NativeError> {
         let _lock = StoreLock::acquire(&self.root)?;
         if self
             .read()?
@@ -1265,7 +1321,7 @@ pub(crate) fn read_private_store_file(
     }
     Ok(bytes)
 }
-fn atomic_private_replace(path: &Path, bytes: &[u8]) -> Result<(), NativeError> {
+pub(crate) fn atomic_private_replace(path: &Path, bytes: &[u8]) -> Result<(), NativeError> {
     let parent = path.parent().ok_or_else(invalid_bundle)?;
     check_ancestors(parent)?;
     check_private_dir(parent)?;
@@ -1387,6 +1443,12 @@ fn expired() -> NativeError {
         "The time to review the connection is over. Start again.",
     )
 }
+fn expired_installation() -> NativeError {
+    NativeError::new(
+        "assessment_expired",
+        "The review of this installation expired. Review the installation again.",
+    )
+}
 fn changed_registration() -> NativeError {
     NativeError::new(
         "connection_changed",
@@ -1429,7 +1491,7 @@ fn is_link(metadata: &fs::Metadata) -> bool {
         metadata.file_type().is_symlink()
     }
 }
-fn ensure_private_root(path: &Path) -> Result<(), NativeError> {
+pub(crate) fn ensure_private_root(path: &Path) -> Result<(), NativeError> {
     check_ancestors(path)?;
     if !path.exists() {
         let parent = path.parent().ok_or_else(unsafe_store)?;
@@ -2070,6 +2132,66 @@ mod tests {
         let removal = fixture.store.prepare_remove(&record.id).unwrap();
         fixture.store.remove(&removal.token, true).unwrap();
         assert!(!path.exists());
+    }
+    #[test]
+    fn an_installation_keeps_the_key_of_its_review_and_ends_when_the_registration_changes() {
+        let install = |session: &ConsentedConnection| {
+            let version = crate::download::OLDEST;
+            session.install_command(ssh::InstallStep::Check, version)
+        };
+        let mut fixture = Fixture::new();
+        let record = fixture.register();
+        let shared = fixture.store.registered_ssh_command(&record.id).unwrap();
+        let reviewed = fixture.store.registered_installation(&record.id).unwrap();
+        let removed = fixture.store.registered_installation(&record.id).unwrap();
+        assert_ne!(reviewed.pin_file, shared.pin_file);
+        assert_ne!(reviewed.pin_file, removed.pin_file);
+        install(&reviewed).unwrap();
+        let before = fs::read(&reviewed.pin_file).unwrap();
+        // Another window repairs the connection and opens it again under the same shared name.
+        let repair = fixture.assess(Some(&record.id), true);
+        let accepted = fixture
+            .store
+            .consented_ssh_command(&repair.token, true, &repair.fingerprint)
+            .unwrap();
+        fixture
+            .store
+            .finalize_registration(accepted, &record.host_id)
+            .unwrap();
+        let repaired = fixture.store.registered_ssh_command(&record.id).unwrap();
+        assert_eq!(repaired.pin_file, shared.pin_file);
+        assert_eq!(fs::read(&reviewed.pin_file).unwrap(), before);
+        assert_eq!(install(&reviewed).err().unwrap().code, "connection_changed");
+        let pin = reviewed.pin_file.clone();
+        drop(reviewed);
+        assert!(!pin.exists() && shared.pin_file.exists());
+        let removal = fixture.store.prepare_remove(&record.id).unwrap();
+        fixture.store.remove(&removal.token, true).unwrap();
+        assert_eq!(install(&removed).err().unwrap().code, "connection_changed");
+    }
+    #[test]
+    fn an_installation_session_ends_after_its_hour() {
+        let mut fixture = Fixture::new();
+        let review = fixture.assess(None, false);
+        let new = fixture
+            .store
+            .consented_installation(&review.token, &review.fingerprint)
+            .unwrap();
+        let record = fixture.register();
+        let saved = fixture.store.registered_installation(&record.id).unwrap();
+        let step = ssh::InstallStep::Install { report: "c1eb" };
+        let version = crate::download::OLDEST;
+        for mut session in [new, saved] {
+            let left = session.expires - Instant::now();
+            assert!(left <= INSTALLATION_TTL && left > INSTALLATION_TTL - Duration::from_secs(60));
+            session.install_command(step, version).unwrap();
+            session.expires = Instant::now();
+            let ended = session.install_command(step, version).err().unwrap();
+            assert_eq!(
+                ended.message,
+                "The review of this installation expired. Review the installation again."
+            );
+        }
     }
     #[test]
     fn editor_profiles_preserve_user_state_and_revoke_only_generated_trust() {

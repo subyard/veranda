@@ -91,6 +91,28 @@ Current decisions only. Change an entry in place when a decision changes.
 - "Not found" is a state of its own, on this computer and on a remote owner, apart from an engine that
   is there and does not start.
 
+## Installing Subyard
+
+- The client installs the newest stable Subyard release from fixed addresses. Neither the
+  window nor the server can name an address, a version or a command.
+- A release is original only when its signed build statement says so: built by the release workflow of
+  `subyard/subyard` on `master` or a release branch, on a runner of GitHub, and entered in the public
+  log. The digests of all files come from that statement. A `.sha256` file is only a hint for finding it.
+- `curl` of the system downloads, so the certificates and the proxy of the desktop apply.
+- Veranda downloads and verifies, also for a server. The server gets the files over the pinned
+  connection and needs no access to GitHub.
+- Nothing below 0.43.0 is installed, because older installers cannot report first. An installed version
+  is never replaced by an older one.
+- The user confirms the changes the installer reports. After delivery the computer checks again
+  under a lock. A different report requires a new review before installation. The texts of a report are only shown.
+- A saved server must still have the registration of the review, with the same key.
+- An installation that has begun is never interrupted by Veranda and does not need the connection. "Nothing
+  was installed" is said only when the computer answered so or never got the end of the files. Otherwise
+  the result is unknown, and only a new check says what is installed.
+- First installation needs no administrator password. The standalone installer cannot use the
+  password dialog of an RPC session. If an update requires a password before it can proceed, the
+  client reports `NeedsAdministrator` and the installed version stays in use.
+
 ## Protected streams
 
 - Credentials, the credential of a profile, the administrator password of a server and pairing links

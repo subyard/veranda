@@ -112,7 +112,8 @@ class PackageBoundaryTest(unittest.TestCase):
                 self.assertEqual(report[0]['addedText']['source'],row['source'])
                 with self.assertRaisesRegex(ValueError,'unavailable'):notices('next',name=row['name'],version=row['version']+'1')
             with self.assertRaisesRegex(ValueError,'unavailable'):notices('other',name='cmsx')
-            with self.assertRaisesRegex(ValueError,'unavailable'):notices('git',source='git+https://example.test/cms')
+            for name,source in [('git','git+https://example.test/cms'),('registry','registry+https://example.test/index'),('longer',registry+'.example.test')]:
+                with self.assertRaisesRegex(ValueError,'unavailable'):notices(name,source=source)
             checkout=root/'checkout'
             shutil.copytree(package.ROOT/'dev/crate-licenses',checkout/'dev/crate-licenses')
             with patch.object(package,'ROOT',checkout):

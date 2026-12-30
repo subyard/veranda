@@ -165,7 +165,7 @@ def write(path, data, mode=0o644):
 
 def added_license(package):
     """The reviewed text for exactly this crates.io crate and version, which has none itself."""
-    if not (package['source'] or '').startswith('registry+'):
+    if package['source'] != 'registry+https://github.com/rust-lang/crates.io-index':
         return None
     folder = ROOT/'dev/crate-licenses'
     for row in json.loads(plain(folder/'sources.json').read_text()):
@@ -349,7 +349,7 @@ def main():
         licenses=notices(metadata,doc)
         dependencies,sdk_inputs=shared_dependencies([binary,askpass],work,args.sdk_debs.resolve() if args.sdk_debs else None)
         # The icons are SVG files: GTK only recommends their loader, and the theme has some of them.
-        dependencies += ', openssh-client, librsvg2-common, adwaita-icon-theme'
+        dependencies += ', openssh-client, curl, librsvg2-common, adwaita-icon-theme'
         needed=elf_metadata(binary)
         helper_needed=helper_metadata(askpass)
         write(package/f'usr/share/applications/{APP_ID}.desktop',(ROOT/f'desktop/packaging/{APP_ID}.desktop').read_bytes())

@@ -434,6 +434,13 @@ impl Client {
     pub fn password_problem(&self) -> Option<askpass::Problem> {
         self.passwords.get()?.problem()
     }
+
+    pub(crate) fn with_store<T>(
+        &self,
+        use_store: impl FnOnce(&mut ConnectionStore) -> Result<T, NativeError>,
+    ) -> Result<T, NativeError> {
+        use_store(&mut *self.store.lock().map_err(|_| unavailable())?)
+    }
     pub fn connections(&self) -> Result<Vec<ConnectionSummary>, NativeError> {
         self.store.lock().map_err(|_| unavailable())?.list()
     }

@@ -1214,7 +1214,7 @@ pub(crate) fn identity(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
-fn version(value: &str) -> bool {
+pub(crate) fn version(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -1258,7 +1258,7 @@ fn not_started(program: &std::ffi::OsStr, error: &std::io::Error) -> NativeError
 
 /// Why ssh ended before a session opened, when its exit code and one of its fixed
 /// phrases say so. The captured text never leaves this function.
-fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
+pub(crate) fn ssh_exit(code: i32, stderr: &[u8]) -> Option<NativeError> {
     // OpenSSH exits with 255 for its own failures and otherwise with the remote status. A
     // shell reports 126 or 127 for what it could not start, also for an engine it found.
     let stderr = String::from_utf8_lossy(stderr);

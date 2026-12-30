@@ -168,12 +168,12 @@ mod tests {
     fn a_disabled_control_has_a_text_only_if_the_host_does_not_offer_its_function() {
         let needs = Function::Changes.needs().iter();
         let all: Vec<_> = needs.map(|need| need.as_str().to_owned()).collect();
-        let complete = Subyard::new("0.43.0", CONTRACT_REVISION, all);
+        let complete = Subyard::new("0.44.0", CONTRACT_REVISION, all);
         for ready in [true, false] {
             let gate = Gate::new(&complete, Function::Changes, ready);
             assert_eq!((gate.open, gate.reason), (ready, None));
             let gate = Gate::new(
-                &Subyard::new("0.44.0", CONTRACT_REVISION, vec![]),
+                &Subyard::new("0.45.0", CONTRACT_REVISION, vec![]),
                 Function::Changes,
                 ready,
             );
@@ -195,7 +195,7 @@ mod tests {
         ];
         let all = all.iter().flat_map(|function| function.needs());
         let all = all.map(|need| need.as_str().to_owned()).collect();
-        let subyard = Subyard::new("0.43.0", CONTRACT_REVISION, all);
+        let subyard = Subyard::new("0.44.0", CONTRACT_REVISION, all);
         let open = |fresh, taken, writable| {
             let now = Moment {
                 fresh,

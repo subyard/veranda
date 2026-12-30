@@ -23,7 +23,7 @@ fn each_function_is_offered_or_names_the_side_to_update() {
         assert_eq!(older.reason, Reason::UpdateSubyard);
         assert_eq!(
             older.text,
-            "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+            "Needs Subyard 0.44.0 or newer. This server has 0.42.1."
         );
         let same = answer(CONTRACT_REVISION);
         assert_eq!(same.reason, Reason::NotOffered);
@@ -37,7 +37,7 @@ fn each_function_is_offered_or_names_the_side_to_update() {
         for (revision, text) in [
             (
                 CONTRACT_REVISION - 1,
-                "Needs Subyard 0.43.0 or newer. This computer has 0.42.1.",
+                "Needs Subyard 0.44.0 or newer. This computer has 0.42.1.",
             ),
             (CONTRACT_REVISION, "This computer does not offer this."),
         ] {
@@ -59,12 +59,12 @@ fn each_function_is_offered_or_names_the_side_to_update() {
 }
 
 #[test]
-fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
+fn advice_for_older_hosts_names_a_supported_release() {
     for newer in [Function::Network, Function::RootPassword] {
         let answer = without(newer, 6).offers(newer);
         assert_eq!(
             answer.unwrap_err().text,
-            "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+            "Needs Subyard 0.44.0 or newer. This server has 0.42.1."
         );
         assert_eq!(newer.first_release(), "0.43.0");
     }
@@ -72,7 +72,7 @@ fn a_function_newer_than_the_host_names_the_release_that_introduced_it() {
     let answer = without(Function::YardCreation, 2).offers(Function::YardCreation);
     assert_eq!(
         answer.unwrap_err().text,
-        "Needs Subyard 0.34.0 or newer. This server has 0.42.1."
+        "Needs Subyard 0.44.0 or newer. This server has 0.42.1."
     );
     assert_eq!(Function::YardCreation.first_release(), "0.34.0");
     for (revision, release) in [(3, "0.34.0"), (4, "0.37.0"), (6, "0.39.0"), (7, "0.43.0")] {
@@ -89,10 +89,10 @@ fn finishing_an_update_is_not_offered_before_the_release_that_fixed_it() {
     assert_eq!(answer.reason, Reason::UpdateSubyard);
     assert_eq!(
         answer.text,
-        "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+        "Needs Subyard 0.44.0 or newer. This server has 0.42.1."
     );
     assert_eq!(Function::FinishMigration.first_release(), "0.43.0");
-    let supported = Subyard::new("0.43.0", CONTRACT_REVISION, all().collect());
+    let supported = Subyard::new("0.44.0", CONTRACT_REVISION, all().collect());
     assert_eq!(supported.offers(Function::FinishMigration), Ok(()));
     assert_eq!(supported.offers(Function::UpdateSubyard), Ok(()));
 }

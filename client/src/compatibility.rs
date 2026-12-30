@@ -1,14 +1,14 @@
 //! Which Subyard engines this Veranda admits: by API, not by release.
 //! `compatibility.json` records the same rule; `functions.rs` then decides which
 //! functions an admitted engine offers.
-use crate::functions::{first_release, Function, Subyard, Unavailable};
+use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::NativeError;
-use crate::vocabulary::{CONTRACT_REVISION, PROTOCOL_VERSION};
+use crate::vocabulary::PROTOCOL_VERSION;
 
 /// The oldest admitted Yard RPC contract revision; there is no upper bound.
 pub const CONTRACT_MINIMUM: u32 = 7;
 /// The oldest supported release: the previous one, which the refusal of an older engine names.
-pub const MINIMUM_RELEASE: &str = "0.43.0";
+pub const MINIMUM_RELEASE: &str = "0.44.0";
 
 /// The Yard RPC versions an engine reports in `rpc.negotiate`: the version
 /// this connection speaks and the range the engine supports.
@@ -86,10 +86,8 @@ pub fn admit(
     // The page of the host names the side to update, in the words of every other place.
     let unavailable = if protocol_newer {
         Unavailable::update_veranda()
-    } else if below {
+    } else if below || protocol_older {
         Unavailable::update_subyard(MINIMUM_RELEASE, engine)
-    } else if protocol_older {
-        Unavailable::update_subyard(first_release(CONTRACT_REVISION), engine)
     } else {
         inventory.err().unwrap_or_else(Unavailable::not_offered)
     };
@@ -156,7 +154,7 @@ mod refusal_tests {
             min: 1,
             max: 1,
         };
-        let update = "Needs Subyard 0.43.0 or newer. This server has test.";
+        let update = "Needs Subyard 0.44.0 or newer. This server has test.";
         let new = "This server has a newer Subyard that works differently. Update Veranda.";
         let none = "This server does not offer this.";
         for (protocol, revision, capable, code, message, page) in [

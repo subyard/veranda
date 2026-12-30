@@ -1,6 +1,8 @@
 //! What Veranda does, what each function needs from Subyard, and which side needs an
 //! update when a host does not offer it. This is the only place that decides by capability:
 //! everything else asks [`Subyard::offers`]. `compatibility.json` records the same table.
+use crate::compatibility::MINIMUM_RELEASE;
+use crate::download::Version;
 use crate::vocabulary::{Capability, CONTRACT_REVISION};
 use serde::Serialize;
 
@@ -8,7 +10,7 @@ use serde::Serialize;
 pub const UNKNOWN: &str = "Update Veranda to change this.";
 
 /// The first Subyard release of each contract revision, from `api/yard-rpc/revisions/revisions.json`
-/// in the Subyard repository. The oldest supported contract is revision 3.
+/// in the Subyard repository. The recorded history starts at revision 3.
 const RELEASES: &[(u32, &str)] = &[
     (3, "0.34.0"),
     (4, "0.37.0"),
@@ -256,6 +258,13 @@ pub struct Unavailable {
 
 impl Unavailable {
     pub(crate) fn update_subyard(release: &str, version: &str) -> Self {
+        let release = if Version::parse(release)
+            .is_some_and(|version| version >= Version::minimum_supported())
+        {
+            release
+        } else {
+            MINIMUM_RELEASE
+        };
         Self {
             reason: Reason::UpdateSubyard,
             text: format!("Needs Subyard {release} or newer. This server has {version}."),

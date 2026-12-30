@@ -662,7 +662,7 @@ mod tests {
         let mut state = AppState::default();
         for (id, scope, command, release) in [
             ("interrupted", &host, "update", Some("0.44.0-a")),
-            ("another-update", &host, "update", Some("0.43.0-b")),
+            ("another-update", &host, "update", Some("0.45.0-b")),
             ("unnamed", &host, "update", None),
             ("another-host", &other, "update", Some("0.44.0-a")),
             ("something-else", &host, "init", Some("0.44.0-a")),

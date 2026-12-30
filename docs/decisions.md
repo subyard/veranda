@@ -101,8 +101,8 @@ Current decisions only. Change an entry in place when a decision changes.
 - `curl` of the system downloads, so the certificates and the proxy of the desktop apply.
 - Veranda downloads and verifies, also for a server. The server gets the files over the pinned
   connection and needs no access to GitHub.
-- Nothing below 0.43.0 is installed, because older installers cannot report first. An installed version
-  is never replaced by an older one.
+- Veranda installs releases at or above the oldest supported release (`MINIMUM_RELEASE`). An installed
+  version is never replaced by an older one.
 - The user confirms the changes the installer reports. After delivery the computer checks again
   under a lock. A different report requires a new review before installation. The texts of a report are only shown.
 - A saved server must still have the registration of the review, with the same key.
@@ -146,7 +146,7 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Testing
 
 - Veranda is tested only in this repository's CI, against published Subyard releases. A lock file
-  pins the previous and current releases under test (0.43.0 and 0.44.0), with the
+  pins the previous and current releases under test (0.44.0 and 0.45.0), with the
   SHA-256 of each archive per architecture. Bumping it is a scheduled pull request.
 - Subyard does not run Veranda tests and is not gated by them. Subyard is responsible for providing
   the API and not breaking it.

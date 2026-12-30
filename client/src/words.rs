@@ -15,6 +15,7 @@ const PARTS: &[(&str, &str)] = &[
     ("git", "Git"),
     ("github", "GitHub"),
     ("gpu", "GPU"),
+    ("gradle", "Gradle"),
     ("gui", "GUI"),
     ("id", "ID"),
     ("incus", "Incus"),
@@ -65,7 +66,7 @@ pub fn is_setting(word: &str) -> bool {
 }
 
 /// What Subyard says about its settings, and the title where it differs: the name of a setting
-/// and the summary of Subyard 0.43.0, which stand with a star for each coding tool.
+/// and Subyard's summary, which stand with a star for each coding tool.
 const TITLES: &str = include_str!("setting-titles.tsv");
 
 /// The title of a setting everywhere in Veranda, and the summary that it stands for. A setting

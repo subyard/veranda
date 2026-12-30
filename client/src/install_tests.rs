@@ -6,7 +6,9 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 
-const VERSION: Version = download::OLDEST;
+fn fixture_version() -> Version {
+    Version::parse("0.43.0").unwrap()
+}
 
 /// Starts the step through the shells that a server may use.
 #[derive(Clone)]
@@ -105,7 +107,7 @@ impl Fixture {
         }
     }
     fn release(&self) -> Release {
-        let mut files: Vec<(String, Vec<u8>)> = download::files(VERSION, Arch::Amd64)
+        let mut files: Vec<(String, Vec<u8>)> = download::files(fixture_version(), Arch::Amd64)
             .into_iter()
             .map(|name| (name.clone(), format!("contents of {name}\n").into_bytes()))
             .collect();
@@ -126,7 +128,7 @@ impl Fixture {
             .unwrap();
         }
         Release {
-            version: VERSION,
+            version: fixture_version(),
             digests: crate::provenance::Digests::unsigned(&files),
             installer: self.installer.clone().into_bytes(),
         }
@@ -147,9 +149,9 @@ impl Fixture {
     fn review(&self, stand: Stand) -> Result<Review, Failure> {
         let release = self.release();
         let answer = self.with(|_, context| check(&stand, &release, context))?;
-        let report = read_report(&answer, VERSION)?;
+        let report = read_report(&answer, fixture_version())?;
         Ok(Review {
-            arch: admit(&report, VERSION)?,
+            arch: admit(&report, fixture_version())?,
             place: Box::new(stand),
             release,
             answer: sha256(&answer),
@@ -213,7 +215,7 @@ fn the_installer_gets_the_released_files_in_a_private_directory_that_is_removed(
             remote: !login.is_empty(),
             ..fixture.stand()
         };
-        assert_eq!(fixture.install(stand), Ok(VERSION), "{login}");
+        assert_eq!(fixture.install(stand), Ok(fixture_version()), "{login}");
         assert_eq!(fixture.read("mode"), "700\n");
         assert_eq!(fixture.read("copy").len(), 300_000);
         let mut files: Vec<_> = fixture.read("files").lines().map(str::to_owned).collect();
@@ -313,7 +315,7 @@ fn the_receiving_side_runs_nothing_from_a_damaged_or_short_archive() {
         ("empty", Vec::new(), b""),
     ] {
         let step = InstallStep::Install { report: &digest };
-        let mut command = fixture.stand().command(step, VERSION).unwrap();
+        let mut command = fixture.stand().command(step, fixture_version()).unwrap();
         let mut output = Vec::new();
         let mut read = |piece: &[u8]| {
             output.extend_from_slice(piece);
@@ -418,7 +420,7 @@ fn a_second_installation_for_the_same_account_does_not_start() {
         }
         (run(second), first.join().unwrap())
     });
-    assert_eq!((first, second), (Err(Failure::Busy), Ok(VERSION)));
+    assert_eq!((first, second), (Err(Failure::Busy), Ok(fixture_version())));
     assert_eq!(fixture.read("runs"), "run\n");
 }
 
@@ -604,7 +606,10 @@ fn the_report_decides_before_the_user_is_asked() {
         fixture.review(fixture.stand())
     };
     let first = review(json!({})).ok().unwrap();
-    assert_eq!((first.installed(), first.version()), (None, VERSION));
+    assert_eq!(
+        (first.installed(), first.version()),
+        (None, fixture_version())
+    );
     assert_eq!(first.administrator(), Administrator::Password);
     assert_eq!(first.startup_files(), ["/h/.profile"]);
     assert_eq!(first.changes().len(), 1);
@@ -724,7 +729,7 @@ fn a_server_step_keeps_every_rule_of_the_pinned_connection() {
             "alias",
             "ssh-ed25519 AAAA",
             step,
-            VERSION,
+            fixture_version(),
         )
         .unwrap()
     };

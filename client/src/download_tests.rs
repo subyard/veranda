@@ -119,7 +119,10 @@ fn versions_are_three_plain_numbers_in_their_order() {
 #[test]
 fn the_newest_release_is_named_only_by_the_redirect_of_the_subyard_repository() {
     let page = "https://github.com/Subyard/Subyard/releases/tag/v";
-    assert_eq!(latest(&redirect(&format!("{page}0.43.0"))), Ok(RELEASE));
+    assert_eq!(
+        latest(&redirect(&format!("{page}{MINIMUM_RELEASE}"))),
+        Ok(Version::minimum_supported())
+    );
     // GitHub first leads to the current spelling of the repository.
     let twice = format!(
         "answer 301 'Location: https://github.com/Subyard/Subyard/releases/latest\r\n'; {}",
@@ -128,7 +131,7 @@ fn the_newest_release_is_named_only_by_the_redirect_of_the_subyard_repository() 
     assert_eq!(latest(&twice), Ok(Version(1, 0, 0)));
     // A genuine release that Veranda cannot install.
     assert_eq!(
-        latest(&redirect(&format!("{page}0.42.1"))),
+        latest(&redirect(&format!("{page}0.43.0"))),
         Err(Failure::NoRelease)
     );
     for other in [

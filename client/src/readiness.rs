@@ -136,7 +136,7 @@ mod tests {
 
     fn offer(value: Value) -> Option<Offer> {
         let all = Capability::ALL.iter().map(|has| has.as_str().into());
-        let subyard = Subyard::new("0.43.0", CONTRACT_REVISION, all.collect());
+        let subyard = Subyard::new("0.44.0", CONTRACT_REVISION, all.collect());
         let readiness = read(value).unwrap();
         let record = readiness
             .records

@@ -163,6 +163,19 @@ def write(path, data, mode=0o644):
     path.chmod(mode)
 
 
+def added_license(package):
+    """The reviewed text for exactly this crates.io crate and version, which has none itself."""
+    if package['source'] != 'registry+https://github.com/rust-lang/crates.io-index':
+        return None
+    folder = ROOT/'dev/crate-licenses'
+    for row in json.loads(plain(folder/'sources.json').read_text()):
+        if (row['name'], row['version']) == (package['name'], package['version']):
+            if sha(plain(folder/row['file'])) != row['sha256']:
+                raise ValueError(f"added license text for {row['name']} was changed")
+            return row
+    return None
+
+
 def notices(metadata, destination):
     """Copy actual resolved crate notices, including build dependencies; no cache paths."""
     active = {node['id'] for node in metadata['resolve']['nodes']}
@@ -187,6 +200,9 @@ def notices(metadata, destination):
             files.add(license_file)
         if package['source'] is None and source.is_relative_to(ROOT):
             files.add(ROOT/'LICENSE')
+        added = None if files else added_license(package)
+        if added:
+            files.add(ROOT/'dev/crate-licenses'/added['file'])
         if not files:
             raise ValueError(f'actual license/notice text unavailable for {name}')
         texts=[]
@@ -198,6 +214,8 @@ def notices(metadata, destination):
             write(destination/relative, path.read_bytes())
             texts.append({'path':relative,'sha256':sha(path)})
         report.append({'name':name,'version':version,'license':package.get('license'), 'source':'crates.io' if package['source'] and package['source'].startswith('registry+') else 'public workspace', 'notices':texts})
+        if added:
+            report[-1]['addedText'] = {key: added[key] for key in ('license', 'source', 'note')}
     write(destination/'rust-dependencies.json',encoded(report))
     return report
 
@@ -331,7 +349,7 @@ def main():
         licenses=notices(metadata,doc)
         dependencies,sdk_inputs=shared_dependencies([binary,askpass],work,args.sdk_debs.resolve() if args.sdk_debs else None)
         # The icons are SVG files: GTK only recommends their loader, and the theme has some of them.
-        dependencies += ', openssh-client, librsvg2-common, adwaita-icon-theme'
+        dependencies += ', openssh-client, curl, librsvg2-common, adwaita-icon-theme'
         needed=elf_metadata(binary)
         helper_needed=helper_metadata(askpass)
         write(package/f'usr/share/applications/{APP_ID}.desktop',(ROOT/f'desktop/packaging/{APP_ID}.desktop').read_bytes())

@@ -1037,6 +1037,32 @@ mod tests {
         "digest",
         "htop",
     ];
+
+    // A Rust string continuation drops the newline and the indentation that follows.
+    fn joined_lines(text: &str) -> String {
+        text.replace("\r\n", "\n")
+            .split("\\\n")
+            .map(str::trim_start)
+            .collect()
+    }
+
+    fn whole_sentence(sentence: &str) -> bool {
+        sentence.contains(' ')
+            && sentence.starts_with(|c: char| c.is_uppercase())
+            && (sentence.trim_end().ends_with(['.', '…', '?']) || sentence.contains(". "))
+    }
+
+    #[test]
+    fn a_command_after_a_line_continuation_is_detected() {
+        let text = joined_lines(
+            r"This update needs the administrator password. The installed version stays in use. \
+                 To update, run this in a terminal on that computer: yard update",
+        );
+        assert!(text.contains("in use. To update"));
+        assert!(whole_sentence(&text));
+        assert_eq!(detector::raw(&text, &[]).as_deref(), Some("yard update"));
+    }
+
     /// The sentences in the sources, without tests and without what only advanced details show.
     #[test]
     fn no_sentence_uses_the_words_of_developers() {
@@ -1068,18 +1094,17 @@ mod tests {
                 None => text,
             };
             let text = text.split("\nmod tests {").next().unwrap();
-            for sentence in text
+            for sentence in joined_lines(text)
                 .lines()
                 .flat_map(|line| line.split('"').skip(1).step_by(2))
             {
-                let whole = sentence.contains(' ')
-                    && sentence.starts_with(|c: char| c.is_uppercase())
-                    && sentence.trim_end().ends_with(['.', '…', '?']);
                 let words = sentence.split(|c: char| !(c.is_alphanumeric() || c == '_'));
                 let bad = words
                     .map(str::to_lowercase)
                     .any(|word| JARGON.contains(&&*word));
-                if whole && (bad || detector::raw(&sentence.replace(" _", " "), &[]).is_some()) {
+                if whole_sentence(sentence)
+                    && (bad || detector::raw(&sentence.replace(" _", " "), &[]).is_some())
+                {
                     found.push(format!("{}: {sentence}", file.display()));
                 }
             }

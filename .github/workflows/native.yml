@@ -30,6 +30,8 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.build/target
       RUSTUP_TOOLCHAIN: stable
+      # The Windows build of the signature library takes its assembled objects instead of NASM.
+      AWS_LC_SYS_PREBUILT_NASM: '1'
     defaults:
       run:
         shell: bash

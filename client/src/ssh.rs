@@ -342,6 +342,75 @@ pub(crate) fn rpc_command(
     Ok(command)
 }
 
+/// The two fixed steps of an installation, for `sh` on this computer and on a server. Only the version
+/// and the digest vary. Like the lookup of the engine they have no quote, `!` or `\\` that a login
+/// shell may read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallStep<'a> {
+    /// Runs the installer from its input. It reports what it would do and changes nothing.
+    Check,
+    /// Takes a tar archive and `INSTALL_END`, and makes the last decision itself, under a lock: the
+    /// installer must report again exactly what has this SHA-256. It answers `nothing` with a reason,
+    /// or `installing`. From there on it does not need the connection: the log waits in a file and
+    /// the private directory is always removed. The installer locks only parts of its work, so the
+    /// lock on the home directory keeps a second one of ours away.
+    Install { report: &'a str },
+}
+/// The archive ends with empty blocks, so a part of it never ends like this.
+pub(crate) const INSTALL_END: &[u8] = b"complete.";
+impl InstallStep<'_> {
+    pub(crate) fn script(self) -> &'static str {
+        match self {
+            Self::Check => {
+                "exec env YARD_RELEASE_BASE_URL=file:/// bash -s -- --version \"$1\" --check --json"
+            }
+            Self::Install { .. } => {
+                "no() { echo \"nothing $1\"; exit 1; }; \
+                 dir=$(mktemp -d \"${TMPDIR:-/tmp}/veranda-install.XXXXXXXXXX\") || no directory; \
+                 clean() { cd /; rm -rf -- \"$dir\"; }; \
+                 trap clean EXIT; trap \"exit 143\" HUP INT PIPE TERM; \
+                 cd \"$dir\" && dir=$(pwd -P) && [ -d \"$HOME\" ] || no directory; \
+                 cat >all && [ \"$(tail -c 9 all)\" = complete. ] || no incomplete; \
+                 tar -xf all && rm all || no incomplete; \
+                 sha256sum -c --strict --status SHA256SUMS || no incomplete; \
+                 exec 9<\"$HOME\"; flock -n 9 || no busy; \
+                 export YARD_RELEASE_BASE_URL=file:///; \
+                 bash ./subyard-install.sh --version \"$1\" --check --json \
+                 </dev/null 9<&- >report 2>log || no changed; \
+                 sum=$(sha256sum <report); [ \"${sum%% *}\" = \"$2\" ] || no changed; \
+                 echo installing; \
+                 export YARD_RELEASE_BASE_URL=\"file://$dir\"; \
+                 bash ./subyard-install.sh --version \"$1\" --yes </dev/null 9<&- >log 2>&1; \
+                 code=$?; tail -c 16384 log; exit $code"
+            }
+        }
+    }
+    /// What follows the script: its name and its arguments.
+    pub(crate) fn words(self, version: crate::download::Version) -> Vec<String> {
+        let mut words = vec!["veranda".into(), version.to_string()];
+        if let Self::Install { report } = self {
+            words.push(report.into());
+        }
+        words
+    }
+}
+
+pub(crate) fn install_command(
+    endpoint: &Endpoint,
+    pin_file: &Path,
+    alias: &str,
+    key: &str,
+    step: InstallStep,
+    version: crate::download::Version,
+) -> Result<Command, NativeError> {
+    let mut command = pinned_command(endpoint, pin_file, alias, key, false)?;
+    let words = step.words(version).join(" ");
+    let words = format!("exec sh -c '{}' {words}", step.script());
+    command.args(["--", &endpoint.host, &words]);
+    command.env("LC_ALL", "C");
+    Ok(command)
+}
+
 pub(crate) fn owner_command(
     endpoint: &Endpoint,
     pin_file: &Path,

@@ -534,12 +534,17 @@ parents, and actual Cargo dep-info must refer to inventoried public inputs or
 generated outputs inside the selected target cache. Ignored source inputs cannot
 silently escape the provenance inventory.
 
+A crate that contains no license text stops the build. `dev/crate-licenses/` holds the original texts for
+such crates, and `sources.json` records where each one is from. An entry serves only its exact crate and
+version: for a new version, look for the text at the new revision before changing the entry.
+
 The DEB contains only the GUI, its askpass helper `/usr/libexec/subyard-veranda/askpass`
 (mode 0755, linked to the C runtime only), `org.subyard.Veranda` desktop/icon/AppStream assets,
 root MIT license, actual resolved Rust dependency notices and sanitized build metadata.
 Files/directories have fixed modes and root package ownership. System shared-library
 dependencies come from dpkg-shlibdeps; openssh-client supplies the system SSH transport
-and agent tools. The icons of Veranda and most icons of libadwaita are SVG files, so the package
+and agent tools, and curl downloads Subyard releases. The icons of Veranda and most icons of
+libadwaita are SVG files, so the package
 also depends on their loader, librsvg2-common, which GTK only recommends, and on
 adwaita-icon-theme. `subyard-veranda --check-icons` says whether every icon can be drawn; the
 package lifecycle runs it where only the dependencies are installed. GTK/GLib and their transitive OS packages are system dependencies,

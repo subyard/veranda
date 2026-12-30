@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-free package boundary regressions; real DEB validation is a separate check."""
 import importlib.util
+import json
 from pathlib import Path
 import os
 import sys
@@ -94,6 +95,30 @@ class PackageBoundaryTest(unittest.TestCase):
             metadata['packages'][0]['license_file']=None
             license.unlink()
             with self.assertRaises(ValueError): package.notices(metadata,root/'missing')
+
+    def test_added_license_text_serves_only_its_exact_crate_and_version(self):
+        rows=json.loads((package.ROOT/'dev/crate-licenses/sources.json').read_text())
+        self.assertEqual({p.name for p in (package.ROOT/'dev/crate-licenses').iterdir()}-{'sources.json'},{row['file'] for row in rows})
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='veranda-added-test-') as temporary:
+            root=Path(temporary);crate=root/'crate';crate.mkdir()
+            (crate/'Cargo.toml').write_text('[package]\n')
+            registry='registry+https://github.com/rust-lang/crates.io-index'
+            def notices(output,**change):
+                item={'id':'x','name':'cms','version':'0.2.3','manifest_path':str(crate/'Cargo.toml'),'source':registry,'license':'Apache-2.0 OR MIT','license_file':None}
+                return package.notices({'resolve':{'nodes':[{'id':'x'}]},'packages':[dict(item,**change)]},root/output)
+            for row in rows:
+                report=notices(row['name'],name=row['name'],version=row['version'])
+                self.assertEqual(report[0]['notices'][0]['sha256'],row['sha256'])
+                self.assertEqual(report[0]['addedText']['source'],row['source'])
+                with self.assertRaisesRegex(ValueError,'unavailable'):notices('next',name=row['name'],version=row['version']+'1')
+            with self.assertRaisesRegex(ValueError,'unavailable'):notices('other',name='cmsx')
+            for name,source in [('git','git+https://example.test/cms'),('registry','registry+https://example.test/index'),('longer',registry+'.example.test')]:
+                with self.assertRaisesRegex(ValueError,'unavailable'):notices(name,source=source)
+            checkout=root/'checkout'
+            shutil.copytree(package.ROOT/'dev/crate-licenses',checkout/'dev/crate-licenses')
+            with patch.object(package,'ROOT',checkout):
+                (checkout/'dev/crate-licenses'/rows[0]['file']).write_text('changed\n')
+                with self.assertRaisesRegex(ValueError,'was changed'):notices('changed')
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ['cc','dpkg','dpkg-deb','dpkg-shlibdeps']), 'native Debian package fixture tools')
     def test_published_sdk_control_and_shlibs_are_used_without_installation(self):

@@ -1,0 +1,83 @@
+[
+  {
+    "name": "cms",
+    "version": "0.2.3",
+    "license": "Apache-2.0",
+    "file": "cms-0.2.3-LICENSE-APACHE",
+    "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+    "source": "https://github.com/RustCrypto/formats/blob/5821a21553509dbd03eae593b0a1fad4e2083d4e/x509-cert/LICENSE-APACHE",
+    "note": "cms 0.2.3 is declared as \"Apache-2.0 OR MIT\" and is used here under Apache-2.0. The crate and its directory in the repository contain no license text at this revision. This text is that of the neighbouring crate x509-cert of the same repository and revision. It is byte-identical to the cms/LICENSE-APACHE that upstream added later in f76fafc9415b27f9756cfb7c4b7d43c9907b1380. At this revision cms has no NOTICE file and no copyright line, so none is added."
+  },
+  {
+    "name": "sigstore-bundle",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-crypto",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-merkle",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-rekor",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-trust-root",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-tsa",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-types",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  },
+  {
+    "name": "sigstore-verify",
+    "version": "0.18.0",
+    "license": "Apache-2.0",
+    "file": "sigstore-rust-0.18.0-LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "source": "https://github.com/sigstore/sigstore-rust/blob/a8e4012003b7a8eb0de0f82ee6cf085723b1875f/LICENSE",
+    "note": "The crate contains no license text. This is the license of its repository at the revision it was published from."
+  }
+]

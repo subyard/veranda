@@ -13,6 +13,8 @@ getrandom = "0.4"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Only src/provenance.rs uses it. It is 0.x and decides what may be installed: read a new version first.
+sigstore-verify = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"] }
 time = { version = "0.3", features = ["parsing"] }
 
 [target.'cfg(windows)'.dependencies]

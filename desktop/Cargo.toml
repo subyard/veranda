@@ -16,7 +16,7 @@ subyard-veranda-client = { path = "../client" }
 subyard-veranda-measurement = { path = "../measurement", optional = true }
 
 [build-dependencies]
-glib-build-tools = { version = "0.21", optional = true }
+glib-build-tools = { version = "0.22", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

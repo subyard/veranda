@@ -223,29 +223,30 @@ impl ResultLine {
             }
             Code::NoAgent => "No program can ask for the administrator password.".into(),
             Code::Busy => "The system installs other software. Try again.".into(),
-            Code::Space if self.unchanged() => {
-                format!("Not enough space in /var/cache or on the system disk. {running}")
-            }
             Code::CannotCheck => "This Veranda cannot check the new release.".into(),
             Code::NotNewer => "This version or a newer one is already installed.".into(),
             Code::NotOriginal | Code::Input => "This is not the original release.".into(),
             Code::Backup => "Could not save the current version. Nothing was installed.".into(),
-            _ if previous => "Veranda was not put back.".into(),
+            Code::Dismissed | Code::Unauthorized if previous => "Veranda was not put back.".into(),
             Code::Dismissed | Code::Unauthorized => format!("Nothing was installed. {running}"),
             _ => {
-                let what = if self.code == Code::Space {
+                let what = if previous && self.code == Code::Space {
+                    "Veranda was not put back. Not enough space in /var/cache or on the system disk."
+                } else if previous {
+                    "Veranda was not put back."
+                } else if self.code == Code::Space {
                     "Not enough space in /var/cache or on the system disk."
                 } else {
                     "The installation did not finish."
                 };
                 let status = match self.installed.split_once(' ') {
-                    _ if self.unchanged() => running,
+                    _ if !previous && self.unchanged() => running,
                     Some((v, "(installed)")) => format!("Veranda {v} is installed."),
                     Some((v, _)) if v != "-" => format!("Veranda {v} is not fully installed."),
                     _ => "The installed version is unknown.".into(),
                 };
                 format!(
-                    "{what} {status} {}",
+                    "{what} {status}\n{}",
                     veranda_lib::words::visible(&self.detail)
                 )
                 .trim_end()
@@ -268,6 +269,8 @@ fn the_reason_depends_on_what_was_attempted() {
         (Busy, false, "other software"),
         (Space, false, "/var/cache"),
         (System, false, "did not finish"),
+        (Space, true, "/var/cache"),
+        (System, true, "is installed"),
         (Interrupted, false, "did not finish"),
         (NotOriginal, false, "original release"),
         (CannotCheck, false, "cannot check"),
@@ -282,7 +285,14 @@ fn the_reason_depends_on_what_was_attempted() {
             matches!(code, Dismissed | Unauthorized | NoAgent)
         );
         line.installed = format!("{} (installed)", product_version());
+        line.detail = "package output".into();
         let message = line.reason(previous);
+        if previous && matches!(code, Space | System) {
+            assert!(
+                message.starts_with("Veranda was not put back.")
+                    && message.ends_with("package output")
+            );
+        }
         assert!(
             message.contains(part) && !message.contains("(installed)"),
             "{message}"

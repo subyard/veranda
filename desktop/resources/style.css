@@ -32,3 +32,7 @@ button.chip { border-radius: 9999px; padding: 4px 14px; min-height: 24px; }
 .shared-head .shared-line { padding-top: 6px; padding-bottom: 6px; }
 .shared-yard { padding: 6px 0 0; border-top: 1px solid alpha(currentColor, 0.1); }
 .shared-value { font-family: monospace; }
+
+.update-notice { background-color: mix(@window_bg_color, #7d7d83, 0.3); }
+.update-notice:backdrop { background-color: mix(@window_bg_color, #7d7d83, 0.15); }
+.update-notice banner > revealer > widget { background-color: transparent; }

@@ -8,6 +8,7 @@ use veranda_lib::update::{Code, Frame};
 
 pub(super) struct Updates {
     pub banner: adw::Banner,
+    pub details: gtk::Button,
     pub dismiss: gtk::Button,
     pub(super) restart: RefCell<Option<String>>,
     pub(super) waiting: Cell<bool>,
@@ -59,6 +60,7 @@ impl Updates {
         check.set_enabled(false);
         Self {
             banner: rows::banner(),
+            details: icon_button("dialog-information-symbolic", "Show package manager output"),
             dismiss: icon_button("window-close-symbolic", "Dismiss update message"),
             root,
             restart: Default::default(),
@@ -74,6 +76,10 @@ impl Updates {
         }
     }
     fn line(&self, text: &str, button: Option<&str>) {
+        let (text, detail) = text.split_once('\n').unwrap_or((text, ""));
+        self.details
+            .set_action_target_value(Some(&detail.to_variant()));
+        self.details.set_visible(!detail.is_empty());
         self.dismiss
             .set_visible(button == Some("Try again") && !self.locked.get());
         rows::set_banner(&self.banner, text);
@@ -92,6 +98,23 @@ impl Window {
                 weak.upgrade().unwrap().question(v, n, s, i)
             });
         }
+        u.details.set_visible(false);
+        let output = gio::SimpleAction::new("package-output", Some(glib::VariantTy::STRING));
+        let weak = self.weak.borrow().clone();
+        output.connect_activate(move |_, value| {
+            let Some(view) = weak.upgrade() else { return };
+            let content = gtk::Box::new(Orientation::Vertical, 0);
+            let text = rows::text("monospace");
+            text.set_selectable(true);
+            text.set_label(value.unwrap().str().unwrap());
+            content.append(&text);
+            operation_bar::dialog("Package manager output", &content)
+                .0
+                .present(&view.window);
+        });
+        group.add_action(&output);
+        u.details.set_action_target_value(Some(&"".to_variant()));
+        u.details.set_action_name(Some("window.package-output"));
         u.dismiss.set_visible(false);
         let weak = self.weak.borrow().clone();
         u.dismiss.connect_clicked(move |_| {
@@ -119,13 +142,13 @@ impl Window {
             }
         });
         let weak = self.weak.borrow().clone();
-        u.banner.connect_button_clicked(move |_| {
+        u.banner.connect_button_clicked(move |banner| {
             if let Some(view) = weak.upgrade() {
                 if view.updates.locked.get() {
                     return;
                 }
                 let pending = view.state.borrow().update.pending.clone();
-                if view.updates.cancel.borrow().is_some() {
+                if banner.button_label().as_deref() == Some("Cancel") {
                     view.updates.cancel_transfer();
                 } else if let Some((old, target)) = pending {
                     view.recovery(old, target)
@@ -219,6 +242,7 @@ impl Window {
         let hold = self.window.application().map(|app| app.hold());
         glib::spawn_future_local(async move {
             let _hold = hold;
+            let checking = cancel.clone();
             let (result, can_install) = gio::spawn_blocking(move || {
                 let found = update::check(&proxy, skipped, &cancel);
                 let can_install = matches!(found, Ok(Some(_)))
@@ -232,6 +256,14 @@ impl Window {
                 return;
             };
             let u = &view.updates;
+            if !u
+                .cancel
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &checking))
+            {
+                return;
+            }
             u.check.set_enabled(true);
             u.cancel.take();
             if result.is_ok() {
@@ -674,6 +706,7 @@ impl Window {
         });
         let _ = recv.recv().await;
         self.updates.banner.disconnect(handler);
+        self.updates.line("", None);
     }
 
     pub(super) async fn restart(&self, mut target: String) {

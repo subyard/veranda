@@ -1878,6 +1878,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
     let notice = gtk::Box::new(Orientation::Horizontal, 0);
     updates.banner.set_hexpand(true);
     notice.append(&updates.banner);
+    notice.add_css_class("update-notice");
+    notice.append(&updates.details);
     notice.append(&updates.dismiss);
     frame.append(&notice);
     split.set_vexpand(true);
@@ -2253,8 +2255,12 @@ impl Window {
             if view.closed.get() {
                 return glib::Propagation::Proceed;
             }
-            if view.closing.get() && view.updates.locked.get() {
-                return glib::Propagation::Proceed;
+            if view.updates.locked.get() {
+                return if view.updates.banner.button_label().is_some() {
+                    glib::Propagation::Proceed
+                } else {
+                    glib::Propagation::Stop
+                };
             }
             if !view.closing.get() && view.executing() {
                 view.ask_to_close();

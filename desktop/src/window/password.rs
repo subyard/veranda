@@ -1,5 +1,6 @@
-//! The dialog for the administrator password, and for a value that a host stores. It belongs to its operation, not to the page behind
-//! it: it opens over whatever is shown and stays there when that changes.
+//! The dialog for the administrator password, and for a value that a host stores. It belongs to
+//! its operation, not to the page behind it: it opens over whatever is shown and stays there when
+//! that changes.
 use super::note::Note;
 use super::operation_bar::{fill, noted};
 use super::rows::*;
@@ -515,8 +516,10 @@ impl Window {
         let weak = self.weak.borrow().clone();
         let limit = self.questions.borrow().limit();
         glib::spawn_future_local(async move {
-            let source = Source::new(path.clone());
-            let read = move || veranda_lib::secret_input::from_file(&path, limit);
+            let read = move || {
+                let value = veranda_lib::secret_input::from_file(&path, limit)?;
+                Ok::<_, NativeError>((Source::new(path), value))
+            };
             let read = gio::spawn_blocking(read).await;
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
                 return;
@@ -526,7 +529,7 @@ impl Window {
                 return;
             }
             match read {
-                Ok(Ok(value)) => view.password.take_file(source, value),
+                Ok(Ok((source, value))) => view.password.take_file(source, value),
                 Ok(Err(error)) => view.password.unfit(&error.message),
                 Err(_) => view.password.unfit("Veranda cannot read this file."),
             }

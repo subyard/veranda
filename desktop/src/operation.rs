@@ -600,12 +600,12 @@ impl<P> Operation<P> {
         self.finding = Some(look.finding);
         true
     }
-    /// The file whose value the host is known to have.
+    /// The file whose value the host is known to have, if it can be deleted.
     pub fn source(&self) -> Option<&Source> {
         let stored =
             self.finding == Some(Finding::Confirmed) && self.outcome == Some(Outcome::Completed);
         let value = self.root.secret.as_ref().filter(|_| stored)?;
-        value.source.as_ref()
+        value.source.as_ref().filter(|source| source.can_go())
     }
     /// The file is gone.
     pub fn forget_source(&mut self) {

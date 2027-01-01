@@ -155,8 +155,8 @@ fn after_an_unknown_outcome_the_list_is_read_and_nothing_is_sent_again() {
         list
     };
     let two = |heads: [&str; 2]| changed("heads", json!(heads));
-    let new = "now has a new credential";
-    let no_new = "has no new credential";
+    let new = "now has a new secret";
+    let no_new = "has no new secret";
     let differs = "has changed in the list";
     let same = "unchanged so far";
     let gone = "is not in the list now";

@@ -234,16 +234,27 @@ pub fn ended(error: &NativeError, unchanged: bool) -> Told {
 
 /// A file whose content was sent, which the user may not want to keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source(PathBuf);
+pub struct Source {
+    path: PathBuf,
+    /// Deleting a link would leave the value where it leads.
+    link: bool,
+}
 impl Source {
+    /// Asks the disk, so it can block.
     pub fn new(path: PathBuf) -> Self {
-        Self(path)
+        Self {
+            link: path.is_symlink(),
+            path,
+        }
+    }
+    pub fn can_go(&self) -> bool {
+        !self.link
     }
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
     pub fn name(&self) -> String {
-        let name = self.0.file_name().unwrap_or(self.0.as_os_str());
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
         name.to_string_lossy().into_owned()
     }
     /// After the host has shown that the value is there.

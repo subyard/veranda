@@ -129,7 +129,7 @@ fn storing() -> Operation<()> {
     op.takes_value(Value {
         sheet: sheet(&[("host-1", "nova")], None, false),
         purpose: None,
-        source: Some(Source::new("/home/alex/token.txt".into())),
+        source: Some(Source::new("downloads/token.txt".into())),
     });
     op
 }
@@ -168,11 +168,30 @@ fn the_file_is_offered_for_deletion_only_when_the_host_shows_the_value() {
         assert_eq!(delete, offered, "{finding:?}");
         if offered {
             assert!(bar.detail.contains("token.txt"));
-            assert!(!bar.detail.contains("/home"));
+            assert!(!bar.detail.contains("downloads"));
             op.forget_source();
             assert!(op.source().is_none());
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_offered_because_the_file_behind_it_would_stay() {
+    let folder = std::env::temp_dir().join(format!("veranda-link-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let (file, link) = (folder.join("token.txt"), folder.join("link.txt"));
+    std::fs::write(&file, "invented").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for (path, offered) in [(file, true), (link, false)] {
+        let mut op = storing();
+        op.root.secret.as_mut().unwrap().source = Some(Source::new(path));
+        op.phase = Phase::Finished;
+        op.outcome = Some(Outcome::Completed);
+        assert!(op.looked(1, look(Finding::Confirmed)));
+        assert_eq!(op.source().is_some(), offered);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

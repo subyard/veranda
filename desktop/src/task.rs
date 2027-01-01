@@ -1,7 +1,9 @@
 //! What an operation is called, and what Veranda knows about each kind of it. The host only
 //! names a command.
+use crate::secret::environment;
 use crate::wording::on;
 use veranda_lib::actions::{Action, GitAddress, ToolId};
+use veranda_lib::profile_setup::GIT_MODE;
 use veranda_lib::protocol::PlanRecovery;
 
 const NO_WAY_BACK: &str = "Veranda has no button for going back.";
@@ -308,6 +310,19 @@ impl Task {
                 "saved settings".into(),
                 "To go back, change them back.",
             ),
+            ("config", ["set", GIT_MODE, value, ..]) => {
+                let turn = if *value == "off" { "off" } else { "on" };
+                (
+                    say(
+                        format!("Turn {turn} GitHub for Git in {object}"),
+                        format!("Turning {turn} GitHub for Git in {object}"),
+                        format!("Saved the choice for Git in {object}"),
+                    ),
+                    if *value == "off" { "Turn off" } else { "Turn on" },
+                    "saved settings".into(),
+                    "To go back, use the switch again.",
+                )
+            }
             ("config", _) => (
                 say(
                     format!("Change the settings of {object}"),
@@ -318,6 +333,53 @@ impl Task {
                 "saved settings".into(),
                 "To go back, change it back.",
             ),
+            ("keys", ["add", name, ..]) => (
+                say(
+                    format!("Add secret {name} {}", on(place.host)),
+                    format!("Adding secret {name} {}", on(place.host)),
+                    format!("Added secret {name} {}", on(place.host)),
+                ),
+                "Enter value…",
+                "the secrets of this host and of the servers it shares them with".into(),
+                NO_WAY_BACK,
+            ),
+            // The request has only an ID, so the plan and the dialog name it.
+            ("keys", ["rotate", ..]) => (
+                say(
+                    format!("Replace a secret {}", on(place.host)),
+                    format!("Replacing a secret {}", on(place.host)),
+                    format!("Replaced a secret {}", on(place.host)),
+                ),
+                "Enter value…",
+                "the secrets of this host and of the servers it shares them with".into(),
+                NO_WAY_BACK,
+            ),
+            ("profile", ["setup", profile, "--field", ..]) => {
+                let name = environment(profile);
+                (
+                    say(
+                        format!("Connect {name} {}", on(place.host)),
+                        format!("Connecting {name} {}", on(place.host)),
+                        format!("Connected {name} {}", on(place.host)),
+                    ),
+                    "Enter value…",
+                    "the secrets of this host and of the servers it shares them with".into(),
+                    NO_WAY_BACK,
+                )
+            }
+            ("profile", ["enable", profile]) => {
+                let name = environment(profile);
+                (
+                    say(
+                        format!("Set up {object} for {name}"),
+                        format!("Setting up {object} for {name}"),
+                        format!("Set up {object} for {name}"),
+                    ),
+                    "Set up",
+                    this.into(),
+                    "To go back, turn the environment off in Environments.",
+                )
+            }
             ("keys", _) => (
                 say(
                     format!("Share the secrets of {object} now"),
@@ -372,6 +434,13 @@ impl Task {
         }
     }
 
+    /// The request to replace a secret has only its ID. Its plan tells the name.
+    pub fn name_secret(&mut self, name: &str) {
+        for text in [&mut self.title, &mut self.doing, &mut self.done] {
+            *text = text.replacen(" a secret ", &format!(" secret {name} "), 1);
+        }
+    }
+
     /// The title within a sentence, to follow "to".
     pub fn purpose(&self) -> String {
         let mut rest = self.title.chars();
@@ -391,6 +460,8 @@ impl Task {
             "remove" => format!("Remove a project from {object}"),
             "integration" => format!("Turn a coding tool on or off in {object}"),
             "cleanup" => format!("Clean up or rebuild {object}"),
+            "keys" => format!("A change of the secrets of {object}"),
+            "profile" => format!("Connect or set up an environment of {object}"),
             _ => return task,
         };
         task
@@ -784,7 +855,7 @@ mod tests {
             "Set up an environment in yard web on atlas"
         );
         assert_eq!(title("config", None), "A change of the settings of atlas");
-        assert_eq!(title("keys", None), "Share the secrets of atlas now");
+        assert_eq!(title("keys", None), "A change of the secrets of atlas");
         assert_eq!(
             title("cleanup", yard),
             "Clean up or rebuild yard web on atlas"

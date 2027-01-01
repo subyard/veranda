@@ -4050,6 +4050,10 @@ impl Profile {
     pub fn resources(&self) -> &[String] {
         &self.resources
     }
+    /// The host told of a form for it, whether Veranda understands that or not.
+    pub fn has_form(&self) -> bool {
+        self.setup.is_some()
+    }
     pub(crate) fn setup(&self) -> Option<&Value> {
         self.setup.as_ref()
     }

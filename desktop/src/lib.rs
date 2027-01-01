@@ -1,6 +1,7 @@
 //! Native presentation and off-main-thread access to the native client.
 pub mod apps;
 pub mod checks;
+pub mod connection;
 pub mod failure;
 pub mod fleet;
 pub mod follow_ups;
@@ -15,6 +16,7 @@ pub mod remote;
 pub mod repository;
 pub mod result;
 pub mod search;
+pub mod secret;
 pub mod sections;
 pub mod settings;
 pub mod shared;

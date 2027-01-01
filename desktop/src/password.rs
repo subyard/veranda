@@ -341,6 +341,8 @@ pub struct Dialog {
     pub operations: Vec<String>,
     /// When the plan behind it can no longer be confirmed.
     pub expires: Option<Instant>,
+    /// It asks for a value that the host stores, which can come from a file too.
+    pub stored: bool,
 }
 impl Dialog {
     /// For a question of this computer. `works` may have other operations too.
@@ -408,6 +410,7 @@ impl Dialog {
             note,
             operations: works.iter().map(|work| work.operation.clone()).collect(),
             expires: None,
+            stored: false,
         }
     }
 }
@@ -620,7 +623,7 @@ pub struct Told {
     pub next: Next,
 }
 impl Told {
-    fn new(cause: &str, rest: &str, next: Next) -> Self {
+    pub(crate) fn new(cause: &str, rest: &str, next: Next) -> Self {
         Self {
             text: format!("{cause} {rest}"),
             next,
@@ -669,7 +672,7 @@ fn plan_expired() -> Told {
 /// The stream of a server ended while its dialog waited.
 fn stream_lost() -> Told {
     Told::new(
-        "The connection to the server was lost.",
+        "The connection to Subyard was lost.",
         UNCHANGED,
         Next::PlanAgain,
     )

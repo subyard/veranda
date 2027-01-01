@@ -274,7 +274,8 @@ impl Purpose {
 pub const USE_FOR_GIT: &str = "Use GitHub for Git in this yard";
 
 const GITHUB: &str = "github";
-const GIT_MODE: &str = "GITHUB_GIT_MODE";
+/// The setting of the third step.
+pub const GIT_MODE: &str = "GITHUB_GIT_MODE";
 /// GitHub access of the app first, the previous one as fallback.
 const ON: &str = "broker-first";
 const OFF: &str = "off";
@@ -303,7 +304,7 @@ pub enum Step {
     Unknown(Option<NativeError>),
 }
 /// The third step: a saved choice, which the yard has only after another operation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Git {
     /// Whether the saved choice lets Git use GitHub, whoever made it.
     pub saved: Step,
@@ -317,8 +318,14 @@ pub struct Git {
     /// Somebody saved a choice, which can be "off".
     chosen: bool,
 }
+impl Git {
+    /// Somebody saved a choice, which can be "off".
+    pub fn chosen(&self) -> bool {
+        self.chosen
+    }
+}
 /// Which steps are done, also when somebody did them elsewhere.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub connected: Step,
     /// The yard is set to have the profile. Without a third step it also has it.
@@ -373,7 +380,7 @@ impl Progress {
         }
         match &self.enabled {
             Step::Done => (),
-            Step::NotDone => return (Next::Enable, "The connection is stored on the host and stays there. This yard still has to be set up for it."),
+            Step::NotDone => return (Next::Enable, "The connection is stored on the host and stays there. Setting up this yard for it is still to do."),
             Step::Unknown(_) => return (Next::CheckAgain, "The connection is stored on the host. Veranda cannot tell whether this yard uses it. A stopped yard cannot be checked. Check again."),
         }
         let done = (Next::Nothing, "Everything is set up.");
@@ -448,7 +455,8 @@ impl Git {
             chosen: false,
         }
     }
-    fn of(setting: Option<&Setting>, applied: Step) -> Self {
+    /// What a host without the setting, or with this one, lets a yard choose.
+    pub fn of(setting: Option<&Setting>, applied: Step) -> Self {
         let Some(setting) = setting else {
             return Self::unread(None);
         };
@@ -502,7 +510,7 @@ fn writable(setting: &Setting) -> Result<(), &'static str> {
         .iter()
         .any(|level| level.scope() == "command" && level.status() != "unset")
     {
-        Err("The owner session was started with a fixed value, which overrides every saved choice.")
+        Err("Subyard was started with a fixed value, which overrides every saved choice.")
     } else {
         Ok(())
     }

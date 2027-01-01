@@ -13,6 +13,9 @@ use std::sync::Arc;
 pub const LOCKED_KEY: &str =
     "The SSH key on this host is locked. Its passphrase cannot be entered in Veranda.";
 
+/// How [`Reader::text`] calls the host that answered.
+pub const OWN: &str = "This server";
+
 const MAX_LABEL: usize = 128;
 
 /// What `Client::credentials` read.
@@ -148,7 +151,7 @@ impl Ledger {
         &self.peers
     }
     fn names(&self) -> Names {
-        let own = self.own.iter().map(|own| (own, "This server"));
+        let own = self.own.iter().map(|own| (own, OWN));
         let peers = self.peers.iter().map(|host| (&host.identity, &*host.name));
         own.chain(peers)
             .filter_map(|(identity, name)| Some((identity.actor_id.clone()?, name.into())))

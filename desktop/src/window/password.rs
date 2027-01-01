@@ -1,4 +1,4 @@
-//! The dialog for the administrator password. It belongs to its operation, not to the page behind
+//! The dialog for the administrator password, and for a value that a host stores. It belongs to its operation, not to the page behind
 //! it: it opens over whatever is shown and stays there when that changes.
 use super::note::Note;
 use super::operation_bar::{fill, noted};
@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::time::Instant;
 use subyard_veranda::operation::{Closed, Showing};
 use subyard_veranda::password::{self, Dialog, Key, Told, Typed};
+use subyard_veranda::secret::{self, Source};
 use subyard_veranda::worker::NotSubmitted;
 use veranda_lib::askpass::Event;
 use veranda_lib::protected::Secret;
@@ -24,6 +25,8 @@ pub struct PasswordDialog {
     /// text was shown.
     field: RefCell<Option<Field>>,
     explained: gtk::Label,
+    /// In place of the field: the file that has the value.
+    from_file: FromFile,
     error: Rc<Note>,
     go_on: gtk::Button,
     /// What it asks for.
@@ -55,6 +58,8 @@ impl PasswordDialog {
         let bottom = error.root.parent().and_downcast::<gtk::Box>();
         let bottom = bottom.expect("the note is above the buttons");
         bottom.set_spacing(8);
+        let from_file = FromFile::new();
+        bottom.prepend(&from_file.root);
         bottom.prepend(&fields);
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let go_on = gtk::Button::with_mnemonic("C_ontinue");
@@ -75,6 +80,7 @@ impl PasswordDialog {
             fields,
             field: RefCell::default(),
             explained,
+            from_file,
             error: Rc::new(error),
             go_on,
             key: RefCell::default(),
@@ -131,6 +137,11 @@ impl PasswordDialog {
         self.question.set_visible(!question.is_empty());
         set_text(&self.explained, &dialog.note);
         self.error.say(dialog.error.unwrap_or_default());
+        self.from_file.set(None);
+        self.from_file.root.set_visible(dialog.stored);
+        self.fields.set_visible(true);
+        self.go_on
+            .set_label(if dialog.stored { "_Save" } else { "C_ontinue" });
         let field = Field::new(&dialog.label, limit, &self.error);
         let row = field.row.clone();
         self.fields.append(&row);
@@ -143,6 +154,30 @@ impl PasswordDialog {
             field.row.set_text("");
             self.fields.remove(&field.row);
         }
+        self.from_file.set(None);
+    }
+    /// The value is that of a file now, and what was typed is gone.
+    fn take_file(&self, source: Source, value: Secret) {
+        if let Some(field) = &*self.field.borrow() {
+            field.row.set_text("");
+        }
+        self.error
+            .say(secret::line_break(&value).unwrap_or_default());
+        self.from_file.set(Some((source, value)));
+        self.fields.set_visible(false);
+        self.from_file.remove.grab_focus();
+    }
+    fn leave_file(&self) {
+        self.from_file.set(None);
+        self.fields.set_visible(true);
+        self.unfit("");
+    }
+    /// A copy to send, and the file that it is from.
+    fn value(&self) -> (Secret, Option<Source>) {
+        if let Some((source, value)) = &*self.from_file.value.borrow() {
+            return (Secret::new(value.expose().to_vec()), Some(source.clone()));
+        }
+        (self.typed(), None)
     }
     fn typed(&self) -> Secret {
         let field = self.field.borrow();
@@ -154,6 +189,53 @@ impl PasswordDialog {
         if let Some(field) = &*self.field.borrow() {
             field.row.grab_focus();
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The file that the next press of "Choose file…" gets.
+    pub static CHOSEN: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
+}
+
+/// A value can come from a file instead of the field, never from both.
+struct FromFile {
+    root: gtk::Box,
+    choose: gtk::Button,
+    list: gtk::ListBox,
+    row: adw::ActionRow,
+    remove: gtk::Button,
+    value: RefCell<Option<(Source, Secret)>>,
+}
+impl FromFile {
+    fn new() -> Self {
+        let root = gtk::Box::new(Orientation::Vertical, 8);
+        let choose = gtk::Button::with_mnemonic("Choose _file…");
+        choose.set_halign(gtk::Align::Start);
+        let (list, row) = (boxed(), row());
+        let remove = gtk::Button::with_mnemonic("_Enter instead");
+        remove.set_valign(gtk::Align::Center);
+        row.add_suffix(&remove);
+        list.append(&row);
+        root.append(&choose);
+        root.append(&list);
+        Self {
+            root,
+            choose,
+            list,
+            row,
+            remove,
+            value: RefCell::default(),
+        }
+    }
+    fn set(&self, value: Option<(Source, Secret)>) {
+        self.choose.set_visible(value.is_none());
+        self.list.set_visible(value.is_some());
+        if let Some((source, value)) = &value {
+            let size = format!("{} bytes", value.len());
+            set_row(&self.row, &source.name(), &size);
+        }
+        *self.value.borrow_mut() = value;
     }
 }
 
@@ -301,6 +383,10 @@ fn place(position: i32) -> usize {
 impl Window {
     pub(super) fn connect_password(&self) {
         self.on_click(&self.password.go_on, Self::answer_password);
+        self.on_click(&self.password.from_file.choose, Self::choose_secret_file);
+        self.on_click(&self.password.from_file.remove, |view| {
+            view.password.leave_file();
+        });
         let weak = self.weak.borrow().clone();
         self.password.dialog.connect_closed(move |_| {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
@@ -355,9 +441,13 @@ impl Window {
             let Some(stream) = operation.root.stream.take() else {
                 return;
             };
-            let work = operation.root.work.as_ref();
+            let root = &operation.root;
             let expires = stream.expires();
-            let dialog = work.map(|work| Dialog::server(&operation.task.host, work, expires));
+            let dialog = match (&root.secret, &root.work) {
+                (Some(value), _) => Some(value.sheet.dialog(operation.place(), id, expires)),
+                (None, Some(work)) => Some(Dialog::server(&operation.task.host, work, expires)),
+                _ => None,
+            };
             (stream, dialog)
         };
         // What is told about the stream from now on comes after the question is in the queue.
@@ -383,25 +473,132 @@ impl Window {
         let Some(key) = self.password.key.borrow().clone() else {
             return;
         };
-        let answered = self
-            .questions
-            .borrow_mut()
-            .answer(&key, self.password.typed());
+        let (value, source) = self.password.value();
+        let answered = self.questions.borrow_mut().answer(&key, value);
         if let Err(unfit) = answered {
             self.password.unfit(password::unfit(unfit));
             return;
         }
         if let Some(operation) = self.operation.borrow_mut().as_mut() {
             operation.root.given |= operation.root.asking;
+            // This computer can ask for its own password meanwhile, which has no file.
+            let value = operation.root.secret.as_mut();
+            if let Some(value) = value.filter(|_| matches!(key, Key::Stream(_))) {
+                value.source = source;
+            }
         }
         self.follow_password();
+    }
+
+    fn choose_secret_file(&self) {
+        // The dialog for files is one of the system, which a test cannot press.
+        #[cfg(test)]
+        if let (Some(key), Some(path)) = (self.password.key.borrow().clone(), CHOSEN.take()) {
+            return self.read_secret_file(key, path);
+        }
+        let chooser = gtk::FileDialog::builder()
+            .title("Choose the file with the secret")
+            .modal(true)
+            .build();
+        let weak = self.weak.borrow().clone();
+        let key = self.password.key.borrow().clone();
+        chooser.open(Some(&self.window), gio::Cancellable::NONE, move |chosen| {
+            let view = weak.upgrade().filter(|view| !view.closing.get());
+            let path = chosen.ok().and_then(|file| file.path());
+            if let (Some(view), Some(key), Some(path)) = (view, key, path) {
+                view.read_secret_file(key, path);
+            }
+        });
+    }
+    /// Reads it off the thread of the window: the file can be on a slow disk.
+    fn read_secret_file(&self, key: Key, path: std::path::PathBuf) {
+        let weak = self.weak.borrow().clone();
+        let limit = self.questions.borrow().limit();
+        glib::spawn_future_local(async move {
+            let source = Source::new(path.clone());
+            let read = move || veranda_lib::secret_input::from_file(&path, limit);
+            let read = gio::spawn_blocking(read).await;
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            // Another question has another limit, and its user chose no file.
+            if view.password.key.borrow().as_ref() != Some(&key) {
+                return;
+            }
+            match read {
+                Ok(Ok(value)) => view.password.take_file(source, value),
+                Ok(Err(error)) => view.password.unfit(&error.message),
+                Err(_) => view.password.unfit("Veranda cannot read this file."),
+            }
+        });
+    }
+
+    /// The value is on the host, and the user may not want to keep the file that had it.
+    pub(super) fn ask_delete_source(&self) {
+        let (source, host) = {
+            let operation = self.operation.borrow();
+            let Some(operation) = operation.as_ref() else {
+                return;
+            };
+            let Some(source) = operation.source().cloned() else {
+                return;
+            };
+            (source, operation.place().to_string())
+        };
+        let question = adw::AlertDialog::new(
+            Some(&format!("Delete {}?", visible(&source.name()))),
+            Some(&format!("The file is deleted from this computer and cannot be brought back. The value stays stored on {}.", visible(&host))),
+        );
+        question.add_responses(&[("keep", "_Keep file"), ("delete", "_Delete file")]);
+        question.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        question.set_default_response(Some("keep"));
+        question.set_close_response("keep");
+        let weak = self.weak.borrow().clone();
+        question.connect_response(None, move |_, answer| {
+            if let Some(view) = weak.upgrade().filter(|_| answer == "delete") {
+                view.delete_source(&source);
+            }
+        });
+        question.present(Some(&self.window));
+    }
+    fn delete_source(&self, source: &Source) {
+        // It can have been removed by hand meanwhile.
+        let gone = match std::fs::remove_file(source.path()) {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if !gone {
+            self.notice("The file could not be deleted.");
+            return;
+        }
+        let mut operation = self.operation.borrow_mut();
+        if let Some(operation) = operation
+            .as_mut()
+            .filter(|one| one.source() == Some(source))
+        {
+            operation.forget_source();
+        }
+        drop(operation);
+        self.render_operation();
+        self.notice("The file is deleted.");
     }
 
     /// The user wants no operation without a password. Nothing is repeated.
     fn cancel_password(&self, key: &Key) {
         let cancelled = self.questions.borrow_mut().cancel(key);
         match key {
-            Key::Stream(id) => self.not_sent(id, password::dialog_cancelled(false), true),
+            Key::Stream(id) => {
+                let operation = self.operation.borrow();
+                let stores = operation
+                    .as_ref()
+                    .is_some_and(|one| one.root.secret.is_some());
+                drop(operation);
+                let told = match stores {
+                    true => secret::cancelled(),
+                    false => password::dialog_cancelled(false),
+                };
+                self.not_sent(id, told, true);
+            }
             Key::Question(_) => {
                 let mut operation = self.operation.borrow_mut();
                 let named = operation.as_mut().filter(|operation| {

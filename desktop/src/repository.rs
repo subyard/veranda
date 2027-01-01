@@ -441,7 +441,7 @@ pub struct KeyRow {
     pub title: String,
     pub detail: String,
 }
-fn key_row(icon: Icon, title: impl Into<String>, detail: impl Into<String>) -> KeyRow {
+pub(crate) fn key_row(icon: Icon, title: impl Into<String>, detail: impl Into<String>) -> KeyRow {
     KeyRow {
         icon,
         title: title.into(),

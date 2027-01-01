@@ -135,6 +135,8 @@ pub struct Value {
     pub purpose: Option<Arc<Purpose>>,
     /// The file that it was read from.
     pub source: Option<Source>,
+    /// How often the host was asked about it.
+    pub looks: u64,
 }
 
 /// The plan type is generic only so the state transitions can be unit tested
@@ -570,20 +572,25 @@ impl<P> Operation<P> {
         // The password is no matter of it.
         self.root.notice = None;
         self.root.work = None;
-        self.task.name_secret(value.sheet.name());
+        if self.command == "keys" && self.arguments.first().is_some_and(|word| word == "rotate") {
+            self.task.name_replaced(value.sheet.name());
+        }
         self.root.secret = Some(value);
     }
-    /// What the host has to be asked about the value of this operation, which has ended.
-    pub fn looks(&self) -> Option<Arc<Purpose>> {
+    /// The host has to be asked about the value of this operation, which has ended: the number of
+    /// this look. Only the answer to the newest counts.
+    pub fn look(&mut self) -> Option<u64> {
         let open =
             self.verifying() || (self.outcome == Some(Outcome::Unknown) && self.finding.is_none());
-        let value = self.root.secret.as_ref().filter(|_| open)?;
-        value.purpose.clone()
+        let value = self.root.secret.as_mut().filter(|_| open)?;
+        value.looks += 1;
+        Some(value.looks)
     }
-    /// Takes what the host showed of the value after this request.
-    pub fn looked(&mut self, request: u64, look: Look) -> bool {
+    /// Takes what the host showed of the value after this request and look.
+    pub fn looked(&mut self, request: u64, number: u64, look: Look) -> bool {
         let waits = self.request == request && self.finding.is_none();
-        if !waits || self.root.secret.is_none() {
+        let value = self.root.secret.as_ref();
+        if !waits || value.is_none_or(|value| value.looks != number) {
             return false;
         }
         match &self.outcome {
@@ -607,7 +614,7 @@ impl<P> Operation<P> {
         let value = self.root.secret.as_ref().filter(|_| stored)?;
         value.source.as_ref().filter(|source| source.can_go())
     }
-    /// The file is gone.
+    /// The file is gone, or another one stands in its place.
     pub fn forget_source(&mut self) {
         if let Some(value) = self.root.secret.as_mut() {
             value.source = None;

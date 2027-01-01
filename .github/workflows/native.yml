@@ -241,6 +241,7 @@ jobs:
             the_password_dialog_fits_the_narrowest_window \
             a_secret_is_named_reviewed_and_then_entered_once \
             a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
+            a_file_that_took_the_name_of_the_sent_one_is_not_deleted \
             a_form_that_the_host_changes_keeps_no_value_under_another_name \
             a_project_asks_for_github_only_where_the_host_has_no_connection \
             a_value_whose_answer_is_lost_stays_unconfirmed \

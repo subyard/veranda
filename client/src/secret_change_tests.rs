@@ -2,7 +2,7 @@
 //! answers. No secret stands in the source, where a secret scanner would find it.
 use super::client_tests::ManagerFixture;
 use super::*;
-use crate::credentials::{self, Change, NewCredential, Reader, Readers};
+use crate::credentials::{self, Change, NewCredential, Reader, Readers, Who};
 use crate::profile_setup::{self, Form, Next, Progress, Setup, Step};
 use crate::protected::protected_tests::{contains, files, StreamOwner};
 use crate::protected::{Kind, Outcome, Secret};
@@ -86,8 +86,9 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
         .with("planned", json!({"consequences": readers}));
     let review = planned(&fixture, &owner, add("example-token")).unwrap();
     assert_eq!(review.stream.review().consequences(), readers);
-    let shown = |review: &Readers| -> Vec<_> { review.hosts().iter().map(Reader::text).collect() };
-    let known = ["This server", "example-build", "Unknown host (host-none)"];
+    let shown =
+        |review: &Readers| -> Vec<_> { review.hosts().iter().map(Reader::who).cloned().collect() };
+    let known = [Who::Own, Who::Named("example-build".into()), Who::Unknown];
     assert_eq!(shown(review.purpose.readers()), known);
     assert_eq!(review.purpose.readers().other(), [readers[0], readers[4]]);
     assert_eq!(review.purpose.readers().warning(), None);
@@ -434,7 +435,7 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
         let owner = stream(Kind::ProfileSetup, &["ready", "take", "exit"]);
         let review = connecting(&fixture, &owner).unwrap();
         let reader = &review.purpose.readers().hosts()[0];
-        assert_eq!(reader.text(), "This server");
+        assert_eq!(reader.who(), &Who::Own);
         let Outcome::Unknown(_) = review.stream.outcome(Some(secret())) else {
             panic!("nothing was confirmed");
         };
@@ -584,7 +585,7 @@ fn a_secret_reaches_no_parameter_log_state_file_error_or_panic() {
         answers(&fixture, "profile.list", &list);
         let file = fixture.owner.store_root().with_file_name("value-to-read");
         std::fs::write(&file, value()).unwrap();
-        let from_file = crate::secret_input::from_file(&file, 100).unwrap();
+        let (from_file, _) = crate::secret_input::from_file(&file, 100).unwrap();
         std::fs::remove_file(&file).unwrap();
         let owner = stream(kind, &then);
         let failed = |error: NativeError| Err::<(), _>(error);

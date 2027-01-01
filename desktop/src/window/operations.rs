@@ -884,11 +884,18 @@ impl Window {
 
     /// Asks the host of the finished operation what it shows now, whatever page is open.
     pub(super) fn verify(&self) {
+        let number = self
+            .operation
+            .borrow_mut()
+            .as_mut()
+            .and_then(|op| op.look());
         let operation = self.operation.borrow();
-        if let Some((operation, purpose)) =
-            operation.as_ref().and_then(|one| Some((one, one.looks()?)))
-        {
-            self.worker.borrow().look(operation.request, purpose);
+        if let Some((number, operation)) = number.zip(operation.as_ref()) {
+            let value = operation.root.secret.as_ref();
+            if let Some(purpose) = value.and_then(|value| value.purpose.clone()) {
+                let worker = self.worker.borrow();
+                worker.look(operation.request, number, purpose);
+            }
             return;
         }
         if let Some(operation) = operation.as_ref().filter(|operation| operation.verifying()) {
@@ -1277,6 +1284,7 @@ impl Window {
                                     sheet,
                                     purpose: Some(purpose),
                                     source: None,
+                                    looks: 0,
                                 });
                             }
                             self.expire_later(request, deadline);
@@ -1308,11 +1316,15 @@ impl Window {
                 }
             }
             Update::Verified { request, result } => self.verified(request, result),
-            Update::ValueLooked { request, look } => {
+            Update::ValueLooked {
+                request,
+                number,
+                look,
+            } => {
                 let mut operation = self.operation.borrow_mut();
                 let taken = operation
                     .as_mut()
-                    .is_some_and(|one| one.looked(request, look));
+                    .is_some_and(|one| one.looked(request, number, look));
                 drop(operation);
                 if taken {
                     self.render_operation();

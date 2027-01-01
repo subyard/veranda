@@ -46,6 +46,12 @@ pub struct Task {
     pub host: String,
 }
 
+/// "Replace a secret on atlas" in every tense.
+fn replaced(secret: &str, host: &str) -> (String, String, String) {
+    let say = |verb: &str| format!("{verb} {secret} {}", on(host));
+    (say("Replace"), say("Replacing"), say("Replaced"))
+}
+
 /// The yard of an operation, and the label of its host.
 #[derive(Clone, Copy, Debug)]
 pub struct Place<'a> {
@@ -345,11 +351,7 @@ impl Task {
             ),
             // The request has only an ID, so the plan and the dialog name it.
             ("keys", ["rotate", ..]) => (
-                say(
-                    format!("Replace a secret {}", on(place.host)),
-                    format!("Replacing a secret {}", on(place.host)),
-                    format!("Replaced a secret {}", on(place.host)),
-                ),
+                replaced("a secret", place.host),
                 "Enter value…",
                 "the secrets of this host and of the servers it shares them with".into(),
                 NO_WAY_BACK,
@@ -435,10 +437,9 @@ impl Task {
     }
 
     /// The request to replace a secret has only its ID. Its plan tells the name.
-    pub fn name_secret(&mut self, name: &str) {
-        for text in [&mut self.title, &mut self.doing, &mut self.done] {
-            *text = text.replacen(" a secret ", &format!(" secret {name} "), 1);
-        }
+    pub fn name_replaced(&mut self, name: &str) {
+        let secret = format!("secret {name}");
+        (self.title, self.doing, self.done) = replaced(&secret, &self.host);
     }
 
     /// The title within a sentence, to follow "to".

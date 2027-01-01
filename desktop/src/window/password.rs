@@ -14,11 +14,13 @@ use subyard_veranda::secret::{self, Source};
 use subyard_veranda::worker::NotSubmitted;
 use veranda_lib::askpass::Event;
 use veranda_lib::protected::Secret;
+use veranda_lib::secret_input::Deletion;
 
 pub struct PasswordDialog {
     dialog: Popup,
     title: gtk::Label,
     intro: gtk::Label,
+    warning: gtk::Label,
     steps: gtk::ListBox,
     question: gtk::Label,
     fields: gtk::ListBox,
@@ -40,6 +42,7 @@ impl PasswordDialog {
         let content = gtk::Box::new(Orientation::Vertical, 18);
         let title = heading("title-2");
         let intro = text("body");
+        let warning = text("warning");
         let (steps, fields) = (boxed(), boxed());
         // As long as the computer makes it: it scrolls, and the keyboard reaches it.
         let question = text("heading");
@@ -49,6 +52,7 @@ impl PasswordDialog {
             title.upcast_ref::<gtk::Widget>(),
             question.upcast_ref(),
             intro.upcast_ref(),
+            warning.upcast_ref(),
             steps.upcast_ref(),
             explained.upcast_ref(),
         ] {
@@ -76,6 +80,7 @@ impl PasswordDialog {
             dialog,
             title,
             intro,
+            warning,
             steps,
             question,
             fields,
@@ -120,7 +125,9 @@ impl PasswordDialog {
     fn set(&self, dialog: &Dialog, limit: usize) -> adw::PasswordEntryRow {
         set_text(&self.title, dialog.title);
         set_text(&self.intro, &dialog.intro);
-        let (first, more) = password::folded(&dialog.steps);
+        set_text(&self.warning, &dialog.warning);
+        self.warning.set_visible(!dialog.warning.is_empty());
+        let (first, more) = dialog.lines();
         let line = |step: &String| (step.clone(), String::new());
         fill(&self.steps, first.iter().map(line));
         if !more.is_empty() {
@@ -143,7 +150,7 @@ impl PasswordDialog {
         self.fields.set_visible(true);
         self.go_on
             .set_label(if dialog.stored { "_Save" } else { "C_ontinue" });
-        let field = Field::new(&dialog.label, limit, &self.error);
+        let field = Field::new(&dialog.label, limit, dialog.stored, &self.error);
         let row = field.row.clone();
         self.fields.append(&row);
         *self.field.borrow_mut() = Some(field);
@@ -252,9 +259,11 @@ struct Held {
     note: Rc<Note>,
     /// The note is about the last edit.
     noted: Cell<bool>,
+    /// The host stores what is typed, also a line break.
+    stored: bool,
 }
 impl Field {
-    fn new(label: &str, limit: usize, note: &Rc<Note>) -> Self {
+    fn new(label: &str, limit: usize, stored: bool, note: &Rc<Note>) -> Self {
         let row = adw::PasswordEntryRow::builder()
             .use_markup(false)
             .title(label)
@@ -268,6 +277,7 @@ impl Field {
             own: Cell::new(false),
             note: note.clone(),
             noted: Cell::new(false),
+            stored,
         });
         let to = held.clone();
         text.connect_insert_text(move |text, new, position| {
@@ -361,6 +371,13 @@ impl Held {
             text.set_text("");
             self.own.set(false);
             self.say(password::EMPTIED);
+        }
+        // What went wrong with the edit comes first.
+        if self.stored && !self.noted.get() {
+            let hint = secret::typed_line_break(&self.typed.borrow().secret());
+            if let Some(hint) = hint {
+                self.say(hint);
+            }
         }
     }
     fn say(&self, what: &str) {
@@ -517,8 +534,8 @@ impl Window {
         let limit = self.questions.borrow().limit();
         glib::spawn_future_local(async move {
             let read = move || {
-                let value = veranda_lib::secret_input::from_file(&path, limit)?;
-                Ok::<_, NativeError>((Source::new(path), value))
+                let (value, file) = veranda_lib::secret_input::from_file(&path, limit)?;
+                Ok::<_, NativeError>((Source::new(file), value))
             };
             let read = gio::spawn_blocking(read).await;
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
@@ -559,31 +576,32 @@ impl Window {
         let weak = self.weak.borrow().clone();
         question.connect_response(None, move |_, answer| {
             if let Some(view) = weak.upgrade().filter(|_| answer == "delete") {
-                view.delete_source(&source);
+                view.delete_source(source.clone());
             }
         });
         question.present(Some(&self.window));
     }
-    fn delete_source(&self, source: &Source) {
-        // It can have been removed by hand meanwhile.
-        let gone = match std::fs::remove_file(source.path()) {
-            Ok(()) => true,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        };
-        if !gone {
-            self.notice("The file could not be deleted.");
-            return;
-        }
-        let mut operation = self.operation.borrow_mut();
-        if let Some(operation) = operation
-            .as_mut()
-            .filter(|one| one.source() == Some(source))
-        {
-            operation.forget_source();
-        }
-        drop(operation);
-        self.render_operation();
-        self.notice("The file is deleted.");
+    /// Off the thread of the window: the file can be on a slow disk.
+    fn delete_source(&self, source: Source) {
+        let weak = self.weak.borrow().clone();
+        glib::spawn_future_local(async move {
+            let file = source.clone();
+            let end = gio::spawn_blocking(move || file.delete()).await;
+            let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {
+                return;
+            };
+            let (text, stays) = secret::deleted(end.unwrap_or(Deletion::Failed));
+            let mut operation = view.operation.borrow_mut();
+            let same = operation
+                .as_mut()
+                .filter(|one| !stays && one.source() == Some(&source));
+            if let Some(operation) = same {
+                operation.forget_source();
+            }
+            drop(operation);
+            view.render_operation();
+            view.notice(text);
+        });
     }
 
     /// The user wants no operation without a password. Nothing is repeated.

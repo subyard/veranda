@@ -5,7 +5,7 @@ use crate::transport::transport_tests::OwnerFixture;
 fn invented() -> Vec<u8> {
     b"INVENTED-".repeat(4)
 }
-fn code(result: Result<Secret, NativeError>) -> String {
+fn code<T>(result: Result<T, NativeError>) -> String {
     result.err().map_or("accepted".into(), |error| error.code)
 }
 
@@ -18,7 +18,7 @@ fn a_value_keeps_its_bytes_and_has_a_size() {
         bytes.truncate(invented().len());
         bytes.extend(line_break);
         std::fs::write(&path, &bytes).unwrap();
-        let read = from_file(&path, bytes.len()).unwrap();
+        let (read, _) = from_file(&path, bytes.len()).unwrap();
         assert!(read.expose() == bytes, "a file is not changed");
         assert_eq!(ends_with_line_break(&read), !line_break.is_empty());
         assert_eq!(code(from_file(&path, bytes.len() - 1)), "secret_too_long");
@@ -61,8 +61,59 @@ fn only_an_ordinary_file_is_read_and_no_error_names_it() {
         let (file, link) = (root.join("value"), root.join("link"));
         std::fs::write(&file, invented()).unwrap();
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert_eq!(from_file(&link, 100).unwrap().expose(), invented());
+        assert_eq!(from_file(&link, 100).unwrap().0.expose(), invented());
     }
+}
+
+/// A file of the user that was never sent must not be lost.
+#[cfg(unix)]
+#[test]
+fn only_the_file_that_was_read_is_deleted() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = OwnerFixture::new();
+    let root = fixture.store_root().parent().unwrap().to_owned();
+    let (path, moved) = (root.join("value"), root.join("moved"));
+    let read = || {
+        std::fs::write(&path, invented()).unwrap();
+        from_file(&path, 100).unwrap().1
+    };
+
+    let original = read();
+    assert!(original.deletable());
+    assert_eq!(original.delete(), Deletion::Done);
+    assert_eq!(original.delete(), Deletion::Missing);
+
+    // Another file of the same size took its name.
+    let original = read();
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::write(&path, vec![b'x'; invented().len()]).unwrap();
+    assert_eq!(original.delete(), Deletion::Changed);
+    assert!(path.exists() && moved.exists());
+
+    // The same file with other content of the same size.
+    std::fs::remove_file(&path).unwrap();
+    let original = read();
+    let before = std::fs::metadata(&path).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let later = before.modified().unwrap() + std::time::Duration::from_secs(1);
+    file.set_modified(later).unwrap();
+    assert_eq!(before.ino(), std::fs::metadata(&path).unwrap().ino());
+    assert_eq!(original.delete(), Deletion::Changed);
+
+    // A link took its name, which leads to the file itself.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&moved).unwrap();
+    let original = read();
+    std::fs::rename(&path, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &path).unwrap();
+    assert_eq!(original.delete(), Deletion::Changed);
+    assert!(path.is_symlink() && moved.exists());
+
+    // It was a link already when it was read.
+    let linked = from_file(&path, 100).unwrap().1;
+    assert!(!linked.deletable());
+    assert_eq!(linked.delete(), Deletion::Changed);
+    assert!(path.is_symlink() && moved.exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -93,7 +144,7 @@ fn no_copy_of_a_read_value_stays_in_memory() {
         Secret::new(value)
     };
     std::fs::write(&path, marked().expose()).unwrap();
-    let held = from_file(&path, 4096).unwrap();
+    let (held, _) = from_file(&path, 4096).unwrap();
     assert!(copies_in_memory(&masked) > 0, "the search finds it");
     drop(held);
     assert_eq!(copies_in_memory(&masked), 0, "after a use");

@@ -7469,7 +7469,10 @@ fn a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go() {
         fixture.shows(&format!("The file {name} on this computer still has it."))
     });
     assert_eq!(fixture.received(), Some(digest(&value)));
-    fixture.nowhere(&value);
+    // JSON writes a line break as two characters, so each line is looked for.
+    for line in value.lines() {
+        fixture.nowhere(line);
+    }
     fixture.press_bar("Delete file…");
     fixture.wait("the question", || fixture.shows(&format!("Delete {name}?")));
     assert!(file.exists());
@@ -7478,6 +7481,33 @@ fn a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go() {
     fixture.wait("the bar without it", || {
         fixture.button("Delete file…").is_none()
     });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_file_that_took_the_name_of_the_sent_one_is_not_deleted() {
+    let fixture = Fixture::that_stores(&["default"]);
+    let file = fixture.file_with(&invented());
+    fixture.secrets();
+    fixture.set("finish", "");
+    fixture.click("Replace example-token");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.choose(&file);
+    fixture.wait("the file", || fixture.shows("token.txt"));
+    fixture.click("Save");
+    fixture.wait("the result", || fixture.shows("still has it."));
+    fixture.press_bar("Delete file…");
+    fixture.wait("the question", || fixture.shows("Delete token.txt?"));
+    fs::rename(&file, file.with_file_name("moved.txt")).unwrap();
+    fixture.file_with("another key");
+    fixture.click("Delete file");
+    fixture.wait("what became of it", || {
+        fixture.shows("so it was not deleted")
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "another key");
+    assert!(fixture.button("Delete file…").is_none());
 }
 
 #[test]
@@ -7662,7 +7692,16 @@ fn the_dialogs_for_a_secret_fit_the_narrowest_window() {
     assert!(!confirms.has_focus(), "nobody knows who can read it");
     fixture.click("Enter value…");
     fixture.asked(SECRET);
+    assert!(fixture.shows("Somebody in the network of the whole organization"));
+    assert!(fixture.shows("Subyard does not say in a form Veranda knows who can read this."));
     fixture.fits_folded("the value");
+    let hint = "This value has a line break, which is stored too.";
+    fixture.field().set_text("invented");
+    assert!(!fixture.shows(hint));
+    fixture.field().set_text("invented\n");
+    assert!(fixture.shows(hint));
+    fixture.field().set_text("invented");
+    assert!(!fixture.shows(hint));
     let file = fixture.file_with("invented value with one line\n");
     fixture.choose(&file);
     fixture.wait("the note", || {

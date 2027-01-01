@@ -13,9 +13,6 @@ use std::sync::Arc;
 pub const LOCKED_KEY: &str =
     "The SSH key on this host is locked. Its passphrase cannot be entered in Veranda.";
 
-/// How [`Reader::text`] calls the host that answered.
-pub const OWN: &str = "This server";
-
 const MAX_LABEL: usize = 128;
 
 /// What `Client::credentials` read.
@@ -151,10 +148,11 @@ impl Ledger {
         &self.peers
     }
     fn names(&self) -> Names {
-        let own = self.own.iter().map(|own| (own, OWN));
-        let peers = self.peers.iter().map(|host| (&host.identity, &*host.name));
+        let own = self.own.iter().map(|own| (own, Who::Own));
+        let named = |host: &Host| Who::Named(host.name.clone());
+        let peers = self.peers.iter().map(|host| (&host.identity, named(host)));
         own.chain(peers)
-            .filter_map(|(identity, name)| Some((identity.actor_id.clone()?, name.into())))
+            .filter_map(|(identity, who)| Some((identity.actor_id.clone()?, who)))
             .collect()
     }
 }
@@ -454,8 +452,8 @@ impl Origin {
     }
 }
 
-/// Names of the hosts that share credentials, by the ID that a plan uses.
-pub(crate) type Names = Vec<(String, String)>;
+/// The hosts that share credentials, by the ID that a plan uses.
+pub(crate) type Names = Vec<(String, Who)>;
 
 /// Without an answer the hosts are shown by their IDs. Blocks.
 pub(crate) fn names(client: &Client, connection: &Option<String>) -> Names {
@@ -472,7 +470,15 @@ pub struct Readers {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reader {
     id: String,
-    name: Option<String>,
+    who: Who,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The host that made the plan. A name could belong to another host too.
+    Own,
+    /// Another host by its name, which can be that of a second one.
+    Named(String),
+    Unknown,
 }
 impl Readers {
     /// A plan without any line is refused.
@@ -497,9 +503,9 @@ impl Readers {
             hosts.push(Reader {
                 id: id.into(),
                 // Two hosts with one ID are not told apart.
-                name: match (found.next(), found.next()) {
-                    (Some((_, name)), None) => Some(name.clone()),
-                    _ => None,
+                who: match (found.next(), found.next()) {
+                    (Some((_, who)), None) => who.clone(),
+                    _ => Who::Unknown,
                 },
             });
         }
@@ -523,12 +529,8 @@ impl Reader {
     pub fn id(&self) -> &str {
         &self.id
     }
-    /// The name that Veranda knows, or the ID beside an unknown host.
-    pub fn text(&self) -> String {
-        match &self.name {
-            Some(name) => name.clone(),
-            None => format!("Unknown host ({})", self.id),
-        }
+    pub fn who(&self) -> &Who {
+        &self.who
     }
 }
 

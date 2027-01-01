@@ -330,6 +330,8 @@ pub struct Dialog {
     pub title: &'static str,
     pub intro: String,
     pub steps: Vec<String>,
+    /// What the plan warned about.
+    pub warning: String,
     /// Another question of this computer than the one for the password, marked as its words.
     pub question: Option<String>,
     /// Of the one hidden field.
@@ -345,6 +347,15 @@ pub struct Dialog {
     pub stored: bool,
 }
 impl Dialog {
+    /// The steps that are shown at once, and those that are folded. Who can read a value is never
+    /// folded: the list scrolls, and the field stays below it.
+    pub fn lines(&self) -> (&[String], &[String]) {
+        if self.stored {
+            (&self.steps, &[])
+        } else {
+            folded(&self.steps)
+        }
+    }
     /// For a question of this computer. `works` may have other operations too.
     pub fn local<'a>(question: &Question, works: impl IntoIterator<Item = &'a Work>) -> Self {
         let waiting: Vec<_> = works
@@ -404,6 +415,7 @@ impl Dialog {
             title: "Administrator password needed",
             intro,
             steps,
+            warning: String::new(),
             question: None,
             label: format!("Administrator password of {place}"),
             error: None,

@@ -91,7 +91,7 @@ of such a setting asks whether to save only on this host or on all hosts that sh
 Keys and secrets shows this connection, the servers that the host knows, the hosts that it exchanges secrets
 with and the fingerprints of their keys, and the secrets by name. `Sync now` is a plan. `Add secret…` and `Replace…`
 first show in a plan who can read the value and then ask for it, in a hidden field or from a file. It is sent once and
-shown nowhere. After a file was stored, Veranda offers to delete it.
+shown nowhere. After a file was stored, Veranda offers to delete it, and deletes it only if it is still the same file.
 An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
 the exceptions; it is changed with Subyard on the host.
 
@@ -312,6 +312,7 @@ for check in \
   the_password_dialog_fits_the_narrowest_window \
   a_secret_is_named_reviewed_and_then_entered_once \
   a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
+  a_file_that_took_the_name_of_the_sent_one_is_not_deleted \
   a_form_that_the_host_changes_keeps_no_value_under_another_name \
   a_project_asks_for_github_only_where_the_host_has_no_connection \
   a_value_whose_answer_is_lost_stays_unconfirmed \

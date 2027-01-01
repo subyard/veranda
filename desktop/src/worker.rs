@@ -124,6 +124,7 @@ pub enum Update {
     },
     /// What the host shows of the value of this request.
     ValueLooked {
+        number: u64,
         request: u64,
         look: Look,
     },
@@ -1567,11 +1568,15 @@ impl Worker {
         true
     }
     /// Asks the host what became of a value, as `verify` does for any other operation.
-    pub fn look(&self, request: u64, purpose: Arc<Purpose>) {
+    pub fn look(&self, request: u64, number: u64, purpose: Arc<Purpose>) {
         let replies = self.updates.clone();
         thread::spawn(move || {
             let look = purpose.look();
-            let _ = replies.send_blocking(Update::ValueLooked { request, look });
+            let _ = replies.send_blocking(Update::ValueLooked {
+                request,
+                number,
+                look,
+            });
         });
     }
     /// Asks which steps of the connections of a yard are done.

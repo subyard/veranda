@@ -10,12 +10,28 @@ const KEY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 fn words(words: &[&str]) -> Vec<String> {
     words.iter().map(|&word| word.into()).collect()
 }
-fn sheet(hosts: &[(&str, &str)], warning: Option<&str>, again: bool) -> Sheet {
+fn named(name: &str) -> Who {
+    Who::Named(name.into())
+}
+fn sheet(hosts: &[(&str, Who)], other: &[&str], warning: Option<&str>, again: bool) -> Sheet {
+    at(Place::Server("atlas"), hosts, other, warning, again)
+}
+fn at(
+    place: Place,
+    hosts: &[(&str, Who)],
+    other: &[&str],
+    warning: Option<&str>,
+    again: bool,
+) -> Sheet {
     let hosts = Hosts {
-        named: hosts.iter().map(|(id, who)| (*id, (*who).into())).collect(),
+        known: hosts.iter().map(|(id, who)| (*id, who)).collect(),
+        other: &words(other),
         warning,
     };
-    Sheet::new("API_TOKEN", hosts, again, Place::Server("atlas"))
+    Sheet::new("API_TOKEN", hosts, again, place)
+}
+fn steps(sheet: &Sheet, place: Place) -> Vec<String> {
+    sheet.dialog(place, "operation-1", Instant::now()).steps
 }
 
 #[test]
@@ -39,7 +55,8 @@ fn only_a_request_that_needs_a_value_asks_for_one() {
 #[test]
 fn the_dialog_says_where_the_value_goes_and_who_can_read_it() {
     let sheet = sheet(
-        &[("host-1", credentials::OWN), ("host-2", "nova")],
+        &[("host-1", Who::Own), ("host-2", named("nova"))],
+        &[],
         None,
         false,
     );
@@ -61,22 +78,72 @@ fn the_dialog_says_where_the_value_goes_and_who_can_read_it() {
 
 #[test]
 fn this_computer_is_no_server() {
-    let hosts = Hosts {
-        named: vec![("host-1", credentials::OWN.into())],
-        warning: None,
-    };
-    let sheet = Sheet::new("API_TOKEN", hosts, false, Place::Here);
+    let sheet = at(Place::Here, &[("host-1", Who::Own)], &[], None, false);
     let dialog = sheet.dialog(Place::Here, "operation-1", Instant::now());
     assert_eq!(dialog.steps, ["This computer can read the value."]);
     assert_eq!(dialog.intro, "API_TOKEN, to be stored on this computer.");
 }
 
 #[test]
+fn hosts_of_one_name_are_told_apart_by_their_ids() {
+    let server = Place::Server("atlas");
+    let hosts = [
+        ("host-1", Who::Own),
+        ("host-2", named("atlas")),
+        ("host-3", named("nova")),
+        ("host-4", named("nova")),
+        ("host-5", named("This server")),
+        ("host-6", Who::Unknown),
+    ];
+    assert_eq!(
+        steps(&at(server, &hosts, &[], None, false), server),
+        [
+            "atlas can read the value.",
+            "atlas (host-2) can read the value.",
+            "nova (host-3) can read the value.",
+            "nova (host-4) can read the value.",
+            "This server can read the value.",
+            "Unknown host (host-6) can read the value.",
+        ]
+    );
+    // A name does not make another host this computer.
+    let hosts = [("host-1", Who::Own), ("host-2", named("This computer"))];
+    assert_eq!(
+        steps(&at(Place::Here, &hosts, &[], None, false), Place::Here),
+        [
+            "This computer can read the value.",
+            "This computer (host-2) can read the value."
+        ]
+    );
+}
+
+#[test]
+fn the_dialog_folds_no_reader_and_repeats_what_the_plan_said() {
+    let ids: Vec<_> = (0..9).map(|at| format!("host-{at}")).collect();
+    let hosts: Vec<_> = ids.iter().map(|id| (&**id, named(id))).collect();
+    let other = "Somebody else can read the value";
+    let sheet = sheet(
+        &hosts,
+        &[other],
+        Some("Nobody knows who can read it."),
+        true,
+    );
+    let dialog = sheet.dialog(Place::Server("atlas"), "operation-1", Instant::now());
+    let (shown, folded) = dialog.lines();
+    assert_eq!((shown.len(), folded.len()), (10, 0));
+    assert_eq!(shown[9], wording::consequence(other));
+    for warning in &sheet.warnings {
+        assert!(dialog.warning.contains(warning.as_str()), "{warning}");
+    }
+    assert_eq!(sheet.warnings.len(), 2);
+}
+
+#[test]
 fn unclear_readers_and_a_second_secret_of_one_name_are_warned_about() {
-    let unclear = sheet(&[], Some("Nobody knows who can read it."), false);
+    let unclear = sheet(&[], &[], Some("Nobody knows who can read it."), false);
     assert!(unclear.guarded);
     assert_eq!(unclear.warnings, ["Nobody knows who can read it."]);
-    let twice = sheet(&[("host-1", "nova")], None, true);
+    let twice = sheet(&[("host-1", named("nova"))], &[], None, true);
     assert!(!twice.guarded);
     assert!(twice.warnings[0].starts_with("There is a secret with the name API_TOKEN already."));
 }
@@ -95,8 +162,30 @@ fn an_unproven_end_sends_the_user_to_the_host_and_a_proven_one_to_a_new_plan() {
     assert!(cancelled().text.ends_with("Nothing was changed."));
 }
 
-fn storing() -> Operation<()> {
-    let arguments = words(&["rotate", "cred-1"]);
+/// A file in a folder of its own, which goes at the end of the test.
+struct Folder(std::path::PathBuf);
+impl Folder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("veranda-{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("token.txt"), "invented").unwrap();
+        Self(folder)
+    }
+    fn read(&self, name: &str) -> Source {
+        let (_, file) = veranda_lib::secret_input::from_file(&self.0.join(name), 100).unwrap();
+        Source::new(file)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn storing(source: Option<Source>) -> Operation<()> {
+    change(&["rotate", "cred-1"], "API_TOKEN", source)
+}
+fn change(arguments: &[&str], name: &str, source: Option<Source>) -> Operation<()> {
+    let arguments = words(arguments);
     let place = task::Place {
         host: "atlas",
         yard: None,
@@ -126,10 +215,16 @@ fn storing() -> Operation<()> {
         project: None,
     };
     let mut op = Operation::planning(ask, task);
+    let hosts = Hosts {
+        known: vec![],
+        other: &[],
+        warning: None,
+    };
     op.takes_value(Value {
-        sheet: sheet(&[("host-1", "nova")], None, false),
+        sheet: Sheet::new(name, hosts, false, Place::Server("atlas")),
         purpose: None,
-        source: Some(Source::new("downloads/token.txt".into())),
+        source,
+        looks: 0,
     });
     op
 }
@@ -142,23 +237,50 @@ fn look(finding: Finding) -> Look {
 
 #[test]
 fn a_replaced_secret_is_called_by_its_name() {
-    assert_eq!(storing().task.title, "Replace secret API_TOKEN on atlas");
+    let titles = |op: Operation<()>| [op.task.title, op.task.doing, op.task.done];
+    assert_eq!(
+        titles(storing(None)),
+        [
+            "Replace secret API_TOKEN on atlas",
+            "Replacing secret API_TOKEN on atlas",
+            "Replaced secret API_TOKEN on atlas"
+        ]
+    );
+    // A name is never taken for the words around it.
+    for name in ["for a secret store", "x a secret y"] {
+        let added = change(&["add", name], name, None);
+        assert_eq!(added.task.title, format!("Add secret {name} on atlas"));
+        let replaced = change(&["rotate", "cred-1"], name, None);
+        assert_eq!(
+            replaced.task.title,
+            format!("Replace secret {name} on atlas")
+        );
+    }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_file_is_offered_for_deletion_only_when_the_host_shows_the_value() {
+    let folder = Folder::new("offered");
     for (outcome, finding, offered) in [
         (Outcome::Completed, Finding::Confirmed, true),
         (Outcome::Completed, Finding::Denied, false),
         (Outcome::Completed, Finding::Unread, false),
         (Outcome::Unknown, Finding::Confirmed, false),
     ] {
-        let mut op = storing();
+        let mut op = storing(Some(folder.read("token.txt")));
         op.phase = Phase::Finished;
         op.outcome = Some(outcome);
-        assert!(!op.looked(2, look(Finding::Confirmed)), "another request");
-        assert!(op.looked(1, look(finding.clone())));
-        assert!(!op.looked(1, look(Finding::Confirmed)), "answered once");
+        let number = op.look().unwrap();
+        assert!(
+            !op.looked(2, number, look(Finding::Confirmed)),
+            "another request"
+        );
+        assert!(op.looked(1, number, look(finding.clone())));
+        assert!(
+            !op.looked(1, number, look(Finding::Confirmed)),
+            "answered once"
+        );
         assert_eq!(op.source().is_some(), offered, "{finding:?}");
         let bar = op.bar(false).unwrap();
         let delete = bar
@@ -168,7 +290,7 @@ fn the_file_is_offered_for_deletion_only_when_the_host_shows_the_value() {
         assert_eq!(delete, offered, "{finding:?}");
         if offered {
             assert!(bar.detail.contains("token.txt"));
-            assert!(!bar.detail.contains("downloads"));
+            assert!(!bar.detail.contains("veranda-offered"));
             op.forget_source();
             assert!(op.source().is_none());
         }
@@ -178,28 +300,55 @@ fn the_file_is_offered_for_deletion_only_when_the_host_shows_the_value() {
 #[cfg(unix)]
 #[test]
 fn a_link_is_not_offered_because_the_file_behind_it_would_stay() {
-    let folder = std::env::temp_dir().join(format!("veranda-link-{}", std::process::id()));
-    std::fs::create_dir(&folder).unwrap();
-    let (file, link) = (folder.join("token.txt"), folder.join("link.txt"));
-    std::fs::write(&file, "invented").unwrap();
-    std::os::unix::fs::symlink(&file, &link).unwrap();
-    for (path, offered) in [(file, true), (link, false)] {
-        let mut op = storing();
-        op.root.secret.as_mut().unwrap().source = Some(Source::new(path));
+    let folder = Folder::new("link");
+    std::os::unix::fs::symlink(folder.0.join("token.txt"), folder.0.join("link.txt")).unwrap();
+    for (name, offered) in [("token.txt", true), ("link.txt", false)] {
+        let mut op = storing(Some(folder.read(name)));
         op.phase = Phase::Finished;
         op.outcome = Some(Outcome::Completed);
-        assert!(op.looked(1, look(Finding::Confirmed)));
+        let number = op.look().unwrap();
+        assert!(op.looked(1, number, look(Finding::Confirmed)));
         assert_eq!(op.source().is_some(), offered);
     }
-    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn only_the_answer_to_the_newest_look_counts() {
+    let mut op = storing(None);
+    op.phase = Phase::Finished;
+    op.outcome = Some(Outcome::Unknown);
+    let first = op.look().unwrap();
+    // "Refresh state" was pressed before the host answered.
+    op.finding = None;
+    let second = op.look().unwrap();
+    assert!(!op.looked(1, first, look(Finding::Denied)));
+    assert!(op.finding.is_none());
+    assert!(op.looked(1, second, look(Finding::Confirmed)));
+    assert_eq!(op.finding, Some(Finding::Confirmed));
+    assert_eq!(op.look(), None, "it is known");
+}
+
+#[test]
+fn a_file_that_was_not_deleted_is_not_called_deleted() {
+    for (end, text, stays) in [
+        (Deletion::Done, "is deleted", false),
+        (Deletion::Missing, "not in its folder", false),
+        (Deletion::Changed, "was not deleted", false),
+        (Deletion::Failed, "could not be deleted", true),
+    ] {
+        let said = deleted(end);
+        assert!(said.0.contains(text), "{}", said.0);
+        assert_eq!(said.1, stays);
+    }
 }
 
 #[test]
 fn an_unknown_outcome_stays_unknown_whatever_the_host_shows() {
-    let mut op = storing();
+    let mut op = storing(None);
     op.phase = Phase::Finished;
     op.outcome = Some(Outcome::Unknown);
-    assert!(op.looked(1, look(Finding::Confirmed)));
+    let number = op.look().unwrap();
+    assert!(op.looked(1, number, look(Finding::Confirmed)));
     assert_eq!(op.outcome, Some(Outcome::Unknown));
     let bar = op.bar(false).unwrap();
     assert!(bar.detail.contains("unconfirmed"), "{}", bar.detail);
@@ -271,4 +420,13 @@ fn only_a_one_line_file_is_asked_about_its_line_break() {
     assert!(said("invented\n"));
     assert!(!said("invented"));
     assert!(!said("-----BEGIN-----\ninvented\n-----END-----\n"));
+}
+
+#[test]
+fn a_line_break_in_the_field_is_told() {
+    let said = |text: &str| typed_line_break(&protected::Secret::new(text.into())).is_some();
+    assert!(!said("invented"));
+    for text in ["invented\n", "invented\r\n", "inven\nted", "\ninvented"] {
+        assert!(said(text), "{text:?}");
+    }
 }

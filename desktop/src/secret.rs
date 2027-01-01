@@ -5,16 +5,16 @@ use crate::repository::{key_row, KeyRow};
 use crate::result::Finding;
 use crate::status::Icon;
 use crate::wording;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use veranda_lib::actions::Place;
 use veranda_lib::client::Client;
-use veranda_lib::credentials::{self, Change, Credential, Identity, Ledger, Readers, Seen};
+use veranda_lib::credentials::{self, Change, Credential, Identity, Ledger, Readers, Seen, Who};
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::profile_setup::{self, Progress, Setup, Step};
 use veranda_lib::protected;
 use veranda_lib::protocol::PostQuantum;
+use veranda_lib::secret_input::{Deletion, Original};
 
 /// A request whose plan needs a value. Its command and arguments say everything about it, so it is
 /// planned again like any other.
@@ -95,16 +95,18 @@ impl Purpose {
         }
     }
 }
-/// The hosts that can read a value, each with its ID and how it is called.
+/// The hosts that can read a value, each with its ID, and what else the plan says.
 struct Hosts<'a> {
-    named: Vec<(&'a str, String)>,
+    known: Vec<(&'a str, &'a Who)>,
+    other: &'a [String],
     warning: Option<&'a str>,
 }
 impl<'a> From<&'a Readers> for Hosts<'a> {
     fn from(readers: &'a Readers) -> Self {
-        let named = |reader: &'a credentials::Reader| (reader.id(), reader.text());
+        let known = |reader: &'a credentials::Reader| (reader.id(), reader.who());
         Self {
-            named: readers.hosts().iter().map(named).collect(),
+            known: readers.hosts().iter().map(known).collect(),
+            other: readers.other(),
             warning: readers.warning(),
         }
     }
@@ -138,21 +140,33 @@ pub struct Sheet {
     name: String,
     /// A line of the plan as Veranda would show it, and the same with the name of the host.
     readers: Vec<(String, String)>,
+    /// Every other line of the plan, which can name readers too.
+    other: Vec<String>,
     pub warnings: Vec<String>,
     /// Nobody can say who will read the value, so the safe answer has the focus.
     pub guarded: bool,
 }
 impl Sheet {
     fn new(name: &str, hosts: Hosts<'_>, again: bool, place: Place) -> Self {
-        let named = |(id, who): &(&str, String)| {
+        let own = match place {
+            Place::Here => "This computer",
+            Place::Server(name) => name,
+        };
+        let called = |name: &str| {
+            let same = |(_, who): &&(&str, &Who)| matches!(who, Who::Named(other) if other == name);
+            hosts.known.iter().filter(same).count()
+        };
+        let named = |(id, who): &(&str, &Who)| {
             let line = |who: &str| format!("{who} can read the value");
-            let who = match (who.as_str(), place) {
-                (credentials::OWN, Place::Here) => "This computer",
-                (credentials::OWN, Place::Server(name)) => name,
-                (who, _) => who,
+            let who = match who {
+                Who::Own => own.to_owned(),
+                // Another host can have the name of this one, or two of them the same.
+                Who::Named(name) if name == own || called(name) > 1 => format!("{name} ({id})"),
+                Who::Named(name) => name.clone(),
+                Who::Unknown => format!("Unknown host ({id})"),
             };
             let raw = wording::consequence(&line(&format!("host {id}")));
-            (raw, format!("{}.", line(who)))
+            (raw, format!("{}.", line(&who)))
         };
         let mut warnings: Vec<_> = hosts.warning.map(str::to_owned).into_iter().collect();
         let guarded = !warnings.is_empty();
@@ -161,7 +175,12 @@ impl Sheet {
         }
         Self {
             name: name.into(),
-            readers: hosts.named.iter().map(named).collect(),
+            readers: hosts.known.iter().map(named).collect(),
+            other: hosts
+                .other
+                .iter()
+                .map(|line| wording::consequence(line))
+                .collect(),
             warnings,
             guarded,
         }
@@ -185,7 +204,11 @@ impl Sheet {
         Dialog {
             title: "Enter the secret",
             intro: format!("{}, to be stored on {place}.", self.name),
-            steps: self.readers.iter().map(|(_, named)| named.clone()).collect(),
+            steps: {
+                let readers = self.readers.iter().map(|(_, named)| named);
+                readers.chain(&self.other).cloned().collect()
+            },
+            warning: self.warnings.join("\n"),
             question: None,
             label: "Secret value".into(),
             error: None,
@@ -234,32 +257,42 @@ pub fn ended(error: &NativeError, unchanged: bool) -> Told {
 
 /// A file whose content was sent, which the user may not want to keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    path: PathBuf,
-    /// Deleting a link would leave the value where it leads.
-    link: bool,
-}
+pub struct Source(Original);
 impl Source {
-    /// Asks the disk, so it can block.
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            link: path.is_symlink(),
-            path,
-        }
+    pub fn new(file: Original) -> Self {
+        Self(file)
     }
+    /// Only a file that can be known again is offered for deletion.
     pub fn can_go(&self) -> bool {
-        !self.link
+        self.0.deletable()
     }
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Blocks.
+    pub fn delete(&self) -> Deletion {
+        self.0.delete()
     }
     pub fn name(&self) -> String {
-        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        let path = self.0.path();
+        let name = path.file_name().unwrap_or(path.as_os_str());
         name.to_string_lossy().into_owned()
     }
     /// After the host has shown that the value is there.
     pub fn left(&self) -> String {
         format!("The file {} on this computer still has it.", self.name())
+    }
+}
+/// What became of the file, and whether it can still be deleted from here.
+pub fn deleted(end: Deletion) -> (&'static str, bool) {
+    match end {
+        Deletion::Done => ("The file is deleted.", false),
+        Deletion::Missing => (
+            "The file is not in its folder any more. If it was moved, it still has the value.",
+            false,
+        ),
+        Deletion::Changed => (
+            "The file has changed since Veranda read it, so it was not deleted.",
+            false,
+        ),
+        Deletion::Failed => ("The file could not be deleted.", true),
     }
 }
 /// Beside a chosen file. A token does not have the line break that many programs write; a key of
@@ -269,6 +302,13 @@ pub fn line_break(value: &protected::Secret) -> Option<&'static str> {
     let one_line = bytes.iter().filter(|byte| **byte == b'\n').count() == 1;
     (one_line && veranda_lib::secret_input::ends_with_line_break(value)).then_some(
         "This file ends with a line break, which is stored too. Tokens and passwords usually have none: enter the value instead if it should not.",
+    )
+}
+/// Beside the field, which shows only dots: a pasted value can bring a line break along.
+pub fn typed_line_break(value: &protected::Secret) -> Option<&'static str> {
+    let breaks = value.expose().iter().any(|byte| b"\r\n".contains(byte));
+    breaks.then_some(
+        "This value has a line break, which is stored too. Tokens and passwords usually have none.",
     )
 }
 

@@ -233,7 +233,9 @@ engines that offer the streams.
 
 - [`secret_input.rs`](../client/src/secret_input.rs) makes a `Secret` of a file, which
   is read once and only if it is a regular one or a link to one. The bytes are not changed: the contract stores exactly
-  what is sent. `ends_with_line_break` is for a hint.
+  what is sent. `ends_with_line_break` is for a hint. `Original` knows the file again by its device, inode, size and
+  modification time, taken from the open file, and deletes only that one. A link, or a system without such an
+  identity, gives nothing to delete.
 - [`credentials.rs`](../client/src/credentials.rs) reads `credential.status` and plans `keys add` and
   `keys rotate`. The list is read before every plan, so an addition shows the credentials that already
   have its name. After an unknown outcome the change is called unconfirmed, and the list is read again and
@@ -248,8 +250,10 @@ engines that offer the streams.
   `progress` tells which steps are done, open or not known, and offers only a step that is known to be
   open after steps that are known to be done. A plan of `profile setup` without fields and without
   changes means connected. A plan that the host refuses with `plan_failed` proves nothing, but a host without a
-  connection answers so: the form comes first, and the host refuses a second connection. That
-  `convergence` of the profile covers the mode of Git is an assumption, which only `applied` makes.
+  connection answers so: the form comes first, and the host refuses a second connection.
+  `convergence` is `current` only if the check of the profile found nothing to change in the running yard. In Subyard
+  0.44.0 and 0.45.0 that check compares what Git in the yard has with the saved mode, so `applied` takes it for that.
+  It proves no access to a repository, and the texts claim none.
 - `Readers` finds the hosts that can read the secret in the consequences of the plan by one exact line,
   `host ID can read the value`, and names them from `credential.status`. All other lines are shown
   unchanged. If no line has this form, the plan is shown with a warning, because a later Subyard may word
@@ -262,11 +266,15 @@ ordinary review, the saved intent, then the dialog of `Queue` with its one `Repl
 [`desktop/src/secret.rs`](../desktop/src/secret.rs) has its texts. `Sheet` names the readers in the lines of the host and in
 the dialog, and `Dialog::stored` turns on the file, whose line breaks are kept. A file is read off the GTK thread and
 counts only if the same question is still open. After the end `Purpose::look` reads the host, also after an unknown
-outcome, which stays unknown whatever the host shows. Only a confirmed value offers to delete its file.
+outcome, which stays unknown whatever the host shows. Each look has a number, and only the answer to the newest
+counts. Only a confirmed value offers to delete its file. A host is the own one by `Who::Own` and never by a name; two
+hosts of one name get their IDs. The dialog repeats the warnings of the plan and folds no line about the readers.
 
 [`desktop/src/connection.rs`](../desktop/src/connection.rs) turns the progress of a connection into one button and
 the switch. The switch shows what is saved, and its press asks for the first open step. The progress is read only while
-Environments is open, in a queue of its own, because the host makes a plan for the answer.
+Environments or the dialog for a new project is open, in a queue of its own, because the host makes a plan for the
+answer. That dialog leads to the form only after the host answered that it has no connection. The rows of the form
+belong to one `Form`: if the host changes it, they are made again and are empty.
 
 ## Administrator password
 

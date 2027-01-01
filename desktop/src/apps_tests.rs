@@ -349,7 +349,7 @@ fn each_state_of_herdr_has_its_sentence_and_button() {
             |yard| yard.access["computers"] = json!([]),
             "The key of this computer is missing in this yard.",
             Attention,
-            Some(("Allow this computer…", "Do(Allow)")),
+            Some(("Allow computer…", "Do(Allow)")),
         ),
         (
             |_| {},
@@ -473,7 +473,7 @@ fn vs_code_needs_itself_its_extension_and_the_key() {
             |yard| yard.access["computers"] = json!([]),
             "The key of this computer is missing in this yard.",
             Attention,
-            Some("Allow this computer…"),
+            Some("Allow computer…"),
         ),
         (
             |yard| yard.connections.keys = None,
@@ -908,7 +908,10 @@ fn the_computers_with_access_are_listed_and_one_can_be_taken_out() {
     );
     let plan = people[1].remove.as_ref().unwrap();
     assert_eq!(words(plan), format!("access revoke {other}"));
-    assert_eq!(plan.fingerprint.as_deref(), Some(other));
+    assert_eq!(
+        plan.fingerprint.as_deref(),
+        Some(&*format!("phone · {other}"))
+    );
     assert!(plan.ends().is_some());
     assert_eq!(page.others, None);
     yard.access["otherKeys"] = json!(2);

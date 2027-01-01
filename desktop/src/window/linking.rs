@@ -178,7 +178,10 @@ impl Window {
             return;
         }
         let Some(target) = self.target(&key) else {
-            self.notice(operations::GONE);
+            // Nobody asked for a look by the way.
+            if !matches!(job, Job::Look { ask: false }) {
+                self.notice(operations::GONE);
+            }
             return;
         };
         let serial = self.linking.serial.get() + 1;
@@ -554,16 +557,16 @@ impl Window {
         self.render();
     }
     /// The link is in the clipboard for a minute, unless something else gets there.
-    fn copy_link(&self, link: &protected::Secret) {
+    fn copy_link(&self, link: &protected::Secret) -> bool {
         let Ok(text) = std::str::from_utf8(link.expose()) else {
             self.notice("The pairing link cannot be copied.");
-            return;
+            return false;
         };
         let clipboard = self.window.clipboard();
         let content = gtk::gdk::ContentProvider::for_value(&text.to_value());
         if clipboard.set_content(Some(&content)).is_err() {
             self.notice("The pairing link cannot be copied.");
-            return;
+            return false;
         }
         self.notice("Copied the pairing link. It leaves the clipboard after one minute.");
         glib::timeout_add_local_once(LINK_STAYS, move || {
@@ -571,6 +574,16 @@ impl Window {
                 let _ = clipboard.set_content(gtk::gdk::ContentProvider::NONE);
             }
         });
+        true
+    }
+    /// What came of the link is the result of its operation, which the host cannot show.
+    fn paired(&self, id: Option<&str>) {
+        if let Some(operation) = self.operation.borrow_mut().as_mut() {
+            if id.is_some() && operation.operation_id.as_deref() == id {
+                operation.confirmed_by_reading();
+            }
+        }
+        self.render_operation();
     }
 
     /// An operation ended. It may be one that something waits for.
@@ -649,6 +662,9 @@ impl Window {
             }
             Update::Paired { id, paired } => {
                 let asked = self.linking.pairing.take();
+                if matches!(*paired, orca::Paired::Added(_)) {
+                    self.paired(Some(&id));
+                }
                 if let Some((_, key, yard)) = asked.filter(|(asked, ..)| *asked == id) {
                     self.came_out(&key, None, linking::paired(&paired, &yard));
                     if self.is_open(&key) {
@@ -657,7 +673,12 @@ impl Window {
                     self.render_pages();
                 }
             }
-            Update::PairingLink(link) => self.copy_link(&link),
+            Update::PairingLink(link) => {
+                let asked = self.linking.pairing.take();
+                let copied = self.copy_link(&link);
+                let id = asked.as_ref().map(|(id, ..)| id.as_str());
+                self.paired(id.filter(|_| copied));
+            }
             _ => {}
         }
     }

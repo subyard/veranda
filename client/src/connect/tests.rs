@@ -2536,3 +2536,22 @@ fn the_paths_of_the_module_stay_in_its_directory() {
     assert_eq!(fs::read_dir(&place.0).unwrap().count(), 1);
     assert!(Path::new(route.via().split(' ').nth(2).unwrap()).starts_with(&place.0));
 }
+
+#[test]
+fn the_list_of_the_yard_decides_about_a_key() {
+    let fixture = include_str!("../../../contract/yard-rpc/v1/fixtures/access-list.json");
+    let answer: Value = serde_json::from_str(fixture).unwrap();
+    let mut list = answer["result"].clone();
+    let listed = |list: &Value| {
+        let access: crate::access::Access = serde_json::from_value(list.clone()).unwrap();
+        Listed::of(&access)
+    };
+    let print = |place: usize| list["computers"][place]["fingerprint"].as_str().unwrap();
+    let now = listed(&list);
+    assert_eq!(now.access(print(0)), Access::Active);
+    assert_eq!(now.access(print(1)), Access::Stale);
+    // The yard accepts one more key that the list leaves out.
+    assert_eq!(now.access("SHA256:other"), Access::Unknown);
+    list["otherKeys"] = json!(0);
+    assert_eq!(listed(&list).access("SHA256:other"), Access::NotListed);
+}

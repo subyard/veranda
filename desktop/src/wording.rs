@@ -942,6 +942,8 @@ mod tests {
             "Use `it`",
             "Subyard says: “fine” but SSH_PORT",
             "Subyard says: “no end",
+            "SHA256:deadbeef",
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA deadbeef",
         ] {
             assert!(detector::raw(text, &[]).is_some(), "{text}");
         }
@@ -949,6 +951,7 @@ mod tests {
             "Starts the yard web.",
             "Subyard says: “run yard init --x SSH_PORT”",
             "SSH and 100000 files – 1234 of them.",
+            "phone · SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ] {
             assert_eq!(detector::raw(text, &[]), None);
         }

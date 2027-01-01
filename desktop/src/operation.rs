@@ -1,6 +1,6 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
 use crate::follow_ups::Left;
-use crate::linking::{After, Pair};
+use crate::linking::{After, Pair, To};
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
 use crate::result::{self, Finding, Target};
 use crate::shared::Unsent;
@@ -714,7 +714,12 @@ impl<P> Operation<P> {
             Some(Finding::Confirmed) => (
                 Icon::Ok,
                 task.done.clone(),
-                "The host shows the result.".into(),
+                match self.pair.as_ref().map(|pair| &pair.to) {
+                    None => "The host shows the result.",
+                    Some(To::Orca(_)) => "Orca lists it now.",
+                    Some(To::Clipboard) => "The link stays in the clipboard for one minute.",
+                }
+                .into(),
                 &[Button::Dismiss][..],
             ),
             Some(Finding::Silent) => (

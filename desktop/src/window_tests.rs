@@ -28,7 +28,7 @@ def has_access():
         with open(path('access')) as source: return json.load(source)
     except FileNotFoundError: return None
 # The login of an app to a yard.
-if remote and sys.argv[1] == '-F' and '-T' in sys.argv:
+if remote and sys.argv[1] == '-F' and '/apps/' in sys.argv[2]:
     if os.path.exists(path('login-failure')):
         sys.stderr.write(open(path('login-failure')).read())
         sys.exit(255)

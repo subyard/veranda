@@ -34,6 +34,7 @@ const NAMES: &[&str] = &[
     "lab-one",
     "lab-two",
     "my-phone",
+    "old-laptop",
     "other",
     "qemu-system-x86",
     "read-only",
@@ -48,6 +49,7 @@ const NAMES: &[&str] = &[
     "web-one",
     "web-two",
     "work",
+    "work-laptop",
     "work-one",
     "work-two",
     "yard-00",
@@ -95,6 +97,18 @@ const PHRASES: &[&str] = &[
     "takes effect after yard",
 ];
 
+/// Users compare the fingerprint of a key, so it is shown as it is. Its letters can look like an ID.
+fn without_fingerprints(text: &str) -> String {
+    let mut pieces = text.split("SHA256:");
+    let mut own = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let print = |c: &char| c.is_ascii_alphanumeric() || "+/".contains(*c);
+        let length = piece.chars().take_while(print).count();
+        own += if length == 43 { &piece[43..] } else { piece };
+    }
+    own
+}
+
 /// The first thing in a text that is none for a user. `settings` are the names that the host has
 /// for its settings.
 pub fn raw(text: &str, settings: &[String]) -> Option<String> {
@@ -139,6 +153,7 @@ pub fn raw(text: &str, settings: &[String]) -> Option<String> {
     }) {
         return Some(option.into());
     }
+    let own = without_fingerprints(&own);
     let parts = own.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
     for part in parts.filter(|part| !NAMES.contains(part)) {
         let letters = part.bytes().any(|b| b.is_ascii_alphabetic());

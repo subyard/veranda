@@ -21,7 +21,10 @@ def machines():
     except FileNotFoundError: return []
 def save(now): json.dump(now, open(path('machines'), 'w'))
 with open(path('hc-calls'), 'a') as calls: calls.write(' '.join(sys.argv[1:3]) + '\n')
-if sys.argv[1] == 'server': print(json.dumps({'stopped': True})); sys.exit()
+if sys.argv[1] == 'server':
+    # The next start takes the agent of this login.
+    save([dict(one, state='connected') for one in machines()])
+    print(json.dumps({'stopped': True})); sys.exit()
 if sys.argv[2] == 'ls': print(json.dumps({'machines': machines()}))
 elif sys.argv[2] == 'rm':
     save([one for one in machines() if one['name'] != sys.argv[3]]); print('{}')
@@ -70,9 +73,7 @@ impl Fixture {
             ("orca-ide", ORCA),
             ("ssh-add", &format!("#!/bin/sh\necho '{KEY} mine'\n")),
         ] {
-            fixture.set(tool, script);
-            let file = fixture.root.join(tool);
-            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+            fixture.tool(tool, script);
         }
         fixture.set("privilege", r#"{"root":"none","steps":[]}"#);
         fixture.set("steps", r#"[{"consequence":"Change who can log in."}]"#);
@@ -296,7 +297,7 @@ fn a_computer_is_let_in_and_taken_out_again() {
     f.unset("finish");
     f.click("Remove my-phone");
     f.reviews("Take access away");
-    assert!(f.shows("cannot log in to this yard any more"));
+    assert!(f.shows("cannot log in to this yard any more") && f.shows("my-phone · SHA256:"));
     f.app_picture("revoke");
     f.set("finish", "");
     f.click("Take access away");
@@ -316,7 +317,9 @@ fn orca_gets_a_link_that_nobody_sees() {
     f.app_picture("pair");
     f.set("finish", "");
     f.choose_in_dialog("Connect");
-    f.wait("the server", || f.shows("Paired with Orca"));
+    f.wait("the server", || {
+        f.shows("Paired with Orca") && f.shows("Orca lists it now.")
+    });
     assert_eq!(f.file("orca-got"), LINK.len().to_string());
     assert!(!f.said().iter().any(|text| text.contains(LINK)));
     for file in ["frames", "trace", "requests"] {
@@ -376,4 +379,133 @@ fn a_yard_whose_ssh_stopped_is_restarted() {
     f.click("Start yard");
     f.wait("the connection", || f.shows("Connected as “"));
     assert_eq!(f.requested("operation.execute"), 2);
+}
+
+impl Fixture {
+    fn tool(&self, name: &str, script: &str) {
+        self.set(name, script);
+        let file = self.root.join(name);
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    /// The SSH agent has this key and no other.
+    fn agent(&self, key: Option<&str>) {
+        let answer = key.map_or("exit 1".into(), |key| format!("echo '{key} mine'"));
+        self.tool("ssh-add", &format!("#!/bin/sh\n{answer}\n"));
+    }
+    /// Nothing of the button is cut.
+    fn shows_whole(&self, button: &str) {
+        self.pump(Duration::from_millis(200));
+        let label = self.button(button).unwrap().child().unwrap();
+        let label = label.downcast::<gtk::Label>().unwrap();
+        assert!(!label.layout().is_ellipsized(), "{button} is cut");
+    }
+    /// The state that Herdr has for its only entry.
+    fn herdr_says(&self, state: &str) {
+        let mut machines: Value = serde_json::from_str(&self.file("machines")).unwrap();
+        machines[0]["state"] = state.into();
+        self.set("machines", &machines.to_string());
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_computer_without_a_key_gets_one() {
+    let f = Fixture::linking(false);
+    f.agent(None);
+    f.click("Check again");
+    f.wait("the repair", || {
+        f.shows("This computer has no SSH key") && f.is_open("Create key")
+    });
+    f.app_picture("no-key");
+    f.click("Create key");
+    f.wait("the key", || {
+        f.button("Create key").is_none() && f.is_open("Connect Herdr")
+    });
+    f.click("Connect Herdr");
+    f.reviews("Allow computer");
+    f.set("finish", "");
+    f.click("Allow computer");
+    f.wait("the connection", || f.shows("Connected as “"));
+    let access = f.file("access");
+    assert!(access.contains("SHA256:") && !access.contains(PRINT));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn another_key_is_used_only_after_it_was_chosen() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    f.agent(Some(PHONE));
+    f.set(
+        "login-failure",
+        "dev@127.0.0.1: Permission denied (publickey).\n",
+    );
+    f.click("Check again");
+    f.wait("the repair", || f.is_open("Use the other key…"));
+    f.shows_whole("Use the other key…");
+    assert!(f.shows("Another key of this computer can be used instead."));
+    f.click("Use the other key…");
+    f.wait("the question", || f.shows("Connect with another key?"));
+    f.app_picture("other-key");
+    f.choose_in_dialog("Cancel");
+    f.closed();
+    assert_eq!(f.requested("operation.plan"), 0);
+    f.click("Use the other key…");
+    f.choose_in_dialog("Use this key");
+    f.reviews("Allow computer");
+    f.unset("login-failure");
+    f.set("finish", "");
+    f.click("Allow computer");
+    f.wait("the connection", || f.shows("Connected as “"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_herdr_with_an_earlier_agent_is_ended_only_after_a_question() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    f.herdr_says("needs_login");
+    f.click("Check again");
+    f.wait("the repair", || f.is_open("End service…"));
+    f.shows_whole("End service…");
+    f.click("End service…");
+    f.wait("the question", || f.shows("Close Herdr first"));
+    f.app_picture("end-service");
+    f.choose_in_dialog("Cancel");
+    f.closed();
+    assert!(!f.file("hc-calls").contains("server stop"));
+    f.click("End service…");
+    f.choose_in_dialog("End service");
+    f.wait("the end", || f.file("hc-calls").contains("server stop"));
+    f.click("Check again");
+    f.wait("the connection", || f.shows("Connected as “"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn the_entry_of_an_earlier_yard_goes_before_the_new_one_comes() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    let earlier = f.file("machines");
+    // The yard was deleted and made anew under its name.
+    let id = r#"{"id": "99999999-0000-4000-8000-000000000000"}"#;
+    f.yards_with("yards", &[("default", id.into())]);
+    f.refresh();
+    f.select(1);
+    f.stack().set_visible_child_name("Apps");
+    f.click("Connect Herdr");
+    f.wait("the repair", || f.is_open("Remove entry…"));
+    f.shows_whole("Remove entry…");
+    assert_eq!(f.file("machines"), earlier);
+    f.click("Remove entry…");
+    f.wait("the question", || f.shows("Remove the old entry?"));
+    f.app_picture("old-entry");
+    f.choose_in_dialog("Cancel");
+    f.closed();
+    assert_eq!(f.file("machines"), earlier);
+    f.click("Remove entry…");
+    f.choose_in_dialog("Remove");
+    f.wait("no entry", || f.file("machines") == "[]");
+    f.connect_herdr();
+    assert_ne!(f.file("machines"), earlier);
 }

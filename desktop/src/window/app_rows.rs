@@ -99,19 +99,22 @@ impl RowFix {
         };
         for (fix, action) in self.fixes.iter().zip(actions) {
             fix.set(name, action, controls);
-            let button = &fix.button;
-            if button.is_ancestor(from) {
-                let focus = button.has_focus();
-                from.remove(button);
-                to.append(button);
-                if focus {
-                    button.grab_focus();
-                }
-            }
         }
+        // Hiding a place takes the focus away, and a hidden place takes none.
+        let mut buttons = self.fixes.iter().map(|fix| &fix.button);
+        let focus = buttons.find(|button| button.is_ancestor(from) && button.has_focus());
         let shown = actions.iter().any(Option::is_some);
         self.line.set_visible(narrow && shown);
         self.beside.set_visible(!narrow && shown);
+        for Fix { button, .. } in &self.fixes {
+            if button.is_ancestor(from) {
+                from.remove(button);
+                to.append(button);
+            }
+        }
+        if let Some(button) = focus {
+            button.grab_focus();
+        }
     }
 }
 

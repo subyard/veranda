@@ -421,7 +421,7 @@ impl Apps {
         let others = match &page.computers {
             Err(reason) => Some(reason.as_str()),
             Ok(list) if list.is_empty() && page.others.is_none() => {
-                Some("No other computer has access to this yard.")
+                Some("No computer was let into this yard yet.")
             }
             Ok(_) => page.others,
         };

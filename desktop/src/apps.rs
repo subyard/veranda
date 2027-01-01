@@ -59,7 +59,7 @@ pub struct Plan {
     arguments: Vec<String>,
     ends: Option<String>,
     pub app_change: bool,
-    /// The key that is let in or taken out: the request does not always name it in this form.
+    /// The key that is let in or taken out, as the review shows it.
     pub fingerprint: Option<String>,
     /// What goes on by itself when it is done.
     pub then: Option<After>,
@@ -83,9 +83,11 @@ impl Plan {
         Self::access(yard, &arguments, fingerprint, None)
     }
     /// Takes a computer out of it again.
-    fn revoke(facts: &Facts, fingerprint: &str) -> Self {
-        let arguments = ["revoke", fingerprint];
-        Self::access(facts.key(), &arguments, fingerprint, Some(REVOKED.into()))
+    fn revoke(facts: &Facts, computer: &Computer) -> Self {
+        let arguments = ["revoke", &computer.fingerprint];
+        // The request does not name the computer, so the review does.
+        let named = format!("{} · {}", computer.label, computer.fingerprint);
+        Self::access(facts.key(), &arguments, &named, Some(REVOKED.into()))
     }
     fn access(yard: NavKey, arguments: &[&str], fingerprint: &str, ends: Option<String>) -> Self {
         Self {
@@ -596,7 +598,7 @@ fn computers(facts: &Facts, access: &Access) -> Vec<Person> {
             text: text.collect::<Vec<_>>().join(" "),
             remove: match blocked {
                 Some(reason) => Err(reason.into()),
-                None => Ok(Plan::revoke(facts, &computer.fingerprint)),
+                None => Ok(Plan::revoke(facts, computer)),
             },
         }
     };
@@ -1071,16 +1073,16 @@ fn repair(facts: &Facts, resource: &Resource, app: App, repair: &Repair) -> Opti
             Action::Plan(Plan::new(facts, "init", &[])),
         )),
         Repair::CreateKey => does("Create key", Do::CreateKey),
-        Repair::AllowComputer => does("Allow this computer…", Do::Allow),
+        Repair::AllowComputer => does("Allow computer…", Do::Allow),
         Repair::UseKey(key) => does("Use the other key…", Do::UseKey(key.clone())),
         Repair::Connect => {
             let can =
                 app == App::Herdr || through_tailscale(resource) && pairing(resource).is_some();
             can.then(|| does("Connect", Do::Connect(app))).flatten()
         }
-        Repair::EndHerdrService => does("End the Herdr service…", Do::EndService),
-        Repair::RemoveMachine(own) => does("Remove the old entry…", Do::RemoveMachine(own.clone())),
-        Repair::RemoveServer(own) => does("Remove the old entry…", Do::RemoveServer(own.clone())),
+        Repair::EndHerdrService => does("End service…", Do::EndService),
+        Repair::RemoveMachine(own) => does("Remove entry…", Do::RemoveMachine(own.clone())),
+        Repair::RemoveServer(own) => does("Remove entry…", Do::RemoveServer(own.clone())),
     }
 }
 
@@ -1207,7 +1209,7 @@ fn key(facts: &Facts) -> AppCheck {
             .button(Some(if keys.is_empty() {
                 Button::new("Create key", Action::Do(Do::CreateKey))
             } else {
-                Button::new("Allow this computer…", Action::Do(Do::Allow))
+                Button::new("Allow computer…", Action::Do(Do::Allow))
             }))
     } else {
         unknown("Some accepted keys are missing from the list.")

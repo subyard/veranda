@@ -401,12 +401,23 @@ impl Task {
             To::Clipboard => "another device".into(),
         };
         Self {
-            title: format!("Issue a pairing link to {object} for {whom}"),
-            doing: format!("Issuing a pairing link to {object} for {whom}"),
-            done: format!("Issued a pairing link to {object} for {whom}"),
+            title: format!("Issue a pairing link that lets {whom} open {object}"),
+            doing: format!("Issuing a pairing link that lets {whom} open {object}"),
+            done: match to {
+                To::Orca(_) => format!("Paired {whom} with {object}"),
+                To::Clipboard => format!("Issued a pairing link for {object}"),
+            },
             confirm: match to {
                 To::Orca(_) => "Connect".into(),
                 To::Clipboard => "Copy pairing link".into(),
+            },
+            way_back: match to {
+                To::Orca(_) => {
+                    "Veranda can disconnect this computer. The yard keeps the permission."
+                }
+                To::Clipboard => {
+                    "Veranda has no button for going back. The yard keeps the permission."
+                }
             },
             ..Self::new("", &[], place)
         }

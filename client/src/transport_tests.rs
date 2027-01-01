@@ -1537,6 +1537,19 @@ fn failing_tool(fixture: &OwnerFixture, name: &str, stderr: &str, code: i32) -> 
 
 #[test]
 #[cfg(unix)]
+fn a_cause_that_is_read_after_the_end_of_ssh_counts() {
+    let fixture = OwnerFixture::new();
+    let tool = fixture.root.join("ssh");
+    write_script(
+        &tool,
+        "#!/bin/sh\n(sleep 0.6; echo 'user@host: Permission denied (publickey).' >&2) >/dev/null &\nexit 255\n",
+    );
+    let error = RpcClient::open(Command::new(tool), PRODUCT_VERSION, Arc::new(|_| {})).err();
+    assert_eq!(error.unwrap().code, "ssh_authentication_failed");
+}
+
+#[test]
+#[cfg(unix)]
 fn failures_to_open_a_session_name_their_cause_without_captured_text() {
     let fixture = OwnerFixture::new();
     let cases = [

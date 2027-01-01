@@ -455,11 +455,14 @@ struct EarlyEnd {
 impl EarlyEnd {
     /// The cause that ssh states by its exit code and fixed phrases, if any.
     fn cause(&self, engine: &Engine) -> Option<NativeError> {
-        let code = engine.exit_code(Duration::from_secs(2))?;
-        let _ = self.finished.recv_timeout(Duration::from_millis(200));
-        (self.tool == "ssh")
-            .then(|| ssh_exit(code, &self.stderr.take()))
-            .flatten()
+        let limit = Duration::from_secs(2);
+        let code = engine.exit_code(limit)?;
+        if self.tool != "ssh" {
+            return None;
+        }
+        // On a busy computer the last lines are read some time after the end of ssh.
+        let _ = self.finished.recv_timeout(limit);
+        ssh_exit(code, &self.stderr.take())
     }
     /// Standard error is not kept once the owner has answered.
     fn forget(&self) {

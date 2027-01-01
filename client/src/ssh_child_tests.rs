@@ -177,3 +177,28 @@ fn timeout_output_limit_and_inherited_pipes_reap_the_tool_and_spare_other_childr
     );
     assert!(canary.0.try_wait().unwrap().is_none());
 }
+
+/// A helper of the tool that left its group still has the output, so its end arrives after the tool
+/// has ended, as it does when the reader gets no processor time.
+fn held(seconds: &str) -> String {
+    format!(
+        "setsid sh -c 'echo > apart; exec sleep {seconds}' & \
+         while [ ! -e apart ]; do sleep 0.01; done; echo complete"
+    )
+}
+
+#[test]
+fn output_that_ends_later_than_the_tool_is_read() {
+    let directory = Directory::new();
+    let output = run(&held("1"), &directory, Duration::from_secs(8));
+    assert_eq!(output.unwrap(), b"complete\n");
+}
+
+#[test]
+fn output_that_never_ends_keeps_nobody_waiting() {
+    let directory = Directory::new();
+    let started = Instant::now();
+    let output = run(&held("20"), &directory, Duration::from_secs(1));
+    assert_eq!(output.unwrap_err().code, "ssh_io_failed");
+    assert!(started.elapsed() < Duration::from_secs(12));
+}

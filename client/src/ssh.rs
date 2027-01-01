@@ -586,7 +586,8 @@ fn capture_with_timeout(
         )
     })?;
     let (sender, receiver) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
+    // Nobody waits for its end: a helper that left the group of the tool can hold the pipe open.
+    thread::spawn(move || {
         let mut bytes = Vec::new();
         let result = stdout
             .take(MAX_CAPTURE as u64 + 1)
@@ -656,7 +657,8 @@ fn capture_with_timeout(
     let _ = child.kill();
     let status = child.wait();
     if captured.is_none() && error.is_none() {
-        // The pipe is closed by now. On a busy computer the reader may still wait for its turn.
+        // The group of the tool is gone by now. On a busy computer the reader may still wait for its
+        // turn.
         captured = match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(bytes)) if bytes.len() <= MAX_CAPTURE => Some(bytes),
             Ok(Ok(_)) => {
@@ -683,7 +685,6 @@ fn capture_with_timeout(
     if let Some(writer) = writer {
         let _ = writer.join();
     }
-    let _ = reader.join();
     result
 }
 

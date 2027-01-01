@@ -7482,6 +7482,65 @@ fn a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_form_that_the_host_changes_keeps_no_value_under_another_name() {
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.github();
+    fixture.wait("the form", || fixture.is_open("Connect GitHub…"));
+    fixture.click("Connect GitHub…");
+    fixture.wait("the fields", || fixture.shows("Installation ID"));
+    let fields = || -> Vec<_> {
+        let widgets = fixture.widgets().into_iter();
+        let rows = widgets.filter_map(|one| one.downcast::<adw::EntryRow>().ok());
+        rows.map(|row| (row.title().to_string(), row)).collect()
+    };
+    for ((_, row), value) in fields().iter().zip(["7", "42"]) {
+        row.set_text(value);
+    }
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    // The same fields in the other order.
+    let mut github: serde_json::Value = serde_json::from_str(GITHUB).unwrap();
+    github["setup"]["fields"].as_array_mut().unwrap().reverse();
+    fixture.set("github", &github.to_string());
+    fixture.refresh();
+    fixture.wait("the new form", || fields()[0].0 == "Installation ID");
+    let fields = fields();
+    assert_eq!(fields[1].0, "App ID");
+    assert!(fields.iter().all(|(_, row)| row.text().is_empty()));
+    assert!(!fixture.is_open("Review plan"));
+    fixture.wait("the reason", || {
+        fixture.shows("The host has changed this form.")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_project_asks_for_github_only_where_the_host_has_no_connection() {
+    let fixture = Fixture::that_stores(&["default"]);
+    let asks = || {
+        let link = fixture.button("Connect GitHub first…");
+        link.is_some_and(|link| link.is_mapped())
+    };
+    fixture.set("connected", "");
+    fixture.select(1);
+    fixture.stack().set_visible_child_name("Overview");
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the question to the host", || {
+        fixture.requested("operation.plan") > 0
+    });
+    fixture.pump(Duration::from_millis(600));
+    assert!(fixture.shows("It is copied to yard") && !asks());
+    fixture.leave();
+    fixture.unset("connected");
+    fixture.refresh();
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the link", asks);
+    fixture.click("Connect GitHub first…");
+    fixture.wait("the form", || fixture.shows("Installation ID"));
+    fixture.leave();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_value_whose_answer_is_lost_stays_unconfirmed() {
     let value = invented();
     let fixture = Fixture::that_stores(&["default"]);

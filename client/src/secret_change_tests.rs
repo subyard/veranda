@@ -540,7 +540,7 @@ fn git_uses_github_only_after_the_choice_is_saved_and_applied() {
         assert_eq!(git.applied == Step::Done, applied);
         // A later step that is open leaves the earlier ones.
         let stored = progress.text().starts_with("The connection");
-        assert_eq!(stored, plan == &connected && next != Next::Nothing);
+        assert_eq!(stored, plan == &connected);
     }
 
     let read = || profile_setup::progress(&fixture.client, None, "default".into(), "github");

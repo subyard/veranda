@@ -133,6 +133,19 @@ fn a_connected_host_leads_through_the_steps_of_the_yard() {
     let shown = see(&progress(Step::Done, Step::Done, done));
     assert_eq!(label(&shown), None);
     assert!(matches!(shown.icon, Icon::Ok));
+    // The host told what it has saved and applied, and not that a repository opens.
+    assert!(shown.text.contains("Git in this yard is set to use it"));
+    assert!(!shown.text.contains("Everything"));
+}
+
+#[test]
+fn only_an_answer_without_a_connection_sends_to_the_form() {
+    let of = |connected| progress(connected, Step::NotDone, git("off", false, Step::Done));
+    assert!(!missing(None), "the host was not asked yet");
+    assert!(!missing(Some(&of(Step::Unknown(None)))));
+    assert!(!missing(Some(&of(Step::Done))));
+    assert!(missing(Some(&of(Step::NotDone))));
+    assert!(missing(Some(&of(refused()))));
 }
 
 #[test]

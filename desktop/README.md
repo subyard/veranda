@@ -68,7 +68,8 @@ The rules are in [`profiles.rs`](src/profiles.rs).
 
 An environment that needs a connection, such as GitHub, has a part of its own there: `Connect GitHub…` opens the
 form that the host describes, and the secret is asked for after the plan. `Use GitHub for Git in this yard` then
-leads through the remaining plans, and turns it off again. `Add project…` leads to the form as well.
+leads through the remaining plans, and turns it off again. `Add project…` leads to
+the form as well if the host has no connection.
 
 What the user writes is kept as a draft for this yard or host until the host has it, across refreshes and
 restarts. Writing the value in force again ends it. Future enum values display as unknown; unknown object members are
@@ -311,6 +312,8 @@ for check in \
   the_password_dialog_fits_the_narrowest_window \
   a_secret_is_named_reviewed_and_then_entered_once \
   a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
+  a_form_that_the_host_changes_keeps_no_value_under_another_name \
+  a_project_asks_for_github_only_where_the_host_has_no_connection \
   a_value_whose_answer_is_lost_stays_unconfirmed \
   github_is_connected_and_then_used_for_git_with_one_switch \
   the_dialogs_for_a_secret_fit_the_narrowest_window; do

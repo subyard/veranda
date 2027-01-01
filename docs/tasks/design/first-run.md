@@ -44,7 +44,7 @@ the web console of the provider: the only step outside Veranda.
 a computer that already uses this server. The accepting button does not get the focus.
 
 **Add project.** From a Git address; a folder of this computer (not confirmed yet); a folder of the host used in place,
-only for a yard on this computer. "Private repository? Connect GitHub first" leads to the form.
+only for a yard on this computer. "Private repository? Connect GitHub first" leads to the form while the host has no connection.
 
 **Secret** (built). "Add secret…" and "Replace…" in Keys and secrets. The form takes the name; the plan shows where the value
 is stored and who can read it. After the confirmation the value is entered: a hidden field or a file, never both. For a file

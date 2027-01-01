@@ -24,13 +24,13 @@ pub enum FieldKind {
 /// The contract has no optional field and no secret one: every field is needed, and the secret is
 /// a value of its own beside them. A field with any other member is not understood, because that
 /// can mark it as secret.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     name: String,
     label: String,
     kind: FieldKind,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Form {
     profile: String,
     title: String,
@@ -383,13 +383,15 @@ impl Progress {
             Step::NotDone => return (Next::Enable, "The connection is stored on the host and stays there. Setting up this yard for it is still to do."),
             Step::Unknown(_) => return (Next::CheckAgain, "The connection is stored on the host. Veranda cannot tell whether this yard uses it. A stopped yard cannot be checked. Check again."),
         }
-        let done = (Next::Nothing, "Everything is set up.");
         let Some(git) = &self.git else {
-            return done;
+            return (
+                Next::Nothing,
+                "The connection is stored on the host, and this yard is set up for it.",
+            );
         };
         match (&git.saved, &git.applied) {
             (Step::Unknown(_), _) => (Next::CheckAgain, "The connection is stored on the host. Veranda cannot read whether Git in this yard is set to use it. Check again."),
-            (Step::Done, Step::Done) => done,
+            (Step::Done, Step::Done) => (Next::Nothing, "The connection is stored on the host, and Git in this yard is set to use it. GitHub decides which repositories it opens."),
             // "Off" is a choice too, and the yard can still have the old one.
             (Step::NotDone, _) if !git.chosen => (Next::SaveGit, SAVE_GIT),
             (Step::NotDone, Step::Done) => (Next::SaveGit, SAVE_GIT),
@@ -545,9 +547,9 @@ fn installed(profile: &Profile) -> Step {
         _ => Step::Unknown(None),
     }
 }
-/// Whether the yard has the saved mode of Git. This is the only place that relies on an assumption:
-/// the contract does not say that `convergence` covers the mode, only the check of the released
-/// profile compares it. A trial with a real host has to confirm it.
+/// Whether the yard has the saved mode of Git. `current` means that the check of the profile found
+/// nothing to change in the running yard, and the check of every supported release compares what Git
+/// in the yard has with the saved mode. It proves no access to a repository.
 fn applied(profile: &Profile) -> Step {
     // The check of a profile that is not selected asks whether it is absent.
     if profile.selected() {

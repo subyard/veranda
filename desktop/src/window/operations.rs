@@ -168,7 +168,11 @@ impl Window {
                     Err(reason) => self.notice(&reason),
                 }
             }
-            Action::AddProject => self.adding.present(&self.window),
+            Action::AddProject => {
+                self.adding.present(&self.window);
+                // It asks whether the host has a connection for private repositories.
+                self.render();
+            }
             Action::AddSecret => self.secrets.present(&self.window),
             Action::Connect(profile) => {
                 // The link of another dialog leads here too.

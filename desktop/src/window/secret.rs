@@ -181,8 +181,10 @@ pub struct ConnectDialog {
     sheet: Sheet,
     about: gtk::Label,
     rows: RefCell<Vec<adw::EntryRow>>,
-    /// The yard and the environment that the rows were made for.
-    made_for: RefCell<Option<(StateKey, String)>>,
+    /// The yard and the form that the rows were made for.
+    made_for: RefCell<Option<(StateKey, Form)>>,
+    /// What was entered went with the fields that the host changed.
+    emptied: Cell<bool>,
     yard: RefCell<Option<StateKey>>,
     connections: RefCell<Vec<Connection>>,
     gate: RefCell<Gate>,
@@ -202,6 +204,7 @@ impl ConnectDialog {
             connections: RefCell::default(),
             gate: RefCell::default(),
             reading: Cell::new(false),
+            emptied: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
         view.sheet.review.connect_clicked(move |_| {
@@ -214,12 +217,15 @@ impl ConnectDialog {
     /// The request, or the first thing that is wrong with what is entered.
     fn request(&self) -> Result<Vec<String>, String> {
         let made_for = self.made_for.borrow();
-        let connections = self.connections.borrow();
+        // The rows stand for the fields of this form and of no other.
         let form = made_for
             .as_ref()
-            .and_then(|(_, profile)| connections.iter().find(|one| one.profile == *profile))
-            .and_then(|one| one.form.as_ref());
-        let form = form.ok_or("This connection is not offered here now.")?;
+            .filter(|(yard, form)| {
+                self.yard.borrow().as_ref() == Some(yard)
+                    && self.offered(form.profile()).as_ref() == Some(form)
+            })
+            .map(|(_, form)| form)
+            .ok_or("This connection is not offered here now.")?;
         let rows = self.rows.borrow();
         let values: Vec<_> = rows
             .iter()
@@ -231,7 +237,11 @@ impl ConnectDialog {
             }
         }
         if values.iter().any(String::is_empty) {
-            return Err(String::new());
+            return Err(if self.emptied.get() {
+                "The host has changed this form. Enter the values again.".into()
+            } else {
+                String::new()
+            });
         }
         form.arguments(&values).map_err(|error| error.message)
     }
@@ -263,9 +273,40 @@ impl ConnectDialog {
             &self.sheet.origin,
             &format!("The connection is stored {}.", on(object.host)),
         );
+        self.renew();
         self.check();
     }
-    fn make(self: &Rc<Self>, form: &Form) {
+    /// The form as the host describes it now.
+    fn offered(&self, profile: &str) -> Option<Form> {
+        let connections = self.connections.borrow();
+        let found = connections.iter().find(|one| one.profile == profile);
+        found.and_then(|one| one.form.clone())
+    }
+    /// The host can change the fields while the form is open. What was entered goes, so that it
+    /// never stands under the name of another field.
+    fn renew(self: &Rc<Self>) {
+        let (yard, form) = match &*self.made_for.borrow() {
+            Some((yard, form)) => (yard.clone(), form.clone()),
+            None => return,
+        };
+        let same = self.yard.borrow().as_ref() == Some(&yard);
+        let new = self.offered(form.profile()).filter(|new| *new != form);
+        if let Some(new) = new.filter(|_| same) {
+            let focused = self.sheet.fields.focus_child().is_some();
+            let entered = self.rows.borrow().iter().any(|row| !row.text().is_empty());
+            self.make(Some((yard, new)));
+            self.emptied.set(entered);
+            if let Some(first) = self.rows.borrow().first().filter(|_| focused) {
+                first.grab_focus();
+            }
+        }
+    }
+    fn make(self: &Rc<Self>, wanted: Option<(StateKey, Form)>) {
+        *self.made_for.borrow_mut() = wanted;
+        let made_for = self.made_for.borrow();
+        let Some((_, form)) = &*made_for else {
+            return;
+        };
         for old in self.rows.take() {
             self.sheet.fields.remove(&old);
         }
@@ -299,18 +340,10 @@ impl ConnectDialog {
         *self.rows.borrow_mut() = rows.collect();
     }
     pub fn show(self: &Rc<Self>, parent: &impl IsA<gtk::Widget>, profile: &str) {
-        let wanted = self
-            .yard
-            .borrow()
-            .clone()
-            .map(|yard| (yard, profile.to_owned()));
-        if *self.made_for.borrow() != wanted {
-            let connections = self.connections.borrow();
-            let form = connections.iter().find(|one| one.profile == profile);
-            if let Some(form) = form.and_then(|one| one.form.as_ref()) {
-                self.make(form);
-            }
-            *self.made_for.borrow_mut() = wanted;
+        let wanted = self.yard.borrow().clone().zip(self.offered(profile));
+        self.emptied.set(false);
+        if wanted.is_some() && *self.made_for.borrow() != wanted {
+            self.make(wanted);
         }
         self.check();
         let rows = self.rows.borrow();

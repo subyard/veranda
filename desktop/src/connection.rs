@@ -26,8 +26,8 @@ pub struct Connection {
     /// None where Veranda does not understand it.
     pub form: Option<Form>,
     pub shown: Shown,
-    /// The host is known to have it.
-    pub connected: bool,
+    /// The host answered and shows none, so the form is the way on.
+    pub missing: bool,
     /// Nothing changed since the answer of the host.
     pub current: bool,
 }
@@ -113,6 +113,10 @@ pub fn shown(profile: &str, form: &Result<Form, String>, progress: Option<&Progr
             .map(|git| switch(profile, progress, git)),
         ..plain(icon, progress.text())
     }
+}
+/// Whether the host answered that it has no connection. Until then nobody is sent to the form.
+pub fn missing(progress: Option<&Progress>) -> bool {
+    progress.is_some_and(|all| matches!(all.next(), Next::Connect | Next::TryConnect))
 }
 /// Somebody wants Git in the yard to use it.
 fn wanted(git: &Git) -> bool {

@@ -58,7 +58,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 use subyard_veranda::checks::Known;
-use subyard_veranda::connection::{forms, shown, Connection};
+use subyard_veranda::connection::{forms, missing, shown, Connection};
 use subyard_veranda::failure as failures;
 use subyard_veranda::fleet;
 use subyard_veranda::follow_ups::Marks;
@@ -86,7 +86,7 @@ use veranda_lib::client::{product_version, Part, Profiles, Setting, SlowParts};
 use veranda_lib::functions::{Function, Subyard};
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalProject, LocalYard, NativeError, YardKey};
-use veranda_lib::profile_setup::{Form, Progress, Step};
+use veranda_lib::profile_setup::{Form, Progress};
 use veranda_lib::protocol::ReadinessFreshness;
 use veranda_lib::shared::state::HostKey;
 use veranda_lib::words::visible;
@@ -592,7 +592,7 @@ impl Window {
             );
             let github = connections
                 .iter()
-                .any(|one| one.profile == GITHUB && one.form.is_some() && !one.connected);
+                .any(|one| one.profile == GITHUB && one.form.is_some() && one.missing);
             self.connecting
                 .render(&object, connections, current, callback.clone());
             // It needs the list of projects and not the details.
@@ -606,7 +606,8 @@ impl Window {
     }
 
     /// The environments of the open yard that need a connection, with what is done of it. That is
-    /// read while the page that shows it is open: the host has to make a plan for the answer.
+    /// read while the page or the dialog that shows it is open: the host has to make a plan for the
+    /// answer.
     fn connections(
         &self,
         model: &Model,
@@ -619,7 +620,8 @@ impl Window {
         };
         let forms = forms(subyard, &list.profiles);
         let open = self.front.get() == Front::Object
-            && self.stack.visible_child_name().as_deref() == Some("Environments");
+            && (self.stack.visible_child_name().as_deref() == Some("Environments")
+                || self.adding.dialog.parent().is_some());
         let asks: Vec<_> = forms.iter().filter(|(_, form)| form.is_ok()).collect();
         if let Some(basis) = model.basis().filter(|_| open && !asks.is_empty()) {
             if self.connections_asked.borrow().as_ref() != Some(&basis) {
@@ -634,7 +636,7 @@ impl Window {
             let found = answers.and_then(|all| all.iter().find(|(name, _)| *name == profile));
             let progress = found.map(|(_, progress)| progress);
             Connection {
-                connected: progress.is_some_and(|all| all.connected == Step::Done),
+                missing: missing(progress),
                 shown: shown(&profile, &form, progress),
                 current: current.unwrap_or(false),
                 profile,

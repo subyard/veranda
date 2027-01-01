@@ -383,7 +383,7 @@ impl EnvironmentsPage {
     }
 }
 const SWITCH_TEXT: &str =
-    "Clones, pulls and pushes here then work with the repositories that the connection allows. The switch shows what is saved.";
+    "The switch shows what is saved for Git in this yard. The line above says whether the yard has it.";
 
 fn set_line(line: &EnvironmentLine, row: &EnvironmentRow, object: &Object<'_>, current: bool) {
     set_row(&line.row, &row.name, &row.detail);

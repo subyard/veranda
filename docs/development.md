@@ -42,6 +42,13 @@ review. Only a current reading showing an app running removes it from the notice
 Dismiss notice clears the remaining choices for that yard. Closing the window clears all
 choices. See the [Apps design](tasks/design/apps.md).
 
+## Saved server names
+
+`client/src/connections.rs` stores the optional name on the saved connection. A name edit writes
+the same registration under the store lock. Trust reviews, pinned sessions and key repair are
+bound to the saved registration independently of its display name. Repair takes the current name
+from the store. Veranda uses the name for display and search on this computer.
+
 ## Native client checks
 
 Host-free checks require Python 3 and stable Rust with Clippy/rustfmt (selected by

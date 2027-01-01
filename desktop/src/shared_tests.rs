@@ -685,6 +685,30 @@ fn a_save_for_all_reads_the_host_once_more_and_stops_if_it_changed() {
     assert_eq!(shared.for_all(&here, &shown), ForAll::No);
 }
 
+/// The window can be reading the host of the dialog when it opens.
+#[test]
+fn a_dialog_that_opens_during_a_read_of_its_host_asks_after_it() {
+    let mut model = model(&["a"]);
+    let mut shared = page(&model, &[follows(), follows()]);
+    let here = key("local");
+    model.reading();
+    assert!(shared.draft(&model, &here, NAME).is_empty());
+    assert!(shared.follow(&model, false).is_empty());
+    assert_eq!(shared.for_all(&here, &setting("x")), ForAll::Reading);
+
+    model.update(&None, Ok(fleet(None)));
+    let asked = shared.follow(&model, false);
+    assert_eq!(asked.len(), 1, "only the host of the dialog");
+    assert!(shared.follow(&model, false).is_empty(), "asked once");
+    let then = shared.answered(&here, asked[0].number, Ok(follows()));
+    assert_eq!(then, Then::Shown);
+    assert!(matches!(
+        shared.for_all(&here, &setting("x")),
+        ForAll::Open { .. }
+    ));
+    assert!(shared.follow(&model, false).is_empty());
+}
+
 /// "Did not reach" is said only of what the Git server lacks, and follows the host.
 #[test]
 fn what_was_not_sent_is_told_by_its_evidence() {

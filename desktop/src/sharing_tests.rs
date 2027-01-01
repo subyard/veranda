@@ -491,6 +491,26 @@ fn a_review_again_gives_way_to_another_dialog() {
     assert_eq!(fixture.find::<adw::EntryRow>().text(), "ask");
 }
 
+/// The host of the dialog is being read when it opens, as after a change that the host reports.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_opened_during_a_read_says_what_all_hosts_would_get() {
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(0);
+    fixture.wait("the object", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    fixture.set("hold-reads", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.edit(TITLE);
+    fixture.says("The host is being checked…");
+    fixture.unset("hold-reads");
+    fixture.wait("what the other host gets", || {
+        fixture.shows(&format!("{FAR} takes the value"))
+    });
+}
+
 /// Nobody knows how the save ended. What is known of its host is told all the same.
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]

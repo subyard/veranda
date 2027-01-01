@@ -226,7 +226,13 @@ impl SharedHosts {
                 continue;
             }
             // The dialog names every host, also one whose connection was not there when it opened.
-            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead));
+            // Its own host was being read for the window then, so the dialog still waits for an answer.
+            let waits = own.is_none()
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.host == key && draft.shown.is_none());
+            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead)) || waits;
             let stirred = self.stirred.remove(&key);
             // After a change on the Git server a host is read when it is back, whatever is open.
             let owed = back && self.needs.get(&key).is_some_and(|needs| needs.server);

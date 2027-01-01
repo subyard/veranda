@@ -123,6 +123,8 @@ pub struct OtherDevice {
     pub endpoint: Endpoint,
 }
 
+/// What [`valid_name`] takes.
+pub const NAME_FORM: &str = "Use at most 32 characters: small letters, digits, dots, dashes and underscores, with a letter or digit first.";
 /// A name that Herdr accepts for a machine. The same form is used for a server of Orca.
 pub fn valid_name(name: &str) -> bool {
     name.len() <= 32

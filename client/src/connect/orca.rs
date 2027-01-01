@@ -6,7 +6,6 @@
 use super::route::{Recorded, Routes};
 use super::tool::{self, After, Failure, Ran};
 use super::{valid_name, YardRef};
-use crate::client::OperationPlan;
 use crate::local_fleet::NativeError;
 use crate::protected::{self, Outcome, Secret};
 use serde::Deserialize;
@@ -103,11 +102,11 @@ struct Added {
 /// form and another kind of target.
 #[derive(Deserialize)]
 struct Status {
-    target: Target,
+    target: Asked,
     runtime: Runtime,
 }
 #[derive(Deserialize)]
-struct Target {
+struct Asked {
     kind: String,
     /// The selector that was asked for.
     environment: Option<String>,
@@ -117,11 +116,23 @@ struct Runtime {
     reachable: bool,
 }
 
-/// A reviewed plan for a new link and what to do with it.
+/// A plan for a new link, and the yard that it is for.
 pub struct Plan {
-    pub(crate) plan: protected::Plan,
+    pub plan: Box<protected::Plan>,
+    pub target: Target,
+}
+/// Whose link it is, and where Veranda notes the server that Orca makes of it.
+pub struct Target {
     pub(crate) yard: YardRef,
     pub(crate) routes: Routes,
+}
+/// Orca has answered, so a link can be issued for it.
+pub struct Ready {
+    orca: Orca,
+    target: Target,
+    name: String,
+    before: Vec<Server>,
+    own: Option<Recorded>,
 }
 
 /// How a confirmed connection ended.
@@ -142,41 +153,46 @@ pub enum Paired {
     NotNoted(Server, NativeError),
 }
 
-impl Plan {
-    pub fn review(&self) -> &OperationPlan {
-        self.plan.review()
-    }
-    /// Issues the link and gives it to Orca at once. Nothing is issued if Orca does not answer.
+impl Target {
+    /// Call it before the plan is confirmed: if Orca does not answer, no link may be issued.
     /// The server gets `name` with an ending that no other one has, by which its entry is known.
-    pub fn confirm(self, orca: &Orca, name: &str) -> Paired {
+    pub fn ready(self, orca: Orca, name: &str) -> Result<Ready, NativeError> {
         if !valid_name(name) {
-            return Paired::Unchanged(NativeError::new(
-                "app_name_invalid",
-                "Use at most 32 characters: small letters, digits, dots, dashes and underscores, with a letter or digit first.",
-            ));
+            return Err(NativeError::new("app_name_invalid", super::NAME_FORM));
         }
         // This runs Orca, so a missing one is noticed while there is no link.
-        let (before, own) = match (orca.servers(), self.routes.orca(&self.yard)) {
-            (Ok(servers), Ok(own)) => (servers, own),
-            (Err(_), _) => {
-                return Paired::Unchanged(NativeError::new(
-                    "orca_unavailable",
-                    "Veranda could not ask Orca on this computer, so no link was issued.",
-                ))
-            }
-            (_, Err(error)) => return Paired::Unchanged(error),
-        };
-        let name = match unique(name) {
-            Ok(name) => name,
-            Err(error) => return Paired::Unchanged(error),
-        };
-        let link = match self.plan.confirm(None) {
+        let before = orca.servers().map_err(|_| {
+            NativeError::new(
+                "orca_unavailable",
+                "Veranda could not ask Orca on this computer, so no link was issued.",
+            )
+        })?;
+        Ok(Ready {
+            own: self.routes.orca(&self.yard)?,
+            name: unique(name)?,
+            orca,
+            target: self,
+            before,
+        })
+    }
+}
+impl Ready {
+    /// Gives the link of the confirmed plan to Orca at once.
+    pub fn take(self, outcome: Outcome) -> Paired {
+        let link = match outcome {
             Outcome::Done(Some(link)) => link,
             // The stream answers a pairing without a link as unknown itself.
             Outcome::Done(None) => return Paired::Unknown(crate::transport::invalid()),
             Outcome::Unchanged(error) => return Paired::Unchanged(error),
             Outcome::Unknown(error) => return Paired::Unknown(error),
         };
+        let Self {
+            orca,
+            target,
+            name,
+            before,
+            own,
+        } = self;
         let server = match orca.add(&name, link, &before, own.as_ref()) {
             Ok(Some(server)) => server,
             Ok(None) => {
@@ -187,15 +203,10 @@ impl Plan {
             }
             Err(error) => return Paired::NotAdded(error),
         };
-        match self.routes.set_orca(&self.yard, server.clone()) {
+        match target.routes.set_orca(&target.yard, server.clone()) {
             Ok(server) => Paired::Added(server),
             Err(error) => Paired::NotNoted(server, error),
         }
-    }
-    /// Issues the link for another device: put it on the clipboard for one paste, clear the
-    /// clipboard after a minute, and never show it.
-    pub fn confirm_for_clipboard(self) -> Outcome {
-        self.plan.confirm(None)
     }
 }
 

@@ -102,6 +102,8 @@ fn yard(name: &str, id: &str, present: &[&str]) -> YardRef {
         state: "running".into(),
         projects: vec![],
         readiness: None,
+        start_state: None,
+        waiting_for_addresses: vec![],
     };
     let host = LocalOwnerHost {
         id: "example-owner".into(),
@@ -1714,12 +1716,18 @@ fn protected_text(text: Vec<u8>) -> impl AsRef<[u8]> {
     Text(crate::protected::Secret::new(text))
 }
 fn pair(place: &Place, owner: &StreamOwner, name: &str) -> Paired {
-    let plan = orca::Plan {
-        plan: owner.plan(Kind::PairingLink),
+    let plan = owner.plan(Kind::PairingLink);
+    let target = orca::Target {
         yard: yard("work", "one", &["one"]),
         routes: place.routes(),
     };
-    plan.confirm(&Orca::at(place.path("orca-ide")), name)
+    let ready = match target.ready(Orca::at(place.path("orca-ide")), name) {
+        Ok(ready) => ready,
+        Err(error) => return Paired::Unchanged(error),
+    };
+    let mut outcome = None;
+    plan.confirm(None, |end| outcome = Some(end.outcome));
+    ready.take(outcome.unwrap())
 }
 
 /// The record that Veranda makes of a server.

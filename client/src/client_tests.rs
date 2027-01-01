@@ -4774,18 +4774,20 @@ fn a_route_goes_through_the_registered_host_to_the_yard_that_it_reports() {
 }
 
 #[test]
-fn an_older_host_names_the_release_that_can_connect_an_app() {
-    let older = CONTRACT_REVISION - 1;
-    let fixture = ManagerFixture::new(&format!("manager-revision-{older}-complete"));
+fn a_host_that_cannot_connect_an_app_says_so() {
+    let fixture = ManagerFixture::new("manager-revision-7-yard-access-v1");
     with_yard(&fixture);
     let fingerprint = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
+    let connection = || fixture.session.key.connection.clone();
     let revoked = fixture
         .client
-        .plan_access_revoke(None, "default".into(), fingerprint);
-    let device = fixture.client.other_device(None, "default".into());
+        .plan_access_revoke(connection(), "default".into(), fingerprint);
+    // The published golden answer does not name the SSH address of a yard.
+    let device = fixture.client.other_device(connection(), "default".into());
     for error in [revoked.err(), device.err()] {
         let error = error.unwrap();
         assert_eq!(error.code, "capability_missing");
-        assert!(error.message.contains("Needs Subyard 0.43.0 or newer."));
+        assert!(error.message.contains("This server does not offer this."));
     }
+    assert!(fixture.owner.planned().is_empty());
 }

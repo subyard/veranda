@@ -2595,7 +2595,8 @@ impl Client {
                 )
             })
     }
-    /// Plans a new pairing link. The confirmation has to show [`orca::ENDS`] too.
+    /// Plans a new pairing link, for Orca on this computer or for the clipboard. The confirmation has to
+    /// show [`orca::ENDS`] too.
     pub fn plan_pairing(
         self: &Arc<Self>,
         connection: Option<String>,
@@ -2616,13 +2617,16 @@ impl Client {
                 yard: Some(yard),
                 command: pairing.command.clone(),
                 arguments: vec![pairing.verb.clone()],
+                chosen: None,
             },
             cancel,
         )?;
         Ok(orca::Plan {
-            plan,
-            yard: target,
-            routes: self.routes()?,
+            plan: Box::new(plan),
+            target: orca::Target {
+                yard: target,
+                routes: self.routes()?,
+            },
         })
     }
     /// Whether an owner still runs an operation of this client. Never waits for one.

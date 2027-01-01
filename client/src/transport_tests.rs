@@ -89,7 +89,7 @@ elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
 elif mode == 'manager-apps':
-    result['capabilities'] += ['yard-access-v1', 'session-prepare-ssh-v1']
+    result['capabilities'].append('session-prepare-ssh-v1')
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
     result['capabilities'].remove('settings-review-v1')

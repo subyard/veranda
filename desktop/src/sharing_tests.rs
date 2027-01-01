@@ -501,6 +501,9 @@ fn a_dialog_opened_during_a_read_says_what_all_hosts_would_get() {
     fixture.wait("the object", || {
         fixture.page() == "This computer" && fixture.connected()
     });
+    // The owner answers one request after the other, so the settings have to be there before.
+    fixture.edit(TITLE);
+    fixture.leave();
     fixture.set("hold-reads", "");
     fixture.button("Refresh").unwrap().emit_clicked();
     fixture.edit(TITLE);

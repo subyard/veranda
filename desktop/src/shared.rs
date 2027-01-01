@@ -66,6 +66,8 @@ struct Draft {
     looked: bool,
     /// "Review again": there is no dialog, and the values are those that it showed.
     again: bool,
+    /// The dialog still has to ask these hosts. Any question to a host counts.
+    asks: BTreeSet<HostKey>,
 }
 /// How an operation ended, as far as the shared settings are concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,13 +228,9 @@ impl SharedHosts {
                 continue;
             }
             // The dialog names every host, also one whose connection was not there when it opened.
-            // Its own host was being read for the window then, so the dialog still waits for an answer.
-            let waits = own.is_none()
-                && self
-                    .draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.host == key && draft.shown.is_none());
-            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead)) || waits;
+            let named = self.draft.as_ref().is_some_and(|draft| {
+                back || own == Some(&Away::NotRead) || draft.asks.contains(&key)
+            });
             let stirred = self.stirred.remove(&key);
             // After a change on the Git server a host is read when it is back, whatever is open.
             let owed = back && self.needs.get(&key).is_some_and(|needs| needs.server);
@@ -282,6 +280,9 @@ impl SharedHosts {
         AlsoAsk { unsent, ..ALL }
     }
     fn question(&mut self, host: HostKey, number: u64, ask: AlsoAsk) -> Question {
+        if let Some(draft) = &mut self.draft {
+            draft.asks.remove(&host);
+        }
         let needs = self.needs.entry(host.clone()).or_default();
         needs.server |= ask.server;
         needs.applied |= ask.applied;
@@ -309,6 +310,9 @@ impl SharedHosts {
         let sent = |read: &HostRead| read.is_fresh() && read.copy().is_some_and(|it| !it.unsent);
         if now.as_ref().is_some_and(sent) {
             self.owes.remove(key);
+        }
+        if let Some(draft) = self.draft.as_mut().filter(|_| now.is_some()) {
+            draft.asks.remove(key);
         }
         let Some(draft) = self.draft.as_mut().filter(|draft| draft.host == *key) else {
             return Then::Nothing;
@@ -351,6 +355,12 @@ impl SharedHosts {
         if let Some(own) = self.hosts.iter_mut().find(|host| host.key == *key) {
             own.changing();
             self.changes += 1;
+            // No answer to an earlier question counts now.
+            if let Some(draft) = &mut self.draft {
+                if draft.host != *key || draft.shown.is_none() {
+                    draft.asks.insert(key.clone());
+                }
+            }
         }
     }
     /// An operation ended on the host. Returns whom to read again: after a change on the Git server
@@ -403,7 +413,10 @@ impl SharedHosts {
             let same = old.host == *key && old.setting == setting;
             old.again && same
         });
+        let others = self.hosts.iter().filter(|host| host.read().is_none());
+        let asks = others.map(|host| host.key.clone()).chain([key.clone()]);
         self.draft = Some(Draft {
+            asks: asks.collect(),
             host: key.clone(),
             setting: setting.into(),
             shown: None,
@@ -453,6 +466,7 @@ impl SharedHosts {
         basis: Box<HostRead>,
     ) -> Option<Question> {
         self.draft = Some(Draft {
+            asks: BTreeSet::new(),
             host: key.clone(),
             setting: setting.into(),
             shown: Some(*basis),

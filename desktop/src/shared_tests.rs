@@ -709,6 +709,58 @@ fn a_dialog_that_opens_during_a_read_of_its_host_asks_after_it() {
     assert!(shared.follow(&model, false).is_empty());
 }
 
+/// What was known of a host before its dialog opened does not decide whether the dialog asks.
+fn asks_once_after(before: fn(&mut SharedHosts, &Model, &HostKey)) {
+    let here = key("local");
+    let mut model = model(&["a"]);
+    let mut shared = page(&model, &[follows(), follows()]);
+    before(&mut shared, &model, &here);
+    model.reading();
+    assert!(shared.draft(&model, &here, NAME).is_empty());
+    model.update(&None, Ok(fleet(None)));
+    let asked = shared.follow(&model, false);
+    assert_eq!(asked.len(), 1, "only the host of the dialog");
+    assert!(shared.follow(&model, false).is_empty(), "asked once");
+    shared.answered(&here, asked[0].number, Ok(follows()));
+    let now = shared.for_all(&here, &setting("x"));
+    assert!(matches!(now, ForAll::Open { .. }), "{now:?}");
+    assert!(shared.follow(&model, false).is_empty());
+}
+#[test]
+fn a_dialog_asks_after_an_operation_that_asked_nobody() {
+    asks_once_after(|shared, model, here| {
+        shared.changing(here);
+        let asked = shared.ended(model, here, &take_shared(), End::Done, false);
+        assert!(asked.is_empty(), "the page is closed");
+    });
+}
+#[test]
+fn a_dialog_asks_after_a_read_that_failed() {
+    asks_once_after(|shared, _, here| {
+        let asked = shared.ask(here, ALL).unwrap();
+        shared.answered(here, asked.number, Err("Away.".into()));
+    });
+}
+
+/// An operation on a host takes the question of the dialog back, unless the dialog has its answer.
+#[test]
+fn a_dialog_asks_again_only_for_a_question_that_was_taken_back() {
+    let model = model(&["a"]);
+    let here = key("local");
+    for has_answer in [false, true] {
+        let mut shared = page(&model, &[follows(), follows()]);
+        let asked = shared.draft(&model, &here, NAME);
+        if has_answer {
+            shared.answered(&here, asked[0].number, Ok(follows()));
+        }
+        shared.changing(&here);
+        shared.ended(&model, &here, &take_shared(), End::Done, false);
+        let again = shared.follow(&model, false);
+        assert_eq!(again.len(), usize::from(!has_answer));
+        assert!(shared.follow(&model, false).is_empty());
+    }
+}
+
 /// "Did not reach" is said only of what the Git server lacks, and follows the host.
 #[test]
 fn what_was_not_sent_is_told_by_its_evidence() {

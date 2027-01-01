@@ -3,8 +3,9 @@ use super::note::Note;
 use super::operation_bar::noted;
 use super::rows::*;
 use super::*;
+use subyard_veranda::model::label_with_address;
 use subyard_veranda::remote::{View, STEPS};
-use veranda_lib::connections::{server_label, server_name};
+use veranda_lib::connections::{server_label, server_name, ConnectionSummary};
 
 /// The page that takes the place of the open object while a server is connected.
 pub struct ConnectPage {
@@ -225,6 +226,26 @@ impl ConnectPage {
     }
 }
 
+/// The open dialog for the name of a server.
+pub(super) struct RenameDialog {
+    id: String,
+    dialog: Popup,
+    note: Note,
+    field: adw::EntryRow,
+    buttons: gtk::Box,
+    save: gtk::Button,
+}
+impl RenameDialog {
+    fn busy(&self, busy: bool) {
+        // The field keeps the keyboard.
+        self.field.set_editable(!busy);
+        self.buttons.set_sensitive(!busy);
+        let save = if busy { "Saving…" } else { "_Save name" };
+        self.save.set_label(save);
+        self.dialog.set_can_close(!busy);
+    }
+}
+
 fn name_field() -> adw::EntryRow {
     let name = entry_row();
     name.set_title("Name in Veranda (optional)");
@@ -319,9 +340,6 @@ impl Window {
             content.append(part);
         }
         let (dialog, note, buttons) = noted(title, &content, "error");
-        let note = Rc::new(note);
-        let old = note.clone();
-        field.connect_changed(move |_| old.say(""));
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let save = gtk::Button::with_mnemonic("_Save name");
         save.add_css_class("suggested-action");
@@ -329,42 +347,100 @@ impl Window {
         buttons.append(&save);
         let close = dialog.closer();
         cancel.connect_clicked(move |_| close());
-        let close = dialog.closer();
-        let weak = self.weak.borrow().clone();
-        let input = field.downgrade();
-        let save_name = Rc::new(move || {
-            let Some((view, field)) = weak.upgrade().zip(input.upgrade()) else {
-                return;
-            };
-            let name = field.text();
-            if let Err(error) = server_name(&name) {
-                note.say(&error.plain());
-                field.grab_focus();
-                return;
+        self.on_click(&save, Self::save_name);
+        let act = |act: fn(&Self)| {
+            let weak = self.weak.borrow().clone();
+            move || {
+                if let Some(view) = weak.upgrade() {
+                    act(&view);
+                }
             }
-            if !view.trusts(&view.model.borrow()) {
-                return;
-            }
-            view.renaming.set(true);
-            view.render_remote_actions(&view.model.borrow());
-            view.worker.borrow().rename(id.clone(), name.to_string());
-            close();
+        };
+        let (changed, entered) = (act(|view| view.name_note("")), act(Self::save_name));
+        field.connect_changed(move |_| changed());
+        field.connect_entry_activated(move |_| entered());
+        let closed = act(|view| {
+            view.rename.take();
         });
-        let submit = save_name.clone();
-        save.connect_clicked(move |_| submit());
-        field.connect_entry_activated(move |_| save_name());
+        dialog.connect_closed(move |_| closed());
         dialog.present_on(&self.window, &field);
+        *self.rename.borrow_mut() = Some(RenameDialog {
+            id,
+            dialog,
+            note,
+            field,
+            buttons,
+            save,
+        });
+    }
+
+    fn name_note(&self, text: &str) {
+        if let Some(rename) = &*self.rename.borrow() {
+            rename.note.say(text);
+        }
+    }
+
+    /// The dialog stays until the store has answered.
+    fn save_name(&self) {
+        if !self.trusts(&self.model.borrow()) {
+            return;
+        }
+        let rename = self.rename.borrow();
+        let Some(rename) = &*rename else {
+            return;
+        };
+        let name = rename.field.text();
+        if let Err(error) = server_name(&name) {
+            rename.note.say(&error.plain());
+            rename.field.grab_focus();
+            return;
+        }
+        rename.busy(true);
+        self.renaming.set(true);
+        self.render_remote_actions(&self.model.borrow());
+        let id = rename.id.clone();
+        self.worker.borrow_mut().rename(id, name.to_string());
+    }
+
+    fn renamed(&self, result: Result<ConnectionSummary, NativeError>) {
+        self.renaming.set(false);
+        match result {
+            Ok(connection) => {
+                let id = connection.id.clone();
+                self.model.borrow_mut().renamed(connection);
+                self.rename_operation_host(&id);
+                self.render();
+                self.leave_rename();
+            }
+            Err(error) => {
+                self.render_remote_actions(&self.model.borrow());
+                match &*self.rename.borrow() {
+                    Some(rename) => {
+                        rename.busy(false);
+                        rename.note.say(&error.plain());
+                        rename.field.grab_focus();
+                    }
+                    None => self.report(&error),
+                }
+            }
+        }
+    }
+
+    pub(super) fn leave_rename(&self) {
+        let dialog = self.rename.borrow().as_ref().map(|it| {
+            it.busy(false);
+            it.dialog.clone()
+        });
+        if let Some(dialog) = dialog {
+            dialog.close();
+        }
     }
 
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
         let server = removal.connection();
         let label = server_label(server.name.as_deref(), &server.destination);
-        let forget = "Veranda forgets this server, its name, its confirmed key and what you typed for it. Nothing changes on the server.";
-        let body = if label == server.destination {
-            forget.to_owned()
-        } else {
-            format!("Server address: {}\n\n{forget}", server.destination)
-        };
+        let named = label_with_address(label, Some(&server.destination));
+        let body = format!("Veranda forgets {named}, its confirmed key and what you typed for it. Nothing changes on the server.");
         let question = adw::AlertDialog::new(
             Some(&visible(&format!("Remove {label}?"))),
             Some(&visible(&body)),
@@ -494,7 +570,7 @@ impl Window {
             self.worker.borrow().connect(
                 flow.id,
                 review,
-                flow.name.clone().unwrap_or_default(),
+                self.connect.name.text().to_string(),
                 flow.attempt.clone(),
             );
         }
@@ -593,6 +669,14 @@ impl Window {
                     Ok(review) => {
                         let mut flow = self.flow.borrow_mut();
                         let flow = flow.as_mut().expect("it was just looked at");
+                        if flow.name.is_none() {
+                            // The address can be saved already, with a name that stays.
+                            let model = self.model.borrow();
+                            let at = Some(review.destination());
+                            let mut hosts = model.hosts.iter();
+                            let saved = hosts.find(|host| host.address.as_deref() == at);
+                            flow.name = saved.and_then(|host| host.name.clone());
+                        }
                         let known = flow.reviewed(id, review);
                         if !known {
                             // This Veranda does not know how it has to be confirmed.
@@ -624,7 +708,9 @@ impl Window {
                 }
                 match result {
                     Ok(connection) => {
+                        let saved = connection.id.clone();
                         self.model.borrow_mut().connected(connection);
+                        self.rename_operation_host(&saved);
                         self.front.set(Front::Object);
                         self.worker
                             .borrow()
@@ -665,22 +751,7 @@ impl Window {
                 }
             },
             Update::RemovalDeclined => self.finish_removal(),
-            Update::Renamed { result } => {
-                self.renaming.set(false);
-                match result {
-                    Ok(connection) => {
-                        let id = connection.id.clone();
-                        self.model.borrow_mut().renamed(connection);
-                        self.rename_operation_host(&id);
-                        self.render();
-                    }
-                    Err(error) => {
-                        self.render_remote_actions(&self.model.borrow());
-                        self.report(&error);
-                    }
-                }
-            }
-
+            Update::Renamed { result } => self.renamed(result),
             Update::Removed { connection, result } => {
                 self.finish_removal();
                 if let Err(error) = result {

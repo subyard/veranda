@@ -471,7 +471,7 @@ impl SharedHosts {
             },
             text: format!(
                 "It is removed through {}. Every other host keeps the value until it receives the shared settings.",
-                within(&host.name)
+                within(&host.named)
             ),
             after: after.collect(),
         })

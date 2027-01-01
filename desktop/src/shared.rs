@@ -198,8 +198,9 @@ impl SharedHosts {
                 }
             };
             let label = model.listed_label(host);
-            same &= own.name == label;
-            own.name = label;
+            let named = host.named();
+            same &= own.name == label && own.named == named;
+            (own.name, own.named) = (label, named);
             self.hosts.push(own);
         }
         if !same || !known.is_empty() {
@@ -252,7 +253,9 @@ impl SharedHosts {
             return;
         }
         if forget {
+            let named = std::mem::take(&mut own.named);
             *own = Host::new(own.key.clone(), &own.name);
+            own.named = named;
         }
         own.lost(why);
         self.changes += 1;

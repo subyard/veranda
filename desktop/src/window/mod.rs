@@ -190,7 +190,9 @@ struct Window {
     close_question: RefCell<Option<Popup<adw::AlertDialog>>>,
     /// A connection removal is being reviewed or carried out.
     removing: Cell<bool>,
+    /// A new name is being saved.
     renaming: Cell<bool>,
+    rename: RefCell<Option<connect::RenameDialog>>,
     model: RefCell<Model>,
     worker: RefCell<Worker>,
     rendering: Cell<bool>,
@@ -1269,6 +1271,7 @@ impl Window {
         self.navigator.stop();
         self.leave_dialogs();
         self.leave_password();
+        self.leave_rename();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
@@ -1994,6 +1997,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         close_question: RefCell::new(None),
         removing: Cell::new(false),
         renaming: Cell::new(false),
+        rename: RefCell::new(None),
         model: RefCell::new(Model::new(vec![])),
         worker: RefCell::new(worker),
         rendering: Cell::new(false),

@@ -42,16 +42,18 @@ pub struct Task {
     adds: bool,
     /// The host that the plan comes from.
     pub host: String,
-    /// The address of that host, if it is a server.
-    pub address: Option<String>,
+    /// The same with its address, for the plan and its questions.
+    pub named: String,
     /// The yard did not exist when the operation was asked for.
-    new: bool,
+    pub new: bool,
 }
 
 /// The yard of an operation, and the label of its host.
 #[derive(Clone, Copy, Debug)]
 pub struct Place<'a> {
     pub host: &'a str,
+    /// The same with its address, if it is a server with a name.
+    pub named: &'a str,
     pub yard: Option<&'a str>,
     /// The yard does not exist yet.
     pub new: bool,
@@ -88,8 +90,8 @@ impl Task {
                 this.into(),
                 "To go back, start it again.",
             ),
-            ("init", ["--profile", ..]) => creation(&object, place.host),
-            ("init", _) if place.new => creation(&object, place.host),
+            ("init", ["--profile", ..]) => creation(&object, place.named),
+            ("init", _) if place.new => creation(&object, place.named),
             ("init", _) => (
                 say(
                     format!("Apply the settings to {object}"),
@@ -373,23 +375,8 @@ impl Task {
             way_back,
             adds: command == "clone",
             host: place.host.into(),
-            address: None,
+            named: place.named.into(),
             new: place.new,
-        }
-    }
-
-    /// The same task in the words for a host that has another name now.
-    pub fn renamed(
-        &self,
-        command: &str,
-        arguments: &[String],
-        yard: Option<&str>,
-        host: &str,
-    ) -> Self {
-        let new = self.new;
-        Self {
-            address: self.address.clone(),
-            ..Self::new(command, arguments, Place { host, yard, new })
         }
     }
 
@@ -477,11 +464,7 @@ fn removal(object: &str, host: &str, words: &[&str]) -> Words {
 type Words = ((String, String, String), &'static str, String, &'static str);
 
 fn creation(object: &str, host: &str) -> Words {
-    let place = if host == crate::wording::names::LOCAL {
-        "this computer"
-    } else {
-        host
-    };
+    let place = crate::wording::within(host);
     (
         (
             format!("Create {object}"),
@@ -501,7 +484,17 @@ mod tests {
     fn task(command: &str, arguments: &[&str], yard: Option<&str>, new: bool) -> Task {
         let arguments: Vec<_> = arguments.iter().map(|word| (*word).to_owned()).collect();
         let host = "atlas";
-        Task::new(command, &arguments, Place { host, yard, new })
+        let named = host;
+        Task::new(
+            command,
+            &arguments,
+            Place {
+                host,
+                named,
+                yard,
+                new,
+            },
+        )
     }
 
     #[test]
@@ -737,6 +730,7 @@ mod tests {
             &[],
             Place {
                 host: "This computer",
+                named: "This computer",
                 yard: Some("web"),
                 new: false,
             },
@@ -792,7 +786,17 @@ mod tests {
         let title = |command: &str, yard| {
             let host = "atlas";
             let new = false;
-            Task::noted(command, Place { host, yard, new }).title
+            let named = host;
+            Task::noted(
+                command,
+                Place {
+                    host,
+                    named,
+                    yard,
+                    new,
+                },
+            )
+            .title
         };
         let yard = Some("web");
         assert_eq!(title("start", yard), "Start yard web on atlas");

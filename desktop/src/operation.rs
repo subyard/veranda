@@ -573,6 +573,13 @@ impl<P> Operation<P> {
             Some(_) => Place::Server(&self.task.host),
         }
     }
+    /// The same for its plan and questions.
+    fn named_place(&self) -> Place<'_> {
+        match self.key.connection {
+            None => Place::Here,
+            Some(_) => Place::Server(&self.task.named),
+        }
+    }
     /// What the plan of the host leaves out. `yard` is what is known about its yard now. The host
     /// can add a warning to that with its assessment, and never take one away.
     fn known(&self, yard: Option<&LocalYard>, assessment: Option<&PlanAssessment>) -> OwnWords {
@@ -604,7 +611,7 @@ impl<P> Operation<P> {
             });
         let yard = chosen.as_ref().or(yard);
         OwnWords {
-            notes: action.notes(self.place(), name, yard, last),
+            notes: action.notes(self.named_place(), name, yard, last),
             loses: action.loses(),
             deletes: action.deletes(yard, last),
         }
@@ -790,15 +797,9 @@ impl Operation<OperationPlan> {
         if self.request != request || self.phase != Phase::Planning {
             return false;
         }
-        let (plan, notice, stream) = match planned {
-            Planned::Session(plan) => {
-                let notice = Notice::of_session(&plan, self.place(), obstacle);
-                (*plan, notice, None)
-            }
-            Planned::Stream(stream) => {
-                let notice = Notice::of_stream(&stream, self.place());
-                (stream.review().clone(), notice, Some(stream))
-            }
+        let (plan, stream) = match planned {
+            Planned::Session(plan) => (*plan, None),
+            Planned::Stream(stream) => (stream.review().clone(), Some(stream)),
         };
         self.root = Root {
             known: Known::new(&plan),
@@ -807,6 +808,7 @@ impl Operation<OperationPlan> {
             stream,
             ..Root::default()
         };
+        let notice = self.notice(&plan, obstacle);
         self.operation_id = Some(plan.operation_id.clone());
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.valid_until = valid_until;
@@ -827,6 +829,24 @@ impl Operation<OperationPlan> {
         true
     }
 
+    fn notice(&self, plan: &OperationPlan, obstacle: Obstacle) -> Notice {
+        match &self.root.stream {
+            Some(stream) => Notice::of_stream(stream, self.named_place()),
+            None => Notice::of_session(plan, self.named_place(), obstacle),
+        }
+    }
+
+    /// Its host has another name now, which `task` has already.
+    pub fn renamed(&mut self, task: Task, obstacle: Obstacle) {
+        self.task = task;
+        if let Some(work) = &mut self.root.work {
+            work.purpose = self.task.purpose();
+        }
+        if let Some(plan) = self.plan.as_ref().filter(|_| self.reviewing()) {
+            self.root.notice = Some(self.notice(plan, obstacle));
+        }
+    }
+
     /// The plan leaves everything as it is.
     pub fn changes_nothing(&self) -> bool {
         self.plan
@@ -845,16 +865,6 @@ impl Operation<OperationPlan> {
         let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
         let expired = self.phase == Phase::Expired;
         let own = self.known(yard, plan.assessment());
-        let guarded = own.loses
-            || own.deletes
-            || plan.assessment().is_some_and(|assessment| {
-                assessment.effect == "destruction"
-                    || assessment.recovery == PlanRecovery::Irreversible
-            });
-        let origin = crate::model::label_with_address(
-            &self.task.host,
-            self.task.address.as_deref().filter(|_| guarded),
-        );
         let judgement = judge(
             &self.task,
             &Told {
@@ -878,7 +888,7 @@ impl Operation<OperationPlan> {
             heading: format!("{}?", self.task.title),
             origin: format!(
                 "Checked by {} · valid until {}",
-                wording::within(&origin),
+                wording::within(&self.task.named),
                 self.valid_until
             ),
             facts: [
@@ -1058,7 +1068,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         said.push(("Question of the host".into(), wording::said(question)));
     }
     if advanced {
-        let target = format!("{} ({})", task.host, told.target);
+        let target = format!("{} ({})", task.named, told.target);
         said.push(("Target".into(), target));
         if let Some(assessment) = told.assessment {
             said.push(("Classes given by the host".into(), assessment.classes()));

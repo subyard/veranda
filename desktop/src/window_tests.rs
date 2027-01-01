@@ -3085,7 +3085,7 @@ fn a_saved_server_can_be_renamed_without_reconnecting() {
     fixture.act("remove");
     fixture.wait("the removal question", || fixture.is_open("Keep server"));
     assert!(fixture.shows("Remove Studio?"));
-    assert!(fixture.shows("Server address: user@owner.test"));
+    assert!(fixture.shows("Veranda forgets Studio (user@owner.test), its confirmed key"));
     capture_server_name_scene(&fixture, "remove-question", false);
     fixture.click("Keep server");
     fixture.dialog_goes();
@@ -3094,6 +3094,98 @@ fn a_saved_server_can_be_renamed_without_reconnecting() {
     });
     fixture.rename_server("  ");
     fixture.wait("the address again", || fixture.page() == "user@owner.test");
+}
+
+/// The server is being read all the time, and another process has the store at first.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_rename_waits_for_the_store_and_for_no_host() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.set("hold-reads", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.wait("the read", || !fixture.connected());
+    let store = fs::OpenOptions::new()
+        .write(true)
+        .open(fixture.root.join("state/connections.lock"))
+        .unwrap();
+    store.try_lock().unwrap();
+    fixture.rename_server("Workshop");
+    // The answer comes in a later turn of the main loop.
+    assert!(!fixture.is_open("Saving…") && !fixture.is_open("Cancel"));
+    assert!(!fixture.entry(SERVER_NAME).is_editable());
+    let busy = "Another Veranda process is updating connections. Try again.";
+    fixture.wait("the reason", || fixture.shows(busy));
+    assert_eq!(fixture.entry(SERVER_NAME).text(), "Workshop");
+    assert_eq!(fixture.page(), "user@owner.test");
+    store.unlock().unwrap();
+    fixture.click("Save name");
+    fixture.wait("the name", || fixture.page() == "Workshop");
+    fixture.dialog_goes();
+    assert!(!fixture.connected(), "the read still waits");
+    fixture.unset("hold-reads");
+    fixture.wait("the read", || fixture.connected());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_plan_and_its_password_name_a_server_with_its_address() {
+    let right = invented();
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.rename_server("Workshop");
+    fixture.wait("the name", || fixture.page() == "Workshop");
+    fixture.dialog_goes();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page() == "Workshop / default" && fixture.connected()
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &right)]);
+    fixture.plan("Stop…");
+    assert!(fixture.shows("Stop yard default on Workshop?"));
+    assert!(fixture.shows("Checked by Workshop (user@owner.test)"));
+    assert!(fixture.shows("sends it to Workshop (user@owner.test) once"));
+    fixture.click("Stop yard");
+    fixture.asked("Administrator password of Workshop (user@owner.test)");
+    assert!(fixture.shows("It goes to Workshop (user@owner.test) over the connection"));
+    fixture.fits_folded("the password of a server with a name");
+    capture_server_name_scene(&fixture, "password-question", false);
+    fixture.answer(&right);
+    fixture.wait("the run", || {
+        fixture.shows("It reports nothing before the end.")
+    });
+    fixture.dialog_goes();
+    assert!(fixture.shows("Stopping yard default on Workshop"));
+    fixture.rename_server("Studio");
+    fixture.wait("the new name of a running operation", || {
+        fixture.shows("Stopping yard default on Studio")
+    });
+    fixture.set("finish", "");
+    fixture.wait("the end", || {
+        fixture.shows("Stopped yard default on Studio")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_that_is_connected_again_keeps_or_changes_its_name() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    fixture.rename_server("Workshop");
+    fixture.wait("the name", || fixture.page() == "Workshop");
+    fixture.dialog_goes();
+    for (typed, name) in [("", "Workshop"), ("Studio", "Studio")] {
+        fixture.enter_server("user@owner.test", typed);
+        fixture.click("Continue");
+        fixture.wait("the known key", || fixture.is_open("Connect"));
+        assert!(fixture.shows(&format!("The key of {name} (user@owner.test)")));
+        fixture.click("Connect");
+        fixture.click("Open server");
+        fixture.wait("the server", || {
+            fixture.page() == name && fixture.connected()
+        });
+    }
+    assert!(!fixture.has_server_row("Workshop"));
 }
 
 #[test]

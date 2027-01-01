@@ -83,6 +83,11 @@ impl Host {
         }
     }
 
+    /// For plans and questions: a server with a name is told with its address.
+    pub fn named(&self) -> String {
+        label_with_address(self.label(), self.address.as_deref())
+    }
+
     /// When it was read, if its state can have changed since without a word.
     pub fn seen(&self) -> Option<&str> {
         let read = self.snapshot.as_ref().filter(|_| !self.session)?;
@@ -288,6 +293,13 @@ impl Model {
         hosts
             .find(|host| host.connection == *connection)
             .map_or("a removed server", Host::label)
+    }
+    /// The same for plans and questions.
+    pub fn named(&self, connection: &Option<String>) -> String {
+        let mut hosts = self.hosts.iter();
+        hosts
+            .find(|host| host.connection == *connection)
+            .map_or_else(|| self.label(connection).to_owned(), Host::named)
     }
 
     /// The host and yard that a saved note is about, by the names that they have now. A yard that
@@ -753,6 +765,23 @@ pub(crate) mod tests {
             yard: None,
         };
         assert_eq!(model.note_place(&note).0, "Workshop (other.example)");
+        assert_eq!(
+            model.named(&Some("second".into())),
+            "Workshop (other.example)"
+        );
+        // A name can be the address of another server, which has none of its own.
+        let mut other = first.clone();
+        other.name = Some("other.example".into());
+        model.renamed(other);
+        model.hosts[2].name = None;
+        assert_eq!(
+            model.listed_label(&model.hosts[1]),
+            format!("other.example ({})", first.destination)
+        );
+        assert_eq!(model.listed_label(&model.hosts[2]), "other.example");
+        assert_eq!(model.named(&Some("second".into())), "other.example");
+        assert_eq!(model.named(&None), "This computer");
+        model.hosts[2].name = Some("Workshop".into());
         model.renamed(first.clone());
         assert_eq!(model.listed_label(&model.hosts[1]), first.destination);
         assert_eq!(model.listed_label(&model.hosts[2]), "Workshop");

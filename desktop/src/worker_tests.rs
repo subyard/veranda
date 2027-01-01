@@ -76,6 +76,11 @@ fn events_during_a_read_outdate_it_and_a_failed_read_needs_the_user() {
     run_actor("worker::reopen_tests::events_actor", true);
 }
 
+#[test]
+fn a_new_name_is_saved_before_the_window_is_closed() {
+    run_actor("worker::reopen_tests::rename_actor", true);
+}
+
 fn run_actor(actor: &str, events_during_read: bool) {
     let root = std::path::Path::new("/tmp").join(format!(
         "veranda-worker-reopen-{}-{}",
@@ -450,4 +455,37 @@ fn events_actor() {
     assert!(!worker.read(13, missing, None, false));
     worker.close();
     while !matches!(updates.recv_blocking().unwrap(), Update::Closed) {}
+}
+
+#[test]
+#[ignore = "isolated subprocess actor"]
+fn rename_actor() {
+    let root = PathBuf::from(std::env::var_os("VERANDA_REOPEN_FIXTURE").unwrap()).join("state");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let store = root.join("connections.json");
+    let saved = serde_json::json!({
+        "schemaVersion": 1, "revision": 1, "selectedConnectionId": null,
+        "connections": [{
+            "id": "server", "hostId": "owner", "destination": "user@owner.test",
+            "auth": {"kind": "agent"},
+            "publicHostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+            "fingerprint": "SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA",
+        }],
+    });
+    fs::write(&store, saved.to_string()).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).unwrap();
+    let (mut worker, updates) = Worker::start(root, Probe::from_environment());
+    worker.rename("server".into(), "Workshop".into());
+    worker.close();
+    let mut named = None;
+    loop {
+        match updates.recv_blocking().unwrap() {
+            Update::Renamed { result } => named = result.unwrap().name,
+            Update::Closed => break,
+            _ => {}
+        }
+    }
+    assert_eq!(named.as_deref(), Some("Workshop"));
+    assert!(fs::read_to_string(store).unwrap().contains("Workshop"));
 }

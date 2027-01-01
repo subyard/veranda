@@ -27,6 +27,7 @@ fn operation<P>() -> Operation<P> {
     };
     let place = Place {
         host: "atlas",
+        named: "atlas",
         yard: Some("web"),
         new: false,
     };
@@ -1048,6 +1049,7 @@ fn planned(command: &str, arguments: &[&str]) -> Operation<()> {
     op.arguments = arguments.iter().map(|word| (*word).to_owned()).collect();
     let place = Place {
         host: "atlas",
+        named: "atlas",
         yard: Some("web"),
         new: false,
     };

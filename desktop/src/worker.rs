@@ -774,10 +774,6 @@ fn load(native: &impl Peek, events: &Mutex<Invalidations>, load: &Load) -> Optio
 }
 
 enum TrustCommand {
-    Rename {
-        connection: String,
-        name: String,
-    },
     AssessRemoval {
         connection: String,
     },
@@ -944,6 +940,7 @@ pub struct Worker {
     /// It asks Git servers as well, so it holds up no inventory.
     shared: Arc<Loader<Question>>,
     cancellation: Option<JoinHandle<()>>,
+    renaming: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, Heard>>>,
     probe: Probe,
 }
@@ -1191,10 +1188,6 @@ impl Worker {
                 }
                 if let Some(trust) = trust {
                     let update = match trust {
-                        TrustCommand::Rename { connection, name } => {
-                            let result = native.rename_connection(&connection, &name);
-                            Update::Renamed { result }
-                        }
                         TrustCommand::AssessRemoval { connection } => {
                             let result = native.assess_removal(&connection);
                             Update::RemovalAssessed { connection, result }
@@ -1353,6 +1346,7 @@ impl Worker {
                 loader: Arc::default(),
                 shared: Arc::default(),
                 cancellation: None,
+                renaming: None,
                 operation_events,
                 probe,
             },
@@ -1390,8 +1384,14 @@ impl Worker {
         });
     }
 
-    pub fn rename(&self, connection: String, name: String) {
-        self.trust(TrustCommand::Rename { connection, name });
+    /// On a thread of its own: nothing else waits for the store, and it waits for no host. The
+    /// window asks for the next one only after the answer.
+    pub fn rename(&mut self, connection: String, name: String) {
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        self.renaming = Some(thread::spawn(move || {
+            let result = native.rename_connection(&connection, &name);
+            let _ = replies.send_blocking(Update::Renamed { result });
+        }));
     }
 
     pub fn assess_removal(&self, connection: String) {
@@ -1682,6 +1682,7 @@ impl Worker {
         let native = self.client.clone();
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
+        let renaming = self.renaming.take();
         let operations = self.operation_events.clone();
         let events = self.events.clone();
         // Their threads end with the shutdown of the client, and nobody has to wait for them.
@@ -1693,8 +1694,8 @@ impl Worker {
         self.apps.stop();
         thread::spawn(move || {
             native.shutdown();
-            if let Some(cancellation) = cancellation {
-                let _ = cancellation.join();
+            for thread in cancellation.into_iter().chain(renaming) {
+                let _ = thread.join();
             }
             if let (Ok(document), Ok(mut operations)) = (worker.join(), operations.lock()) {
                 let left = events

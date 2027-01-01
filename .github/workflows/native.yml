@@ -176,6 +176,9 @@ jobs:
             a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed \
             a_server_can_be_named_on_the_connect_page \
             a_saved_server_can_be_renamed_without_reconnecting \
+            a_rename_waits_for_the_store_and_for_no_host \
+            a_plan_and_its_password_name_a_server_with_its_address \
+            a_server_that_is_connected_again_keeps_or_changes_its_name \
             servers_with_one_name_show_their_addresses_when_listed_together \
             a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays \
             all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \

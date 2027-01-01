@@ -550,6 +550,14 @@ impl<P> Operation<P> {
         };
         self.root.told = told;
     }
+    /// The same once more, after its host got another name. Only a failure keeps the error that it
+    /// is made from.
+    fn explain_again(&mut self, obstacle: Obstacle) {
+        if let (Some(Outcome::Failed(error)), Some(_)) = (&self.outcome, &self.root.told) {
+            let error = error.clone();
+            self.explain(Some(&error), obstacle);
+        }
+    }
     /// The owner stopped without a reason that it names, after a plan with such a stop.
     fn restart_due(&self, error: &NativeError) -> bool {
         let notice = self.root.notice.as_ref();
@@ -842,9 +850,13 @@ impl Operation<OperationPlan> {
         if let Some(work) = &mut self.root.work {
             work.purpose = self.task.purpose();
         }
-        if let Some(plan) = self.plan.as_ref().filter(|_| self.reviewing()) {
+        // A plan that was confirmed comes back to its review if it could not be sent. One whose
+        // stream is gone does not.
+        let kept = !self.root.streamed || self.root.stream.is_some();
+        if let Some(plan) = self.plan.as_ref().filter(|_| kept) {
             self.root.notice = Some(self.notice(plan, obstacle));
         }
+        self.explain_again(obstacle);
     }
 
     /// The plan leaves everything as it is.

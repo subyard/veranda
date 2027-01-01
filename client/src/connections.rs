@@ -176,13 +176,20 @@ pub const THIS_COMPUTER: &str = "This computer";
 
 /// Characters that only join or shape the ones beside them, such as in an emoji.
 fn joins(c: char) -> bool {
-    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+    matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 /// Letters and signs that are drawn as nothing.
 fn blank(c: char) -> bool {
     matches!(
         c,
-        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+        '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{1d173}'..='\u{1d17a}'
     )
 }
 
@@ -2849,6 +2856,14 @@ mod tests {
             "\u{115f}",
             "\u{1160}",
             "\u{ffa0}",
+            "\u{180b}",
+            "\u{180d}\u{180f}",
+            "This\u{180b} computer",
+            "This computer\u{180f}",
+            "\u{17b4}",
+            "A\u{17b5}B",
+            "\u{1d173}",
+            "A\u{1d17a}B",
         ] {
             assert_eq!(
                 fixture.store.rename(&registered.id, bad).unwrap_err().code,
@@ -2860,6 +2875,7 @@ mod tests {
             "👩\u{200d}💻 desk",
             "⚙\u{fe0f}",
             "می\u{200c}خواهم",
+            "ᠠ\u{180b}",
             "This computer 2",
         ] {
             assert_eq!(server_name(good).unwrap(), Some(good));

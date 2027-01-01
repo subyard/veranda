@@ -55,6 +55,9 @@ while True:
         result['plan']['operationId'] = request['operationId']
         result['plan']['command'] = request['params']['command']
         result['plan']['arguments'] = request['params']['arguments']
+        if os.path.exists(os.path.join(root, 'step')):
+            with open(os.path.join(root, 'step')) as source:
+                result['plan']['steps'][0].update(json.load(source))
         result['expiresAt'] = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).isoformat(timespec='seconds').replace('+00:00', 'Z')
     else:
         names = {'rpc.negotiate':'negotiate', 'owner.inventory':'owner-inventory', 'context.get':'context', 'profile.list':'profile-list', 'settings.list':'settings-list', 'host.sync.status':'host-sync-status', 'yard.status':'yard-status'}
@@ -79,6 +82,11 @@ fn events_during_a_read_outdate_it_and_a_failed_read_needs_the_user() {
 #[test]
 fn a_new_name_is_saved_before_the_window_is_closed() {
     run_actor("worker::reopen_tests::rename_actor", true);
+}
+
+#[test]
+fn a_plan_that_comes_back_to_its_review_has_the_new_name_of_its_host() {
+    run_actor("worker::reopen_tests::notice_actor", true);
 }
 
 fn run_actor(actor: &str, events_during_read: bool) {
@@ -488,4 +496,80 @@ fn rename_actor() {
     }
     assert_eq!(named.as_deref(), Some("Workshop"));
     assert!(fs::read_to_string(store).unwrap().contains("Workshop"));
+}
+
+#[test]
+#[ignore = "isolated subprocess actor"]
+fn notice_actor() {
+    use crate::operation::{Ask, Asked, Operation, Phase};
+    use crate::task::{Place, Task};
+    let root = PathBuf::from(std::env::var_os("VERANDA_REOPEN_FIXTURE").unwrap());
+    let restarts = r#"{"id": "init.stage.network", "desired": "ready after a reboot"}"#;
+    fs::write(root.join("step"), restarts).unwrap();
+    let (mut worker, updates) = Worker::start(root.join("private"), Probe::default());
+    let (command, arguments) = ("config", ["set", "SSH_PORT", "2223"].map(str::to_owned));
+    let scope = Scope {
+        connection: None,
+        yard: None,
+    };
+    let request = PlanRequest {
+        request: 1,
+        scope: scope.clone(),
+        command: command.into(),
+        arguments: arguments.to_vec(),
+        chosen: None,
+        enter: false,
+    };
+    assert!(worker.plan(request, Default::default()));
+    let plan = loop {
+        if let Update::Planned { result, .. } = updates.recv_blocking().unwrap() {
+            break result.unwrap();
+        }
+    };
+    let task = |host: &str| {
+        let named = format!("{host} (user@owner.test)");
+        let place = Place {
+            host,
+            named: &named,
+            yard: None,
+            new: false,
+        };
+        Task::new(command, &arguments, place)
+    };
+    // The plan is one of this computer; only the words for a server matter here.
+    let ask = Ask {
+        request: 1,
+        scope,
+        key: StateKey {
+            connection: Some("server".into()),
+            host: "owner".into(),
+            yard: None,
+        },
+        from: (1, None),
+        command: command.into(),
+        arguments: arguments.to_vec(),
+        project: None,
+        enter: false,
+        place: Asked::Object,
+        take: false,
+        basis: None,
+    };
+    let mut operation = Operation::planning(ask, task("Workshop"));
+    assert!(operation.reviewed(1, plan, "10:00".into(), Default::default()));
+    let says = |operation: &Operation, host: &str| {
+        let notice = operation.root.notice.as_ref().unwrap();
+        let text = notice.restart.as_deref().unwrap();
+        let first = format!("{host} (user@owner.test) may have to be restarted");
+        assert!(text.starts_with(&first), "{text}");
+    };
+    says(&operation, "Workshop");
+    operation.admitted("10:00".into());
+    assert_eq!(operation.phase, Phase::Starting);
+    operation.renamed(task("Studio"), Default::default());
+    let busy = NativeError::new("connection_store_busy", "");
+    operation.execution_not_submitted(&busy);
+    assert!(operation.reviewing());
+    says(&operation, "Studio");
+    worker.close();
+    while !matches!(updates.recv_blocking().unwrap(), Update::Closed) {}
 }

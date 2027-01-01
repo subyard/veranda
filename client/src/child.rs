@@ -136,7 +136,7 @@ pub(crate) fn run(
             }
         });
     }
-    let readers = Readers(Arc::new(AtomicBool::new(false)));
+    let readers = Readers::new();
     let (pieces, stdout) = mpsc::sync_channel::<Vec<u8>>(2);
     if let Some(pipe) = child.take_stdout() {
         readers.start(pipe, move |piece| pieces.send(piece.to_vec()).is_ok());
@@ -242,41 +242,76 @@ impl OwnedChild {
     }
 }
 
-/// Threads that read the pipes of a child and end with this value, also when the pipes stay open.
-struct Readers(Arc<AtomicBool>);
+/// Threads that serve the pipes of a child and end with this value, also when the pipes stay open.
+pub(crate) struct Readers(Arc<AtomicBool>);
 impl Drop for Readers {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
 }
 #[cfg(unix)]
-trait Pipe: Read + Send + std::os::fd::AsRawFd + 'static {}
+pub(crate) trait Pipe: Read + Send + std::os::fd::AsRawFd + 'static {}
 #[cfg(unix)]
 impl<T: Read + Send + std::os::fd::AsRawFd + 'static> Pipe for T {}
 #[cfg(not(unix))]
-trait Pipe: Read + Send + 'static {}
+pub(crate) trait Pipe: Read + Send + 'static {}
 #[cfg(not(unix))]
 impl<T: Read + Send + 'static> Pipe for T {}
+/// Whether the pipe can be used without waiting for the other side. `None`: nobody needs it any more.
+#[cfg(unix)]
+fn ready(pipe: &impl std::os::fd::AsRawFd, events: i16, done: &AtomicBool) -> Option<bool> {
+    let mut ready = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    if unsafe { libc::poll(&mut ready, 1, 200) } > 0 {
+        return Some(true);
+    }
+    (!done.load(Ordering::Acquire)).then_some(false)
+}
 impl Readers {
-    fn start(&self, mut pipe: impl Pipe, mut piece: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+    /// Writes all of it and closes the pipe.
+    pub(crate) fn write(&self, mut pipe: ChildStdin, input: Vec<u8>) {
+        #[cfg(unix)]
+        let done = self.0.clone();
+        thread::spawn(move || {
+            #[cfg(unix)]
+            {
+                // A pipe that is ready takes this much without waiting.
+                let mut pieces = input.chunks(libc::PIPE_BUF);
+                let mut next = pieces.next();
+                while let Some(piece) = next {
+                    match ready(&pipe, libc::POLLOUT, &done) {
+                        Some(true) if pipe.write_all(piece).is_err() => return,
+                        Some(true) => next = pieces.next(),
+                        Some(false) => {}
+                        None => return,
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = pipe.write_all(&input);
+        });
+    }
+    pub(crate) fn start(
+        &self,
+        mut pipe: impl Pipe,
+        mut piece: impl FnMut(&[u8]) -> bool + Send + 'static,
+    ) {
         let done = self.0.clone();
         thread::spawn(move || {
             let mut buffer = vec![0; 64 * 1024];
             loop {
                 // Only a child that is left keeps a pipe open, which happens on Unix alone.
                 #[cfg(unix)]
-                {
-                    let mut ready = libc::pollfd {
-                        fd: pipe.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    if unsafe { libc::poll(&mut ready, 1, 200) } <= 0 {
-                        if done.load(Ordering::Acquire) {
-                            return;
-                        }
-                        continue;
-                    }
+                match ready(&pipe, libc::POLLIN, &done) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return,
                 }
                 match pipe.read(&mut buffer) {
                     Ok(0) => return,

@@ -1,7 +1,6 @@
 //! Fixed SSH launch surface. No caller-controlled shell command or SSH options.
-use crate::child::OwnedChild;
+use crate::child::{OwnedChild, Readers};
 use crate::local_fleet::NativeError;
-use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -10,6 +9,8 @@ use std::time::{Duration, Instant};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_CAPTURE: usize = 64 * 1024;
+/// Beyond the limit of a call, only to read what the tool wrote before it ended.
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
@@ -585,107 +586,68 @@ fn capture_with_timeout(
             "Veranda could not read the answer of the SSH client.",
         )
     })?;
-    let (sender, receiver) = mpsc::sync_channel(1);
-    // Nobody waits for its end: a helper that left the group of the tool can hold the pipe open.
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(MAX_CAPTURE as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let writer = if let (Some(mut stdin), Some(input)) = (child.take_stdin(), input) {
-        let input = input.to_vec();
-        Some(thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        }))
-    } else {
-        None
-    };
+    // A helper that left the group of the tool can hold its pipes open. Nothing waits for it.
+    let pipes = Readers::new();
+    let (sender, pieces) = mpsc::sync_channel::<Vec<u8>>(2);
+    pipes.start(stdout, move |piece| sender.send(piece.to_vec()).is_ok());
+    if let (Some(stdin), Some(input)) = (child.take_stdin(), input) {
+        pipes.write(stdin, input.to_vec());
+    }
     let deadline = Instant::now() + timeout;
-    let mut captured = None;
-    let mut exited = false;
-    let mut error = None;
-    loop {
-        if captured.is_none() {
-            match receiver.try_recv() {
-                Ok(Ok(bytes)) if bytes.len() <= MAX_CAPTURE => captured = Some(bytes),
-                Ok(Ok(_)) => {
-                    error = Some(NativeError::new(
-                        "ssh_output_limit",
-                        "The SSH client sent too much data.",
-                    ));
-                    break;
-                }
-                Ok(Err(_)) => {
-                    error = Some(NativeError::new(
-                        "ssh_io_failed",
-                        "Veranda could not read the answer of the SSH client.",
-                    ));
-                    break;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    error = Some(NativeError::new(
-                        "ssh_io_failed",
-                        "Veranda could not read the answer of the SSH client.",
-                    ));
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
+    let mut bytes = vec![];
+    let (mut open, mut exited) = (true, false);
+    let pause = Duration::from_millis(10);
+    let error = loop {
+        if open {
+            match pieces.recv_timeout(pause) {
+                Ok(piece) => bytes.extend(piece),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
+            }
+        } else {
+            thread::sleep(pause);
+        }
+        if bytes.len() > MAX_CAPTURE {
+            break Some(NativeError::new(
+                "ssh_output_limit",
+                "The SSH client sent too much data.",
+            ));
+        }
+        if !exited && child.exited() {
+            exited = true;
+            // Its descendants end before the wait for the pipes they inherited. The leader is not
+            // reaped yet, so the number still belongs to its group.
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
         }
-        if child.exited() {
-            exited = true;
-            // Revoke descendants before waiting for inherited output pipes. The
-            // leader is not reaped until the owned group is killed below.
-            break;
+        if exited && !open {
+            break None;
         }
-        if Instant::now() >= deadline {
-            error = Some(NativeError::new(
+        if exited && Instant::now() >= deadline + LATE {
+            break Some(NativeError::new(
+                "ssh_io_failed",
+                "Veranda could not read the answer of the SSH client.",
+            ));
+        }
+        if !exited && Instant::now() >= deadline {
+            break Some(NativeError::new(
                 "ssh_timeout",
                 "The SSH client did not finish in time. Try again.",
             ));
-            break;
         }
-        thread::sleep(Duration::from_millis(10));
-    }
+    };
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.kill();
     let status = child.wait();
-    if captured.is_none() && error.is_none() {
-        // The group of the tool is gone by now. On a busy computer the reader may still wait for its
-        // turn.
-        captured = match receiver.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(bytes)) if bytes.len() <= MAX_CAPTURE => Some(bytes),
-            Ok(Ok(_)) => {
-                error = Some(NativeError::new(
-                    "ssh_output_limit",
-                    "The SSH client sent too much data.",
-                ));
-                None
-            }
-            _ => {
-                error = Some(NativeError::new(
-                    "ssh_io_failed",
-                    "Veranda could not read the answer of the SSH client.",
-                ));
-                None
-            }
-        };
+    match error {
+        Some(error) => Err(error),
+        None => accepted(exited, status, Some(bytes)),
     }
-    let result = if let Some(error) = error {
-        Err(error)
-    } else {
-        accepted(exited, status, captured)
-    };
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
-    result
 }
 
 #[cfg(test)]

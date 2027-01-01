@@ -36,11 +36,19 @@ impl Drop for Directory {
 }
 
 fn run(script: &str, directory: &Directory, timeout: Duration) -> Result<Vec<u8>, NativeError> {
+    run_with(script, None, directory, timeout)
+}
+fn run_with(
+    script: &str,
+    input: Option<&[u8]>,
+    directory: &Directory,
+    timeout: Duration,
+) -> Result<Vec<u8>, NativeError> {
     let mut command = Command::new("sh");
     command
         .args(["-c", &format!("echo $$ > pid; {script}")])
         .current_dir(&directory.0);
-    let result = capture_with_timeout(&mut command, None, timeout);
+    let result = capture_with_timeout(&mut command, input, timeout);
     // Our own child would still be known here, alive or as a zombie.
     let pid: i32 = std::fs::read_to_string(directory.0.join("pid"))
         .unwrap()
@@ -178,27 +186,60 @@ fn timeout_output_limit_and_inherited_pipes_reap_the_tool_and_spare_other_childr
     assert!(canary.0.try_wait().unwrap().is_none());
 }
 
-/// A helper of the tool that left its group still has the output, so its end arrives after the tool
-/// has ended, as it does when the reader gets no processor time.
-fn held(seconds: &str) -> String {
+/// A tool that ends at once and leaves a helper outside its group, with its input and output. The helper
+/// goes on for `tenths` of a second, or until the test makes `go` or ends, and then runs `last`.
+fn leaves(tenths: u32, last: &str) -> String {
     format!(
-        "setsid sh -c 'echo > apart; exec sleep {seconds}' & \
+        "exec 3<&0; setsid sh -c 'i=0; : > apart; \
+           while [ -e apart ] && [ ! -e go ] && [ $i -lt {tenths} ]; do sleep 0.1; i=$((i+1)); done; \
+           [ ! -e apart ] || {{ {last}; }}' <&3 & \
          while [ ! -e apart ]; do sleep 0.01; done; echo complete"
     )
+}
+/// Lets the helper go on, and waits for the file that it writes at its end.
+fn last(directory: &Directory) -> String {
+    std::fs::write(directory.0.join("go"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match std::fs::read_to_string(directory.0.join("last")) {
+            Ok(text) if text.ends_with('\n') => return text,
+            _ => assert!(Instant::now() < deadline, "the helper does not end"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
 fn output_that_ends_later_than_the_tool_is_read() {
     let directory = Directory::new();
-    let output = run(&held("1"), &directory, Duration::from_secs(8));
+    let output = run(&leaves(10, ":"), &directory, Duration::from_secs(8));
     assert_eq!(output.unwrap(), b"complete\n");
 }
 
 #[test]
-fn output_that_never_ends_keeps_nobody_waiting() {
+fn a_helper_that_keeps_the_output_exceeds_no_limit_and_keeps_no_pipe() {
     let directory = Directory::new();
     let started = Instant::now();
-    let output = run(&held("20"), &directory, Duration::from_secs(1));
+    let more = "trap \"\" PIPE; if echo more; then echo open > last; else echo closed > last; fi";
+    let helper = leaves(200, more);
+    let output = run(&helper, &directory, Duration::from_secs(1));
     assert_eq!(output.unwrap_err().code, "ssh_io_failed");
-    assert!(started.elapsed() < Duration::from_secs(12));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The reader looks every 200 ms whether it is still needed.
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(last(&directory), "closed\n");
+}
+
+#[test]
+fn a_helper_that_keeps_the_input_exceeds_no_limit_and_keeps_no_pipe() {
+    let directory = Directory::new();
+    let started = Instant::now();
+    let input = vec![b'x'; 1024 * 1024];
+    let helper = leaves(200, "wc -c > last").replace("<&3 &", "<&3 >/dev/null &");
+    let output = run_with(&helper, Some(&input), &directory, Duration::from_secs(2));
+    assert_eq!(output.unwrap(), b"complete\n");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    thread::sleep(Duration::from_secs(1));
+    let taken: usize = last(&directory).trim().parse().unwrap();
+    assert!(taken < input.len(), "only what the pipe held");
 }

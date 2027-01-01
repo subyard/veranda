@@ -402,6 +402,11 @@ mod engines {
     use std::path::Path;
 
     const SETTING: &str = "E2E_VM_BOOT_TIMEOUT";
+    /// The error output of the engines of a host.
+    const STACKS: &str = "engine.log";
+    /// A read takes about one second at most on a busy computer. This is before the first limit of the
+    /// client, which would cancel the call that hangs.
+    const STALLED: Duration = Duration::from_millis(4500);
 
     /// A client of its own for each host, so both use the path of this computer.
     struct Machine {
@@ -455,6 +460,31 @@ mod engines {
             .env("GIT_SSH_COMMAND", "/bin/false");
         command
     }
+    /// Ends the engine of a host, which then says where it hangs.
+    fn stalled(host: &Path) {
+        let home = format!("HOME={}", host.join("home").display());
+        for process in std::fs::read_dir("/proc").unwrap().flatten() {
+            let read = |file| std::fs::read(process.path().join(file)).unwrap_or_default();
+            let (words, environment) = (read("cmdline"), read("environ"));
+            let mut variables = environment.split(|byte| *byte == 0);
+            if !variables.any(|variable| variable == home.as_bytes()) {
+                continue;
+            }
+            let words = String::from_utf8_lossy(&words).replace('\0', " ");
+            eprintln!("{words}");
+            if words.contains(" rpc --stdio") {
+                let id = process.file_name().to_string_lossy().parse().unwrap();
+                // The Go runtime answers with its stacks.
+                unsafe { libc::kill(id, libc::SIGQUIT) };
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+        let stacks = std::fs::read(host.join(STACKS));
+        let stacks = stacks.unwrap_or_default();
+        let stacks = String::from_utf8_lossy(&stacks);
+        panic!("the engine hangs; load {load}{stacks}");
+    }
     fn machines(root: &Path, engines: [&str; 2]) -> Vec<Machine> {
         let machine = |(at, engine): (usize, &str)| {
             let store = OwnerFixture::new();
@@ -466,7 +496,10 @@ mod engines {
             let client = Client::new(store.store_root(), Arc::new(emit));
             let (engine, root) = (engine.to_owned(), root.to_owned());
             let owner = move |yard: Option<&str>| {
-                let mut command = isolated(&root, Command::new(&engine), at);
+                let mut command = isolated(&root, Command::new("/bin/sh"), at);
+                let log = root.join(format!("host-{at}/{STACKS}"));
+                command.args(["-c", "exec 2>>\"$0\"; exec \"$@\""]);
+                command.arg(log).arg(&engine);
                 command.args(yard.iter().flat_map(|yard| ["-Y", yard]));
                 command.args(["rpc", "--stdio"]);
                 command
@@ -529,7 +562,18 @@ mod engines {
                 unsent: true,
                 ..AlsoAsk::default()
             };
-            let read = self.machines[at].client.shared_host(None, ask);
+            let host = self.root.join(format!("host-{at}"));
+            let (answered, waits) = mpsc::channel::<()>();
+            let read = std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    if waits.recv_timeout(STALLED) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        stalled(&host);
+                    }
+                });
+                let read = self.machines[at].client.shared_host(None, ask);
+                drop(answered);
+                read
+            });
             read.map_err(|error| error.message)
         }
         fn row(&self, at: usize) -> (State, String, Option<Action>) {

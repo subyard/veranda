@@ -202,7 +202,7 @@ def refused(request, name):
     send(dict(version=1, type='response', id=request['id'], operationId=request['operationId'], error=error))
     return True
 def plan(request, stream=False):
-    with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
+    store('asked', json.dumps(request['params']['arguments']))
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
     if os.path.exists(path('refuse')):
         with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:

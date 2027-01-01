@@ -60,10 +60,11 @@ class Operation:
             if self.ended:
                 return None
             self.helper = subprocess.Popen(
-                [os.environ['SUDO_ASKPASS'], prompt], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                # The process is noted before it becomes the helper, which can ask at once.
+                ['/bin/sh', '-c', 'echo "{\\"pid\\": $$}" >> "$0"; exec "$@"', ROOT / 'helpers',
+                 os.environ['SUDO_ASKPASS'], prompt], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=open(ROOT / 'helper-stderr', 'ab'), env={**os.environ, 'LC_ALL': 'C'},
                 close_fds=True, start_new_session=True)
-        note('helpers', {'pid': self.helper.pid, 'prompt': prompt, 'yard': YARD})
         output = self.helper.communicate()[0]
         # The length and the line end only: the answer itself must be in no file.
         note('answers', {'code': self.helper.returncode, 'size': len(output), 'line': output.endswith(b'\n')})

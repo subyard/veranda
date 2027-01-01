@@ -2591,7 +2591,7 @@ impl Client {
             .ok_or_else(|| {
                 NativeError::new(
                     "yard_unavailable",
-                    "This yard is not in the owner inventory. Refresh and try again.",
+                    "This yard is not in the list of its host. Refresh and try again.",
                 )
             })
     }

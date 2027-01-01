@@ -207,6 +207,7 @@ fn reopen_actor() {
                 arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()],
                 chosen: None,
                 enter: false,
+                pairing: None,
             },
             Default::default()
         ));
@@ -294,6 +295,7 @@ fn reopen_actor() {
             arguments: vec!["set".into(), "SSH_PORT".into(), "2223".into()],
             chosen: None,
             enter: false,
+            pairing: None,
         },
         Default::default()
     ));

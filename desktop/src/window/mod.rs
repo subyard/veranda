@@ -6,10 +6,12 @@ mod apps;
 mod bottom;
 mod connect;
 mod create;
+mod device;
 mod environments;
 mod failure_page;
 mod fleet_page;
 mod keys;
+mod linking;
 mod menu;
 mod navigator;
 mod network;
@@ -100,6 +102,8 @@ struct Window {
     settings: Rc<SettingsPage>,
     environments: EnvironmentsPage,
     apps: Rc<apps::Apps>,
+    /// The apps of this computer and the open yard.
+    linking: linking::Linking,
     repository: RepositoryPage,
     keys: KeysPage,
     network: NetworkPage,
@@ -344,8 +348,9 @@ impl Window {
     }
 
     /// The dialogs that belong to the open object.
-    fn dialogs(&self) -> [&Popup; 5] {
+    fn dialogs(&self) -> [&Popup; 6] {
         [
+            &self.linking.device.dialog,
             &self.shared_page.removal.dialog,
             &self.adding.dialog,
             &self.creation.dialog,
@@ -1410,6 +1415,7 @@ impl Window {
                             operation.follow_ups.clone_from(&event.follow_ups);
                         }
                     }
+                    self.operation_linked(event.state == "completed", event.error.as_ref());
                     if event.state == "completed" {
                         self.completed();
                         self.verify();
@@ -1643,6 +1649,11 @@ impl Window {
             Update::Closed => unreachable!(),
             Update::Password(event) => self.password_event(event),
             Update::StreamLost(id) => self.stream_lost(&id),
+            Update::Linkable { .. }
+            | Update::Linked { .. }
+            | Update::NotLinked { .. }
+            | Update::Paired { .. }
+            | Update::PairingLink(_) => self.linking_update(update),
             Update::Planned { .. }
             | Update::Verified { .. }
             | Update::Executed { .. }
@@ -1924,6 +1935,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         settings,
         environments,
         apps,
+        linking: linking::Linking::new(),
         repository,
         keys,
         network,
@@ -2059,6 +2071,7 @@ impl Window {
             }
         });
         self.on_click(&self.about_operation.refresh, Self::refresh_unknown);
+        self.on_click(&self.linking.device.allow, Self::add_device);
         let weak = self.weak.borrow().clone();
         self.plan.dialog.connect_closed(move |_| {
             let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) else {

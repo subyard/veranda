@@ -49,12 +49,13 @@ pub enum Agent {
     Unavailable,
 }
 
+#[derive(Clone, Debug)]
 pub struct Keys {
     pub agent: Agent,
     /// In the order of preference.
     pub keys: Vec<ComputerKey>,
     /// The fingerprint of the key that Veranda made. It has no passphrase.
-    pub(super) made: Option<String>,
+    pub made: Option<String>,
 }
 
 /// What the yard says about a key, from `access.list`.
@@ -79,6 +80,16 @@ pub struct Listed {
     pub complete: bool,
 }
 impl Listed {
+    pub fn of(access: &crate::access::Access) -> Self {
+        let computers = access.computers.iter();
+        let fact = |one: &crate::access::Computer| {
+            (one.fingerprint.clone(), one.status.as_str().to_owned())
+        };
+        Self {
+            computers: computers.map(fact).collect(),
+            complete: access.complete(),
+        }
+    }
     pub fn access(&self, fingerprint: &str) -> Access {
         let known = self.computers.iter().find(|(key, _)| key == fingerprint);
         match known.map(|(_, status)| status.as_str()) {
@@ -92,6 +103,10 @@ impl Listed {
 }
 
 impl Keys {
+    /// The key with this fingerprint, if it is here.
+    pub fn get(&self, fingerprint: &str) -> Option<&ComputerKey> {
+        self.keys.iter().find(|key| key.fingerprint == fingerprint)
+    }
     pub(super) fn has(&self, fingerprint: &str) -> bool {
         self.keys.iter().any(|key| key.fingerprint == fingerprint)
     }
@@ -258,7 +273,7 @@ pub fn pasted(text: &str) -> Result<(String, String), NativeError> {
     key.map(|key| (key.public, key.fingerprint)).ok_or_else(|| {
         NativeError::new(
             "public_key_invalid",
-            "This is not one public SSH key. Copy the line that starts with ssh-ed25519, ecdsa-sha2 or ssh-rsa.",
+            "This is not one public SSH key. Copy the whole line of the public key from the other device.",
         )
     })
 }

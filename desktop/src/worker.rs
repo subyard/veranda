@@ -1,4 +1,5 @@
 use crate::follow_ups::Marks;
+use crate::linking::{self, Job, Target, To};
 use crate::model::{Basis, Link};
 use crate::password::Obstacle;
 use crate::probe::{Probe, Request};
@@ -17,6 +18,7 @@ use veranda_lib::client::{
     Part, PlanCancel, Planned, Removal, Setting, SlowParts, VerandaEvent, Verified, YardDetails,
     EVICTED,
 };
+use veranda_lib::connect::orca::{self, Orca, Paired, Pairing};
 use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
 use veranda_lib::follow_ups::FollowUp;
 use veranda_lib::functions::Subyard;
@@ -118,6 +120,28 @@ pub enum Update {
         request: u64,
         result: Result<Planned, NativeError>,
     },
+    /// The yard of the pairing link that this request plans. It comes before the plan.
+    Linkable {
+        request: u64,
+        target: Box<orca::Target>,
+    },
+    /// What a job on this computer found or did.
+    Linked {
+        serial: u64,
+        answer: Box<linking::Answer>,
+    },
+    /// No link was asked for: this operation was never sent.
+    NotLinked {
+        id: String,
+        error: NativeError,
+    },
+    /// What Orca of this computer did with the link of this operation.
+    Paired {
+        id: String,
+        paired: Box<Paired>,
+    },
+    /// The link for another device.
+    PairingLink(protected::Secret),
     /// This computer asks for the administrator password, or does not any more.
     Password(askpass::Event),
     /// The stream of this operation ended before its password was sent.
@@ -190,6 +214,8 @@ pub struct PlanRequest {
     pub chosen: Option<Chosen>,
     /// On a stream that takes the administrator password, whatever the plan says of it.
     pub enter: bool,
+    /// The plan is one for a link.
+    pub pairing: Option<Pairing>,
 }
 
 pub enum OwnerCommand {
@@ -1537,7 +1563,20 @@ impl Worker {
         let (native, replies) = (self.client.clone(), self.updates.clone());
         thread::spawn(move || {
             let request = ask.request;
-            let result = plan(&native, ask, &cancel);
+            let result = match &ask.pairing {
+                Some(pairing) => {
+                    let Scope { connection, yard } = ask.scope;
+                    let yard = yard.unwrap_or_default();
+                    native
+                        .plan_pairing(connection, yard, pairing, &cancel.stream)
+                        .map(|made| {
+                            let target = Box::new(made.target);
+                            let _ = replies.send_blocking(Update::Linkable { request, target });
+                            Planned::Stream(made.plan)
+                        })
+                }
+                None => plan(&native, ask, &cancel),
+            };
             // Nobody listens any more once the window is closed.
             let _ = replies.send_blocking(Update::Planned { request, result });
         });
@@ -1603,14 +1642,7 @@ impl Worker {
     /// any other operation. The intent was saved before.
     pub fn send(&self, plan: Box<protected::Plan>) -> Option<Reply> {
         let id = plan.review().operation_id.clone();
-        let (operations, updates) = (self.operation_events.clone(), self.updates.clone());
-        let (events, probe) = (self.events.clone(), self.probe.clone());
-        let ended_id = id.clone();
-        let ended = move |end| {
-            let heard = stream_event(&ended_id, end);
-            receive_event(&events, &operations, &probe, heard);
-            let _ = updates.try_send(Update::Events);
-        };
+        let ended = self.ended(&id);
         let updates = self.updates.clone();
         let lost = move || {
             let _ = updates.send_blocking(Update::StreamLost(id));
@@ -1629,6 +1661,70 @@ impl Worker {
                 None
             }
         }
+    }
+
+    /// Tells the window the end of a stream.
+    fn ended(&self, id: &str) -> impl FnOnce(Told) + Clone + Send + 'static {
+        let (operations, updates) = (self.operation_events.clone(), self.updates.clone());
+        let (events, probe) = (self.events.clone(), self.probe.clone());
+        let id = id.to_owned();
+        move |end| {
+            let heard = stream_event(&id, end);
+            receive_event(&events, &operations, &probe, heard);
+            let _ = updates.try_send(Update::Events);
+        }
+    }
+    /// Sends the plan of a pairing link. Orca of this computer has to answer first, or no link is
+    /// asked for. The link goes straight to where it is wanted, and the operation ends without it.
+    pub fn pair(&self, plan: Box<protected::Plan>, target: orca::Target, to: To) {
+        let id = plan.review().operation_id.clone();
+        let (native, updates, ended) = (self.client.clone(), self.updates.clone(), self.ended(&id));
+        thread::spawn(move || {
+            let ready = match to {
+                To::Clipboard => None,
+                To::Orca(name) => {
+                    let missing =
+                        || NativeError::new("orca_missing", "Orca was not found on this computer.");
+                    let ready = Orca::find()
+                        .and_then(|orca| target.ready(orca.ok_or_else(missing)?, &name));
+                    match ready {
+                        Ok(ready) => Some(ready),
+                        Err(error) => {
+                            drop(plan);
+                            let _ = updates.send_blocking(Update::NotLinked { id, error });
+                            return;
+                        }
+                    }
+                }
+            };
+            native.confirm(plan, None, move |Told { outcome, event }| {
+                let link = match outcome {
+                    Outcome::Done(link) => link,
+                    outcome => return ended(Told { outcome, event }),
+                };
+                ended(Told {
+                    outcome: Outcome::Done(None),
+                    event,
+                });
+                // Nobody listens any more once the window is closed.
+                let _ = match (ready, link) {
+                    (Some(ready), link) => updates.send_blocking(Update::Paired {
+                        id,
+                        paired: Box::new(ready.take(Outcome::Done(link))),
+                    }),
+                    (None, Some(link)) => updates.send_blocking(Update::PairingLink(link)),
+                    (None, None) => Ok(()),
+                };
+            });
+        });
+    }
+    /// Does one thing on this computer, on a thread of its own.
+    pub fn link(&self, serial: u64, target: Target, job: Job) {
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        thread::spawn(move || {
+            let answer = Box::new(linking::run(&native, &target, job));
+            let _ = replies.send_blocking(Update::Linked { serial, answer });
+        });
     }
 
     /// Whether an owner still runs an operation, even one no longer shown here.

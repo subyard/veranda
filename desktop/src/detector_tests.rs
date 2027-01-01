@@ -5,11 +5,12 @@
 /// Words of the sentences of Veranda after "yard". Any other one is taken for a command, so a new
 /// sentence is looked at once by whoever adds it.
 const AFTER_YARD: &[&str] = &[
-    "and", "any", "by", "can", "cannot", "changed", "checks", "did", "do", "ends", "first", "for",
-    "from", "gets", "has", "hides", "identity", "if", "in", "instead", "installs", "is", "itself",
-    "keep", "keeps", "kind", "may", "need", "needs", "network", "of", "on", "or", "reaches",
-    "returns", "running", "runs", "should", "state", "that", "to", "until", "uses", "what", "when",
-    "with", "yet",
+    "accepts", "already", "and", "answers", "any", "but", "by", "can", "cannot", "changed",
+    "checks", "closes", "could", "did", "do", "does", "ends", "first", "for", "from", "gets",
+    "has", "hides", "identity", "if", "in", "installs", "instead", "is", "issued", "itself",
+    "keep", "keeps", "kind", "let", "lets", "lists", "may", "need", "needs", "network", "of", "on",
+    "or", "reaches", "refused", "refuses", "returns", "running", "runs", "should", "state", "that",
+    "to", "until", "uses", "what", "when", "with", "yet",
 ];
 /// Whole names that tests give to hosts, yards, projects and environments, names of packages and
 /// ordinary words.
@@ -17,6 +18,7 @@ const NAMES: &[&str] = &[
     "0-dev",
     "a-yard-with-quite-a-long-name",
     "agent-sessions",
+    "atlas-web",
     "build",
     "build-server-of-the-team",
     "command-line",
@@ -31,6 +33,7 @@ const NAMES: &[&str] = &[
     "lab",
     "lab-one",
     "lab-two",
+    "my-phone",
     "other",
     "qemu-system-x86",
     "read-only",
@@ -40,6 +43,7 @@ const NAMES: &[&str] = &[
     "shop-3",
     "sign-in",
     "sign-ins",
+    "ssh-ed25519",
     "web",
     "web-one",
     "web-two",

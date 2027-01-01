@@ -6,6 +6,7 @@
 pub mod checks;
 pub mod herdr;
 pub mod keys;
+pub mod open;
 pub mod orca;
 pub mod route;
 mod tool;

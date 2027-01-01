@@ -1,6 +1,7 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
 use std::time::Instant;
+use subyard_veranda::linking::{App, Pair};
 use subyard_veranda::operation::{steps, unknown_bar, Ask, Asked, Button, Closed, Refused};
 use subyard_veranda::repository::ADDRESS;
 use subyard_veranda::result::Finding;
@@ -8,6 +9,7 @@ use subyard_veranda::shared::page::View;
 use subyard_veranda::worker::PlanRequest;
 use veranda_lib::actions::{Action as Planned, Chosen, InputError};
 use veranda_lib::client::{Planned as Made, Verified};
+use veranda_lib::connect::orca::ENDS;
 use veranda_lib::repair::Offer;
 use veranda_lib::shared::plan::{take_shared, way_out, Request};
 
@@ -25,8 +27,8 @@ const LOST: &str =
     "The server was removed from Veranda, so its state cannot be read from here any more.";
 /// Planning takes 4 seconds for a small change and up to 39 for the settings of a yard.
 const LONG_PLANNING: Duration = Duration::from_secs(10);
-const BUSY: &str = "Veranda is still waiting for another answer. Try again in a moment.";
-const OPENED: &str = "Opened. Ask again when it is read.";
+pub(super) const BUSY: &str = "Veranda is still waiting for another answer. Try again in a moment.";
+pub(super) const OPENED: &str = "Opened. Ask again when it is read.";
 pub(super) const READING: &str = "The host is being read. Ask again in a moment.";
 pub(super) const CONNECTING: &str = "A server is being connected. Finish or cancel that first.";
 pub(super) const SILENT: &str = "The server does not answer now, so nothing was asked.";
@@ -152,6 +154,7 @@ impl Window {
                 self.creation.present(&self.window);
             }
             Action::CheckApps => {
+                self.linking.check_again();
                 self.apps.invalidate();
                 self.detect_apps();
                 self.read(true);
@@ -252,6 +255,10 @@ impl Window {
                 }
             }
             Action::Plan(scope, command, arguments) => {
+                let again = Action::Plan(scope.clone(), command.clone(), arguments.clone());
+                if self.disconnect_first(&command, &arguments, again) {
+                    return;
+                }
                 let wanted = (command, arguments, None);
                 if let Err(reason) = self.request_plan(made_from, scope, wanted, false) {
                     self.notice(&reason);
@@ -291,8 +298,19 @@ impl Window {
         &self,
         scope: Scope,
         wanted: Wanted,
+        page: (Asked, bool),
+        enter: bool,
+    ) -> Result<(), String> {
+        self.send_plan_for(scope, wanted, page, enter, None)
+    }
+    /// The same, maybe for a pairing link.
+    pub(super) fn send_plan_for(
+        &self,
+        scope: Scope,
+        wanted: Wanted,
         (place, take): (Asked, bool),
         enter: bool,
+        pair: Option<Pair>,
     ) -> Result<(), String> {
         let busy = self
             .operation
@@ -311,10 +329,13 @@ impl Window {
             return Err(GONE.into());
         };
         let request = self
-            .plan_of(&scope, &key, &wanted, enter)
+            .plan_of(&scope, &key, &wanted, enter, pair.as_ref())
             .ok_or_else(|| BUSY.to_owned())?;
         let (command, arguments, project) = wanted;
-        let task = self.task(&scope, &command, &arguments);
+        let task = match &pair {
+            Some(pair) => self.pair_task(&scope, pair),
+            None => self.task(&scope, &command, &arguments),
+        };
         let before = {
             let model = self.model.borrow();
             let mut hosts = model.hosts.iter();
@@ -337,6 +358,8 @@ impl Window {
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
+        operation.ends = pair.as_ref().map(|_| ENDS.to_owned());
+        operation.pair = pair;
         if let Some(previous) = self.operation.borrow_mut().as_mut() {
             operation.renew_apps(previous);
             self.apps.retire(previous, &self.model.borrow());
@@ -368,6 +391,7 @@ impl Window {
         key: &StateKey,
         (command, arguments, project): &Wanted,
         enter: bool,
+        pair: Option<&Pair>,
     ) -> Option<u64> {
         let request = self
             .next_request
@@ -384,6 +408,7 @@ impl Window {
             arguments: arguments.clone(),
             chosen: chosen.map(|(yard, project)| Chosen { yard, project }),
             enter,
+            pairing: pair.map(|pair| pair.pairing.clone()),
         };
         let taken = self.worker.borrow().plan(ask, cancel.clone());
         taken.then(|| {
@@ -391,7 +416,7 @@ impl Window {
             request
         })
     }
-    fn task(&self, scope: &Scope, command: &str, arguments: &[String]) -> Task {
+    pub(super) fn task(&self, scope: &Scope, command: &str, arguments: &[String]) -> Task {
         let model = self.model.borrow();
         let new = scope.yard.as_deref().is_some_and(|name| {
             model
@@ -426,7 +451,7 @@ impl Window {
             return false;
         };
         let wanted = (next.command, next.arguments, None);
-        let Some(number) = self.plan_of(&scope, &key, &wanted, enter) else {
+        let Some(number) = self.plan_of(&scope, &key, &wanted, enter, None) else {
             return false;
         };
         let (command, arguments, _) = wanted;
@@ -475,6 +500,14 @@ impl Window {
                 (operation.key.clone(), wanted, enter, page)
             })
         });
+        let pair = self.operation.borrow().as_ref().and_then(|operation| {
+            let pair = operation.pair.clone().filter(|_| !operation.busy());
+            pair.map(|pair| (operation.key.clone(), pair))
+        });
+        if let Some((key, pair)) = pair {
+            self.pair_again(&key, pair);
+            return;
+        }
         // Without an operation there is no button either.
         if let Some((key, wanted, enter, page)) = again {
             self.ask_at(key, wanted, page, enter);
@@ -585,7 +618,7 @@ impl Window {
     /// Selects the object with this key, unless its host is open already. The host stands for a
     /// yard that is gone. A server that is being connected keeps the window: then nothing is
     /// opened, and the answer is false.
-    fn go_to(&self, key: &StateKey) -> bool {
+    pub(super) fn go_to(&self, key: &StateKey) -> bool {
         if self.flow.borrow().is_some() || self.closing.get() {
             return false;
         }
@@ -762,6 +795,13 @@ impl Window {
                     view.repair(offer);
                 }
             };
+            let (weak, key) = (self.weak.borrow().clone(), operation.key.clone());
+            let disconnect = move || {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    view.about_operation.dialog.close();
+                    view.disconnect(&key, App::Herdr);
+                }
+            };
             let title = operation
                 .bar(false)
                 .map(|bar| bar.title)
@@ -776,7 +816,7 @@ impl Window {
                 (&title, text),
                 causes,
                 support,
-                repair,
+                (repair, disconnect),
             );
         } else {
             let text = format!(

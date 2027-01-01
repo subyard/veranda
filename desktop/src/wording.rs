@@ -1076,7 +1076,7 @@ mod tests {
                 if path.is_dir() {
                     open.push(path);
                 // Its messages stand among the advanced details; the page has a text of its own.
-                } else if !name.ends_with("_tests.rs") && name != "compatibility.rs" {
+                } else if !name.ends_with("tests.rs") && name != "compatibility.rs" {
                     files.push(path);
                 }
             }

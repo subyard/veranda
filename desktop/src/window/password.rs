@@ -347,6 +347,15 @@ impl Window {
 
     /// The intent of the plan of this operation is saved, so its stream can go on.
     pub(super) fn send_stream(&self, id: &str) {
+        let pair = {
+            let mut operation = self.operation.borrow_mut();
+            let operation = operation.as_mut().filter(|one| one.pair.is_some());
+            operation.and_then(|one| one.root.stream.take().zip(one.pair.clone()))
+        };
+        if let Some((stream, pair)) = pair {
+            self.send_pairing(id, stream, pair.to);
+            return;
+        }
         let (stream, dialog) = {
             let mut operation = self.operation.borrow_mut();
             let Some(operation) = operation.as_mut() else {
@@ -447,7 +456,7 @@ impl Window {
     }
 
     /// A confirmed plan of a server was not sent, so its saved intent is no unknown outcome.
-    fn not_sent(&self, id: &str, told: Told, by_user: bool) {
+    pub(super) fn not_sent(&self, id: &str, told: Told, by_user: bool) {
         self.forget_intent(id);
         let mut operation = self.operation.borrow_mut();
         let named = |operation: &&mut Operation| operation.operation_id.as_deref() == Some(id);

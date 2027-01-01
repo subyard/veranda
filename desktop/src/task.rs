@@ -1,5 +1,6 @@
 //! What an operation is called, and what Veranda knows about each kind of it. The host only
 //! names a command.
+use crate::linking::To;
 use crate::wording::on;
 use veranda_lib::actions::{Action, GitAddress, ToolId};
 use veranda_lib::protocol::PlanRecovery;
@@ -198,6 +199,26 @@ impl Task {
                     },
                 )
             }
+            ("access", ["add", "--key", _, "--label", label]) => (
+                say(
+                    format!("Allow computer {label} to open {object}"),
+                    format!("Allowing computer {label} to open {object}"),
+                    format!("Computer {label} can open {object}"),
+                ),
+                "Allow computer",
+                this.into(),
+                "To go back, take its access away.",
+            ),
+            ("access", ["revoke", _]) => (
+                say(
+                    format!("Take away the access of a computer to {object}"),
+                    format!("Taking away the access of a computer to {object}"),
+                    format!("Took away the access of a computer to {object}"),
+                ),
+                "Take access away",
+                this.into(),
+                "To go back, allow the computer again.",
+            ),
             ("ssh-agent", ["lock"]) => (
                 say(
                     format!("End the temporary key access to {object}"),
@@ -372,6 +393,25 @@ impl Task {
         }
     }
 
+    /// A pairing link. The host names the command, so only who asks for it knows this.
+    pub fn pair(app: &str, to: &To, place: Place<'_>) -> Self {
+        let object = object(place);
+        let whom = match to {
+            To::Orca(_) => format!("{app} on this computer"),
+            To::Clipboard => "another device".into(),
+        };
+        Self {
+            title: format!("Issue a pairing link to {object} for {whom}"),
+            doing: format!("Issuing a pairing link to {object} for {whom}"),
+            done: format!("Issued a pairing link to {object} for {whom}"),
+            confirm: match to {
+                To::Orca(_) => "Connect".into(),
+                To::Clipboard => "Copy pairing link".into(),
+            },
+            ..Self::new("", &[], place)
+        }
+    }
+
     /// The title within a sentence, to follow "to".
     pub fn purpose(&self) -> String {
         let mut rest = self.title.chars();
@@ -389,6 +429,7 @@ impl Task {
             "config" => format!("A change of the settings of {object}"),
             "clone" => format!("Add a project to {object}"),
             "remove" => format!("Remove a project from {object}"),
+            "access" => format!("Change which computers can open {object}"),
             "integration" => format!("Turn a coding tool on or off in {object}"),
             "cleanup" => format!("Clean up or rebuild {object}"),
             _ => return task,

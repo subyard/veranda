@@ -149,7 +149,7 @@ impl From<StoredServer> for Recorded {
     }
 }
 impl Recorded {
-    pub(super) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.id
     }
     /// Its name when Veranda added it. The user can have changed it in Orca since.

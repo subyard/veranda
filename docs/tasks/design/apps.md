@@ -21,13 +21,28 @@ Only a finding from the host explains an unexpected stop.
 | The host reports an unexpected stop | Herdr stopped by itself. | Start Herdr |
 | A finding | the text of the first finding | Repair, when it has a `repair` |
 | `up`, app not on this computer | Ready in this yard. Herdr is not installed on this computer. | Get Herdr |
+| `up`, Veranda never connected it | Ready in this yard. Veranda has not connected it to Herdr on this computer yet. | Connect |
+| `up`, connected once, Herdr not asked since | Ready in this yard. Veranda connected it to Herdr on this computer before. | Check Herdr |
 | `up`, not connected | Ready in this yard. Not connected to Herdr on this computer yet. | Connect |
-| Connected | Connected as "NAME" · 3 projects. | Open Herdr |
+| `up`, a check between this computer and the yard failed | its cause | its fix |
+| Connected | Connected as "NAME" · 3 projects. Orca: Paired with Orca on this computer · 3 projects. | Open Herdr |
+| The start of the yard was refused | The yard could not be started. It may be gone. | Start yard; Refresh |
 | `unknown`, or a kind Veranda does not know | Veranda cannot tell the state of this app. | none |
 
 Check again refreshes the page. Save report writes the checks to a file.
-Connect, Open, pairing a second device and disconnecting this computer are not
-built yet. Hide those actions until available.
+The menu of a row has "Connect a phone or another computer…" and, once connected, "Disconnect this computer…".
+While Veranda does something on this computer the sentence says what; a result that needs the user stays
+below it until the next try.
+
+Asking Herdr starts it, so Veranda asks only after a press: Connect, Check Herdr, Check again. Opening the page
+reads the files of Veranda, tries the login and asks Orca.
+
+## Computers with access
+
+The last group of the page lists the computers that the yard lets in: name, "This computer", fingerprint, and
+what is wrong with an entry. Remove… is a plan that names the computer and says that its apps cannot log in any more.
+"Allow another computer…" shows what the other device has to enter and takes its name and public key; letting it in
+is a plan with the fingerprint. If the yard accepts keys that the list leaves out, the page says so.
 
 ## Checks
 
@@ -40,10 +55,10 @@ hidden. An unavailable check says so. The groups appear in the same order for ev
 | This computer | App installed; Remote - SSH extension of VS Code | Get …; Install extension | Veranda checks for each desktop app separately from its command line tools |
 | Yard | Running; turned on; service up | Start yard; the switch; Start | `resource.list` |
 | Yard | Stays running after logout, right version, clean start | Repair | `yard.readiness` |
-| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow this computer…; Use the other key…, if the SSH agent does not have that of the way | `access.list`, the keys here, a login |
+| Route | Herdr, VS Code: the yard accepts the key of this computer | Allow computer…; Use the other key…, if the SSH agent does not have that of the way | `access.list`, the keys here, a login |
 | Route | Herdr, VS Code: the yard answers through its server | Reconnect, if the server failed; Restart yard…, if the yard closed the connection; both, if nothing tells which | a login |
 | Route | Orca: the server has a Tailscale address; its port answers | none; one sentence | `client.endpoint`; Veranda tries the port |
-| In the app | Herdr lists the yard and can log in; Orca is paired | Connect; Remove the entry of the earlier yard; End the Herdr service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
+| In the app | Herdr lists the yard and can log in; Orca is paired | Connect; Remove entry…; End service… | `hc machine ls --json`; `orca-ide status --environment NAME --json` |
 | In the app | Projects are visible | Refresh projects (`sync`) | `yard.readiness` |
 
 Whether the yard runs is the boolean `running` of `resource.list`; the state in the inventory is only shown.
@@ -85,7 +100,8 @@ Only the user opens a review, through the ordinary button or switch.
 - Off: a plan for `shutdown`. It ends the sessions inside Herdr or the agents of Orca; the plan says so and
   the safe button has the focus.
 - A connected Herdr, of any computer, blocks turning Herdr off and stopping or deleting the yard. If it is the
-  one of this computer, offer to disconnect it before the plan. For others show the text of the refusal.
+  one of this computer, offer to disconnect it before the plan, or to go on anyway. For others show the text of the
+  refusal; "Disconnect Herdr here…" stands beside it.
 - Offer only verbs in `plannable`.
 - Keep Herdr and Orca under Environments if the host lacks the resource list. When the yard
   lists them as apps, their switches are on Apps alone.
@@ -133,7 +149,8 @@ asked, because it starts a stopped service. `hc` writes its errors as JSON to th
   link is still valid only if Orca never got it; otherwise name the entry to look for and say nothing about
   the link.
 - "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
-- Disconnect: `orca-ide environment rm` here and `orca-ide pair revoke ID` in the yard.
+- Disconnect: `orca-ide environment rm` here. The yard keeps the permission: `orca-ide pair revoke ID` in the yard is
+  not in the contract.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.
 
 **VS Code** needs no Connect: a project opens it. It needs the accepted key of this computer.

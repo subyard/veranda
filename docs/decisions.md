@@ -50,6 +50,7 @@ Current decisions only. Change an entry in place when a decision changes.
 - A yard is connected to an app (Herdr, Orca, VS Code) on a computer without Subyard by Veranda: the
   owner authorizes the computer's key by a reviewed plan, and the SSH connection goes through the
   owner. Tailscale is only for phones and other computers.
+- Opening a page starts no app on this computer. Herdr starts when it is asked, so that needs a press.
 - The administrator password is entered in a Veranda dialog and passed to `sudo` through its helper
   mechanism. It is never stored, logged or sent as an RPC parameter. Veranda installs no service that runs as
   root. Its package has one program that root runs for an update of Veranda, after the system asked

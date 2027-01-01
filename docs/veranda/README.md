@@ -46,6 +46,11 @@ nothing either.
   coding tool switch opens a plan for review. Turning a service off ends its sessions.
   When creating a yard, leave the apps you want selected. After creation you can review each
   change separately. Leaving or discarding a review stops the sequence.
+  `Connect` adds the yard to Herdr or Orca on this computer. If the yard does not know this
+  computer yet, a plan lets it in first. A failed check has the button for its repair. The menu of a row connects a
+  phone or another computer and disconnects this one. `Computers with access` lists who can log in and takes
+  access away. Orca needs Tailscale. Herdr on this computer starts when Veranda asks it, which happens only
+  after you press a button. Connecting works on Linux.
 - **Settings** shows the values in force, where each comes from and what the user wrote but did not save.
   Secrets, projects and observed facts are not settings and are never listed there.
 - **Environments** turns the toolchains of a yard on and off together, and sets one up. "On" is what the

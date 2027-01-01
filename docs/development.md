@@ -364,6 +364,17 @@ replaces or removes an entry that it was not asked to.
   that does not run comes first, and `Herdr::connect` refuses it. The caller tells it what only the page knows:
   whether the last start was refused (`start_refused`), and whether the yard was restarted because of SSH
   (`restarted`).
+- `open.rs` opens the app. Nothing is told to it, and it outlives Veranda.
+
+[`desktop/src/linking.rs`](../desktop/src/linking.rs) is the part of the window without GTK. A `Job` runs on a thread
+of the worker, one at a time, and brings a new `Look` at this computer. A look by the way never asks Herdr and keeps
+its last answer as long as the way is the same. `After` is what follows an operation: the connection after
+this computer was let in, the start after the stop of a restart. It is dropped if the user has left the yard.
+[`window/linking.rs`](../desktop/src/window/linking.rs) asks the questions and remembers each yard for itself.
+
+A pairing link has a plan like any other (`Operation::pair`). Orca has to answer before the confirmed plan is
+sent (`orca::Target::ready`); if it does not, no link is issued. The link goes from the stream to Orca or to the
+clipboard on the thread that received it. The operation, its event and its note never have it.
 
 Accepted limits: `hc` removes by name, so another program can change the machine of that name after the last
 look. A yard that lies about its ID can have its own entry offered as an earlier one, and can show the name of a

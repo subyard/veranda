@@ -47,7 +47,12 @@ choices. See the [Apps design](tasks/design/apps.md).
 `client/src/connections.rs` stores the optional name on the saved connection. A name edit writes
 the same registration under the store lock. Trust reviews, pinned sessions and key repair are
 bound to the saved registration independently of its display name. Repair takes the current name
-from the store. Veranda uses the name for display and search on this computer.
+from the store, and connecting a saved address again with a name in the field renames it. Veranda uses the
+name for display and search on this computer.
+
+`server_name` is the one rule for a name. A saved name that it refuses is dropped on reading and the
+server shows its address, so a stricter rule never closes a store. In the desktop `Host::label` is
+for titles, status lines and lists, and `Host::named` adds the address for plans and questions.
 
 ## Native client checks
 

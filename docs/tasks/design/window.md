@@ -70,8 +70,8 @@ One row per check: state, sentence, detail, and the section it opens.
 - Buttons name the action ("Stop yard"), never "OK" or "Yes". Sentence case.
 - The local host is "This computer". A server shows the optional name entered at Connect or through
   "Rename in Veranda…" in its menu. An empty name shows the address, and servers that share a
-  name show their addresses when listed together. The address is in the server details and in key,
-  removal and deletion questions.
+  name show their addresses when listed together. Titles and short status lines have the name alone.
+  Every plan, every question and the password dialog say "Name (address)"; the server details have the address too.
 - **Cannot do this yet:** one sentence, "Needs a newer Subyard" when that is the reason, "Save report".
   With advanced details on, a third line can show the command. It also stands beside what the host suggests, if
   that needs a command.

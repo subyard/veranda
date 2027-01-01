@@ -98,9 +98,10 @@ are not saved one by one.
 
 To edit the name, open the server and choose **Rename in Veranda…** from **More actions**.
 This works while a server is offline. Leave the field empty to show the address again. Every name
-but “This computer” is possible. The name belongs to this computer and stays after a key repair. The address is in the server’s details
-and in questions about its key, removal or deletion. When two servers with the same name are listed
-together, their addresses distinguish them.
+that can be seen is possible, except “This computer”. The name belongs to this computer and stays after a
+key repair. If you connect the same server again with another name, it gets that name. The
+address stands beside the name in every plan, in questions such as those about a key, a removal or the
+administrator password, in the server’s details, and where two servers with the same name are listed together.
 
 Veranda has a store of its own for connections and confirmed keys on Linux, Windows and macOS, private to
 the user. It never reads or changes those of the CLI, and it handles no private keys, passphrases or tokens.

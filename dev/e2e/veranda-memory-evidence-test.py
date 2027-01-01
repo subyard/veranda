@@ -1405,6 +1405,18 @@ class EvidenceChecks(unittest.TestCase):
                     self.assertNotIn(('committed', '\uac00'), captures)
                     self.assertEqual(persisted, [])
 
+    def test_wayland_letters_for_an_input_method_have_their_us_key_codes(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        for key, code in (('r', 19), ('k', 37)):  # KEY_R and KEY_K of linux/input-event-codes.h
+            arguments = driver.at_its_place(key)
+            names = []
+            for name in arguments[1::2]:
+                if name not in names: names.append(name)  # As wtype numbers them.
+            self.assertEqual(names.index(key) + 1, code)
+            self.assertEqual(arguments[-2:], ['-k', key])
+            self.assertEqual(set(arguments[:-2:2]), {'-p'})
+
     def test_ime_draft_equality_requires_exact_local_owner_scope_and_field(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)

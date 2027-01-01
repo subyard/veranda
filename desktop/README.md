@@ -548,6 +548,8 @@ Logical text/draft equality does not prove visible preedit, fonts or painted pix
 Existing lifecycle ownership, physical-input guards and 90-second local input
 budgets remain in force; actual package/schema/module and keyboard composition
 compatibility still require native validation.
+ibus-hangul goes by the place of a key. On Wayland the driver therefore gives `r` and `k` the key codes of a
+US keyboard; `wtype` alone would send both with the code of Escape.
 
 ## Linux GTK package preparation
 

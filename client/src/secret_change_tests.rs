@@ -2,10 +2,10 @@
 //! answers. No secret stands in the source, where a secret scanner would find it.
 use super::client_tests::ManagerFixture;
 use super::*;
-use crate::credentials::{self, Change, Finished, NewCredential, Reader, Readers};
-use crate::profile_setup::{self, Form, Next, Progress, Step};
+use crate::credentials::{self, Change, NewCredential, Reader, Readers};
+use crate::profile_setup::{self, Form, Next, Progress, Setup, Step};
 use crate::protected::protected_tests::{contains, files, StreamOwner};
-use crate::protected::{Kind, Secret};
+use crate::protected::{Kind, Outcome, Secret};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The credential of the public fixture.
@@ -15,18 +15,12 @@ fn value() -> String {
     ["INVENTED", "secret", "91"].join("-")
 }
 fn secret() -> Secret {
-    crate::secret_input::typed(value(), 100).unwrap()
+    Secret::new(value().into_bytes())
 }
 /// A stream whose plan names a reader.
 fn stream(kind: Kind, then: &[&str]) -> StreamOwner {
     let planned = json!({"consequences": ["host host-0123456789abcdef can read the value"]});
     StreamOwner::new(kind, then).with("planned", planned)
-}
-fn finish(review: credentials::Review, secret: Secret) -> Finished {
-    review.purpose.finished(review.stream.outcome(Some(secret)))
-}
-fn connect(review: profile_setup::Review, secret: Secret) -> profile_setup::Finished {
-    review.purpose.finished(review.stream.outcome(Some(secret)))
 }
 /// Puts an answer of the session beside the owner.
 fn answers(fixture: &ManagerFixture, method: &str, answer: &Value) {
@@ -104,7 +98,10 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
         .map(|same| same.id())
         .collect();
     assert_eq!(same, [ID], "another one would be stored beside it");
-    assert!(matches!(finish(review, secret()), Finished::Done));
+    assert!(matches!(
+        review.stream.outcome(Some(secret())),
+        Outcome::Done(None)
+    ));
     assert_eq!(owner.file("received"), value().as_bytes());
     assert_eq!(
         owner.frames()[0]["params"]["arguments"],
@@ -114,7 +111,10 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
     let owner = stream(Kind::Credential, &["ready", "take", "ok"]);
     let review = planned(&fixture, &owner, Change::Replace(ID.into())).unwrap();
     assert!(review.purpose.same_name().is_empty());
-    assert!(matches!(finish(review, secret()), Finished::Done));
+    assert!(matches!(
+        review.stream.outcome(Some(secret())),
+        Outcome::Done(None)
+    ));
     assert_eq!(
         owner.frames()[0]["params"]["arguments"],
         json!(["rotate", ID])
@@ -210,28 +210,27 @@ fn after_an_unknown_outcome_the_list_is_read_and_nothing_is_sent_again() {
             let owner = stream(Kind::Credential, &["ready", "take", ending]);
             let review = planned(&fixture, &owner, change.clone()).unwrap();
             answers(&fixture, "credential.status", &now);
-            let Finished::Unknown(mut open) = finish(review, secret()) else {
+            let credentials::Review { stream, purpose } = review;
+            let Outcome::Unknown(error) = stream.outcome(Some(secret())) else {
                 panic!("nothing was confirmed");
             };
-            let check = |open: &credentials::Unsettled, says: &str| {
-                let text = open.text();
+            let check = |says: &str| {
+                let text = purpose.unconfirmed(&purpose.look());
                 assert!(text.starts_with("The change is unconfirmed"), "{text}");
                 assert!(text.contains(says), "{text}: {now}");
                 assert!(!text.contains("lost"), "{text}");
             };
-            check(&open, says);
+            check(says);
             if let Some(code) = cause {
-                assert_eq!(open.error().code, code, "the cause stays");
+                assert_eq!(error.code, code, "the cause stays");
             }
             assert_eq!(owner.frames().len(), 2, "one plan and one execution");
             assert_eq!(owner.file("received"), value().as_bytes(), "sent once");
 
             answers(&fixture, "credential.status", &json!({"error":"internal"}));
-            open.look_again();
-            check(&open, "cannot be read now");
+            check("cannot be read now");
             answers(&fixture, "credential.status", &now);
-            open.look_again();
-            check(&open, says);
+            check(says);
             assert_eq!(owner.frames().len(), 2);
         }
     }
@@ -261,7 +260,22 @@ fn only_one_active_version_is_replaced_and_a_bad_name_is_not_sent() {
     for kind in ["", "a b", "a/b", "-a"] {
         assert!(NewCredential::new("a", Some(kind)).is_err(), "{kind:?}");
     }
-    assert!(NewCredential::new("My token, 2", Some("ssh-key")).is_ok());
+    let named = NewCredential::new("My token, 2", Some("ssh-key")).unwrap();
+    for change in [Change::Add(named), add("a"), Change::Replace(ID.into())] {
+        let arguments = change.arguments();
+        let again = Change::of_request("keys", &arguments).unwrap();
+        assert_eq!(again.arguments(), arguments);
+    }
+    for (command, arguments) in [
+        ("keys", &["add", "-a"][..]),
+        ("keys", &["add", "a", "--zone", "b"]),
+        ("keys", &["sync", "--all", "--now"]),
+        ("config", &["rotate", ID]),
+    ] {
+        let arguments: Vec<_> = arguments.iter().map(|&word| word.into()).collect();
+        assert!(Change::of_request(command, &arguments).is_none());
+    }
+    assert!(Setup::of_request("profile", &["setup".into(), "github".into()]).is_none());
 }
 
 /// A session of the yard `default` too: the client must not open a real one.
@@ -287,8 +301,11 @@ fn connecting(
     let list = read.value().unwrap();
     let form = Form::of(&fixture.session.rpc.subyard, &list.profiles[0]);
     let form = form.unwrap().unwrap();
-    let origin = profile_setup::Origin::new(&fixture.client, None, "default".into(), &form);
-    let request = origin.request(&form, &["7".into()])?;
+    let arguments = form.arguments(&["7".into()])?;
+    let setup = Setup::of_request("profile", &arguments).unwrap();
+    let origin =
+        profile_setup::Origin::new(&fixture.client, None, "default".into(), form.profile());
+    let request = origin.request(&setup);
     let stream = fixture.client.plan_on_stream(
         fixture.session.clone(),
         owner.command(),
@@ -418,9 +435,10 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
         let review = connecting(&fixture, &owner).unwrap();
         let reader = &review.purpose.readers().hosts()[0];
         assert_eq!(reader.text(), "This server");
-        let profile_setup::Finished::Unknown(_, progress) = connect(review, secret()) else {
+        let Outcome::Unknown(_) = review.stream.outcome(Some(secret())) else {
             panic!("nothing was confirmed");
         };
+        let progress = review.purpose.look();
         assert_eq!(progress.connected == Step::Done, connected, "{plan}");
         let known = match &progress.enabled {
             Step::Done => Some(true),
@@ -572,21 +590,14 @@ fn a_secret_reaches_no_parameter_log_state_file_error_or_panic() {
         let failed = |error: NativeError| Err::<(), _>(error);
         // What a caller that expects success would print.
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            if kind == Kind::Credential {
-                let review = planned(&fixture, &owner, add("new")).unwrap();
-                match finish(review, from_file) {
-                    Finished::Done => Ok(()),
-                    Finished::Unchanged(error) => failed(error),
-                    Finished::Unknown(open) => failed(open.error().clone()),
-                }
+            let stream = if kind == Kind::Credential {
+                planned(&fixture, &owner, add("new")).unwrap().stream
             } else {
-                match connect(connecting(&fixture, &owner).unwrap(), from_file) {
-                    profile_setup::Finished::Connected => Ok(()),
-                    profile_setup::Finished::Unchanged(error) => failed(error),
-                    profile_setup::Finished::Unknown(error, progress) => {
-                        panic!("{error:?} {progress:?}")
-                    }
-                }
+                connecting(&fixture, &owner).unwrap().stream
+            };
+            match stream.outcome(Some(from_file)) {
+                Outcome::Done(_) => Ok(()),
+                Outcome::Unchanged(error) | Outcome::Unknown(error) => failed(error),
             }
             .unwrap();
         }));

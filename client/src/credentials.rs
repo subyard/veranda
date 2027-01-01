@@ -3,7 +3,7 @@
 use crate::client::{required, Client, OperationPlan, Part};
 use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::NativeError;
-use crate::protected::{self, Cancel, Kind, Outcome};
+use crate::protected::{self, Cancel, Kind};
 use crate::protocol::{PostQuantum, SyncFailure, MAX_ARRAY_ITEMS};
 use crate::transport;
 use serde::{Deserialize, Deserializer};
@@ -290,7 +290,20 @@ pub enum Change {
     Replace(String),
 }
 impl Change {
-    fn arguments(&self) -> Vec<String> {
+    /// The change that a `keys` request asks for, if it is one of these two.
+    pub fn of_request(command: &str, arguments: &[String]) -> Option<Self> {
+        let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+        match (command, &words[..]) {
+            ("keys", ["add", label]) => NewCredential::new(label, None).ok().map(Self::Add),
+            ("keys", ["add", label, "--kind", kind]) => {
+                NewCredential::new(label, Some(kind)).ok().map(Self::Add)
+            }
+            ("keys", ["rotate", id]) => Some(Self::Replace((*id).into())),
+            _ => None,
+        }
+    }
+    /// Of the command `keys`. The secret is never among them.
+    pub fn arguments(&self) -> Vec<String> {
         match self {
             Self::Add(new) => {
                 let mut arguments = vec!["add".to_string(), new.label.clone()];
@@ -517,6 +530,13 @@ impl Reader {
 }
 
 impl Purpose {
+    /// The name of the credential that gets the value.
+    pub fn name(&self) -> &str {
+        match &self.origin.change {
+            Change::Add(new) => &new.label,
+            Change::Replace(id) => self.origin.before.first().map_or(id, |old| &old.label),
+        }
+    }
     /// All consequences of the plan, with the hosts that can read the secret set apart.
     pub fn readers(&self) -> &Readers {
         &self.readers
@@ -533,58 +553,10 @@ impl Purpose {
     pub fn look(&self) -> Seen {
         self.origin.look()
     }
-    /// After an unknown outcome the list is read, and nothing is sent again. Blocks.
-    pub fn finished(self, outcome: Outcome) -> Finished {
-        match outcome {
-            Outcome::Done(_) => Finished::Done,
-            Outcome::Unchanged(error) => Finished::Unchanged(error),
-            Outcome::Unknown(error) => Finished::Unknown(Box::new(Unsettled {
-                error,
-                seen: self.origin.look(),
-                origin: self.origin,
-            })),
-        }
-    }
-}
-
-pub enum Finished {
-    Done,
-    Unchanged(NativeError),
-    Unknown(Box<Unsettled>),
-}
-
-/// What the list shows after an unknown outcome. It is an observation: another computer can have
-/// made the change, and the host can still be storing the value.
-pub enum Seen {
-    /// Credentials that are new, or that differ from the time of the plan.
-    Changed(Vec<Credential>),
-    Unchanged,
-    /// The credential to replace is not in the list.
-    Missing,
-    Unread(NativeError),
-}
-
-/// A change whose outcome is unknown.
-pub struct Unsettled {
-    error: NativeError,
-    seen: Seen,
-    origin: Origin,
-}
-impl Unsettled {
-    /// The cause, for the details.
-    pub fn error(&self) -> &NativeError {
-        &self.error
-    }
-    pub fn seen(&self) -> &Seen {
-        &self.seen
-    }
-    /// Reads the list again. Blocks.
-    pub fn look_again(&mut self) {
-        self.seen = self.origin.look();
-    }
-    /// What to tell the user.
-    pub fn text(&self) -> &'static str {
-        match (&self.origin.change, &self.seen) {
+    /// What to tell the user after an unknown outcome, from what the list shows by now. Nothing is
+    /// sent again.
+    pub fn unconfirmed(&self, seen: &Seen) -> &'static str {
+        match (&self.origin.change, seen) {
             (Change::Add(_), Seen::Changed(_)) => {
                 "The change is unconfirmed. The list now has a new credential with this name. Check it before you add it again."
             }
@@ -605,4 +577,15 @@ impl Unsettled {
             }
         }
     }
+}
+
+/// What the list shows after an unknown outcome. It is an observation: another computer can have
+/// made the change, and the host can still be storing the value.
+pub enum Seen {
+    /// Credentials that are new, or that differ from the time of the plan.
+    Changed(Vec<Credential>),
+    Unchanged,
+    /// The credential to replace is not in the list.
+    Missing,
+    Unread(NativeError),
 }

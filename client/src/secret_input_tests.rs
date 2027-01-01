@@ -22,13 +22,9 @@ fn a_value_keeps_its_bytes_and_has_a_size() {
         assert!(read.expose() == bytes, "a file is not changed");
         assert_eq!(ends_with_line_break(&read), !line_break.is_empty());
         assert_eq!(code(from_file(&path, bytes.len() - 1)), "secret_too_long");
-        let text = String::from_utf8(bytes.clone()).unwrap();
-        assert!(typed(text.clone(), bytes.len()).unwrap().expose() == bytes);
-        assert_eq!(code(typed(text, bytes.len() - 1)), "secret_too_long");
     }
     std::fs::write(&path, b"").unwrap();
     assert_eq!(code(from_file(&path, 10)), "secret_empty");
-    assert_eq!(code(typed(String::new(), 10)), "secret_empty");
     // The contract's own maximum holds for every host.
     let file = std::fs::File::create(&path).unwrap();
     file.set_len(MAX_BYTES as u64 + 1).unwrap();
@@ -80,28 +76,27 @@ fn a_file_that_is_longer_than_it_says_is_refused() {
 /// Also a value that is refused, such as one that is too long, is cleared.
 #[cfg(target_os = "linux")]
 #[test]
-fn no_copy_of_a_read_or_typed_value_stays_in_memory() {
+fn no_copy_of_a_read_value_stays_in_memory() {
     use crate::protected::protected_tests::copies_in_memory;
     let fixture = OwnerFixture::new();
     let path = fixture.store_root().with_file_name("value");
     let mut masked = [0; 32];
     getrandom::fill(&mut masked).unwrap();
-    // Typed text is ASCII, and a zero byte would match unused memory.
+    // A zero byte would match unused memory.
     let shown = |byte: &u8| (byte % 26 + b'a') ^ 0xa5;
     let masked: [u8; 32] = std::array::from_fn(|at| shown(&masked[at]));
     let marked = || {
         let bytes = masked.iter().cycle().take(4096).map(|mask| mask ^ 0xa5);
         // Its final size from the start, so that this test leaves no copy either.
-        let mut text = String::with_capacity(4096);
-        text.extend(bytes.map(char::from));
-        text
+        let mut value = Vec::with_capacity(4096);
+        value.extend(bytes);
+        Secret::new(value)
     };
-    std::fs::write(&path, Secret::new(marked().into_bytes()).expose()).unwrap();
-    drop(typed(marked(), 4096).unwrap());
+    std::fs::write(&path, marked().expose()).unwrap();
     let held = from_file(&path, 4096).unwrap();
     assert!(copies_in_memory(&masked) > 0, "the search finds it");
     drop(held);
     assert_eq!(copies_in_memory(&masked), 0, "after a use");
-    assert_eq!(code(typed(marked(), 4095)), "secret_too_long");
+    assert_eq!(code(from_file(&path, 4095)), "secret_too_long");
     assert_eq!(copies_in_memory(&masked), 0, "after a refusal");
 }

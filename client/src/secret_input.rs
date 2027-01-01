@@ -1,15 +1,10 @@
-//! The secret that a user enters: typed, or read once from a file. Its only owner is a
-//! [`Secret`], which goes to `confirm` and is cleared there. The bytes stay as they are: the
-//! owner stores exactly what it receives, also a line break at the end.
+//! The secret that a user has in a file, which is read once. Its only owner is a [`Secret`], which
+//! goes to `confirm` and is cleared there. The bytes stay as they are: the owner stores exactly what
+//! it receives, also a line break at the end.
 use crate::local_fleet::NativeError;
 use crate::protected::{Secret, MAX_BYTES};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
-
-/// Takes over what was typed. `limit` is `max_input` of the plan.
-pub fn typed(text: String, limit: usize) -> Result<Secret, NativeError> {
-    accept(Secret::new(text.into_bytes()), limit)
-}
 
 /// Reads a file once. Whatever is no regular file, such as a pipe or a device, is refused before
 /// anything is read. `limit` is `max_input` of the plan.

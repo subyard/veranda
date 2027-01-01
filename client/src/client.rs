@@ -1720,10 +1720,15 @@ impl Client {
             true => None,
             false => Some(self.history_part(&session, false)?),
         };
+        let credentials = match of_yard {
+            true => None,
+            false => Some(self.ledger_part(&session)?),
+        };
         Ok(SlowParts {
             read,
             readiness,
             known_hosts,
+            credentials,
             history,
             release: match of_yard {
                 true => None,
@@ -1819,16 +1824,19 @@ impl Client {
             yard: None,
         })?;
         Ok(CredentialDetails {
-            ledger: self.part(
-                &session,
-                Function::CredentialList,
-                "credential.status",
-                // The answer names neither a host nor a yard.
-                ("", ""),
-                Ledger::accept,
-            )?,
+            ledger: self.ledger_part(&session)?,
             subyard: session.rpc.subyard.clone(),
         })
+    }
+    fn ledger_part(&self, session: &Session) -> Result<Part<Ledger>, NativeError> {
+        self.part(
+            session,
+            Function::CredentialList,
+            "credential.status",
+            // The answer names neither a host nor a yard.
+            ("", ""),
+            Ledger::accept,
+        )
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
         let session = self.session(SessionKey {
@@ -3438,6 +3446,7 @@ pub struct SlowParts {
     pub network: Part<Network>,
     /// Only for a host.
     pub known_hosts: Option<Part<KnownHosts>>,
+    pub credentials: Option<Part<Ledger>>,
     pub history: Option<Part<History>>,
     pub release: Option<Part<Release>>,
 }
@@ -3457,6 +3466,7 @@ impl SlowParts {
             readiness: yard.then(|| Part::Failed(error.clone())),
             network: Part::Failed(error.clone()),
             known_hosts: (!yard).then(|| Part::Failed(error.clone())),
+            credentials: (!yard).then(|| Part::Failed(error.clone())),
             history: (!yard).then(|| Part::Failed(error.clone())),
             release: (!yard).then(|| Part::Failed(error.clone())),
         }

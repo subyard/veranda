@@ -513,6 +513,10 @@ impl Plan {
     pub fn on_end(&self, told: impl FnOnce() + Send + 'static) {
         self.engine.shared.on_end(told);
     }
+    /// The value goes to the host to be stored there, and it is no password.
+    pub fn stores_value(&self) -> bool {
+        self.kind.stores_value()
+    }
     /// Whether this plan needs the administrator password.
     pub fn password(&self) -> Password {
         let terms = &self.reviewed().terms;

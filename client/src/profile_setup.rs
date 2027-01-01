@@ -6,7 +6,7 @@ use crate::client::{required, Client, Part, Profile, Provenance, Setting};
 use crate::credentials::{names, Names, Readers};
 use crate::functions::{Function, Subyard, Unavailable, UNKNOWN};
 use crate::local_fleet::NativeError;
-use crate::protected::{self, Cancel, Kind, Outcome};
+use crate::protected::{self, Cancel, Kind};
 use crate::protocol::Convergence;
 use crate::transport;
 use crate::vocabulary::ErrorCode;
@@ -92,6 +92,9 @@ impl Form {
             fields,
         })
     }
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -101,9 +104,9 @@ impl Form {
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
-    /// One value per field, in the order of the fields. They are no secrets: the host shows and
-    /// stores them.
-    fn arguments(&self, values: &[String]) -> Result<Vec<String>, NativeError> {
+    /// The request of the command `profile` with one value per field, in the order of the fields.
+    /// They are no secrets: the host shows and stores them.
+    pub fn arguments(&self, values: &[String]) -> Result<Vec<String>, NativeError> {
         let mut arguments = vec!["setup".to_string(), self.profile.clone()];
         let complete = values.len() == self.fields.len();
         for (field, value) in self.fields.iter().zip(values) {
@@ -143,6 +146,26 @@ impl Field {
     }
 }
 
+/// A request with every field, as [`Form::arguments`] makes it.
+pub struct Setup {
+    profile: String,
+    arguments: Vec<String>,
+}
+impl Setup {
+    pub fn of_request(command: &str, arguments: &[String]) -> Option<Self> {
+        match (command, arguments) {
+            // Without a field it only asks whether the profile is connected.
+            ("profile", [verb, profile, flag, ..]) if verb == "setup" && flag == "--field" => {
+                Some(Self {
+                    profile: profile.clone(),
+                    arguments: arguments.to_vec(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The first plan: it stores the fields and the secret. It is confirmed once, on its stream.
 pub struct Review {
     pub stream: Box<protected::Plan>,
@@ -167,12 +190,11 @@ pub fn plan(
     client: &Arc<Client>,
     connection: Option<String>,
     yard: String,
-    form: &Form,
-    values: &[String],
+    request: &Setup,
     cancel: &Cancel,
 ) -> Result<Review, NativeError> {
-    let origin = Origin::new(client, connection, yard, form);
-    let stream = client.plan_protected(origin.request(form, values)?, cancel);
+    let origin = Origin::new(client, connection, yard, &request.profile);
+    let stream = client.plan_protected(origin.request(request), cancel);
     origin.review(stream)
 }
 impl Origin {
@@ -181,29 +203,25 @@ impl Origin {
         client: &Arc<Client>,
         connection: Option<String>,
         yard: String,
-        form: &Form,
+        profile: &str,
     ) -> Self {
         Self {
             names: names(client, &connection),
             client: client.clone(),
             connection,
             yard,
-            profile: form.profile.clone(),
+            profile: profile.into(),
         }
     }
-    pub(crate) fn request(
-        &self,
-        form: &Form,
-        values: &[String],
-    ) -> Result<protected::Request, NativeError> {
-        Ok(protected::Request {
+    pub(crate) fn request(&self, request: &Setup) -> protected::Request {
+        protected::Request {
             kind: Kind::ProfileSetup,
             connection: self.connection.clone(),
             yard: Some(self.yard.clone()),
             command: "profile".into(),
-            arguments: form.arguments(values)?,
+            arguments: request.arguments.clone(),
             chosen: None,
-        })
+        }
     }
     pub(crate) fn review(
         self,
@@ -237,6 +255,10 @@ impl Origin {
     }
 }
 impl Purpose {
+    /// The ID of the profile.
+    pub fn profile(&self) -> &str {
+        &self.origin.profile
+    }
     /// All consequences of the plan, with the hosts that can read the secret set apart.
     pub fn readers(&self) -> &Readers {
         &self.readers
@@ -245,23 +267,6 @@ impl Purpose {
     pub fn look(&self) -> Progress {
         self.origin.progress()
     }
-    /// After an unknown outcome the state is read, and nothing is sent again. Blocks.
-    pub fn finished(self, outcome: Outcome) -> Finished {
-        match outcome {
-            Outcome::Done(_) => Finished::Connected,
-            Outcome::Unchanged(error) => Finished::Unchanged(error),
-            Outcome::Unknown(error) => Finished::Unknown(error, Box::new(self.look())),
-        }
-    }
-}
-pub enum Finished {
-    /// Only the first step is done. Read the progress and offer the next one.
-    Connected,
-    Unchanged(NativeError),
-    /// The change is unconfirmed: the cause, for the details, and what the host shows now. Trying
-    /// again is safe: the host refuses to replace a
-    /// connection that exists.
-    Unknown(NativeError, Box<Progress>),
 }
 
 /// The one switch that the user sees for everything after the connection. The profile and the mode

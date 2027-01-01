@@ -1,7 +1,10 @@
 //! Connecting a server, the review of its key and the removal of a connection.
+use super::note::Note;
+use super::operation_bar::noted;
 use super::rows::*;
 use super::*;
 use subyard_veranda::remote::{View, STEPS};
+use veranda_lib::connections::{server_label, server_name};
 
 /// The page that takes the place of the open object while a server is connected.
 pub struct ConnectPage {
@@ -10,6 +13,8 @@ pub struct ConnectPage {
     steps: Vec<gtk::Label>,
     text: gtk::Label,
     pub address: adw::EntryRow,
+    pub name: adw::EntryRow,
+    pub(super) name_note: Note,
     address_list: gtk::ListBox,
     prints: Group<&'static str, Print>,
     help: adw::ActionRow,
@@ -82,8 +87,11 @@ impl ConnectPage {
         let about = quiet_text("");
         let address = entry_row();
         address.set_title("Server address");
+        let name = name_field();
+        let name_note = Note::new("error");
         let address_list = boxed();
         address_list.append(&address);
+        address_list.append(&name);
         let prints = Group::new("Key of the server");
         let help = row();
         let place = "In the web console of your provider, on the page of this server, or on another computer that already works with it.";
@@ -108,6 +116,7 @@ impl ConnectPage {
         page.append(&path);
         page.append(&about);
         page.append(&address_list);
+        page.append(&name_note.root);
         page.append(&prints.root);
         page.append(&consequences.root);
         page.append(&lines.root);
@@ -121,6 +130,8 @@ impl ConnectPage {
             steps,
             text: about,
             address,
+            name,
+            name_note,
             address_list,
             prints,
             help,
@@ -153,6 +164,7 @@ impl ConnectPage {
         self.text.set_visible(!view.text.is_empty());
         self.address_list.set_visible(view.step == 0);
         self.address.set_sensitive(phase == Phase::Entry);
+        self.name.set_sensitive(phase == Phase::Entry);
         let key = view.key.as_ref();
         self.prints.root.set_visible(key.is_some());
         self.consequences.root.set_visible(key.is_some());
@@ -213,6 +225,12 @@ impl ConnectPage {
     }
 }
 
+fn name_field() -> adw::EntryRow {
+    let name = entry_row();
+    name.set_title("Name in Veranda (optional)");
+    name
+}
+
 impl Window {
     pub(super) fn render_connect(&self, model: &Model) {
         let flow = self.flow.borrow();
@@ -230,11 +248,12 @@ impl Window {
     }
 
     /// Whether a connection can be added, repaired or removed now. The worker holds one trust
-    /// request at a time, so a removal excludes a flow.
+    /// request at a time.
     pub(super) fn trusts(&self, model: &Model) -> bool {
         model.initialized
             && self.flow.borrow().is_none()
             && !self.removing.get()
+            && !self.renaming.get()
             && !self.closing.get()
             && !self.updates.waiting.get()
     }
@@ -245,6 +264,7 @@ impl Window {
         let available = idle && model.selection.connection_id.is_some();
         self.enable("review-key", available);
         self.enable("remove", available);
+        self.enable("rename", available);
     }
 
     /// Asks the native client what removing the selected connection would do.
@@ -255,7 +275,7 @@ impl Window {
         let Some(connection) = model.selection.connection_id.clone() else {
             return;
         };
-        if self.flow.borrow().is_some() || self.removing.get() {
+        if !self.trusts(&model) {
             return;
         }
         if self.operation.borrow().as_ref().is_some_and(|operation| {
@@ -269,10 +289,85 @@ impl Window {
         self.worker.borrow().assess_removal(connection);
     }
 
+    pub(super) fn rename_remote(&self) {
+        let model = self.model.borrow();
+        if !self.trusts(&model) || self.window.visible_dialog().is_some() {
+            return;
+        }
+        let host = model.host();
+        let (Some(id), Some(address)) = (host.connection.clone(), host.address.as_deref()) else {
+            return;
+        };
+        let content = gtk::Box::new(Orientation::Vertical, 12);
+        let title = "Rename in Veranda";
+        let heading = heading("title-2");
+        heading.set_text(title);
+        content.append(&heading);
+        let about = quiet_text(
+            "This name is kept on this computer. Leave it empty to show the server address.",
+        );
+        let address = quiet_text(&format!("Server address: {address}"));
+        let fields = boxed();
+        let field = name_field();
+        field.set_text(host.name.as_deref().unwrap_or_default());
+        fields.append(&field);
+        for part in [
+            about.upcast_ref::<gtk::Widget>(),
+            address.upcast_ref(),
+            fields.upcast_ref(),
+        ] {
+            content.append(part);
+        }
+        let (dialog, note, buttons) = noted(title, &content, "error");
+        let note = Rc::new(note);
+        let old = note.clone();
+        field.connect_changed(move |_| old.say(""));
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
+        let save = gtk::Button::with_mnemonic("_Save name");
+        save.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&save);
+        let close = dialog.closer();
+        cancel.connect_clicked(move |_| close());
+        let close = dialog.closer();
+        let weak = self.weak.borrow().clone();
+        let input = field.downgrade();
+        let save_name = Rc::new(move || {
+            let Some((view, field)) = weak.upgrade().zip(input.upgrade()) else {
+                return;
+            };
+            let name = field.text();
+            if let Err(error) = server_name(&name) {
+                note.say(&error.plain());
+                field.grab_focus();
+                return;
+            }
+            if !view.trusts(&view.model.borrow()) {
+                return;
+            }
+            view.renaming.set(true);
+            view.render_remote_actions(&view.model.borrow());
+            view.worker.borrow().rename(id.clone(), name.to_string());
+            close();
+        });
+        let submit = save_name.clone();
+        save.connect_clicked(move |_| submit());
+        field.connect_entry_activated(move |_| save_name());
+        dialog.present_on(&self.window, &field);
+    }
+
     pub(super) fn review_removal(&self, connection: String, removal: veranda_lib::client::Removal) {
+        let server = removal.connection();
+        let label = server_label(server.name.as_deref(), &server.destination);
+        let forget = "Veranda forgets this server, its name, its confirmed key and what you typed for it. Nothing changes on the server.";
+        let body = if label == server.destination {
+            forget.to_owned()
+        } else {
+            format!("Server address: {}\n\n{forget}", server.destination)
+        };
         let question = adw::AlertDialog::new(
-            Some(&visible(&format!("Remove {}?", removal.connection().destination))),
-            Some("Veranda forgets this server, its confirmed key and what you typed for it. Nothing changes on the server."),
+            Some(&visible(&format!("Remove {label}?"))),
+            Some(&visible(&body)),
         );
         question.add_responses(&[("keep", "Keep server"), ("remove", "Remove server")]);
         question.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -302,21 +397,18 @@ impl Window {
 
     pub(super) fn open_remote(&self, repair: bool) {
         // The page or the question that has to be finished first is on the screen.
-        if self.updates.waiting.get()
-            || self.flow.borrow().is_some()
-            || self.removing.get()
-            || !self.model.borrow().initialized
-        {
+        if !self.trusts(&self.model.borrow()) {
             return;
         }
-        let (id, destination) = if repair {
+        let (id, destination, name) = if repair {
             let model = self.model.borrow();
             (
                 model.selection.connection_id.clone(),
-                model.host().label.clone(),
+                model.host().address.clone().unwrap_or_default(),
+                model.host().name.clone().unwrap_or_default(),
             )
         } else {
-            (None, String::new())
+            (None, String::new(), String::new())
         };
         if repair && id.is_none() {
             return;
@@ -332,6 +424,9 @@ impl Window {
         opener.set(self.focus().as_ref());
         list.set(!self.split.shows_content());
         self.connect.address.set_text(&destination);
+        self.connect.name.set_visible(!repair);
+        self.connect.name.set_text(&name);
+        self.connect.name_note.say("");
         // The key of a saved server is reviewed at its own address.
         self.connect.address.set_editable(!repair);
         self.connect.root.set_visible(true);
@@ -359,6 +454,16 @@ impl Window {
             let Some(flow) = flow.as_mut().filter(|flow| flow.phase == Phase::Entry) else {
                 return;
             };
+            let name = self.connect.name.text();
+            let name = match server_name(&name) {
+                Ok(name) => name,
+                Err(error) => {
+                    self.connect.name_note.say(&error.plain());
+                    self.connect.name.grab_focus();
+                    return;
+                }
+            };
+            flow.name = name.map(str::to_owned);
             flow.attempt = std::sync::Arc::new(veranda_lib::client::ConnectionAttempt::default());
             flow.review = None;
             flow.error = None;
@@ -386,9 +491,12 @@ impl Window {
             let Some(review) = flow.accept() else {
                 return;
             };
-            self.worker
-                .borrow()
-                .connect(flow.id, review, flow.attempt.clone());
+            self.worker.borrow().connect(
+                flow.id,
+                review,
+                flow.name.clone().unwrap_or_default(),
+                flow.attempt.clone(),
+            );
         }
         self.show_flow();
         self.connect.cancel.grab_focus();
@@ -557,6 +665,22 @@ impl Window {
                 }
             },
             Update::RemovalDeclined => self.finish_removal(),
+            Update::Renamed { result } => {
+                self.renaming.set(false);
+                match result {
+                    Ok(connection) => {
+                        let id = connection.id.clone();
+                        self.model.borrow_mut().renamed(connection);
+                        self.rename_operation_host(&id);
+                        self.render();
+                    }
+                    Err(error) => {
+                        self.render_remote_actions(&self.model.borrow());
+                        self.report(&error);
+                    }
+                }
+            }
+
             Update::Removed { connection, result } => {
                 self.finish_removal();
                 if let Err(error) = result {

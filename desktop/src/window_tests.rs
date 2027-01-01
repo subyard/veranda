@@ -2918,6 +2918,218 @@ fn a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed
     });
 }
 
+fn capture_server_name_scene(fixture: &Fixture, scene: &str, narrow: bool) {
+    let Some(directory) = std::env::var_os("VERANDA_SERVER_SHOTS") else {
+        return;
+    };
+    let window = fixture.window();
+    let before = window.default_size();
+    let capture = |theme, scheme| {
+        adw::StyleManager::default().set_color_scheme(scheme);
+        fixture.pump(Duration::from_millis(450));
+        let id = std::process::Command::new("xdotool")
+            .args([
+                "search",
+                "--onlyvisible",
+                "--pid",
+                &std::process::id().to_string(),
+            ])
+            .output()
+            .unwrap();
+        let id = String::from_utf8(id.stdout).unwrap();
+        let id = id.lines().next().expect("X11 window");
+        let path = PathBuf::from(&directory).join(format!("{scene}-{theme}.png"));
+        assert!(std::process::Command::new("import")
+            .arg("-window")
+            .arg(id)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success());
+    };
+    window.set_default_size(1100, 780);
+    capture("light", adw::ColorScheme::ForceLight);
+    capture("dark", adw::ColorScheme::ForceDark);
+    if narrow {
+        window.set_default_size(360, 640);
+        capture("narrow", adw::ColorScheme::ForceLight);
+    }
+    window.set_default_size(before.0, before.1);
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+    fixture.pump(Duration::from_millis(400));
+}
+
+const SERVER_NAME: &str = "Name in Veranda (optional)";
+
+impl Fixture {
+    fn enter_server(&self, address: &str, name: &str) {
+        self.click("Connect a server");
+        self.entry("Server address").set_text(address);
+        self.entry(SERVER_NAME).set_text(name);
+    }
+
+    fn rename_server(&self, name: &str) {
+        self.act("rename");
+        self.wait("the rename dialog", || self.is_open("Save name"));
+        self.entry(SERVER_NAME).set_text(name);
+        self.click("Save name");
+    }
+
+    fn has_server_row(&self, name: &str) -> bool {
+        self.rows().iter().any(|row| row.widget_name() == name)
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_server_can_be_named_on_the_connect_page() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.enter_server("user@owner.test", "Bad\u{200b}name");
+    fixture
+        .entry(SERVER_NAME)
+        .emit_by_name::<()>("entry-activated", &[]);
+    assert!(fixture.shows("without control or invisible characters"));
+    assert!(!fixture.is_open("Accept and connect"));
+    fixture.entry(SERVER_NAME).set_text("  Workshop  ");
+    assert!(!fixture.shows("without control or invisible characters"));
+    fixture.fits_folded("the address and name fields");
+    capture_server_name_scene(&fixture, "connect", true);
+    fixture.click("Continue");
+    fixture.wait("the key review", || fixture.is_open("Accept and connect"));
+    assert!(fixture.shows("first connection to Workshop (user@owner.test)"));
+    capture_server_name_scene(&fixture, "key-review", false);
+    fixture.click("Accept and connect");
+    fixture.wait("the connected server", || {
+        fixture.is_open("Open server") && fixture.has_server_row("Workshop")
+    });
+    fixture.click("Open server");
+    fixture.wait("the server page", || {
+        fixture.page() == "Workshop" && fixture.connected()
+    });
+    assert!(fixture.shows("Workshop"));
+    let details = fixture
+        .widgets()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<adw::ExpanderRow>().ok())
+        .find(|row| row.title() == "Details")
+        .unwrap();
+    details.set_expanded(true);
+    fixture.wait("the address in details", || {
+        fixture.shows("user@owner.test")
+    });
+    assert_eq!(
+        fixture.row("Address").subtitle().as_deref(),
+        Some("user@owner.test")
+    );
+    fixture.reopen();
+    fixture.wait("the saved name", || fixture.page() == "Workshop");
+    fixture.select(3);
+    fixture.wait("the server's yard", || {
+        fixture.page() == "Workshop / default" && fixture.connected()
+    });
+    fixture.act("remove-yard");
+    fixture.reviews("Remove yard");
+    assert!(fixture.shows("Remove yard default on Workshop?"));
+    assert!(fixture.shows("Checked by Workshop (user@owner.test)"));
+    capture_server_name_scene(&fixture, "delete-question", false);
+    fixture.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_saved_server_can_be_renamed_without_reconnecting() {
+    let fixture = Fixture::open(&["default"]);
+    fixture.connect();
+    assert!(fixture.menu().contains("Rename _in Veranda…"));
+    fixture.set("ssh-starts", "");
+    fixture.act("rename");
+    fixture.wait("the rename dialog", || fixture.is_open("Save name"));
+    let field = fixture.entry(SERVER_NAME);
+    assert!(fixture.focus().unwrap().is_ancestor(&field));
+    fixture.fits_folded("the rename dialog");
+    field.set_text("This computer");
+    fixture.click("Save name");
+    assert!(fixture.shows("Choose another name."));
+    field.set_text("Workshop");
+    assert!(!fixture.shows("Choose another name."));
+    capture_server_name_scene(&fixture, "rename-dialog", false);
+    fixture.click("Save name");
+    fixture.wait("the name", || {
+        fixture.page() == "Workshop" && fixture.has_server_row("Workshop")
+    });
+    assert!(fixture.connected());
+    assert!(fs::read_to_string(fixture.root.join("ssh-starts"))
+        .unwrap()
+        .is_empty());
+
+    let details = fixture
+        .widgets()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<adw::ExpanderRow>().ok())
+        .find(|row| row.title() == "Details")
+        .unwrap();
+    details.set_expanded(true);
+    capture_server_name_scene(&fixture, "renamed-server", false);
+    fixture.set("ssh-failure", "Connection refused\n");
+    fixture.wait("the connection to fail", || {
+        fixture.shows("Can’t reach Workshop")
+    });
+    fixture.set("ssh-starts", "");
+    fixture.rename_server("Studio");
+    fixture.wait("the offline name", || {
+        fixture.page() == "Studio" && fixture.shows("Can’t reach Studio")
+    });
+    assert!(fs::read_to_string(fixture.root.join("ssh-starts"))
+        .unwrap()
+        .is_empty());
+    fixture.act("remove");
+    fixture.wait("the removal question", || fixture.is_open("Keep server"));
+    assert!(fixture.shows("Remove Studio?"));
+    assert!(fixture.shows("Server address: user@owner.test"));
+    capture_server_name_scene(&fixture, "remove-question", false);
+    fixture.click("Keep server");
+    fixture.dialog_goes();
+    fixture.wait("the server was kept", || {
+        fixture.is_open("Connect a server")
+    });
+    fixture.rename_server("  ");
+    fixture.wait("the address again", || fixture.page() == "user@owner.test");
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn servers_with_one_name_show_their_addresses_when_listed_together() {
+    let fixture = Fixture::open(&["default"]);
+    for address in ["user1@owner.test", "user2@owner.test"] {
+        fixture.enter_server(address, "Workshop");
+        fixture.click("Continue");
+        fixture.click("Accept and connect");
+        fixture.click("Open server");
+        fixture.wait("the server page", || {
+            fixture.page() == "Workshop" && fixture.connected()
+        });
+    }
+    for address in ["user1@owner.test", "user2@owner.test"] {
+        assert!(fixture.has_server_row(&format!("Workshop ({address})")));
+        assert!(fixture.labels().iter().any(|label| label.text() == address));
+    }
+    fixture.select(-1);
+    assert!(fixture.shows("Workshop (user1@owner.test)"));
+    assert!(fixture.shows("Workshop (user2@owner.test)"));
+    capture_server_name_scene(&fixture, "equal-names", false);
+    fixture.click("Search");
+    fixture.wait("the search dialog", || fixture.shows("Go to"));
+    fixture.find::<gtk::SearchEntry>().set_text("Workshop");
+    fixture.wait("the two results", || {
+        let in_dialog = |text| {
+            fixture.labels().iter().any(|label| {
+                label.text() == text && label.ancestor(adw::Dialog::static_type()).is_some()
+            })
+        };
+        in_dialog("Workshop (user1@owner.test)") && in_dialog("Workshop (user2@owner.test)")
+    });
+}
+
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays() {

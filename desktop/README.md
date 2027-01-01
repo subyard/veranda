@@ -27,6 +27,9 @@ CLI and never handles private keys, passwords or tokens.
 
 `Remove server…` deletes the selected server's saved connection, drafts and pinned position.
 
+`Rename in Veranda…` changes the optional name of the selected server, also while it is offline, and connects
+nothing. The name is kept in the saved connection on this computer; without one the window shows the address.
+
 A row of the navigator tells its state in its tooltip and accessible description. Overview
 turns what the host reports into checks: a line for each fact, with its problems and the time of
 the check. A problem has a button when the host names a repair that Veranda knows. "Still to do" on top
@@ -246,6 +249,9 @@ for check in \
   saved_servers_are_read_in_the_background_and_what_is_open_stays \
   keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page \
   a_server_is_connected_in_steps_and_its_key_is_read_before_anything_is_pressed \
+  a_server_can_be_named_on_the_connect_page \
+  a_saved_server_can_be_renamed_without_reconnecting \
+  servers_with_one_name_show_their_addresses_when_listed_together \
   a_host_that_fails_says_why_in_place_of_its_sections_and_an_open_yard_stays \
   all_hosts_are_on_one_page_and_the_last_object_waits_behind_it \
   the_search_opens_places_and_starts_nothing \

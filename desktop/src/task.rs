@@ -42,6 +42,10 @@ pub struct Task {
     adds: bool,
     /// The host that the plan comes from.
     pub host: String,
+    /// The address of that host, if it is a server.
+    pub address: Option<String>,
+    /// The yard did not exist when the operation was asked for.
+    new: bool,
 }
 
 /// The yard of an operation, and the label of its host.
@@ -369,6 +373,23 @@ impl Task {
             way_back,
             adds: command == "clone",
             host: place.host.into(),
+            address: None,
+            new: place.new,
+        }
+    }
+
+    /// The same task in the words for a host that has another name now.
+    pub fn renamed(
+        &self,
+        command: &str,
+        arguments: &[String],
+        yard: Option<&str>,
+        host: &str,
+    ) -> Self {
+        let new = self.new;
+        Self {
+            address: self.address.clone(),
+            ..Self::new(command, arguments, Place { host, yard, new })
         }
     }
 

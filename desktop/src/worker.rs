@@ -87,6 +87,9 @@ pub enum Update {
         result: Result<Removal, NativeError>,
     },
     RemovalDeclined,
+    Renamed {
+        result: Result<ConnectionSummary, NativeError>,
+    },
     Removed {
         connection: String,
         result: Result<(), NativeError>,
@@ -771,6 +774,10 @@ fn load(native: &impl Peek, events: &Mutex<Invalidations>, load: &Load) -> Optio
 }
 
 enum TrustCommand {
+    Rename {
+        connection: String,
+        name: String,
+    },
     AssessRemoval {
         connection: String,
     },
@@ -789,6 +796,7 @@ enum TrustCommand {
     Connect {
         id: u64,
         review: Assessment,
+        name: String,
         attempt: Arc<ConnectionAttempt>,
     },
 }
@@ -1183,6 +1191,10 @@ impl Worker {
                 }
                 if let Some(trust) = trust {
                     let update = match trust {
+                        TrustCommand::Rename { connection, name } => {
+                            let result = native.rename_connection(&connection, &name);
+                            Update::Renamed { result }
+                        }
                         TrustCommand::AssessRemoval { connection } => {
                             let result = native.assess_removal(&connection);
                             Update::RemovalAssessed { connection, result }
@@ -1232,14 +1244,16 @@ impl Worker {
                         TrustCommand::Connect {
                             id,
                             review,
+                            name,
                             attempt,
                         } => {
                             let result = if review_token.consume_review(id, review.id()) {
-                                native.connect_attempt(
+                                native.connect_named_attempt(
                                     review.id(),
                                     true,
                                     review.fingerprint(),
                                     &attempt,
+                                    &name,
                                 )
                             } else {
                                 Err(NativeError::new(
@@ -1361,12 +1375,23 @@ impl Worker {
         });
     }
 
-    pub fn connect(&self, id: u64, review: Assessment, attempt: Arc<ConnectionAttempt>) {
+    pub fn connect(
+        &self,
+        id: u64,
+        review: Assessment,
+        name: String,
+        attempt: Arc<ConnectionAttempt>,
+    ) {
         self.trust(TrustCommand::Connect {
             id,
             review,
+            name,
             attempt,
         });
+    }
+
+    pub fn rename(&self, connection: String, name: String) {
+        self.trust(TrustCommand::Rename { connection, name });
     }
 
     pub fn assess_removal(&self, connection: String) {

@@ -133,11 +133,15 @@ impl KeysPage {
                 "On this computer",
                 "Veranda talks to Subyard here directly. No key is involved.",
             ),
-            Some(destination) => self.own.set(
-                Some(Icon::Info),
-                destination,
-                "Veranda connects only while the server shows the key that you confirmed, and signs in with a key of this computer.",
-            ),
+            Some(destination) => {
+                let key = "Veranda connects only while the server shows the key that you confirmed, and signs in with a key of this computer.";
+                let detail = if object.host == destination {
+                    key.to_owned()
+                } else {
+                    format!("{destination} · {key}")
+                };
+                self.own.set(Some(Icon::Info), object.host, &detail);
+            }
         }
 
         let (list, missing) = servers.split(object.state.advanced);

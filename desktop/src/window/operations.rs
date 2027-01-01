@@ -403,7 +403,29 @@ impl Window {
             yard: scope.yard.as_deref(),
             new,
         };
-        Task::new(command, arguments, place)
+        let mut task = Task::new(command, arguments, place);
+        task.address = model
+            .hosts
+            .iter()
+            .find(|host| host.connection == scope.connection)
+            .and_then(|host| host.address.clone());
+        task
+    }
+
+    pub(super) fn rename_operation_host(&self, id: &str) {
+        let mut current = self.operation.borrow_mut();
+        if let Some(operation) = current
+            .as_mut()
+            .filter(|operation| operation.scope.connection.as_deref() == Some(id))
+        {
+            let model = self.model.borrow();
+            operation.task = operation.task.renamed(
+                &operation.command,
+                &operation.arguments,
+                operation.scope.yard.as_deref(),
+                model.label(&operation.scope.connection),
+            );
+        }
     }
     /// The host refused to receive and offers to take the shared version: that is the plan that the
     /// user asked for. Returns whether it is asked for now.

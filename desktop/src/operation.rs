@@ -844,6 +844,17 @@ impl Operation<OperationPlan> {
         let note = self.note.as_ref().map(|note| note.shown(advanced));
         let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
         let expired = self.phase == Phase::Expired;
+        let own = self.known(yard, plan.assessment());
+        let guarded = own.loses
+            || own.deletes
+            || plan.assessment().is_some_and(|assessment| {
+                assessment.effect == "destruction"
+                    || assessment.recovery == PlanRecovery::Irreversible
+            });
+        let origin = crate::model::label_with_address(
+            &self.task.host,
+            self.task.address.as_deref().filter(|_| guarded),
+        );
         let judgement = judge(
             &self.task,
             &Told {
@@ -852,7 +863,7 @@ impl Operation<OperationPlan> {
                 consequences: plan.consequences(),
                 assessment: plan.assessment(),
                 recovery: plan.recovery(),
-                own: self.known(yard, plan.assessment()),
+                own,
                 request: plan.confirmation_request(),
                 steps: plan.steps(),
                 digest: &plan.digest,
@@ -867,7 +878,7 @@ impl Operation<OperationPlan> {
             heading: format!("{}?", self.task.title),
             origin: format!(
                 "Checked by {} · valid until {}",
-                wording::within(&self.task.host),
+                wording::within(&origin),
                 self.valid_until
             ),
             facts: [

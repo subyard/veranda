@@ -23,7 +23,7 @@ precedes SSH agent authentication, product, RPC and capability negotiation, the 
 host and its registration. A changed key of a saved server hides its yards until the user reviews
 the new key with `Review server key…`. A failed check, a changed identity of the host or stale
 metadata cannot replace a registration. The desktop never reads or writes registrations of the
-CLI and never handles private keys, passwords or tokens.
+CLI. It asks for a password or a secret only for a plan that the user has confirmed.
 
 `Remove server…` deletes the selected server's saved connection, drafts and pinned position.
 
@@ -66,6 +66,10 @@ the switched environments and saves no full list. The page names the choices for
 saved full list hides, and says why nothing can be switched where the host leaves out what is needed for it.
 The rules are in [`profiles.rs`](src/profiles.rs).
 
+An environment that needs a connection, such as GitHub, has a part of its own there: `Connect GitHub…` opens the
+form that the host describes, and the secret is asked for after the plan. `Use GitHub for Git in this yard` then
+leads through the remaining plans, and turns it off again. `Add project…` leads to the form as well.
+
 What the user writes is kept as a draft for this yard or host until the host has it, across refreshes and
 restarts. Writing the value in force again ends it. Future enum values display as unknown; unknown object members are
 ignored. What a host does not offer because of its version says which side needs an update, as
@@ -84,7 +88,9 @@ of such a setting asks whether to save only on this host or on all hosts that sh
 [design](../docs/tasks/design/shared-settings.md) has the states and the rules.
 
 Keys and secrets shows this connection, the servers that the host knows, the hosts that it exchanges secrets
-with, and how many secrets it has. `Sync now` is a plan. No value is shown, and secrets cannot be entered yet.
+with and the fingerprints of their keys, and the secrets by name. `Sync now` is a plan. `Add secret…` and `Replace…`
+first show in a plan who can read the value and then ask for it, in a hidden field or from a file. It is sent once and
+shown nowhere. After a file was stored, Veranda offers to delete it.
 An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
 the exceptions; it is changed with Subyard on the host.
 
@@ -302,7 +308,12 @@ for check in \
   the_hidden_field_shows_as_many_characters_as_are_sent \
   both_messages_of_the_bar_are_complete_or_scroll \
   a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen \
-  the_password_dialog_fits_the_narrowest_window; do
+  the_password_dialog_fits_the_narrowest_window \
+  a_secret_is_named_reviewed_and_then_entered_once \
+  a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
+  a_value_whose_answer_is_lost_stays_unconfirmed \
+  github_is_connected_and_then_used_for_git_with_one_switch \
+  the_dialogs_for_a_secret_fit_the_narrowest_window; do
   GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
     XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
     "$checks" "window_tests::$check" --ignored --exact --test-threads=1

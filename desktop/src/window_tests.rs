@@ -7492,7 +7492,7 @@ fn a_value_whose_answer_is_lost_stays_unconfirmed() {
     fixture.asked(SECRET);
     fixture.answer(&value);
     fixture.wait("the look at the host", || {
-        fixture.shows("The list shows this credential unchanged so far")
+        fixture.shows("The list shows this secret unchanged so far")
     });
     assert!(!fixture.shows("Nothing was changed"));
     assert_eq!(fixture.received(), Some(digest(&value)));
@@ -7505,7 +7505,7 @@ fn a_value_whose_answer_is_lost_stays_unconfirmed() {
     fixture.set("credentials", &listed.to_string());
     fixture.press_bar("Refresh state");
     fixture.wait("the next look", || {
-        fixture.shows("This credential has changed in the list")
+        fixture.shows("This secret has changed in the list")
     });
     fixture.nowhere(&value);
 }

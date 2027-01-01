@@ -651,7 +651,7 @@ fn hosts_show_their_fingerprints_trust_and_the_cause_of_an_error() {
         ),
         (
             json!("unverified-history"),
-            "The credential history of this host could not be verified.",
+            "The history of the secrets of this host could not be verified.",
             None,
         ),
         (

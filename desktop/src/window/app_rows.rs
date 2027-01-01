@@ -18,7 +18,10 @@ struct Fix {
 }
 impl Fix {
     fn new(sender: &Sender) -> Self {
-        let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+        let button = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
         let action = Rc::new(RefCell::new(None::<apps::Action>));
         let current = action.clone();
         let send = sender.clone();

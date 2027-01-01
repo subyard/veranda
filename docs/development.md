@@ -231,7 +231,7 @@ engines that offer the streams.
 
 ### Changes that need a secret
 
-- [`secret_input.rs`](../client/src/secret_input.rs) makes a `Secret` of typed text or of a file. A file
+- [`secret_input.rs`](../client/src/secret_input.rs) makes a `Secret` of a file, which
   is read once and only if it is a regular one or a link to one. The bytes are not changed: the contract stores exactly
   what is sent. `ends_with_line_break` is for a hint.
 - [`credentials.rs`](../client/src/credentials.rs) reads `credential.status` and plans `keys add` and
@@ -254,6 +254,19 @@ engines that offer the streams.
   `host ID can read the value`, and names them from `credential.status`. All other lines are shown
   unchanged. If no line has this form, the plan is shown with a warning, because a later Subyard may word
   it differently. A plan without consequences is refused.
+- Both are requested by command and arguments, as any operation: `Change::of_request` and `Setup::of_request`
+  recognise them. So `Review again` needs no state of its own, and no request ever holds a value.
+
+In the window such a plan takes the way of the [administrator password](#administrator-password) of a server: an
+ordinary review, the saved intent, then the dialog of `Queue` with its one `Reply`.
+[`desktop/src/secret.rs`](../desktop/src/secret.rs) has its texts. `Sheet` names the readers in the lines of the host and in
+the dialog, and `Dialog::stored` turns on the file, whose line breaks are kept. A file is read off the GTK thread and
+counts only if the same question is still open. After the end `Purpose::look` reads the host, also after an unknown
+outcome, which stays unknown whatever the host shows. Only a confirmed value offers to delete its file.
+
+[`desktop/src/connection.rs`](../desktop/src/connection.rs) turns the progress of a connection into one button and
+the switch. The switch shows what is saved, and its press asks for the first open step. The progress is read only while
+Environments is open, in a queue of its own, because the host makes a plan for the answer.
 
 ## Administrator password
 

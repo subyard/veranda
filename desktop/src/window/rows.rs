@@ -462,6 +462,8 @@ impl<K: PartialEq, W: Row> Group<K, W> {
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let label = heading("heading");
         label.set_text(title);
+        // A button beside it leaves room enough, which a text that wraps does not ask for.
+        label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
         count.set_xalign(0.0);

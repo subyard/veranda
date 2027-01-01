@@ -186,9 +186,9 @@ impl Credential {
     /// Why its value cannot be replaced here.
     pub fn replaceable(&self) -> Result<(), &'static str> {
         if self.conflict || self.needs_merge {
-            Err("This credential has several versions. Veranda cannot choose one of them yet.")
+            Err("This secret has several versions. Veranda cannot choose one of them yet.")
         } else if self.state != "active" {
-            Err("Only an active credential can be replaced.")
+            Err("Only a secret in use can be replaced.")
         } else {
             Ok(())
         }
@@ -243,7 +243,7 @@ impl Host {
                 Some(SyncFailure::Unreachable) => "This host could not be reached.",
                 Some(SyncFailure::Busy) => "This host was busy with another change.",
                 Some(SyncFailure::UnverifiedHistory) => {
-                    "The credential history of this host could not be verified."
+                    "The history of the secrets of this host could not be verified."
                 }
                 Some(SyncFailure::Other | SyncFailure::Unknown(_)) | None => FAILED,
             },
@@ -417,7 +417,7 @@ pub(crate) fn prepare(
     if matches!(change, Change::Replace(_)) {
         let refused = match before.first() {
             Some(credential) => credential.replaceable().err(),
-            None => Some("This credential is no longer in the list. Refresh the list."),
+            None => Some("This secret is no longer in the list. Refresh the list."),
         };
         if let Some(text) = refused {
             return Err(NativeError::new("credential_not_replaceable", text));
@@ -561,19 +561,19 @@ impl Purpose {
     pub fn unconfirmed(&self, seen: &Seen) -> &'static str {
         match (&self.origin.change, seen) {
             (Change::Add(_), Seen::Changed(_)) => {
-                "The change is unconfirmed. The list now has a new credential with this name. Check it before you add it again."
+                "The change is unconfirmed. The list now has a new secret with this name. Check it before you add it again."
             }
             (Change::Add(_), Seen::Unchanged | Seen::Missing) => {
-                "The change is unconfirmed. The list has no new credential with this name so far, but the server may still be storing it. Look again before you add it once more, otherwise it can be stored twice."
+                "The change is unconfirmed. The list has no new secret with this name so far, but the host may still be storing it. Look again before you add it once more, otherwise it can be stored twice."
             }
             (Change::Replace(_), Seen::Changed(_)) => {
-                "The change is unconfirmed. This credential has changed in the list, by this change or by another one. Check it before you replace it again."
+                "The change is unconfirmed. This secret has changed in the list, by this change or by another one. Check it before you replace it again."
             }
             (Change::Replace(_), Seen::Unchanged) => {
-                "The change is unconfirmed. The list shows this credential unchanged so far, but the server may still be storing the new value. Look again before you replace it once more."
+                "The change is unconfirmed. The list shows this secret unchanged so far, but the host may still be storing the new value. Look again before you replace it once more."
             }
             (Change::Replace(_), Seen::Missing) => {
-                "The change is unconfirmed. This credential is not in the list now. Look again before you do anything else."
+                "The change is unconfirmed. This secret is not in the list now. Look again before you do anything else."
             }
             (_, Seen::Unread(_)) => {
                 "The change is unconfirmed, and the list cannot be read now. Read it before you try again."

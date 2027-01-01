@@ -309,6 +309,10 @@ impl EnvironmentsPage {
                 Some(place) => place.append(&part),
                 None => row.add_suffix(&part),
             }
+            part.set_orientation(match narrow {
+                true => Orientation::Vertical,
+                false => Orientation::Horizontal,
+            });
             true
         });
         let leads = Rc::new(RefCell::new(None::<Lead>));
@@ -361,7 +365,7 @@ impl EnvironmentsPage {
             *line.leads.borrow_mut() = shown.button.clone();
             allow(&line.lead, object.changes, current);
             line.again.set_visible(shown.again);
-            line.again.set_sensitive(current && !object.reading);
+            line.again.set_sensitive(current);
             line.row.set_visible(shown.switch.is_some());
             let change = shown.switch.as_ref().map(|switch| {
                 let ask = |(command, arguments): &Operation| {

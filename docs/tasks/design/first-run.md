@@ -46,10 +46,11 @@ a computer that already uses this server. The accepting button does not get the 
 **Add project.** From a Git address; a folder of this computer (not confirmed yet); a folder of the host used in place,
 only for a yard on this computer. "Private repository? Connect GitHub first" leads to the form.
 
-**Secret.** A hidden field or a file, never both; where it is stored and which yards see it, from the plan. For a file
+**Secret** (built). "Add secret…" and "Replace…" in Keys and secrets. The form takes the name; the plan shows where the value
+is stored and who can read it. After the confirmation the value is entered: a hidden field or a file, never both. For a file
 offer to delete the downloaded copy after success.
 
-**GitHub.** Fields from `setup` in `profile.list`; plan, then the key file as a secret. Then one switch, "Use GitHub for Git
+**GitHub** (built, in Environments of a yard, because the steps belong to it). Fields from `setup` in `profile.list`; plan, then the key file as a secret. Then one switch, "Use GitHub for Git
 in this yard": `profile enable` for the yard, the setting `GITHUB_GIT_MODE` with the value `broker-first`, and `init`, which
 applies it. Each is a plan of its own and can be repeated alone. If a later one fails, the earlier ones stay, and the text says
 so. "Off" is the way back.

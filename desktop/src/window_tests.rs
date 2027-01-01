@@ -268,10 +268,11 @@ def settings_version():
     return os.stat(path(settings_file)).st_mtime_ns if os.path.exists(path(settings_file)) else None
 opened_version = settings_version()
 def credentials():
-    # No key looks like the placeholder of the public fixture.
-    plain = json.dumps(fixture('credential-status')).replace('A' * 43, 'mXq3' * 10 + 'Zs8')
-    if not os.path.exists(path('credentials')): return json.loads(plain)
-    with open(path('credentials')) as source: return json.load(source)
+    listed = json.dumps(fixture('credential-status'))
+    if os.path.exists(path('credentials')):
+        with open(path('credentials')) as source: listed = source.read()
+    # No key looks like the placeholder of the public fixture, which a test can start from too.
+    return json.loads(listed.replace('A' * 43, 'mXq3' * 10 + 'Zs8'))
 def carry_out(command, arguments):
     """The state of the owner has the result, unless `kept` says that nothing comes of it."""
     if os.path.exists(path('kept')): return
@@ -7507,6 +7508,9 @@ fn a_value_whose_answer_is_lost_stays_unconfirmed() {
     fixture.wait("the next look", || {
         fixture.shows("This secret has changed in the list")
     });
+    // The page behind it can be read later than the look: this waits for it.
+    fixture.refresh();
+    fixture.wait("the keys of this host", || fixture.shows("Signing key"));
     fixture.nowhere(&value);
 }
 

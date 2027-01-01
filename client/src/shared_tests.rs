@@ -55,7 +55,7 @@ fn read(yards: Vec<YardRead>) -> HostRead {
     let names = Capability::ALL.iter().map(|has| has.as_str().to_owned());
     HostRead {
         host_id: "sample".into(),
-        subyard: Subyard::new("0.44.0", 7, names.collect()),
+        subyard: Subyard::new("0.46.0", 7, names.collect()),
         link: Ok(Link::Connected(Copy {
             address: ADDRESS.into(),
             behind: 0,
@@ -126,7 +126,7 @@ fn missing_functions(read: &mut HostRead) {
         )
     });
     let names = known.map(|has| has.as_str().to_owned());
-    read.subyard = Subyard::new("0.44.0", 7, names.collect());
+    read.subyard = Subyard::new("0.46.0", 7, names.collect());
     read.server = Server::Unavailable("This server does not offer this.".into());
     read.applied = AppliedRead::Unavailable("This server does not offer this.".into());
 }

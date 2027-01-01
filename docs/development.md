@@ -345,9 +345,9 @@ Compatibility is by API, as the [decision](decisions.md#compatibility-with-subya
 - it reports `contractRevision` at least `contract.minimumRevision` (7, that of the previous
   release) in `compatibility.json`. A missing revision is unsupported. There is no upper bound.
 
-The refusal of an older protocol or a revision below the minimum names `contract.minimumRelease` (0.44.0), the previous release, which
+The refusal of an older protocol or a revision below the minimum names `contract.minimumRelease` (0.46.0), the previous release, which
 is the oldest supported one and the oldest in `dev/engines.json`. Subyard 0.43.0
-also reports revision 7 and is admitted if it meets the API requirements above.
+to 0.45.0 also report revision 7 and are admitted if they meet the API requirements above.
 
 The engine version is only shown in the UI, refusal texts and logs. A host whose engine is not
 admitted stays in the navigator, and its page says which side needs the update.
@@ -421,7 +421,7 @@ answers for one name and a plan that is irreversible all the same mean that they
 confirmation policy of a plan is no evidence. Where something is deleted, "Can be undone" says no, also if
 the host calls the plan reversible: that is about its own records.
 
-Subyard 0.44.0 and 0.45.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
+Subyard 0.46.0 and 0.47.0 accept project names of up to 50 ASCII letters, digits, `.`, `_` and `-` that do not
 start with `-`, and take `Demo` and `demo` for the same name. The contract allows any text of 8192 characters,
 so the inventory is read with every such name; what cannot be shown is replaced, and such a project is
 not removed from Veranda. A form always sends the name: one that Subyard chose itself would be known only
@@ -483,8 +483,8 @@ confirmation-request default, step decisions, schema/stepSchema and result schem
 Unrecognized values display as unknown, and unknown object members are ignored. Event ordering
 uses sequence; revision is independent. RPC arrays share a 1024-item contract bound.
 
-The oldest and newest locked releases serve the previous and current GUI lanes: 0.44.0 and
-0.45.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
+The oldest and newest locked releases serve the previous and current GUI lanes: 0.46.0 and
+0.47.0, the supported releases. Both use contract revision 7. `refusedEngine` is 0.42.1,
 whose contract revision is 6.
 
 ## Functions and versions

@@ -59,7 +59,7 @@ fn read(layers: &[(Place, &str)]) -> HostRead {
     let known = Capability::ALL.iter().map(|has| has.as_str().to_owned());
     HostRead {
         host_id: "x".into(),
-        subyard: Subyard::new("0.44.0", 7, known.collect()),
+        subyard: Subyard::new("0.46.0", 7, known.collect()),
         yards: vec![YardRead {
             name: "default".into(),
             running: Running::Yes,
@@ -1009,7 +1009,7 @@ fn what_is_in_the_way_of_a_save_for_all_is_said() {
     let missing = closed(answer(&|read| {
         copy(read).unsent = true;
         read.server = Server::NotAsked;
-        read.subyard = Subyard::new("0.44.0", 7, names.to_vec());
+        read.subyard = Subyard::new("0.46.0", 7, names.to_vec());
     }));
     assert!(missing.contains("does not offer this"), "{missing}");
 }

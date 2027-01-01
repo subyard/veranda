@@ -8,7 +8,7 @@ use crate::vocabulary::PROTOCOL_VERSION;
 /// The oldest admitted Yard RPC contract revision; there is no upper bound.
 pub const CONTRACT_MINIMUM: u32 = 7;
 /// The oldest supported release: the previous one, which the refusal of an older engine names.
-pub const MINIMUM_RELEASE: &str = "0.44.0";
+pub const MINIMUM_RELEASE: &str = "0.46.0";
 
 /// The Yard RPC versions an engine reports in `rpc.negotiate`: the version
 /// this connection speaks and the range the engine supports.
@@ -154,7 +154,7 @@ mod refusal_tests {
             min: 1,
             max: 1,
         };
-        let update = "Needs Subyard 0.44.0 or newer. This server has test.";
+        let update = "Needs Subyard 0.46.0 or newer. This server has test.";
         let new = "This server has a newer Subyard that works differently. Update Veranda.";
         let none = "This server does not offer this.";
         for (protocol, revision, capable, code, message, page) in [

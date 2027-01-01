@@ -4,7 +4,7 @@ use veranda_lib::local_fleet::YardKey;
 use veranda_lib::vocabulary::CONTRACT_REVISION;
 
 fn subyard(revision: u32) -> Subyard {
-    Subyard::new("0.44.0", revision, vec![])
+    Subyard::new("0.46.0", revision, vec![])
 }
 fn yard() -> Scope {
     Scope {

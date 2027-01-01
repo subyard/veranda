@@ -34,7 +34,7 @@ fn host() -> LocalOwnerHost {
 fn subyard(revision: u32, without: Option<Capability>) -> Subyard {
     let all = Capability::ALL.iter().filter(|has| Some(**has) != without);
     Subyard::new(
-        "0.44.0",
+        "0.46.0",
         revision,
         all.map(|has| has.as_str().into()).collect(),
     )

@@ -397,6 +397,8 @@ pub struct Host {
     pub key: HostKey,
     /// For the user.
     pub name: String,
+    /// The same with its address, for questions.
+    pub named: String,
     last: Option<Box<HostRead>>,
     away: Option<Away>,
     /// The number of the last question. Only its answer counts.
@@ -410,6 +412,7 @@ impl Host {
         Self {
             key,
             name: name.into(),
+            named: name.into(),
             last: None,
             away: Some(Away::NotRead),
             asked: 0,

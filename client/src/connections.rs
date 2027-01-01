@@ -174,25 +174,38 @@ enum AuthReference {
 /// What the window calls its own computer. No server can have this name.
 pub const THIS_COMPUTER: &str = "This computer";
 
+/// Characters that only join or shape the ones beside them, such as in an emoji.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+}
+/// Letters and signs that are drawn as nothing.
+fn blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+    )
+}
+
 /// The name that the user gives a server, trimmed. It is checked before that, so that a control
 /// character cannot disappear at an edge.
 pub fn server_name(value: &str) -> Result<Option<&str>, NativeError> {
+    let refused = |why| Err(NativeError::new("invalid_server_name", why));
     let name = value.trim();
-    if value
-        .chars()
-        .any(|c| c.is_control() || crate::words::hidden(c))
+    let unseen = |c: char| c.is_control() || crate::words::hidden(c) || blank(c);
+    if value.chars().any(unseen)
+        || name.starts_with(['\u{200c}', '\u{200d}'])
+        || name.ends_with(['\u{200c}', '\u{200d}'])
+        || (!name.is_empty() && name.chars().all(|c| joins(c) || c.is_whitespace()))
         || name.chars().count() > 64
     {
-        return Err(NativeError::new(
-            "invalid_server_name",
-            "Use at most 64 characters, without control or invisible characters.",
-        ));
+        return refused("Use at most 64 characters, without control or invisible characters.");
     }
-    if name.eq_ignore_ascii_case(THIS_COMPUTER) {
-        return Err(NativeError::new(
-            "invalid_server_name",
+    let seen: String = name.chars().filter(|c| !joins(*c)).collect();
+    let words: Vec<_> = seen.split_whitespace().collect();
+    if words.join(" ").eq_ignore_ascii_case(THIS_COMPUTER) {
+        return refused(
             "Veranda calls the computer it runs on “This computer”. Choose another name.",
-        ));
+        );
     }
     Ok((!name.is_empty()).then_some(name))
 }
@@ -204,12 +217,22 @@ pub fn server_label<'a>(name: Option<&'a str>, destination: &'a str) -> &'a str 
 
 impl Record {
     fn same_registration(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.host_id == other.host_id
-            && self.destination == other.destination
-            && self.auth == other.auth
-            && self.public_host_key == other.public_host_key
-            && self.fingerprint == other.fingerprint
+        // A new field has to be decided on here.
+        let Self {
+            id,
+            host_id,
+            destination,
+            name: _,
+            auth,
+            public_host_key,
+            fingerprint,
+        } = self;
+        *id == other.id
+            && *host_id == other.host_id
+            && *destination == other.destination
+            && *auth == other.auth
+            && *public_host_key == other.public_host_key
+            && *fingerprint == other.fingerprint
     }
 
     fn summary(&self) -> ConnectionSummary {
@@ -497,9 +520,17 @@ impl ConnectionStore {
         }
         let _lock = StoreLock::acquire(&self.root)?;
         let mut data = self.read()?.1;
-        let record = data
-            .connections
-            .iter_mut()
+        self.rename_locked(&mut data, id, name)
+    }
+
+    fn rename_locked(
+        &self,
+        data: &mut StoreData,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<ConnectionSummary, NativeError> {
+        let mut records = data.connections.iter_mut();
+        let record = records
             .find(|record| record.id == id)
             .ok_or_else(not_found)?;
         if record.name.as_deref() == name {
@@ -507,7 +538,7 @@ impl ConnectionStore {
         }
         record.name = name.map(str::to_owned);
         let summary = record.summary();
-        self.write(&mut data, false)?;
+        self.write(data, false)?;
         Ok(summary)
     }
 
@@ -921,7 +952,9 @@ impl ConnectionStore {
                 && existing.destination == session.endpoint.destination
                 && existing.public_host_key == session.key.key
             {
-                return Ok(existing.summary());
+                // It is saved already. A name that was typed for it is a new name.
+                let (id, old) = (existing.id.clone(), existing.name.clone());
+                return self.rename_locked(&mut data, &id, name.or(old.as_deref()));
             }
             if session
                 .repair
@@ -1325,7 +1358,12 @@ impl ConnectionStore {
         if bytes.len() > STORE_LIMIT {
             return Err(invalid_store());
         }
-        let data: StoreData = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        let mut data: StoreData = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        // A name is no reason to lose the servers. Without one that can be shown it is the address.
+        for record in &mut data.connections {
+            let name = record.name.take();
+            record.name = name.filter(|name| server_name(name) == Ok(Some(name.as_str())));
+        }
         validate_store(&data)?;
         Ok((bytes, data))
     }
@@ -1522,10 +1560,6 @@ fn validate_store(data: &StoreData) -> Result<(), NativeError> {
             || Endpoint::parse(&record.destination)
                 .map(|endpoint| endpoint.destination != record.destination)
                 .unwrap_or(true)
-            || record
-                .name
-                .as_deref()
-                .is_some_and(|name| server_name(name).ok().flatten() != Some(name))
             || ssh::validate_key(&record.public_host_key).is_err()
             || !ssh::valid_fingerprint(&record.fingerprint)
         {
@@ -2804,6 +2838,17 @@ mod tests {
             "A\u{2028}",
             &"a".repeat(65),
             " this Computer ",
+            "This\u{a0}computer",
+            "This  comp\u{200d}uter",
+            "\u{200d}",
+            "Studio\u{200d}",
+            " \u{200c}Studio",
+            "\u{fe0f}",
+            "\u{2800}",
+            "A\u{3164}B",
+            "\u{115f}",
+            "\u{1160}",
+            "\u{ffa0}",
         ] {
             assert_eq!(
                 fixture.store.rename(&registered.id, bad).unwrap_err().code,
@@ -2811,7 +2856,63 @@ mod tests {
             );
         }
         assert!(server_name(&"é".repeat(64)).is_ok());
+        for good in [
+            "👩\u{200d}💻 desk",
+            "⚙\u{fe0f}",
+            "می\u{200c}خواهم",
+            "This computer 2",
+        ] {
+            assert_eq!(server_name(good).unwrap(), Some(good));
+        }
         assert_eq!(fixture.store.list().unwrap(), [registered]);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_shown_is_dropped_and_the_store_still_opens() {
+        let mut fixture = Fixture::new();
+        let registered = fixture.register();
+        fixture.store.rename(&registered.id, "Studio").unwrap();
+        let path = fixture.store.root.join(STORE_FILE);
+        let saved = fs::read_to_string(&path).unwrap();
+        for bad in ["A\\u0007B", &"a".repeat(65), "This computer", " Studio", ""] {
+            fs::write(&path, saved.replace("Studio", bad)).unwrap();
+            let reopened = ConnectionStore::new(fixture.store.root.clone());
+            assert_eq!(reopened.list().unwrap(), std::slice::from_ref(&registered));
+            assert!(reopened.registered_ssh_command(&registered.id).is_ok());
+        }
+        // It can get a name again.
+        let named = fixture.store.rename(&registered.id, "Studio").unwrap();
+        assert_eq!(fixture.store.list().unwrap(), [named]);
+    }
+
+    #[test]
+    fn a_saved_server_takes_the_name_that_is_typed_when_it_is_connected_again() {
+        let mut fixture = Fixture::new();
+        let registered = fixture.register();
+        let (_, before) = fixture.store.read().unwrap();
+        let mutations = fixture.store.mutations();
+        for (typed, kept) in [
+            (Some("Studio"), "Studio"),
+            (None, "Studio"),
+            (Some("Atelier"), "Atelier"),
+        ] {
+            let review = fixture.assess(None, false);
+            let accepted = fixture
+                .store
+                .consented_ssh_command(&review.token, true, &review.fingerprint)
+                .unwrap();
+            let saved = fixture
+                .store
+                .finalize_named_registration(accepted, &registered.host_id, typed)
+                .unwrap();
+            assert_eq!(
+                (saved.id.as_str(), saved.name.as_deref()),
+                (registered.id.as_str(), Some(kept))
+            );
+            assert_eq!(fixture.store.list().unwrap(), [saved]);
+        }
+        assert!(before.same_trust(&fixture.store.read().unwrap().1));
+        assert_eq!(fixture.store.mutations(), mutations);
     }
 
     #[test]

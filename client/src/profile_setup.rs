@@ -2,11 +2,11 @@
 //! host, and `profile enable` installs it in the yard. GitHub has a third one: the setting that lets
 //! ordinary Git use it, and the operation that applies it. Every step can be repeated alone. The form
 //! comes from the host. Its texts are plain text: show them without markup and without links.
-use crate::client::{required, Client, OperationPlan, Part, Profile, Provenance, Setting};
+use crate::client::{required, Client, Part, Profile, Provenance, Setting};
 use crate::credentials::{names, Names, Readers};
 use crate::functions::{Function, Subyard, Unavailable, UNKNOWN};
 use crate::local_fleet::NativeError;
-use crate::protected::{self, Cancel, Kind, Outcome, Secret};
+use crate::protected::{self, Cancel, Kind, Outcome};
 use crate::protocol::Convergence;
 use crate::transport;
 use crate::vocabulary::ErrorCode;
@@ -143,9 +143,14 @@ impl Field {
     }
 }
 
-/// The first plan: it stores the fields and the secret.
+/// The first plan: it stores the fields and the secret. It is confirmed once, on its stream.
 pub struct Review {
-    stream: protected::Plan,
+    pub stream: Box<protected::Plan>,
+    pub purpose: Purpose,
+}
+/// Who can read the secret, and what the host shows afterwards. It stays when the stream is used
+/// up.
+pub struct Purpose {
     readers: Readers,
     origin: Origin,
 }
@@ -197,6 +202,7 @@ impl Origin {
             yard: Some(self.yard.clone()),
             command: "profile".into(),
             arguments: form.arguments(values)?,
+            chosen: None,
         })
     }
     pub(crate) fn review(
@@ -214,9 +220,11 @@ impl Origin {
             ..error
         })?;
         Ok(Review {
-            readers: Readers::of(stream.review(), &self.names)?,
-            stream,
-            origin: self,
+            purpose: Purpose {
+                readers: Readers::of(stream.review(), &self.names)?,
+                origin: self,
+            },
+            stream: Box::new(stream),
         })
     }
     fn progress(&self) -> Progress {
@@ -228,25 +236,21 @@ impl Origin {
         )
     }
 }
-impl Review {
-    pub fn plan(&self) -> &OperationPlan {
-        self.stream.review()
-    }
+impl Purpose {
     /// All consequences of the plan, with the hosts that can read the secret set apart.
     pub fn readers(&self) -> &Readers {
         &self.readers
     }
-    /// The limit for `secret_input`.
-    pub fn max_input(&self) -> usize {
-        self.stream.max_input().unwrap_or(0)
+    /// What the host shows of all steps now. Blocks.
+    pub fn look(&self) -> Progress {
+        self.origin.progress()
     }
-    /// Sends the secret once. After an unknown outcome the state is read, and nothing is sent
-    /// again. Blocks.
-    pub fn confirm(self, secret: Secret) -> Finished {
-        match self.stream.confirm(Some(secret)) {
+    /// After an unknown outcome the state is read, and nothing is sent again. Blocks.
+    pub fn finished(self, outcome: Outcome) -> Finished {
+        match outcome {
             Outcome::Done(_) => Finished::Connected,
             Outcome::Unchanged(error) => Finished::Unchanged(error),
-            Outcome::Unknown(error) => Finished::Unknown(error, Box::new(self.origin.progress())),
+            Outcome::Unknown(error) => Finished::Unknown(error, Box::new(self.look())),
         }
     }
 }

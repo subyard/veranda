@@ -22,6 +22,12 @@ fn stream(kind: Kind, then: &[&str]) -> StreamOwner {
     let planned = json!({"consequences": ["host host-0123456789abcdef can read the value"]});
     StreamOwner::new(kind, then).with("planned", planned)
 }
+fn finish(review: credentials::Review, secret: Secret) -> Finished {
+    review.purpose.finished(review.stream.outcome(Some(secret)))
+}
+fn connect(review: profile_setup::Review, secret: Secret) -> profile_setup::Finished {
+    review.purpose.finished(review.stream.outcome(Some(secret)))
+}
 /// Puts an answer of the session beside the owner.
 fn answers(fixture: &ManagerFixture, method: &str, answer: &Value) {
     let name = format!("answer-{method}");
@@ -85,15 +91,20 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
     let owner = stream(Kind::Credential, &["ready", "take", "ok"])
         .with("planned", json!({"consequences": readers}));
     let review = planned(&fixture, &owner, add("example-token")).unwrap();
-    assert_eq!(review.plan().consequences(), readers);
+    assert_eq!(review.stream.review().consequences(), readers);
     let shown = |review: &Readers| -> Vec<_> { review.hosts().iter().map(Reader::text).collect() };
     let known = ["This server", "example-build", "Unknown host (host-none)"];
-    assert_eq!(shown(review.readers()), known);
-    assert_eq!(review.readers().other(), [readers[0], readers[4]]);
-    assert_eq!(review.readers().warning(), None);
-    let same: Vec<_> = review.same_name().iter().map(|same| same.id()).collect();
+    assert_eq!(shown(review.purpose.readers()), known);
+    assert_eq!(review.purpose.readers().other(), [readers[0], readers[4]]);
+    assert_eq!(review.purpose.readers().warning(), None);
+    let same: Vec<_> = review
+        .purpose
+        .same_name()
+        .iter()
+        .map(|same| same.id())
+        .collect();
     assert_eq!(same, [ID], "another one would be stored beside it");
-    assert!(matches!(review.confirm(secret()), Finished::Done));
+    assert!(matches!(finish(review, secret()), Finished::Done));
     assert_eq!(owner.file("received"), value().as_bytes());
     assert_eq!(
         owner.frames()[0]["params"]["arguments"],
@@ -102,8 +113,8 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
 
     let owner = stream(Kind::Credential, &["ready", "take", "ok"]);
     let review = planned(&fixture, &owner, Change::Replace(ID.into())).unwrap();
-    assert!(review.same_name().is_empty());
-    assert!(matches!(review.confirm(secret()), Finished::Done));
+    assert!(review.purpose.same_name().is_empty());
+    assert!(matches!(finish(review, secret()), Finished::Done));
     assert_eq!(
         owner.frames()[0]["params"]["arguments"],
         json!(["rotate", ID])
@@ -120,9 +131,9 @@ fn a_change_reads_the_list_first_and_shows_who_can_read_the_secret() {
         let owner = stream(Kind::Credential, &["ready", "take", "ok"])
             .with("planned", json!({"consequences": [line, "zone: staging"]}));
         let review = planned(&fixture, &owner, add("new")).unwrap();
-        assert_eq!(review.readers().other(), [line, "zone: staging"]);
-        assert!(shown(review.readers()).is_empty());
-        let warning = review.readers().warning().unwrap();
+        assert_eq!(review.purpose.readers().other(), [line, "zone: staging"]);
+        assert!(shown(review.purpose.readers()).is_empty());
+        let warning = review.purpose.readers().warning().unwrap();
         assert!(warning.contains("who can read this"));
     }
 
@@ -188,10 +199,10 @@ fn after_an_unknown_outcome_the_list_is_read_and_nothing_is_sent_again() {
             gone,
         ),
     ] {
-        // The owner can also answer: neither case confirms anything.
+        // The owner can also answer: neither case confirms anything. A stale plan renews the session,
+        // which the owner of this test has only once.
         for (ending, cause) in [
             ("exit", None),
-            ("error:plan_stale", Some("plan_stale")),
             ("error:internal", Some("owner_request_failed")),
         ] {
             let fixture = ManagerFixture::new("manager-offers-all");
@@ -199,7 +210,7 @@ fn after_an_unknown_outcome_the_list_is_read_and_nothing_is_sent_again() {
             let owner = stream(Kind::Credential, &["ready", "take", ending]);
             let review = planned(&fixture, &owner, change.clone()).unwrap();
             answers(&fixture, "credential.status", &now);
-            let Finished::Unknown(mut open) = review.confirm(secret()) else {
+            let Finished::Unknown(mut open) = finish(review, secret()) else {
                 panic!("nothing was confirmed");
             };
             let check = |open: &credentials::Unsettled, says: &str| {
@@ -350,7 +361,7 @@ fn a_host_that_shows_no_connection_leads_to_the_form() {
         (
             "error:internal",
             "owner_request_failed",
-            "could not complete the request",
+            "Subyard could not do this.",
         ),
         ("exit", "disconnected", ""),
     ] {
@@ -405,9 +416,9 @@ fn a_profile_is_connected_and_enabled_in_two_steps() {
         answers(&fixture, "operation.plan", &plan);
         let owner = stream(Kind::ProfileSetup, &["ready", "take", "exit"]);
         let review = connecting(&fixture, &owner).unwrap();
-        let reader = &review.readers().hosts()[0];
+        let reader = &review.purpose.readers().hosts()[0];
         assert_eq!(reader.text(), "This server");
-        let profile_setup::Finished::Unknown(_, progress) = review.confirm(secret()) else {
+        let profile_setup::Finished::Unknown(_, progress) = connect(review, secret()) else {
             panic!("nothing was confirmed");
         };
         assert_eq!(progress.connected == Step::Done, connected, "{plan}");
@@ -563,13 +574,13 @@ fn a_secret_reaches_no_parameter_log_state_file_error_or_panic() {
         let ended = catch_unwind(AssertUnwindSafe(|| {
             if kind == Kind::Credential {
                 let review = planned(&fixture, &owner, add("new")).unwrap();
-                match review.confirm(from_file) {
+                match finish(review, from_file) {
                     Finished::Done => Ok(()),
                     Finished::Unchanged(error) => failed(error),
                     Finished::Unknown(open) => failed(open.error().clone()),
                 }
             } else {
-                match connecting(&fixture, &owner).unwrap().confirm(from_file) {
+                match connect(connecting(&fixture, &owner).unwrap(), from_file) {
                     profile_setup::Finished::Connected => Ok(()),
                     profile_setup::Finished::Unchanged(error) => failed(error),
                     profile_setup::Finished::Unknown(error, progress) => {
@@ -678,12 +689,12 @@ fn hosts_show_their_fingerprints_trust_and_the_cause_of_an_error() {
     list["self"]["signingFingerprint"] = json!("SHA256:a b");
     assert!(read(&list).ledger().value().is_err());
 
-    let older = ManagerFixture::new("manager-revision-6-complete");
+    let older = ManagerFixture::new("manager-revision-7-complete");
     let details = older.client.credentials(None).unwrap();
     assert!(details.ledger().value().is_ok(), "the list stays");
     assert_eq!(
         details.trust().unwrap_err().text,
-        "Needs Subyard 0.43.0 or newer. This server has 0.1.0-dev."
+        "This server does not offer this."
     );
 }
 

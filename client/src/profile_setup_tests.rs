@@ -104,7 +104,7 @@ fn a_form_that_veranda_does_not_understand_says_so_and_is_not_guessed() {
     let older = subyard(CONTRACT_REVISION - 1, "profile-setup-input-v1");
     assert_eq!(
         Form::of(&older, &profile(json!({}))).unwrap_err().text,
-        "Needs Subyard 0.43.0 or newer. This server has 0.42.1."
+        "Needs Subyard 0.44.0 or newer. This server has 0.42.1."
     );
 }
 

@@ -3,7 +3,7 @@
 use crate::client::{required, Client, OperationPlan, Part};
 use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::NativeError;
-use crate::protected::{self, Cancel, Kind, Outcome, Secret};
+use crate::protected::{self, Cancel, Kind, Outcome};
 use crate::protocol::{PostQuantum, SyncFailure, MAX_ARRAY_ITEMS};
 use crate::transport;
 use serde::{Deserialize, Deserializer};
@@ -368,9 +368,14 @@ impl Origin {
     }
 }
 
-/// A change to confirm. It names who can read the secret, and it is used once.
+/// A change to confirm once, on its stream.
 pub struct Review {
-    stream: protected::Plan,
+    pub stream: Box<protected::Plan>,
+    pub purpose: Purpose,
+}
+/// What a secret is for, who can read it, and what the list shows afterwards. It stays when the
+/// stream is used up.
+pub struct Purpose {
     readers: Readers,
     origin: Origin,
 }
@@ -419,13 +424,16 @@ impl Origin {
             yard: None,
             command: "keys".into(),
             arguments: self.change.arguments(),
+            chosen: None,
         }
     }
     pub(crate) fn review(self, stream: protected::Plan) -> Result<Review, NativeError> {
         Ok(Review {
-            readers: Readers::of(stream.review(), &self.names)?,
-            stream,
-            origin: self,
+            purpose: Purpose {
+                readers: Readers::of(stream.review(), &self.names)?,
+                origin: self,
+            },
+            stream: Box::new(stream),
         })
     }
 }
@@ -508,17 +516,10 @@ impl Reader {
     }
 }
 
-impl Review {
-    pub fn plan(&self) -> &OperationPlan {
-        self.stream.review()
-    }
+impl Purpose {
     /// All consequences of the plan, with the hosts that can read the secret set apart.
     pub fn readers(&self) -> &Readers {
         &self.readers
-    }
-    /// The limit for `secret_input`.
-    pub fn max_input(&self) -> usize {
-        self.stream.max_input().unwrap_or(0)
     }
     /// For an addition: the credentials that already have this name. Another one is stored beside
     /// them, so the user is told before confirming.
@@ -528,10 +529,13 @@ impl Review {
             Change::Replace(_) => &[],
         }
     }
-    /// Sends the secret once. After an unknown outcome the list is read, and nothing is sent
-    /// again. Blocks.
-    pub fn confirm(self, secret: Secret) -> Finished {
-        match self.stream.confirm(Some(secret)) {
+    /// What the list shows of the change now. Blocks.
+    pub fn look(&self) -> Seen {
+        self.origin.look()
+    }
+    /// After an unknown outcome the list is read, and nothing is sent again. Blocks.
+    pub fn finished(self, outcome: Outcome) -> Finished {
+        match outcome {
             Outcome::Done(_) => Finished::Done,
             Outcome::Unchanged(error) => Finished::Unchanged(error),
             Outcome::Unknown(error) => Finished::Unknown(Box::new(Unsettled {

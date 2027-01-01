@@ -6762,6 +6762,24 @@ fn apps_of_a_yard_verify_a_switch_once_after_leaving() {
 
 #[test]
 #[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_a_press_while_the_page_is_drawn_again() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.window().set_default_size(1080, 780);
+    f.stack().set_visible_child_name("Apps");
+    f.wait("the switch", || {
+        f.shows("Ready in this yard.") && f.app_switch("Herdr").is_sensitive()
+    });
+    f.pump(Duration::from_millis(500));
+    // A switch moves for a moment before it tells of the press. The breakpoint draws the page anew.
+    f.app_switch("Herdr").activate();
+    f.window().set_default_size(500, 780);
+    f.reviews("Turn off");
+    f.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up() {
     let f = Fixture::open(&["default"]);
     f.services("up");

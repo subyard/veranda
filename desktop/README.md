@@ -238,6 +238,7 @@ for check in \
   apps_of_a_yard_wait_for_a_fresh_list_after_dismissal \
   apps_of_a_yard_keep_choices_in_an_unknown_yard_state \
   apps_of_a_yard_are_not_offered_at_creation_without_the_function \
+  apps_of_a_yard_keep_a_press_while_the_page_is_drawn_again \
   apps_of_a_yard_verify_a_switch_once_after_leaving \
   apps_of_a_yard_follow_the_service_and_review_the_loss \
   apps_of_a_yard_are_reviewed_separately_after_creation \

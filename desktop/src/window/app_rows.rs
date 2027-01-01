@@ -182,8 +182,11 @@ impl SwitchLine {
             });
         self.off.set(name, off.as_ref(), controls);
         if let (Some(active), Some(change)) = (on, change) {
-            self.toggle.set_active(active);
-            self.toggle.set_state(active);
+            // A switch tells of a press only after it has moved. Setting it ends the movement and the press.
+            if self.toggle.is_active() != active || self.toggle.state() != active {
+                self.toggle.set_active(active);
+                self.toggle.set_state(active);
+            }
             let verb = if active { "Turn off" } else { "Turn on" };
             set_name(&self.toggle, &format!("{verb} {name}"));
             self.toggle

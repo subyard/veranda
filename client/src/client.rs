@@ -448,6 +448,13 @@ impl Client {
     pub fn connections(&self) -> Result<Vec<ConnectionSummary>, NativeError> {
         self.store.lock().map_err(|_| unavailable())?.list()
     }
+    pub fn rename_connection(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<ConnectionSummary, NativeError> {
+        self.with_store(|store| store.rename(id, name))
+    }
     pub fn desktop_document(&self) -> Result<Vec<u8>, NativeError> {
         self.store
             .lock()
@@ -511,6 +518,18 @@ impl Client {
         fingerprint: &str,
         attempt: &ConnectionAttempt,
     ) -> Result<ConnectionSummary, NativeError> {
+        self.connect_named_attempt(token, confirmed, fingerprint, attempt, "")
+    }
+
+    pub fn connect_named_attempt(
+        &self,
+        token: &str,
+        confirmed: bool,
+        fingerprint: &str,
+        attempt: &ConnectionAttempt,
+        name: &str,
+    ) -> Result<ConnectionSummary, NativeError> {
+        let name = crate::connections::server_name(name)?;
         if attempt.is_cancelled() {
             self.cancel_assessment(token)?;
             return Err(connection_cancelled());
@@ -551,7 +570,7 @@ impl Client {
         }
         attempt.publish(|| {
             self.commit_trust(move |store| {
-                let record = store.finalize_registration(pin, &snapshot.owner.id)?;
+                let record = store.finalize_named_registration(pin, &snapshot.owner.id, name)?;
                 Ok((record.clone(), record.id))
             })
         })

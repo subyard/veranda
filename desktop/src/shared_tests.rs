@@ -25,6 +25,7 @@ fn model(servers: &[&str]) -> Model {
         id: (*name).into(),
         host_id: (*name).into(),
         destination: format!("{name}.example"),
+        name: None,
         auth_label: String::new(),
     };
     let mut model = Model::new(servers.iter().map(connection).collect());

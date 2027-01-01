@@ -11,6 +11,7 @@ fn failed(error: NativeError, seen: bool) -> Model {
         id: "s".into(),
         host_id: "host".into(),
         destination: SERVER.into(),
+        name: None,
         auth_label: String::new(),
     }]);
     model.update(&None, Ok(fleet(None)));

@@ -680,6 +680,7 @@ pub(crate) mod tests {
             id: "remote".into(),
             host_id: "host".into(),
             destination: "dev@example".into(),
+            name: None,
             auth_label: "SSH agent".into(),
         }
     }
@@ -1318,6 +1319,7 @@ pub(crate) mod tests {
             id: id.into(),
             host_id: "host".into(),
             destination: id.into(),
+            name: None,
             auth_label: String::new(),
         };
         let mut model = Model::new(vec![server("a"), server("b")]);

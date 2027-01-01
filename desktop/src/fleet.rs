@@ -166,6 +166,7 @@ mod tests {
             id: "s".into(),
             host_id: "host".into(),
             destination: "lab.example".into(),
+            name: None,
             auth_label: String::new(),
         }]);
         let mut read = fleet(None);

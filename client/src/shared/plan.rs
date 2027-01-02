@@ -63,11 +63,13 @@ impl Request {
 /// After an operation ended on `host`: the hosts to read again with a fresh look, each with the number of
 /// its question. After a change on the Git server that is every host of the same repository. An address
 /// that is not shown can be the same. `done`: as far as the answer tells; otherwise anything can have
-/// happened. A plan of a receive that changes nothing counts as done.
+/// happened. A plan of a receive that changes nothing counts as done. Without `ask` the host itself is only
+/// unread. Every question that is returned has to be sent.
 pub fn ended(
     host: &HostKey,
     request: &Request,
     done: bool,
+    ask: bool,
     hosts: &mut [Host],
 ) -> Vec<(HostKey, u64)> {
     fn address(host: &Host) -> Option<&str> {
@@ -81,7 +83,12 @@ pub fn ended(
         let shown = address(other);
         let same = |shown| hides(shown) || hides(&own) || same_repository(shown, &own);
         let number = if other.key == *host {
-            other.ask_after(done && request.receives())
+            let received = done && request.receives();
+            if !ask {
+                other.unread_after(received);
+                continue;
+            }
+            other.ask_after(received)
         } else if request.publishes() && shown.is_some_and(same) {
             other.ask()
         } else {

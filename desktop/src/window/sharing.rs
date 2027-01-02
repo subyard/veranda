@@ -91,13 +91,7 @@ impl Window {
             return;
         }
         self.leave_object(Front::Shared);
-        {
-            let model = self.model.borrow();
-            let mut shared = self.shared.borrow_mut();
-            // A host that was connected right now is one of them too.
-            shared.follow(&model, true);
-            shared.open();
-        }
+        self.shared.borrow_mut().open();
         self.render();
     }
 

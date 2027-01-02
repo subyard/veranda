@@ -653,7 +653,7 @@ mod engines {
                 hosts[at].changing();
                 let plan = trial.plan(at, request).unwrap();
                 assert_eq!(trial.execute(at, &plan), "done", "{request:?}");
-                for (host, number) in ended(&key(at), request, true, hosts) {
+                for (host, number) in ended(&key(at), request, true, true, hosts) {
                     let at = usize::from(host == key(1));
                     assert!(hosts[at].answered(number, trial.read(at)));
                 }

@@ -546,14 +546,14 @@ fn a_host_that_cannot_tell_is_offered_to_receive_and_not_called_behind() {
             (true, Action::Remove(Place::SavedForHost, None)),
         ] {
             hosts[1].changing();
-            let asked = ended(&key("b"), &receive, done, &mut hosts);
+            let asked = ended(&key("b"), &receive, done, true, &mut hosts);
             assert_eq!(asked.len(), 1);
             assert!(hosts[1].answered(asked[0].1, Ok(with_own.clone())));
             assert_eq!(next(NAME, &hosts).unwrap().action, Some(action));
         }
         // Until somebody saves for all.
         let save = save_for_all(NAME, Some("z"));
-        let asked = ended(&key("local"), &save, true, &mut hosts);
+        let asked = ended(&key("local"), &save, true, true, &mut hosts);
         for ((asked, number), host) in asked.iter().zip(&mut hosts) {
             assert!(*asked == host.key && host.away() == Some(&Away::Checking));
             let read = if *asked == key("b") {
@@ -565,6 +565,19 @@ fn a_host_that_cannot_tell_is_offered_to_receive_and_not_called_behind() {
         }
         assert_eq!(next(NAME, &hosts).unwrap().action, Some(Action::Receive));
     }
+}
+
+#[test]
+fn an_operation_that_asks_nobody_leaves_its_host_unread() {
+    let mut hosts = [host("local", shared()), host("b", shared())];
+    let old = hosts[0].ask();
+    hosts[0].changing();
+    let receive = Action::Receive.request(NAME).unwrap();
+    assert!(ended(&key("local"), &receive, true, false, &mut hosts).is_empty());
+    assert_eq!(hosts[0].away(), Some(&Away::NotRead));
+    assert!(hosts[0].earlier().is_some(), "for showing");
+    assert!(!hosts[0].answered(old, Ok(shared())), "nobody asked since");
+    assert!(hosts[1].read().is_some());
 }
 
 #[test]
@@ -592,7 +605,7 @@ fn a_change_on_the_git_server_reads_every_host_of_the_repository_again() {
     let asked = |request: &Request, done| {
         let mut hosts = hosts();
         hosts[0].changing();
-        let asked = ended(&key("local"), request, done, &mut hosts);
+        let asked = ended(&key("local"), request, done, true, &mut hosts);
         asked.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
     };
     let all = ["local", "b", "d", "e"].map(key);
@@ -1140,7 +1153,7 @@ fn a_look_at_the_server_counts_until_something_is_done() {
     // An operation on another host of the repository ends it as well.
     let mut hosts = [host("local", shared()), host("b", shared())];
     let save = save_for_all(NAME, Some("x"));
-    ended(&key("local"), &save, false, &mut hosts);
+    ended(&key("local"), &save, false, true, &mut hosts);
     let number = hosts[1].ask_values();
     hosts[1].answered(number, Ok(values()));
     assert!(!hosts[1].read().unwrap().kept);

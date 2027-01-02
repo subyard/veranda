@@ -175,8 +175,6 @@ impl Window {
             }
             Action::AddSecret => self.secrets.present(&self.window),
             Action::Connect(profile) => {
-                // The link of another dialog leads here too.
-                self.leave_dialogs();
                 self.connecting.show(&self.window, &profile);
             }
             Action::RemoveProject(id) => {

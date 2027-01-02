@@ -38,8 +38,8 @@ pub fn from_file(path: &Path, limit: usize) -> Result<(Secret, Original), Native
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Original {
     path: PathBuf,
-    /// None if the file cannot be told from another one, or if the path was a link: deleting that
-    /// would leave the value where it leads.
+    /// None if the file cannot be told from another one, or if it has another name too: deleting a
+    /// link of either kind would leave the value.
     seen: Option<Seen>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,8 @@ struct Seen {
     inode: u64,
     size: u64,
     modified: (i64, i64),
+    /// Nobody can set this one back.
+    changed: (i64, i64),
 }
 /// What became of a file that should be deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,14 +95,16 @@ impl Original {
     }
 }
 impl Seen {
+    /// None if the file has a second name.
     #[cfg(unix)]
     fn of(metadata: &Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        Some(Self {
+        (metadata.nlink() == 1).then(|| Self {
             device: metadata.dev(),
             inode: metadata.ino(),
             size: metadata.size(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
     /// The standard library has no stable identity of a file here.

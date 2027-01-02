@@ -90,15 +90,31 @@ fn only_the_file_that_was_read_is_deleted() {
     assert_eq!(original.delete(), Deletion::Changed);
     assert!(path.exists() && moved.exists());
 
-    // The same file with other content of the same size.
+    // The same file with other content of the same size, and its time set back.
     std::fs::remove_file(&path).unwrap();
     let original = read();
     let before = std::fs::metadata(&path).unwrap();
+    // Longer than the clock of the file system stands still.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::write(&path, vec![b'x'; invented().len()]).unwrap();
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    let later = before.modified().unwrap() + std::time::Duration::from_secs(1);
-    file.set_modified(later).unwrap();
-    assert_eq!(before.ino(), std::fs::metadata(&path).unwrap().ino());
+    file.set_modified(before.modified().unwrap()).unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    let same = |file: &Metadata| (file.ino(), file.size(), file.mtime(), file.mtime_nsec());
+    assert_eq!(same(&before), same(&after));
     assert_eq!(original.delete(), Deletion::Changed);
+    assert!(path.exists());
+
+    // It gets a second name after it was read, or has one already.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&moved).unwrap();
+    let original = read();
+    std::fs::hard_link(&path, &moved).unwrap();
+    assert_eq!(original.delete(), Deletion::Changed);
+    let twice = from_file(&path, 100).unwrap().1;
+    assert!(!twice.deletable());
+    assert_eq!(twice.delete(), Deletion::Changed);
+    assert!(path.exists() && moved.exists());
 
     // A link took its name, which leads to the file itself.
     std::fs::remove_file(&path).unwrap();

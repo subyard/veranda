@@ -139,13 +139,15 @@ fn a_connected_host_leads_through_the_steps_of_the_yard() {
 }
 
 #[test]
-fn only_an_answer_without_a_connection_sends_to_the_form() {
+fn only_a_current_answer_without_a_connection_offers_one() {
     let of = |connected| progress(connected, Step::NotDone, git("off", false, Step::Done));
-    assert!(!missing(None), "the host was not asked yet");
-    assert!(!missing(Some(&of(Step::Unknown(None)))));
-    assert!(!missing(Some(&of(Step::Done))));
-    assert!(missing(Some(&of(Step::NotDone))));
-    assert!(missing(Some(&of(refused()))));
+    assert!(!missing(None, true), "the host was not asked yet");
+    assert!(!missing(Some(&of(Step::Unknown(None))), true));
+    assert!(!missing(Some(&of(Step::Done)), true));
+    for none in [Step::NotDone, refused()] {
+        assert!(missing(Some(&of(none.clone())), true));
+        assert!(!missing(Some(&of(none)), false), "it can be old");
+    }
 }
 
 #[test]

@@ -7544,10 +7544,10 @@ fn a_form_that_the_host_changes_keeps_no_value_under_another_name() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
-fn a_project_asks_for_github_only_where_the_host_has_no_connection() {
+fn a_project_offers_the_github_connection_only_while_the_host_shows_none() {
     let fixture = Fixture::that_stores(&["default"]);
     let asks = || {
-        let link = fixture.button("Connect GitHub first…");
+        let link = fixture.button("GitHub connection…");
         link.is_some_and(|link| link.is_mapped())
     };
     fixture.set("connected", "");
@@ -7564,9 +7564,32 @@ fn a_project_asks_for_github_only_where_the_host_has_no_connection() {
     fixture.refresh();
     ActionRowExt::activate(&fixture.row(ADD));
     fixture.wait("the link", asks);
-    fixture.click("Connect GitHub first…");
-    fixture.wait("the form", || fixture.shows("Installation ID"));
     fixture.leave();
+
+    // It is connected meanwhile, and the host has not answered again yet.
+    fixture.set("connected", "");
+    fixture.refresh();
+    fixture.set("hold-plan", "");
+    let asked = fixture.requested("operation.plan");
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the question to the host", || {
+        fixture.requested("operation.plan") > asked
+    });
+    fixture.pump(Duration::from_millis(300));
+    assert!(!asks(), "an earlier answer does not count");
+    fixture.unset("hold-plan");
+    fixture.pump(Duration::from_millis(600));
+    assert!(fixture.shows("It is copied to yard") && !asks());
+    fixture.leave();
+
+    fixture.unset("connected");
+    fixture.refresh();
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the link", asks);
+    fixture.click("GitHub connection…");
+    fixture.wait("the page", || {
+        fixture.dialogs() == 0 && fixture.is_open("Connect GitHub…")
+    });
 }
 
 #[test]

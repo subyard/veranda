@@ -534,10 +534,11 @@ fn connected(client: &Client, connection: Option<String>, yard: String, profile:
         Err(error) => Step::Unknown(Some(error)),
     }
 }
-/// The host answered and refused the plan. A lost session, a time limit or an unreadable answer has
-/// another code.
+/// The host answered and refused the plan without a typed reason, as it does without a connection.
+/// That is no proof: it refuses connections that conflict in the same way. A typed refusal has
+/// another cause, and a lost session, a time limit or an unreadable answer has another code.
 fn refused(error: &NativeError) -> bool {
-    error.code == ErrorCode::PlanFailed.as_str()
+    error.code == ErrorCode::PlanFailed.as_str() && error.refusals.is_none()
 }
 /// Whether the running yard has the profile as it is configured now.
 fn installed(profile: &Profile) -> Step {

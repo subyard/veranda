@@ -94,6 +94,7 @@ fn hosts_of_one_name_are_told_apart_by_their_ids() {
         ("host-4", named("nova")),
         ("host-5", named("This server")),
         ("host-6", Who::Unknown),
+        ("host-7", named("This computer")),
     ];
     assert_eq!(
         steps(&at(server, &hosts, &[], None, false), server),
@@ -102,8 +103,9 @@ fn hosts_of_one_name_are_told_apart_by_their_ids() {
             "atlas (host-2) can read the value.",
             "nova (host-3) can read the value.",
             "nova (host-4) can read the value.",
-            "This server can read the value.",
+            "This server (host-5) can read the value.",
             "Unknown host (host-6) can read the value.",
+            "This computer (host-7) can read the value.",
         ]
     );
     // A name does not make another host this computer.

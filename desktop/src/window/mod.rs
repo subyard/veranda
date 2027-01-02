@@ -636,7 +636,7 @@ impl Window {
             let found = answers.and_then(|all| all.iter().find(|(name, _)| *name == profile));
             let progress = found.map(|(_, progress)| progress);
             Connection {
-                missing: missing(progress),
+                missing: missing(progress, current.unwrap_or(false)),
                 shown: shown(&profile, &form, progress),
                 current: current.unwrap_or(false),
                 profile,

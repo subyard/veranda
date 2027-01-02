@@ -369,6 +369,27 @@ fn a_host_that_shows_no_connection_leads_to_the_form() {
         };
         assert_eq!(progress.next(), Next::CheckAgain, "{code}");
     }
+    // A typed refusal has another cause than a missing connection.
+    let typed = crate::refusals::Refusals {
+        items: vec![],
+        omitted: 0,
+        incomplete: false,
+    };
+    for (refusals, next) in [
+        (None, Next::TryConnect),
+        (Some(Box::new(typed)), Next::CheckAgain),
+    ] {
+        let error = NativeError {
+            refusals,
+            ..NativeError::new("plan_failed", "")
+        };
+        let progress = Progress {
+            connected: Step::Unknown(Some(error)),
+            enabled: Step::Done,
+            git: None,
+        };
+        assert_eq!(progress.next(), next);
+    }
 
     // The form of a host that has a connection after all.
     let fixture = ManagerFixture::new("manager-offers-all");

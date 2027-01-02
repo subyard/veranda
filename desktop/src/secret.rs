@@ -152,6 +152,11 @@ impl Sheet {
             Place::Here => "This computer",
             Place::Server(name) => name,
         };
+        // A host with such a name must not pass for the one that the words mean.
+        let taken = |name: &str| {
+            let words = ["This computer", "This server", own];
+            words.iter().any(|word| word.eq_ignore_ascii_case(name))
+        };
         let called = |name: &str| {
             let same = |(_, who): &&(&str, &Who)| matches!(who, Who::Named(other) if other == name);
             hosts.known.iter().filter(same).count()
@@ -161,7 +166,7 @@ impl Sheet {
             let who = match who {
                 Who::Own => own.to_owned(),
                 // Another host can have the name of this one, or two of them the same.
-                Who::Named(name) if name == own || called(name) > 1 => format!("{name} ({id})"),
+                Who::Named(name) if taken(name) || called(name) > 1 => format!("{name} ({id})"),
                 Who::Named(name) => name.clone(),
                 Who::Unknown => format!("Unknown host ({id})"),
             };

@@ -8,8 +8,7 @@ use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::secret::GITHUB;
-use subyard_veranda::sections::Gate;
+use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::state::{Scope, StateKey};
 use subyard_veranda::wording::on;
 use veranda_lib::actions::{Action as Planned, GitAddress, InputError, ProjectName};
@@ -66,15 +65,19 @@ impl AddProjectDialog {
             text.set_valign(gtk::Align::Center);
             text
         });
-        let connect = gtk::Button::with_mnemonic("Connect _GitHub first…");
+        let connect = gtk::Button::with_mnemonic("_GitHub connection…");
         connect.add_css_class("flat");
         private.append(&connect);
         content.append(&private);
         let sender = Sender::default();
-        let send = sender.clone();
-        connect.connect_clicked(move |_| send.send(Action::Connect(GITHUB.into())));
         let (dialog, note, buttons) =
             super::operation_bar::noted("Add project", &content, "dim-label");
+        let (close, send) = (dialog.closer(), sender.clone());
+        // The page shows what the host has and offers the form.
+        connect.connect_clicked(move |_| {
+            close();
+            send.send(Action::Open(Section::Environments));
+        });
         let send = sender.clone();
         note.again.connect_clicked(move |_| send.send(Action::Read));
         let review = gtk::Button::with_mnemonic("_Review plan");

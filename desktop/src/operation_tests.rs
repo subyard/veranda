@@ -42,6 +42,7 @@ fn operation<P>() -> Operation<P> {
         place: Asked::Object,
         take: false,
         basis: None,
+        join: None,
         project: None,
     };
     Operation::planning(ask, task)

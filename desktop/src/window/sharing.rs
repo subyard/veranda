@@ -23,7 +23,7 @@ pub(super) enum Drawing {
 
 impl Window {
     /// What the controls of the page depend on besides the hosts.
-    fn shared_moment(&self) -> Moment {
+    pub(super) fn shared_moment(&self) -> Moment {
         Moment {
             taken: self.updates.waiting.get()
                 || self.flow.borrow().is_some()
@@ -37,6 +37,11 @@ impl Window {
     /// can be read now are read.
     pub(super) fn follow_shared(&self) {
         let open = self.front.get() == Front::Shared;
+        let planned = self.operation.borrow().as_ref().is_some_and(|operation| {
+            operation.join.is_some() && operation.busy() && !operation.submitted()
+        });
+        let joins = planned || self.joining.dialog.is_mapped();
+        self.shared.borrow_mut().joins(joins);
         if !self.settings.dialog.chosen() {
             self.shared.borrow_mut().no_dialog();
         }
@@ -45,6 +50,7 @@ impl Window {
             self.shared.borrow_mut().follow(&model, open)
         };
         self.ask_shared(questions);
+        self.follow_kept_address();
     }
     fn ask_shared(&self, questions: Vec<Question>) {
         if !questions.is_empty() && !self.closing.get() {
@@ -112,7 +118,9 @@ impl Window {
                 let shared = self.shared.borrow();
                 self.shared_page.ask_removal(&self.window, &shared, now);
             }
-            Press::Repository(host) | Press::Connect(host) => self.open_repository(host.0),
+            Press::Repository(host) => self.open_repository(host.0),
+            Press::Connect(host) => self.open_joining(Some(host)),
+            Press::Start => self.open_joining(None),
             Press::Setting(host, name) => {
                 self.choose(host.0, None);
                 self.stack.set_visible_child_name(Section::Settings.title());
@@ -214,7 +222,12 @@ impl Window {
         enter: bool,
     ) {
         self.show_shared(self.shared_page.view());
-        if let Err(reason) = self.plan_shared(&HostKey(host), request, take, enter) {
+        let host = HostKey(host);
+        let asked = match request.connects() {
+            Some(connection) => self.join_again(&host, connection, enter),
+            None => self.plan_shared(&host, request, take, enter),
+        };
+        if let Err(reason) = asked {
             self.say(&reason);
         }
     }
@@ -436,6 +449,7 @@ impl Window {
             let at = rows::clock(Duration::ZERO);
             self.shared.borrow_mut().looked(&host, at);
             self.tell_unsent(&host);
+            self.joined_by_reading(&host);
         }
         let ended = matches!(then, Then::Save(..) | Then::ReadAgain)
             || again && !self.shared.borrow().saving();
@@ -516,6 +530,9 @@ impl Window {
         };
         if end == End::Done {
             self.saved_for_all(&host, &request);
+            if let Some((address, _)) = request.connects() {
+                self.joined(&host, address);
+            }
         }
         let page = self.front.get() == Front::Shared;
         let questions = {

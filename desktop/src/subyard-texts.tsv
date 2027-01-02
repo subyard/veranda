@@ -24,14 +24,14 @@ install or initialize the prepared private Git checkout	Sets up a private copy o
 push the initial approved configuration commit without force	Adds the approved first settings to the repository. The history of other hosts is kept; a later value replaces an earlier one.
 push HEAD to exact upstream without force	Adds the changes of this host to the repository. The history of other hosts is kept; a later value replaces an earlier one.
 update versioned configuration manifest metadata	Updates the file that describes the shared settings.
-add .sync/settings/config.env	Adds a file to the repository: the settings for this host.
-update .sync/settings/config.env	Updates a file in the repository: the settings for this host.
+add .sync/settings/config.env	Adds a file with the settings for this host.
+update .sync/settings/config.env	Updates the file with the settings for this host.
 publish managed setting .sync/settings/config.env	Puts into the repository: the settings for this host.
-add .sync/settings/overrides/shared/config.env	Adds a file to the repository: the settings for all hosts that share these settings.
-update .sync/settings/overrides/shared/config.env	Updates a file in the repository: the settings for all hosts that share these settings.
+add .sync/settings/overrides/shared/config.env	Adds a file with the settings for all hosts that share these settings.
+update .sync/settings/overrides/shared/config.env	Updates the file with the settings for all hosts that share these settings.
 publish managed setting .sync/settings/overrides/shared/config.env	Puts into the repository: the settings for all hosts that share these settings.
-add .sync/settings/yards/default/config.env	Adds a file to the repository: the settings for yard default.
-update .sync/settings/yards/default/config.env	Updates a file in the repository: the settings for yard default.
+add .sync/settings/yards/default/config.env	Adds a file with the settings for yard default.
+update .sync/settings/yards/default/config.env	Updates the file with the settings for yard default.
 publish managed setting .sync/settings/yards/default/config.env	Puts into the repository: the settings for yard default.
 advance registered checkout to the approved configuration commit	Saves the approved change in the copy of the repository on the host.
 advance registered checkout to the approved configuration commit; E2E_VM_BOOT_TIMEOUT takes effect with the next command	Saves the approved change in the copy of the repository on the host. “Seconds to wait for a test VM to start” takes effect with the next action of Subyard.

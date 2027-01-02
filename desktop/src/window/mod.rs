@@ -9,6 +9,7 @@ mod create;
 mod environments;
 mod failure_page;
 mod fleet_page;
+mod joining;
 mod keys;
 mod menu;
 mod navigator;
@@ -157,6 +158,7 @@ struct Window {
     /// "Hosts and yards", and "Shared settings" with the hosts as it knows them.
     fleet: FleetPage,
     shared_page: SharedPage,
+    joining: Rc<joining::ConnectDialog>,
     shared: RefCell<SharedHosts>,
     shared_drawing: Cell<sharing::Drawing>,
     front: Cell<Front>,
@@ -350,7 +352,7 @@ impl Window {
             &self.adding.dialog,
             &self.creation.dialog,
             &self.settings.dialog.dialog,
-            &self.repository.dialog.dialog,
+            &self.joining.dialog,
         ]
     }
     fn leave_dialogs(&self) {
@@ -425,7 +427,7 @@ impl Window {
             let connected = |sync| {
                 !matches!(
                     shared(sync, None),
-                    Shared::NotSetUp | Shared::Broken | Shared::Unknown
+                    Shared::NotSetUp | Shared::Broken(_) | Shared::Unknown
                 )
             };
             if details.sync().value().is_ok_and(connected) {
@@ -659,6 +661,7 @@ impl Window {
         let focus = self.focus();
         self.follow_shared();
         self.render_shared();
+        self.render_joining();
         let model = self.model.borrow();
         let selection = (
             model.selection.connection_id.clone(),
@@ -1966,6 +1969,7 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         failure,
         fleet,
         shared_page,
+        joining: joining::ConnectDialog::new(),
         shared: RefCell::default(),
         shared_drawing: Cell::default(),
         front: Cell::new(Front::Object),
@@ -2186,6 +2190,12 @@ impl Window {
                 }
             }),
         );
+        let weak = self.weak.borrow().clone();
+        self.joining.connect(move |event| {
+            if let Some(view) = weak.upgrade() {
+                view.joining_event(event);
+            }
+        });
         let (finds, goes) = (self.weak.borrow().clone(), self.weak.borrow().clone());
         self.finder.connect(
             move |query| finds.upgrade().map_or(vec![], |view| view.find(query)),

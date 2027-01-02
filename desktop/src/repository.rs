@@ -5,7 +5,16 @@ use veranda_lib::client::{HostSyncStatus, SyncCredentials, SyncPeer};
 use veranda_lib::functions::{Subyard, UNKNOWN};
 use veranda_lib::history::{ChangedSetting, Commit, Fetch, FetchFailure, History};
 use veranda_lib::hosts::KnownHost;
+use veranda_lib::shared::state::Broken;
+use veranda_lib::shared::texts;
 
+/// What an address has to look like.
+pub const ADDRESS_RULE: &str = "Use an SSH or HTTPS address without a password or token, such as git@git.example:team/settings.git.";
+pub const USER_MISSING: &str = "Subyard shows this address without the name of the user. Write it in front of the server, as in git@git.example:team/settings.git, if the Git service needs one.";
+/// An address of SSH needs a user for nearly every Git service; HTTPS has none here.
+pub fn has_user(address: &str) -> bool {
+    address.starts_with("https://") || address.contains('@')
+}
 /// The draft of the address of the repository.
 pub const ADDRESS: &str = "sync:repository";
 
@@ -42,7 +51,8 @@ pub fn sync_notes(sync: &HostSyncStatus, subyard: &Subyard) -> SyncNotes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shared {
     NotSetUp,
-    Broken,
+    /// Its copy cannot be used.
+    Broken(Broken),
     Unknown,
     /// Files of the copy contradict each other.
     Contradicting,
@@ -69,8 +79,11 @@ fn answered(look: Option<&History>) -> Option<&History> {
 pub fn shared(sync: &HostSyncStatus, look: Option<&History>) -> Shared {
     let git = match (sync.registration(), sync.git()) {
         ("not-configured", _) => return Shared::NotSetUp,
-        ("configured", Some(git)) if git.available() => git,
-        ("configured" | "broken", _) => return Shared::Broken,
+        ("configured" | "broken", git) => match (sync.broken(), git) {
+            (Some(why @ (Broken::Unreadable | Broken::Unlinked)), _) => return Shared::Broken(why),
+            (_, Some(git)) => git,
+            (_, None) => return Shared::Unknown,
+        },
         _ => return Shared::Unknown,
     };
     if git.conflicts() > 0 || git.worktree() == "conflicted" {
@@ -127,22 +140,20 @@ pub fn overall(shared: Shared) -> Overall {
             "No repository is connected".into(),
             "Connect a private Git repository to keep the history of your settings and to share them with other hosts. Nothing is sent or fetched by itself.".into(),
         ),
-        Shared::Broken => (
-            Icon::Error,
-            "The copy of the shared settings on this host does not work".into(),
-            "Connect the same repository again. If that does not help, the copy has to be repaired on the host.".into(),
-        ),
+        Shared::Broken(why) => {
+            let (what, way) = texts::broken(why);
+            (Icon::Error, what.into(), way.into())
+        }
         Shared::Unknown => (Icon::Unknown, "The state of the shared settings is unknown".into(), String::new()),
         Shared::Contradicting => (
             Icon::Error,
             "A change is not finished".into(),
             "Files in the copy on this host contradict each other. Receiving and saving are off until that is settled on the host.".into(),
         ),
-        Shared::Interrupted => (
-            Icon::Error,
-            "An earlier change was interrupted".into(),
-            "Receiving finishes it first and shows that in the plan.".into(),
-        ),
+        Shared::Interrupted => {
+            let (what, way) = texts::broken(Broken::Interrupted);
+            (Icon::Error, what.into(), way.into())
+        }
         Shared::Differs { ahead, behind } => (
             Icon::Error,
             "The settings saved on this host differ from the shared copy".into(),
@@ -191,7 +202,10 @@ pub fn overall(shared: Shared) -> Overall {
         icon,
         title,
         detail,
-        connect: matches!(shared, Shared::NotSetUp | Shared::Broken),
+        connect: matches!(
+            shared,
+            Shared::NotSetUp | Shared::Broken(Broken::Unreadable)
+        ),
         receive: matches!(
             shared,
             Shared::Interrupted
@@ -384,7 +398,7 @@ pub fn details(sync: &HostSyncStatus, look: Option<&History>) -> Vec<(String, St
         (look.ahead, look.behind)
     });
     let compared = match shared(sync, look) {
-        Shared::NotCompared | Shared::Broken | Shared::Unknown => "not known".into(),
+        Shared::NotCompared | Shared::Broken(_) | Shared::Unknown => "not known".into(),
         _ if ahead + behind == 0 => "no change on either side".into(),
         _ => format!(
             "{} here, {behind} elsewhere",

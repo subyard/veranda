@@ -73,13 +73,15 @@ ignored. What a host does not offer because of its version says which side needs
 
 Repository tells how the settings that the host keeps in Git stand to the shared ones, and lists the changes
 with their settings. `Connect…` takes an SSH or HTTPS address without a password; an address that could hold
-one is neither saved as a draft nor sent. `Receive` and `Save` are plans of the host. Nothing asks the Git
+one is taken out of the field and neither saved as a draft nor sent. `Receive` and `Save` are plans of the host. Nothing asks the Git
 server by itself: only `Refresh` on this page does, on a thread of its own, and the host keeps nothing of that
 look. Its answer counts until something changes on the host.
 
 `Shared settings` in the navigator, from two hosts on, shows the settings that can be shared on all hosts side by
 side, one setting with its hosts and yards, and the hosts that follow the shared ones. Its hosts are read when
-the page opens, on Refresh and after an operation. Each button of a row prepares a plan of that one host. The dialog
+the page opens, on Refresh and after an operation. Each button of a row prepares a plan of that one host. While no host is
+connected, `Set up shared settings…` starts the list in an empty repository; after that the page offers the other
+hosts one by one and says which of their values change. The dialog
 of such a setting asks whether to save only on this host or on all hosts that share these settings. The
 [design](../docs/tasks/design/shared-settings.md) has the states and the rules.
 
@@ -285,6 +287,11 @@ for check in \
   sharing::a_host_that_differs_takes_the_shared_version_from_both_pages \
   sharing::a_receive_that_brings_nothing_is_an_answer_and_no_question \
   sharing::hosts_without_a_repository_are_led_to_connect_one \
+  sharing::the_list_starts_in_an_empty_repository_and_the_next_host_joins_it \
+  sharing::a_start_without_a_plan_names_what_git_needs_and_the_other_case \
+  sharing::a_host_joins_only_while_what_was_said_of_its_values_is_true \
+  sharing::a_connection_with_an_unknown_end_is_followed_up_once_its_host_shows_it \
+  sharing::a_copy_without_a_repository_is_described_once_and_not_offered_again \
   sharing::a_row_leads_to_the_setting_on_its_host \
   sharing::a_host_that_is_slow_holds_up_no_other \
   sharing::many_hosts_and_settings_fit_and_stay_quick \

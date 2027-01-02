@@ -1,3 +1,4 @@
+use super::joining::{Join, Stands, Told};
 use super::page::*;
 use super::*;
 use crate::model::tests::fleet;
@@ -5,6 +6,7 @@ use crate::status::Icon;
 use veranda_lib::connections::ConnectionSummary;
 use veranda_lib::functions::Subyard;
 use veranda_lib::protocol::SettingApplication;
+use veranda_lib::shared::joining::{connect, Repository};
 use veranda_lib::shared::plan::{save_for_all, take_shared, Action};
 use veranda_lib::shared::state::*;
 use veranda_lib::vocabulary::Capability;
@@ -19,19 +21,42 @@ const AT: fn(&str) -> String = |time| format!("at {time}");
 fn key(name: &str) -> HostKey {
     HostKey((name != "local").then(|| name.into()))
 }
-/// This computer and these servers, each read.
-fn model(servers: &[&str]) -> Model {
-    let connection = |name: &&str| ConnectionSummary {
-        id: (*name).into(),
-        host_id: (*name).into(),
+fn saved(name: &str, host_id: &str) -> ConnectionSummary {
+    ConnectionSummary {
+        id: name.into(),
+        host_id: host_id.into(),
         destination: format!("{name}.example"),
         auth_label: String::new(),
-    };
-    let mut model = Model::new(servers.iter().map(connection).collect());
+    }
+}
+/// The server answers with the host ID that was saved for it.
+fn answers(model: &mut Model, name: &str, host_id: &str) {
+    let server = Some(name.to_owned());
+    let mut fleet = fleet(server.clone());
+    fleet.owner.id = host_id.into();
+    model.update(&server, Ok(fleet));
+}
+/// This computer and these servers, each read.
+fn model(servers: &[&str]) -> Model {
+    let mut model = Model::new(servers.iter().map(|name| saved(name, name)).collect());
     model.update(&None, Ok(fleet(None)));
     for server in servers {
-        let server = Some((*server).to_owned());
-        model.update(&server, Ok(fleet(server.clone())));
+        answers(&mut model, server, server);
+    }
+    model.initialize(None);
+    model
+}
+/// The ID of this computer in [`model`].
+const HERE: &str = "host";
+/// The first server has the ID of this computer, the only pair that the saved connections allow.
+fn twins(others: &[&str]) -> Model {
+    let mut all = vec![saved("a", HERE)];
+    all.extend(others.iter().map(|name| saved(name, name)));
+    let mut model = Model::new(all);
+    model.update(&None, Ok(fleet(None)));
+    answers(&mut model, "a", HERE);
+    for other in others {
+        answers(&mut model, other, other);
     }
     model.initialize(None);
     model
@@ -241,7 +266,454 @@ fn a_host_that_is_not_connected_stands_apart_and_offers_to_connect() {
     assert_eq!(hosts.facts[0].1, "git@git.example:team/settings.git");
     // Nobody is connected: the page says what it is for.
     let shared = page(&model, &[apart.clone(), apart]);
-    assert!(shared.table(Filter::All).first);
+    assert!(shared.table(Filter::All).first.is_some());
+}
+
+const SHOWN: &str = "git@git.example:team/settings.git";
+fn apart(id: &str, own: &[(Place, &str)]) -> HostRead {
+    let mut read = read(own);
+    read.link = Ok(Link::NotConnected);
+    read.host_id = id.into();
+    read
+}
+fn open(told: Told) -> Join {
+    match told {
+        Told::Open(join) => join,
+        other => panic!("{other:?}"),
+    }
+}
+fn closed(told: Told) -> String {
+    match told {
+        Told::Closed(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_page_offers_to_start_and_then_one_host_after_another() {
+    let model = model(&["a", "b"]);
+    let free = [apart("l", &[]), apart("a", &[]), apart("b", &[])];
+    let mut shared = page(&model, &free);
+    let first = shared.table(Filter::All).first.unwrap();
+    assert!(first.contains("Create an empty one"));
+    assert!(shared.address().is_none() && shared.asks(SHOWN));
+    // The user typed an address and left.
+    shared.keep_address(Some((key("a"), SHOWN.into())));
+    let first = shared.table(Filter::All).first.unwrap();
+    assert!(first.contains(&format!("You entered {SHOWN} for a.example.")));
+
+    // One host after another, by nothing but the answers.
+    let shared = page(&model, &[follows(), apart("a", &[]), apart("b", &[])]);
+    let table = shared.table(Filter::All);
+    assert!(table.first.is_none() && table.apart_text.contains("The next one is a.example."));
+    assert_eq!(table.connect.unwrap().press, Press::Connect(key("a")));
+    let shared = page(&model, &[follows(), follows(), apart("b", &[])]);
+    let table = shared.table(Filter::All);
+    assert_eq!(table.connect.unwrap().press, Press::Connect(key("b")));
+    let shared = page(&model, &[follows(), follows(), follows()]);
+    assert_eq!(shared.table(Filter::All).connect, None);
+
+    // The server refused the first change.
+    let mut broken = follows();
+    broken.link = Ok(Link::Broken(Broken::Unlinked));
+    let broken_first = [broken.clone(), apart("a", &[]), apart("b", &[])];
+    let shared = page(&model, &broken_first);
+    let table = shared.table(Filter::All);
+    let first = table.first.unwrap();
+    let (what, way) = texts::broken(Broken::Unlinked);
+    assert!(first.contains(&format!("This computer: {what}. {way}")));
+    assert!(table.start && first.contains("Another host can start the list."));
+    let free: Vec<_> = shared.candidates().iter().map(|host| &host.key).collect();
+    assert_eq!(free, [&key("a"), &key("b")]);
+    // It is not offered to be connected again, and nobody else is left.
+    let told = shared.joining(&key("local"), SHOWN, Repository::HasList);
+    assert_eq!(closed(told), format!("{what}. {way}"));
+    assert_eq!(shared.no_start(), None);
+    let shared = page(&model, &[broken.clone(), broken.clone(), broken]);
+    let table = shared.table(Filter::All);
+    assert!(!table.start && table.first.unwrap().contains("No other host is left"));
+    let why = shared.no_start().unwrap();
+    assert!(why.contains(&format!("a.example: {what}.")), "{why}");
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_can_be_connected_again_and_one_without_a_repository_not() {
+    let model = model(&["a"]);
+    let told = |why| {
+        let mut broken = apart("a", &[(Place::Default, "x")]);
+        broken.link = Ok(Link::Broken(why));
+        page(&model, &[follows(), broken]).joining(&key("a"), SHOWN, Repository::HasList)
+    };
+    open(told(Broken::Unreadable));
+    for why in [Broken::Unlinked, Broken::Interrupted] {
+        assert!(closed(told(why)).starts_with(texts::broken(why).0));
+    }
+}
+
+#[test]
+fn a_host_with_the_name_of_another_connected_one_is_not_connected() {
+    let model = twins(&["b"]);
+    let (here, a) = (key("local"), key("a"));
+    let bare = || apart(HERE, &[(Place::Default, "off")]);
+    let connected = |address: &str| {
+        let mut read = follows();
+        read.host_id = HERE.into();
+        copy(&mut read).address = address.into();
+        read
+    };
+    let told = |shared: &SharedHosts, key| shared.joining(key, SHOWN, Repository::HasList);
+    let same = |one: &str, other: &str, is: &str| {
+        format!("{one} and {other} have the same name for Subyard, “{HERE}”, and {other} {is} connected to shared settings")
+    };
+    // The third host alone would compare well.
+    let shared = page(&model, &[bare(), connected(SHOWN), follows()]);
+    let why = closed(told(&shared, &here));
+    assert!(
+        why.starts_with(&same("This computer", "a.example", "is")),
+        "{why}"
+    );
+    let mut shared = page(&model, &[connected(SHOWN), bare(), follows()]);
+    let is = same("a.example", "this computer", "is");
+    assert!(closed(told(&shared, &a)).starts_with(&is));
+    // Its last answer counts when it does not answer any more, whatever the third one does.
+    let asked = shared.ask(&here, ALL).unwrap();
+    assert_eq!(told(&shared, &a), Told::Reading);
+    shared.answered(&here, asked.number, Err("No answer.".into()));
+    let was = same("a.example", "this computer", "was");
+    let asked = shared.ask(&key("b"), ALL).unwrap();
+    assert!(closed(told(&shared, &a)).starts_with(&was));
+    shared.answered(&key("b"), asked.number, Err("No answer.".into()));
+    assert!(closed(told(&shared, &a)).starts_with(&was));
+
+    // One repository can have another spelling, and nobody can tell a path on the host.
+    for unclear in [
+        "git@work-git:team/settings.git",
+        "ssh://git@git.example:2222/team/settings.git",
+        "<local-source>",
+    ] {
+        let shared = page(&model, &[connected(unclear), bare(), follows()]);
+        assert!(closed(told(&shared, &a)).starts_with(&is), "{unclear}");
+    }
+    let other = connected("git@git.example:team/other.git");
+    let mut shared = page(&model, &[other, bare(), follows()]);
+    let text = open(told(&shared, &a)).text;
+    assert!(!text.contains("the same name for Subyard"), "{text}");
+    // The same by its last answer.
+    let asked = shared.ask(&here, ALL).unwrap();
+    shared.answered(&here, asked.number, Err("No answer.".into()));
+    assert_eq!(open(told(&shared, &a)).text, text);
+}
+
+#[test]
+fn a_silent_host_with_the_same_name_leaves_the_offer_open_and_is_named() {
+    let (here, a) = (key("local"), key("a"));
+    let told = |shared: &SharedHosts| shared.joining(&here, SHOWN, Repository::HasList);
+    let says = |why: &str| {
+        format!("a.example has the same name for Subyard, “{HERE}”, and {why}, so it is not known whether it follows these settings.")
+    };
+    let bare = || apart(HERE, &[(Place::Default, "off")]);
+    let offline = || Err(NativeError::new("ssh_unreachable", ""));
+    let none = "Veranda has no answer from it about the shared settings";
+    // Only the saved connection tells its ID.
+    let mut model = twins(&["b"]);
+    model.update(&Some("a".into()), offline());
+    for third in [follows(), apart("b", &[])] {
+        let shared = page(&model, &[bare(), third]);
+        let text = open(told(&shared)).text;
+        assert!(text.contains(&says(none)), "{text}");
+    }
+    // It answered, and then another machine may be there.
+    let mut changed = twins(&["b"]);
+    let mut shared = page(&changed, &[bare(), follows(), follows()]);
+    let key_changed = Err(NativeError::new("ssh_host_key_changed", ""));
+    changed.update(&Some("a".into()), key_changed);
+    shared.follow(&changed, false);
+    let text = open(told(&shared)).text;
+    assert!(text.contains(&says(none)), "{text}");
+    // It is awaited while it is asked, and for the plan it is asked too.
+    let mut shared = page(&model, &[bare(), follows()]);
+    answers(&mut model, "a", HERE);
+    shared.joins(true);
+    let asked = shared.follow(&model, false);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(told(&shared), Told::Reading);
+    shared.answered(&a, asked[0].number, Ok(bare()));
+    assert!(!open(told(&shared)).text.contains("so it is not known"));
+    shared.read_to_confirm(&here);
+    assert_eq!(shared.follow(&model, false).len(), 3);
+
+    // Its last answer was that it is not connected, or it cannot tell.
+    let mut shared = page(&model, &[bare(), bare(), follows()]);
+    let asked = shared.ask(&a, ALL).unwrap();
+    shared.answered(&a, asked.number, Err("No answer.".into()));
+    assert!(open(told(&shared))
+        .text
+        .contains(&says("does not answer now")));
+    let mut mute = bare();
+    mute.link = Err("why".into());
+    let shared = page(&model, &[bare(), mute, follows()]);
+    assert!(open(told(&shared))
+        .text
+        .contains(&says("does not tell whether it is connected")));
+}
+
+#[test]
+fn one_machine_under_two_addresses_can_be_connected() {
+    let model = twins(&["b"]);
+    for link in [Link::NotConnected, Link::Broken(Broken::Unreadable)] {
+        let mut read = apart(HERE, &[(Place::Default, "off")]);
+        read.link = Ok(link);
+        let shared = page(&model, &[read.clone(), read, follows()]);
+        for one in ["local", "a"] {
+            let text = open(shared.joining(&key(one), SHOWN, Repository::HasList)).text;
+            assert!(!text.contains("the same name for Subyard"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_is_not_called_outdated_while_a_host_is_awaited() {
+    let model = model(&["a", "b"]);
+    let (a, b) = (key("a"), key("b"));
+    let bare = apart("a", &[(Place::Default, "off")]);
+    // It does not know the setting, so it tells less.
+    let mut older = follows();
+    older.yards[0].settings = Ok([].into());
+    let mut shared = page(&model, &[follows(), bare.clone(), older.clone()]);
+    let connects = (SHOWN, Repository::HasList);
+    let before = open(shared.joining(&a, connects.0, connects.1));
+    shared.read_to_confirm(&a);
+    let asked = shared.follow(&model, true);
+    let number = |host: &HostKey| asked.iter().find(|it| it.host == *host).unwrap().number;
+    shared.answered(&a, number(&a), Ok(bare));
+    shared.answered(&b, number(&b), Ok(older));
+    assert_ne!(open(shared.joining(&a, connects.0, connects.1)), before);
+    assert_eq!(shared.stands(&a, connects, &before), Stands::Reading);
+    let here = key("local");
+    let mut late = shared.ask(&here, ALL).unwrap().number;
+    shared.answered(&here, late, Ok(follows()));
+    assert_eq!(shared.stands(&a, connects, &before), Stands::Yes);
+    late = shared.ask(&here, ALL).unwrap().number;
+    shared.answered(&here, late, Err("No answer.".into()));
+    assert_eq!(shared.stands(&a, connects, &before), Stands::No);
+}
+
+#[test]
+fn a_host_that_returns_is_read_for_an_open_connection() {
+    let mut model = model(&["a"]);
+    let mut shared = page(&model, &[follows(), apart("a", &[])]);
+    shared.leave();
+    shared.joins(true);
+    let server = Some("a".to_owned());
+    model.update(&server, Err(NativeError::new("ssh_unreachable", "")));
+    assert!(shared.follow(&model, false).is_empty());
+    answers(&mut model, "a", "a");
+    let asked = shared.follow(&model, false);
+    assert_eq!((asked.len(), asked[0].ask.server), (1, true));
+}
+
+#[test]
+fn the_dialog_of_a_setting_keeps_what_an_open_connection_needs() {
+    let model = model(&["a"]);
+    let a = key("a");
+    let bare = apart("a", &[(Place::Default, "off")]);
+    let mut shared = page(&model, &[follows(), bare]);
+    shared.leave();
+    let connects = (SHOWN, Repository::HasList);
+    let before = open(shared.joining(&a, connects.0, connects.1));
+    shared.joins(true);
+    let here = key("local");
+    let answer = |shared: &mut SharedHosts, asked: Question| {
+        // The Git server is in the answer only if it was asked.
+        let mut read = follows();
+        if !asked.ask.server {
+            read.server = Server::NotAsked;
+        }
+        let then = shared.answered(&here, asked.number, Ok(read));
+        assert_eq!(shared.stands(&a, connects, &before), Stands::Yes);
+        then
+    };
+    let mut asked = shared.draft(&model, &here, NAME);
+    assert_eq!(asked.len(), 1);
+    answer(&mut shared, asked.remove(0));
+    let asked = shared.save(&here, "z").unwrap();
+    assert!(matches!(answer(&mut shared, asked), Then::Save(..)));
+    let basis = shared.basis().unwrap();
+    let asked = shared.save_again(&here, (NAME, "z"), basis).unwrap();
+    assert!(matches!(answer(&mut shared, asked), Then::Save(..)));
+}
+
+#[test]
+fn a_host_that_is_marked_to_be_read_is_not_judged_by_its_old_answer() {
+    let model = model(&["a", "b"]);
+    let a = key("a");
+    let bare = apart("a", &[(Place::Default, "off")]);
+    let free = apart("b", &[]);
+    let mut shared = page(&model, &[follows(), bare.clone(), free.clone()]);
+    let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
+    open(told(&shared));
+    shared.read_to_confirm(&a);
+    // Nothing was asked yet, and the page is left.
+    shared.leave();
+    assert!(shared.checks(&a) && shared.current(&a).is_none());
+    assert_eq!(told(&shared), Told::Reading);
+    let asked = shared.follow(&model, false);
+    let hosts: Vec<_> = asked.iter().map(|it| it.host.clone()).collect();
+    assert_eq!(
+        hosts,
+        [key("local"), a.clone()],
+        "the third one decides nothing"
+    );
+    for (question, read) in asked.iter().zip([follows(), bare.clone()]) {
+        assert!(question.ask.server);
+        shared.answered(&question.host, question.number, Ok(read));
+    }
+    open(told(&shared));
+    // The dialog asks every host for a new answer.
+    shared.read_to_join();
+    assert_eq!(shared.follow(&model, false).len(), 3);
+}
+
+#[test]
+fn a_host_without_an_answer_is_awaited_only_if_somebody_asks_it() {
+    let model = model(&["a"]);
+    let a = key("a");
+    let mut shared = SharedHosts::default();
+    assert!(shared.follow(&model, false).is_empty() && !shared.checks(&a));
+    let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
+    assert_eq!(closed(told(&shared)), texts::away(&Away::NotRead));
+    // The dialog or the plan is open.
+    shared.joins(true);
+    assert!(shared.checks(&a));
+    assert_eq!(told(&shared), Told::Reading);
+    assert_eq!(shared.follow(&model, false).len(), 2);
+    assert!(
+        shared.follow(&model, false).is_empty(),
+        "each is asked once"
+    );
+}
+
+#[test]
+fn the_next_host_gets_the_address_that_the_last_one_was_connected_to() {
+    let model = model(&["a"]);
+    let typed = "ssh://git@git.example/settings.git";
+    let mut member = follows();
+    copy(&mut member).address = "ssh://git.example/settings.git".into();
+    let mut shared = page(&model, &[member.clone(), apart("a", &[])]);
+    let shown = shared.address().unwrap();
+    assert_eq!(shown, "ssh://git.example/settings.git");
+    assert!(shared.lacks_user(&shown).is_some() && shared.lacks_user(typed).is_none());
+    assert!(!shared.asks(&shown) && !shared.asks(typed));
+    shared.connected_to("git@git.example:another.git");
+    assert_eq!(shared.address(), Some(shown));
+    shared.connected_to(typed);
+    assert_eq!(shared.address().as_deref(), Some(typed));
+    // HTTPS has no user, and a path on the host is not shown.
+    copy(&mut member).address = "https://git.example/settings.git".into();
+    let shared = page(&model, &[member.clone(), apart("a", &[])]);
+    assert!(shared.lacks_user(&shared.address().unwrap()).is_none());
+    copy(&mut member).address = "<local-source>".into();
+    let shared = page(&model, &[member, apart("a", &[])]);
+    assert_eq!(shared.address(), None);
+}
+
+#[test]
+fn a_connection_says_what_it_means_for_its_host() {
+    use Repository::{Empty, HasList};
+    let model = model(&["a"]);
+    let a = key("a");
+    let own = apart("a", &[(Place::Default, "off"), (Place::SavedForHost, "y")]);
+    let bare = apart("a", &[(Place::Default, "off")]);
+    let shared = page(&model, &[apart("l", &[]), own.clone()]);
+    let start = open(shared.joining(&a, SHOWN, Empty));
+    assert!(start.text.contains("No value changes") && start.values.is_empty());
+    let needs = start.needs.unwrap();
+    assert!(needs.contains("a name and an email address"));
+    assert!(needs.contains("on a.example, and no plan of Subyard sets them"));
+    let blind = open(shared.joining(&a, SHOWN, HasList));
+    assert!(blind
+        .text
+        .contains("No host is known to follow this address, so it is not known which"));
+
+    let told =
+        |read: &HostRead| page(&model, &[follows(), read.clone()]).joining(&a, SHOWN, HasList);
+    let keeps = open(told(&own));
+    assert!(keeps
+        .text
+        .starts_with("a.example keeps the values that are saved on it"));
+    assert!(keeps.text.contains("No value in force changes."));
+    assert!(keeps.text.contains("stays hidden for “Ask before Git”"));
+    // Nobody knows what a value from another place does.
+    let odd = apart("a", &[(Place::Default, "off"), (Place::Elsewhere, "y")]);
+    let odd = open(told(&odd));
+    assert!(odd
+        .text
+        .contains("from a place that this Veranda does not know"));
+    assert!(!odd.text.contains("No value in force changes.") && odd.values.is_empty());
+    let changes = open(told(&bare));
+    let change = ("Ask before Git".into(), "off now, x afterwards".into());
+    assert_eq!(changes.values, [change]);
+    assert!(!changes.text.contains("No value in force changes."));
+
+    // What cannot be told is no offer.
+    let mut unread = bare.clone();
+    unread.yards[0].settings = Err("why".into());
+    assert!(closed(told(&unread)).contains("yard default on a.example could not be read"));
+    let mut old = bare.clone();
+    old.subyard = Subyard::new("0.44.0", 7, vec![]);
+    assert!(matches!(told(&old), Told::Closed(_)));
+    assert!(closed(told(&follows())).contains("already"));
+    let mut behind = follows();
+    behind.server = Server::Failed(Cause::Network);
+    let mut silent = follows();
+    silent.yards[0].settings = Err("why".into());
+    let shared = page(&model, &[silent, bare.clone()]);
+    assert!(closed(shared.joining(&a, SHOWN, HasList))
+        .contains("no yard of this computer could be read"));
+    let shared = page(&model, &[behind, bare.clone()]);
+    assert!(closed(shared.joining(&a, SHOWN, HasList))
+        .contains("this computer does not know everything"));
+}
+
+#[test]
+fn a_connection_waits_for_the_hosts_that_follow_the_same_settings() {
+    let model = model(&["a", "b"]);
+    let a = key("a");
+    let bare = apart("a", &[(Place::Default, "off")]);
+    let mut shared = page(&model, &[follows(), bare.clone(), follows()]);
+    let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
+    let before = open(told(&shared));
+    shared.read_to_confirm(&a);
+    let asked = shared.follow(&model, true);
+    assert_eq!(asked.len(), 3);
+    let mut answer = |host: &HostKey, read: Result<HostRead, String>| {
+        let number = asked.iter().find(|it| it.host == *host).unwrap().number;
+        shared.answered(host, number, read);
+        told(&shared)
+    };
+    assert_eq!(answer(&a, Ok(bare)), Told::Reading);
+    // One of them that does not answer does not hold it up.
+    assert_eq!(answer(&key("b"), Err("No answer.".into())), Told::Reading);
+    assert_eq!(answer(&key("local"), Ok(follows())), Told::Open(before));
+    let asked = shared.ask(&key("local"), ALL).unwrap();
+    shared.answered(&asked.host, asked.number, Err("No answer.".into()));
+    assert!(
+        closed(told(&shared)).contains("this computer follows these settings and does not answer")
+    );
+}
+
+#[test]
+fn a_connection_is_confirmed_by_what_its_host_shows() {
+    let model = model(&["a"]);
+    let mut member = follows();
+    member.host_id = model.state_key_for(&None, None).unwrap().host;
+    let shared = page(&model, &[member, apart("a", &[])]);
+    let here = model.state_key_for(&None, None).unwrap();
+    let there = model.state_key_for(&Some("a".into()), None).unwrap();
+    let request = connect(SHOWN, Repository::Empty);
+    assert!(shared.shows(&here, &request) && !shared.shows(&there, &request));
+    let other = connect("git@git.example:other.git", Repository::HasList);
+    assert!(!shared.shows(&here, &other));
 }
 
 #[test]

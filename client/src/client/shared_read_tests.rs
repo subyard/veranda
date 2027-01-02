@@ -130,12 +130,30 @@ fn the_copy_of_a_host_is_judged_by_its_git_state() {
         status(|answer| answer["registration"] = json!("not-configured")),
         Some(Link::NotConnected)
     ));
-    for change in [
-        (|answer| answer["recoveryRequired"] = json!(true)) as fn(&mut Value),
-        |answer| answer["git"]["available"] = json!(false),
-        |answer| answer["registration"] = json!("broken"),
+    // A copy with changes and without a repository is not repaired by connecting it again.
+    for (change, why) in [
+        (
+            (|answer| answer["recoveryRequired"] = json!(true)) as fn(&mut Value),
+            Broken::Interrupted,
+        ),
+        (
+            |answer| answer["git"]["available"] = json!(false),
+            Broken::Unlinked,
+        ),
+        (
+            |answer| {
+                answer["git"]["available"] = json!(false);
+                answer["git"]["head"] = json!("");
+            },
+            Broken::Unreadable,
+        ),
+        (|answer| answer["git"] = Value::Null, Broken::Unreadable),
+        (
+            |answer| answer["registration"] = json!("broken"),
+            Broken::Unreadable,
+        ),
     ] {
-        assert!(matches!(status(change), Some(Link::Broken)));
+        assert_eq!(status(change), Some(Link::Broken(why)));
     }
     assert!(status(|answer| answer["registration"] = json!("later")).is_none());
 }
@@ -396,6 +414,7 @@ fn a_fresh_answer_decides_how_the_copy_stands() {
 #[cfg(target_os = "linux")]
 mod engines {
     use super::*;
+    use crate::shared::joining::{connect, joins, Repository};
     use crate::shared::plan::{ended, save_for_all, take_shared, way_out, Action, Keep, Request};
     use crate::shared::state::{cell, next, still, Host, HostKey, State, Still};
     use crate::transport::transport_tests::OwnerFixture;
@@ -482,6 +501,18 @@ mod engines {
     }
     impl Trial {
         fn new(engines: [&str; 2]) -> Self {
+            let mut trial = Self::apart(engines);
+            let address = trial.address();
+            trial.make(
+                0,
+                &["sync", "connect", &address, "--init", "--host-id", "alpha"],
+            );
+            trial.make(1, &["sync", "connect", &address, "--host-id", "beta"]);
+            trial.reopen(engines);
+            trial
+        }
+        /// An empty repository, and two hosts that are not connected to it. Each has a value of its own.
+        fn apart(engines: [&str; 2]) -> Self {
             let store = OwnerFixture::new();
             let root: PathBuf = store.store_root().parent().unwrap().into();
             for at in 0..2 {
@@ -502,7 +533,6 @@ mod engines {
                 .arg(trial.root.join("repo.git"))
                 .status();
             assert!(made.unwrap().success());
-            let address = format!("file://{}", trial.root.join("repo.git").display());
             // A session that made the first change of a new installation can make no other one.
             for at in 0..2 {
                 trial.make(
@@ -510,15 +540,35 @@ mod engines {
                     &["set", "E2E_VM_CPU", "2", "--scope", "host", "--local"],
                 );
             }
-            trial.machines = machines(&trial.root, engines);
-            trial.make(
-                0,
-                &["sync", "connect", &address, "--init", "--host-id", "alpha"],
-            );
-            trial.make(1, &["sync", "connect", &address, "--host-id", "beta"]);
-            // The names that they got now are another identity for a session.
-            trial.machines = machines(&trial.root, engines);
+            trial.reopen(engines);
             trial
+        }
+        fn add_yard(&self, at: usize, name: &str, settings: &str) {
+            let yards = self.root.join(format!("host-{at}/config/yards"));
+            if !yards.exists() {
+                private(&yards);
+            }
+            private(&yards.join(name));
+            let file = yards.join(name).join("config.env");
+            std::fs::write(&file, settings).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            std::fs::set_permissions(&file, mode).unwrap();
+        }
+        fn address(&self) -> String {
+            format!("file://{}", self.root.join("repo.git").display())
+        }
+        /// The name that a host got is another identity for a session.
+        fn reopen(&mut self, engines: [&str; 2]) {
+            self.machines = machines(&self.root, engines);
+        }
+        /// What is in force in each yard.
+        fn in_force(&self, at: usize) -> BTreeMap<(String, String), Option<SettingValue>> {
+            let read = self.read(at).unwrap();
+            let yards = read.yards.iter().flat_map(|yard| {
+                let settings = yard.settings.as_ref().unwrap().iter();
+                settings.map(|(name, is)| ((yard.name.clone(), name.clone()), is.value.clone()))
+            });
+            yards.collect()
         }
         fn isolated(&self, command: Command, at: usize) -> Command {
             isolated(&self.root, command, at)
@@ -586,15 +636,22 @@ mod engines {
         }
         /// A save that the server refuses, so its commit waits on the host.
         fn save_unsent(&self, at: usize) {
+            self.refuse_changes(true);
+            let save = ["set", SETTING, "600", "--scope", "shared", "--git"];
+            let plan = self.plan(at, &ask(&save)).unwrap();
+            assert_eq!(self.execute(at, &plan), "owner_request_failed");
+            self.refuse_changes(false);
+        }
+        /// The server takes nothing meanwhile.
+        fn refuse_changes(&self, refuse: bool) {
             let hook = self.root.join("repo.git/hooks/pre-receive");
+            if !refuse {
+                return std::fs::remove_file(&hook).unwrap();
+            }
             std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
             std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
             std::fs::set_permissions(&hook, mode).unwrap();
-            let save = ["set", SETTING, "600", "--scope", "shared", "--git"];
-            let plan = self.plan(at, &ask(&save)).unwrap();
-            assert_eq!(self.execute(at, &plan), "owner_request_failed");
-            std::fs::remove_file(&hook).unwrap();
         }
     }
     /// The minimum release and the current one.
@@ -666,6 +723,161 @@ mod engines {
             assert_eq!(shows(&hosts[1]), (State::NotShared, "600".into()));
             assert!(next(SETTING, &hosts).is_none());
         }
+    }
+
+    /// Two hosts and an empty repository: what the user does on the page "Shared settings".
+    #[test]
+    fn released_engines_start_the_list_in_an_empty_repository_and_a_second_host_joins() {
+        let [previous, current] = released();
+        for engines in [[&*current, &*previous], [&*previous, &*current]] {
+            // The list is empty, or has a value that the second host has not and one that it hides.
+            for shared in [
+                &[][..],
+                &[
+                    (SETTING, "600"),
+                    ("E2E_VM_CPU", "4"),
+                    ("E2E_VM_DISK", "40GiB"),
+                ],
+            ] {
+                let mut trial = Trial::apart(engines);
+                // The second yard has a template and a value of its own.
+                let yard = "YARD_KIND=container\nYARD_TEMPLATE=test-vms\nSSH_PORT=64001\nE2E_VM_DISK=30GiB\n";
+                for at in 0..2 {
+                    trial.add_yard(at, "lab", yard);
+                }
+                let before = [0, 1].map(|at| trial.in_force(at));
+                let mut start = connect(&trial.address(), Repository::Empty);
+                // Both hosts are this computer, so one of them needs another name.
+                let id = |at| trial.read(at).unwrap().host_id;
+                assert_eq!(id(0), id(1));
+                start
+                    .arguments
+                    .extend(["--host-id", "alpha"].map(Into::into));
+                let plan = trial.plan(0, &start).unwrap();
+                assert_eq!(trial.execute(0, &plan), "done");
+                trial.reopen(engines);
+                assert_eq!(trial.in_force(0), before[0]);
+                let first = trial.read(0).unwrap();
+                assert!(first.is_fresh() && !first.copy().unwrap().unsent);
+
+                for (name, value) in shared {
+                    trial.make(0, &["set", name, value, "--scope", "shared", "--git"]);
+                }
+                let told = joins(&trial.read(1).unwrap(), &trial.read(0).unwrap()).unwrap();
+                let join = connect(&trial.address(), Repository::HasList);
+                let plan = trial.plan(1, &join).unwrap();
+                assert_eq!(trial.execute(1, &plan), "done");
+                // Exactly the values that were named before the plan are others now.
+                let mut expected = before[1].clone();
+                for change in &told.changes {
+                    for yard in &change.yards {
+                        let at = (yard.clone(), change.name.clone());
+                        assert!(expected.insert(at, Some(change.after.clone())).is_some());
+                    }
+                }
+                assert_eq!(trial.in_force(1), expected);
+                assert!(told.unknown.is_empty() && told.unclear.is_empty());
+                let texts: Vec<_> = told.changes.iter().map(|it| &*it.text).collect();
+                if shared.is_empty() {
+                    assert_eq!((texts.len(), told.hides.len()), (0, 0));
+                } else {
+                    assert_eq!(
+                        texts,
+                        [
+                            "20GiB now, 40GiB afterwards (yard default)",
+                            "300 now, 600 afterwards"
+                        ]
+                    );
+                    assert_eq!(told.hides.len(), 2);
+                }
+                for at in 0..2 {
+                    let read = trial.read(at).unwrap();
+                    assert!(read.is_fresh() && read.copy().unwrap().behind == 0);
+                }
+            }
+        }
+    }
+
+    /// Each of these refusals has the same code and no typed reason, so the user is asked which case it
+    /// is, and every likely cause is named.
+    #[test]
+    fn released_engines_name_no_reason_for_a_connection_that_does_not_fit() {
+        for engine in released() {
+            let trial = Trial::apart([&engine, &engine]);
+            let refused = |at, repository| {
+                let request = connect(&trial.address(), repository);
+                let error = trial.plan(at, &request).map(drop).unwrap_err();
+                assert_eq!(error.code, "plan_failed");
+                assert!(error.refusals.is_none());
+            };
+            refused(0, Repository::HasList);
+            let identity = trial.root.join("host-0/home/.gitconfig");
+            let saved = std::fs::read(&identity).unwrap();
+            std::fs::write(&identity, "").unwrap();
+            refused(0, Repository::Empty);
+            std::fs::write(&identity, saved).unwrap();
+            let start = connect(&trial.address(), Repository::Empty);
+            let plan = trial.plan(0, &start).unwrap();
+            assert_eq!(trial.execute(0, &plan), "done");
+            refused(1, Repository::Empty);
+            // A host that joins needs no name for Git.
+            std::fs::write(trial.root.join("host-1/home/.gitconfig"), "").unwrap();
+            let join = connect(&trial.address(), Repository::HasList);
+            assert!(trial.plan(1, &join).is_ok());
+        }
+    }
+
+    /// The server takes no first change. Subyard has no way out for that host, but another one can start
+    /// the list in the repository, which is still empty.
+    #[test]
+    fn a_first_change_that_the_server_refuses_leaves_the_repository_to_another_host() {
+        for engine in released() {
+            let trial = Trial::apart([&engine, &engine]);
+            let before = trial.in_force(0);
+            let start = connect(&trial.address(), Repository::Empty);
+            let plan = trial.plan(0, &start).unwrap();
+            trial.refuse_changes(true);
+            assert_eq!(trial.execute(0, &plan), "owner_request_failed");
+            trial.refuse_changes(false);
+            let broken = || trial.read(0).unwrap().link == Ok(Link::Broken(Broken::Unlinked));
+            assert!(broken() && trial.in_force(0) == before);
+            assert!(trial.plan(0, &start).is_err());
+            let plan = trial.plan(1, &start).unwrap();
+            assert_eq!(trial.execute(1, &plan), "done");
+            trial.make(0, &["sync", "connect", &trial.address()]);
+            assert!(broken(), "connecting it again does not repair it");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_gone_comes_back_by_connecting_the_same_repository() {
+        for engine in released() {
+            let trial = Trial::new([&engine, &engine]);
+            let copy = trial.root.join("host-1/home/.local/share/subyard-config");
+            std::fs::rename(&copy, trial.root.join("moved")).unwrap();
+            let link = || trial.read(1).unwrap().link;
+            assert_eq!(link(), Ok(Link::Broken(Broken::Unreadable)));
+            trial.make(1, &["sync", "connect", &trial.address()]);
+            assert!(matches!(link(), Ok(Link::Connected(_))));
+        }
+    }
+
+    /// Nobody but the plan tells of it, and the plan names only the file.
+    #[test]
+    fn a_host_that_joins_again_gets_its_old_exceptions_back() {
+        let [_, current] = released();
+        let mut trial = Trial::new([&current, &current]);
+        trial.make(1, &["set", SETTING, "700", "--scope", "host", "--git"]);
+        // As on a computer that was set up anew with the same name.
+        for part in ["host-1/config", "host-1/data", "host-1/home/.local"] {
+            let _ = std::fs::remove_dir_all(trial.root.join(part));
+        }
+        trial.reopen([&current, &current]);
+        let address = trial.address();
+        let join = ask(&["sync", "connect", &address, "--host-id", "beta"]);
+        let said = says(&trial.plan(1, &join).unwrap());
+        assert!(has(&said, &["add .sync/settings/config.env"]), "{said:?}");
+        assert!(!has(&said, &["700"]), "{said:?}");
     }
 
     /// A value in each of the six places. The value in force stays until the last removal.

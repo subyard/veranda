@@ -109,7 +109,8 @@ fn only_what_makes_sense_is_offered() {
     };
     for (state, connect, receive, save) in [
         (Shared::NotSetUp, true, false, false),
-        (Shared::Broken, true, false, false),
+        (Shared::Broken(Broken::Unreadable), true, false, false),
+        (Shared::Broken(Broken::Unlinked), false, false, false),
         (Shared::Unknown, false, false, false),
         (Shared::Contradicting, false, false, false),
         (Shared::Interrupted, false, true, false),

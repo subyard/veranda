@@ -1,4 +1,5 @@
 //! Rows, their action and the words, each from plain answers of hosts.
+use super::joining::{connect, joins, knows, Joined, Repository, Untold};
 use super::plan::*;
 use super::state::*;
 use super::texts;
@@ -340,7 +341,7 @@ fn each_state_has_its_evidence_and_its_action() {
         (State::Unknown, none())
     );
     assert_eq!(
-        is(|it| it.link = Ok(Link::Broken), &all),
+        is(|it| it.link = Ok(Link::Broken(Broken::Unlinked)), &all),
         (State::Unknown, none())
     );
     let elsewhere = [(Place::Shared, "x"), (Place::Elsewhere, "y")];
@@ -979,6 +980,44 @@ fn only_hosts_of_the_same_repository_are_compared() {
         assert!(left_out(&part));
     }
     assert!(!same_repository("<local-source>", "<local-source>"));
+    for (one, other, differ) in [
+        (ADDRESS, "git.example:settings.git", false),
+        (ADDRESS, "ssh://git.example:22/Settings", false),
+        (ADDRESS, "<local-source>", false),
+        ("<local-source>", "<local-source>", false),
+        (ADDRESS, "https://git.example/other.git", true),
+        // SSH can have another name for the same server.
+        (ADDRESS, "ssh://another.example/settings.git", false),
+        (ADDRESS, "https://git.example/settings.GIT", false),
+        // A path can start in the home folder, and a server can put its own folders before it.
+        (
+            "git@git.example:settings.git",
+            "ssh://git@git.example/srv/git/settings.git",
+            false,
+        ),
+        (
+            "ssh://git@bb.example:7999/proj/settings.git",
+            "https://bb.example/scm/proj/settings.git",
+            false,
+        ),
+        (
+            "git@[2001:db8::1]:team/settings.git",
+            "ssh://git@[2001:db8::1]/team/settings.git",
+            false,
+        ),
+        (
+            "git@[2001:db8::1]:settings.git",
+            "ssh://git@[2001:db8::1]/settings.git",
+            false,
+        ),
+        (
+            "git@git.example:team/settings.git",
+            "git@git.example:team/other.git",
+            true,
+        ),
+    ] {
+        assert_eq!(another_repository(one, other), differ, "{other}");
+    }
     assert!(same_repository(
         "git@git.example:a.git",
         "git.example:a.git"
@@ -1212,4 +1251,169 @@ fn a_host_that_is_lost_shows_what_it_had() {
     assert!(host.read().is_none() && host.earlier().is_some());
     assert!(!host.answered(number, Ok(shared())));
     assert_eq!(texts::standing(&host), "Away.");
+}
+
+#[test]
+fn a_connection_says_whether_the_repository_is_empty() {
+    let start = connect(ADDRESS, Repository::Empty);
+    assert_eq!(start.arguments, ["sync", "connect", ADDRESS, "--init"]);
+    assert_eq!(start.connects(), Some((ADDRESS, Repository::Empty)));
+    let join = connect(ADDRESS, Repository::HasList);
+    assert_eq!(join.arguments, ["sync", "connect", ADDRESS]);
+    assert_eq!(join.connects(), Some((ADDRESS, Repository::HasList)));
+    assert!(start.publishes() && join.publishes());
+    assert_eq!(take_shared().connects(), None);
+}
+
+#[test]
+fn a_host_that_joins_is_told_every_value_that_changes() {
+    use Place::*;
+    let fresh = |layers: &[(Place, &str)]| {
+        let mut member = read(vec![yard("default", layers)]);
+        member.host_id = "member".into();
+        member.server = Server::Answered(News {
+            complete: true,
+            ..News::default()
+        });
+        member
+    };
+    let member = fresh(&[(Default, "off"), (Shared, "prompt")]);
+    let texts = |told: &Joined| -> Vec<String> {
+        let changes = told.changes.iter();
+        changes.map(|change| change.text.clone()).collect()
+    };
+    let host = |yards| read(yards);
+    // Only the yard without a value of its own changes.
+    let two = host(vec![
+        yard("a", &[(Default, "off")]),
+        yard("b", &[(Default, "off"), (SavedForYard, "no")]),
+    ]);
+    let told = joins(&two, &member).unwrap();
+    assert_eq!(texts(&told), ["off now, prompt afterwards (yard a)"]);
+    assert_eq!((told.changes[0].yards.len(), told.hides.len()), (1, 1));
+    // The same value is no change, whatever place it comes from.
+    for layers in [
+        &[(Default, "prompt")][..],
+        &[(Default, "off"), (SavedForHost, "prompt")],
+    ] {
+        let told = joins(&host(vec![yard("a", layers)]), &member).unwrap();
+        assert_eq!(told, Joined::default());
+    }
+    let plain = || host(vec![yard("a", &[(Default, "off")])]);
+    let unset = fresh(&[(Default, "off"), (SavedForHost, "prompt")]);
+    assert_eq!(joins(&plain(), &unset), Ok(Joined::default()));
+
+    // A value that waits for the other host arrives at once.
+    let waits = |complete, value: Option<&str>| {
+        let mut member = member.clone();
+        let change = WaitingChange {
+            time: String::new(),
+            host: None,
+            shared: [(NAME.to_owned(), value.map(text))].into(),
+            own: std::collections::BTreeSet::new(),
+        };
+        member.server = Server::Answered(News {
+            behind: 1,
+            complete,
+            changes: vec![change],
+            ..News::default()
+        });
+        member
+    };
+    let told = joins(&plain(), &waits(true, Some("later"))).unwrap();
+    assert_eq!(texts(&told), ["off now, later afterwards"]);
+    assert_eq!(joins(&plain(), &waits(true, None)), Ok(Joined::default()));
+    assert_eq!(joins(&plain(), &waits(false, None)), Err(Untold::Behind));
+
+    // The template of a yard is weaker than a shared value.
+    assert_eq!(Place::of("yard", "shipped profile"), Template);
+    let of_template = [(Default, "off"), (Template, "ask")];
+    let told = joins(&host(vec![yard("a", &of_template)]), &member).unwrap();
+    assert_eq!(texts(&told), ["ask now, prompt afterwards"]);
+    assert_eq!((told.hides.len(), told.unclear.len()), (0, 0));
+    // Nobody knows how strong another place is, unless nothing can change.
+    for role in ["derived", "later"] {
+        let place = Place::of("yard", role);
+        let told = |value| {
+            let layers = [(Default, "off"), (place, value)];
+            joins(&host(vec![yard("a", &layers)]), &member).unwrap()
+        };
+        assert_eq!(told("prompt"), Joined::default());
+        let told = told("ask");
+        assert_eq!((told.changes.len(), told.hides.len()), (0, 0));
+        assert_eq!(told.unclear.len(), 1);
+    }
+
+    // Values that add up hide nothing.
+    let mut adds = host(vec![yard("a", &[(SavedForHost, "one")])]);
+    let settings = adds.yards[0].settings.as_mut().unwrap();
+    settings.get_mut(NAME).unwrap().adds_up = true;
+    let told = joins(&adds, &member).unwrap();
+    assert_eq!(texts(&told), ["prompt is added to what it has now: one"]);
+
+    // A value that is not shown in full can be another one.
+    let mut hidden = plain();
+    let settings = hidden.yards[0].settings.as_mut().unwrap();
+    settings.get_mut(NAME).unwrap().value = Some(SettingValue::Hidden);
+    assert_eq!(joins(&hidden, &member).unwrap().changes.len(), 1);
+}
+
+/// It is of one yard, so it is no value of the host.
+#[test]
+fn a_template_in_force_is_shown_as_one() {
+    let template = [(Place::Default, "off"), (Place::Template, "ask")];
+    let plain = &template[..1];
+    let shows = |yards| {
+        let row = row(read(yards));
+        assert_eq!(row.state, State::Default);
+        (row.value.clone().unwrap(), texts::cell(&row)[0].clone())
+    };
+    let (value, says) = shows(vec![yard("lab", &template)]);
+    assert_eq!(value, text("ask"));
+    assert_eq!(
+        says,
+        "Uses the template of yard lab, which comes with Subyard."
+    );
+    let (value, says) = shows(vec![yard("lab", &template), yard("web", plain)]);
+    assert_eq!(value, text("off"));
+    assert_eq!(
+        says,
+        "Uses the default of Subyard, and the template of yard lab."
+    );
+    let (_, says) = shows(vec![yard("web", plain)]);
+    assert_eq!(says, "Uses the default of Subyard.");
+}
+
+#[test]
+fn what_cannot_be_told_of_a_host_that_joins_is_said() {
+    let host = read(vec![yard("a", &[(Place::Default, "off")])]);
+    let mut member = host.clone();
+    member.server = Server::Answered(News::default());
+    assert_eq!(joins(&host, &member), Ok(Joined::default()));
+    // The other host has an older Subyard without the setting.
+    let mut older = member.clone();
+    older.yards[0].settings = Ok(Default::default());
+    assert_eq!(joins(&host, &older).unwrap().unknown.len(), 1);
+    for spoil in [
+        (|it| it.kept = true) as Change,
+        |it| it.server = Server::NotAsked,
+        |it| {
+            if let Ok(Link::Connected(copy)) = &mut it.link {
+                copy.unsent = true;
+            }
+        },
+    ] {
+        let mut member = member.clone();
+        spoil(&mut member);
+        assert_eq!(joins(&host, &member), Err(Untold::Behind));
+    }
+    let mut silent = member.clone();
+    silent.yards[0].settings = Err("no answer".into());
+    assert_eq!(knows(&silent).unwrap_err(), Untold::Unread);
+    assert_eq!(joins(&host, &silent), Err(Untold::Unread));
+    let mut unread = host.clone();
+    unread.yards[0].settings = Err("no answer".into());
+    assert_eq!(joins(&unread, &member), Err(Untold::Yard("a".into())));
+    unread.yards.clear();
+    assert_eq!(joins(&unread, &member), Err(Untold::NoYard));
 }

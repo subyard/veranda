@@ -113,7 +113,7 @@
     'sh-first': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('first'), t: 'First setup', g: 6 },
     'sh-first-setup': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('first'), overlay: 'shsetup', t: 'First setup: assistant', g: 6 },
     'sh-one': { page: 'shared', tab: 'hosts', fleet: 'pair', sh: SHS('one'), t: 'Only one host has it', g: 6 },
-    'sh-join': { page: 'shared', tab: 'hosts', fleet: 'trio', sh: SHS('join'), overlay: 'shjoin', t: 'Host with its own values joins (lists not built)', g: 6 },
+    'sh-join': { page: 'shared', tab: 'hosts', fleet: 'trio', sh: SHS('join'), overlay: 'shjoin', t: 'Host with its own values joins', g: 6 },
     'sh-changed': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('changed'), t: 'Changed later on one host', g: 6 },
     'sh-stop': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting' }), overlay: 'shstop', t: 'Stop sharing (not built)', g: 6 },
     'sh-stop-review': { page: 'shared', tab: 'settings', fleet: 'pair', sh: SHS('same', { view: 'setting', pick: { mode: 'stop' } }), overlay: 'shreview', t: 'Stop sharing: review (not built)', g: 6 },

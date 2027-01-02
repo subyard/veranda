@@ -34,6 +34,7 @@ const NAMES: &[&str] = &[
     "other",
     "qemu-system-x86",
     "read-only",
+    "remote-owner",
     "resource-only",
     "set-aside",
     "shop-2",

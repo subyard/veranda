@@ -83,6 +83,24 @@ impl Action {
     }
 }
 
+/// What a host that joins has now and afterwards; `some` are the yards, if it is not every one.
+pub fn changes(
+    setting: &Reading,
+    before: Option<&SettingValue>,
+    after: &SettingValue,
+    some: Option<&Vec<String>>,
+) -> String {
+    let (now, then) = (of(Some(setting), before), of(Some(setting), Some(after)));
+    let text = match setting.adds_up {
+        true => format!("{then} is added to what it has now: {now}"),
+        false => format!("{now} now, {then} afterwards"),
+    };
+    match some {
+        Some(names) => format!("{text} ({})", yards(names)),
+        None => text,
+    }
+}
+
 /// The sentences of a host's row, the most important one first.
 pub fn cell(cell: &Cell) -> Vec<String> {
     let host = match cell.host.0 {
@@ -94,6 +112,9 @@ pub fn cell(cell: &Cell) -> Vec<String> {
         layers.any(|layer| layer.place.of_a_yard())
     });
     let with_own: Vec<_> = with_own.map(|yard| yard.yard.clone()).collect();
+    let of_template = cell.yards.iter();
+    let of_template = of_template.filter(|yard| Layer::of_template(&yard.layers));
+    let of_template: Vec<_> = of_template.map(|yard| yard.yard.clone()).collect();
     let unread: Vec<_> = cell.unread.iter().map(|(yard, _)| yard.clone()).collect();
     let state = match cell.state {
         State::Shared => format!("Follows the shared value · {}", applied(cell)),
@@ -112,7 +133,14 @@ pub fn cell(cell: &Cell) -> Vec<String> {
             Some(why) => format!("{} The value is from the last answer.", away(why)),
             None => "Veranda cannot tell whether this host follows the shared value.".into(),
         },
-        State::Default => "Uses the default of Subyard.".into(),
+        State::Default if of_template.is_empty() => "Uses the default of Subyard.".into(),
+        State::Default if of_template.len() == cell.yards.len() => {
+            format!("Uses the template of {}, which comes with Subyard.", yards(&of_template))
+        }
+        State::Default => format!(
+            "Uses the default of Subyard, and the template of {}.",
+            yards(&of_template)
+        ),
         State::NotShared => "Its own value. The setting is not shared.".into(),
         State::AddsUp => "The values from all places add up, so none replaces another.".into(),
     };
@@ -367,7 +395,10 @@ pub fn standing(host: &Host) -> String {
 pub fn standing_of(read: &HostRead) -> String {
     let copy = match &read.link {
         Ok(Link::NotConnected) => return "Not connected to the shared settings.".into(),
-        Ok(Link::Broken) => return "Its copy of the shared settings cannot be used.".into(),
+        Ok(Link::Broken(why)) => {
+            let (what, way) = broken(*why);
+            return format!("{what}. {way}");
+        }
         Ok(Link::Connected(copy)) => copy,
         Err(why) => return why.clone(),
     };
@@ -400,6 +431,23 @@ pub fn standing_of(read: &HostRead) -> String {
         Server::Failed(why) => format!("{} It has the settings it received last.", cause(*why)),
         Server::Unavailable(why) => format!("Cannot tell whether newer settings wait. {why}"),
         Server::NotAsked => "Connected. The Git server was not asked for newer settings.".into(),
+    }
+}
+/// What is wrong with the copy on a host, and what helps. Every page says it with these words.
+pub fn broken(why: Broken) -> (&'static str, &'static str) {
+    match why {
+        Broken::Unreadable => (
+            "The copy of the shared settings on this host cannot be read",
+            "Connect the same repository again. If that does not help, the copy has to be repaired on the host.",
+        ),
+        Broken::Unlinked => (
+            "The copy of the shared settings on this host has no connection to a repository",
+            "This can happen if the Git server refused the first change. No operation of Subyard repairs it: the copy has to be repaired on the host.",
+        ),
+        Broken::Interrupted => (
+            "An earlier change was interrupted",
+            "Receiving finishes it first and shows that in the plan.",
+        ),
     }
 }
 fn stuck(why: Stuck) -> &'static str {

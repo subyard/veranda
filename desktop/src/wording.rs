@@ -237,8 +237,8 @@ const CONSEQUENCES: &[(&str, &str)] = &[
         "update versioned configuration manifest metadata",
         "Updates the file that describes the shared settings.",
     ),
-    ("add {file}", "Adds a file to the repository: the settings for {file}."),
-    ("update {file}", "Updates a file in the repository: the settings for {file}."),
+    ("add {file}", "Adds a file with the settings for {file}."),
+    ("update {file}", "Updates the file with the settings for {file}."),
     ("publish managed setting {file}", "Puts into the repository: the settings for {file}."),
     (
         "advance registered checkout to the approved configuration commit",

@@ -165,7 +165,7 @@ impl Action {
                     Place::Shared | Place::SavedForAll => "shared",
                     Place::Exception | Place::SavedForHost => "host",
                     Place::YardException | Place::SavedForYard => "yard",
-                    Place::Default | Place::Elsewhere => return None,
+                    Place::Default | Place::Template | Place::Elsewhere => return None,
                 };
                 let mut words = vec!["unset", name, "--scope", scope];
                 match place.in_git() {
@@ -336,6 +336,27 @@ const LOCAL: &str = "<local-source>";
 /// Two ways to write one address that this does not unite are two repositories.
 pub fn same_repository(shown: &str, address: &str) -> bool {
     !shown.is_empty() && normal(shown) != LOCAL && normal(shown) == normal(address)
+}
+/// Two addresses with another name of the repository, the last part of the path. Everything else can be one
+/// repository: a server has several names and puts its own folders before the path, and a path on the host
+/// is not shown.
+pub fn another_repository(shown: &str, address: &str) -> bool {
+    let name = |address: &str| {
+        let text = normal(address).to_ascii_lowercase();
+        if text == LOCAL {
+            return None;
+        }
+        let (_, path) = match text.split_once("://") {
+            Some((_, rest)) => rest.split_once('/')?,
+            None => text.split_once(':')?,
+        };
+        let name = path.rsplit(['/', ':']).next()?;
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        (!name.is_empty()).then(|| name.to_owned())
+    };
+    name(shown)
+        .zip(name(address))
+        .is_some_and(|(one, other)| one != other)
 }
 /// Whether every connected host that was read follows the same repository, as far as it can be seen.
 pub fn one_repository(hosts: &[Host]) -> bool {

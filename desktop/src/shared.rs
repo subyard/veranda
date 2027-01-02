@@ -1,6 +1,7 @@
 //! "Shared settings": the settings that several hosts can share, host beside host. The latest answer
 //! of each host is all there is: nothing is stored, and nothing has to be continued. [`page`] has
-//! what the page shows of it.
+//! what the page shows of it, [`joining`] how a host is connected.
+pub mod joining;
 pub mod page;
 
 use crate::model::{self, Model, Phase};
@@ -11,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use veranda_lib::client::{AlsoAsk, Setting};
 use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::shared::plan::{ended, others, peer, save_for_all, Peer, Request};
+use veranda_lib::shared::plan::{
+    ended, others, peer, same_repository, save_for_all, Peer, Request,
+};
 use veranda_lib::shared::state::{
     still, Away, Copy, Host, HostKey, HostRead, Link, News, Place, Server, SettingValue, Still,
     Stuck,
@@ -115,10 +118,16 @@ pub enum Then {
 #[derive(Default)]
 pub struct SharedHosts {
     hosts: Vec<Host>,
+    /// The host IDs as the window knows them, also of hosts that did not answer.
+    ids: BTreeMap<HostKey, String>,
     /// To be read as soon as the connection of the host is there.
     wanted: BTreeSet<HostKey>,
     /// The same, because something happened there.
     stirred: BTreeSet<HostKey>,
+    /// The same for a connection that is being prepared. Leaving the page does not change that.
+    due: BTreeSet<HostKey>,
+    /// A dialog or a plan of a connection is open, so an answer that is missing is asked for.
+    joins: bool,
     /// Without a connection now. They are read again when it comes back.
     lost: BTreeSet<HostKey>,
     draft: Option<Draft>,
@@ -129,6 +138,10 @@ pub struct SharedHosts {
     needs: BTreeMap<HostKey, AlsoAsk>,
     /// When the Git server was looked at last.
     looks: BTreeMap<HostKey, String>,
+    /// An address that was typed for a host and not used yet.
+    kept: Option<(HostKey, String)>,
+    /// The last one that a host was connected to, with the name of the user.
+    typed: Option<String>,
     changes: u64,
 }
 impl SharedHosts {
@@ -163,10 +176,19 @@ impl SharedHosts {
     pub fn stirred(&mut self, key: &HostKey) {
         self.stirred.insert(key.clone());
     }
-    /// The host is being read, or will be.
+    /// It is to be read again, so its last answer is an old one.
+    fn marked(&self, key: &HostKey) -> bool {
+        let marks = [&self.wanted, &self.stirred, &self.due];
+        marks.iter().any(|marks| marks.contains(key))
+    }
+    /// The host is being read, or will be. One that was not read is asked only for a reason.
     pub fn checks(&self, key: &HostKey) -> bool {
         let away = self.host(key).and_then(Host::away);
-        matches!(away, Some(Away::Checking | Away::NotRead | Away::Changing))
+        match away {
+            Some(Away::Checking | Away::Changing) => true,
+            Some(Away::NotRead) => self.joins || self.marked(key),
+            Some(Away::Failed(_)) | None => self.marked(key),
+        }
     }
     /// The page is not shown any more.
     pub fn leave(&mut self) {
@@ -176,6 +198,12 @@ impl SharedHosts {
     /// Follows the hosts of the window. A host is read only while its connection works, which the
     /// window finds out by itself.
     pub fn follow(&mut self, model: &Model, open: bool) -> Vec<Question> {
+        let ids = model.hosts.iter().filter(|host| takes_part(host));
+        let ids = ids.filter_map(|host| {
+            let key = HostKey(host.connection.clone());
+            Some((key, host.host_id()?.to_owned()))
+        });
+        self.ids = ids.collect();
         let mut known = std::mem::take(&mut self.hosts);
         let before = known.len();
         let mut same = true;
@@ -191,7 +219,7 @@ impl SharedHosts {
             let mut own = match old {
                 Some(at) => known.remove(at),
                 None => {
-                    if open {
+                    if open || self.joins {
                         self.wanted.insert(key.clone());
                     }
                     Host::new(key, &host.label)
@@ -210,28 +238,29 @@ impl SharedHosts {
             if let Some(why) = why_away(host) {
                 self.wanted.remove(&key);
                 self.stirred.remove(&key);
+                self.due.remove(&key);
                 self.lost.insert(key.clone());
                 self.lose(&key, why, failure(host) == Some(HostState::KeyChanged));
                 continue;
             }
             let back = self.lost.remove(&key);
-            if back && open {
+            if back && (open || self.joins) {
                 self.wanted.insert(key.clone());
             }
-            let own = self.host(&key).and_then(Host::away);
-            let ready = host.phase == Phase::Idle
-                && host.snapshot.is_some()
-                && own != Some(&Away::Changing);
+            let own = self.host(&key).and_then(Host::away).cloned();
+            let ready =
+                host.phase == Phase::Idle && host.snapshot.is_some() && own != Some(Away::Changing);
             if !ready {
                 continue;
             }
             // The dialog names every host, also one whose connection was not there when it opened.
-            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead));
+            let named = self.draft.is_some() && (back || own == Some(Away::NotRead));
             let stirred = self.stirred.remove(&key);
             // After a change on the Git server a host is read when it is back, whatever is open.
             let owed = back && self.needs.get(&key).is_some_and(|needs| needs.server);
             let page = self.for_page(&key);
-            if self.wanted.remove(&key) {
+            let due = self.due.remove(&key) || self.joins && own == Some(Away::NotRead);
+            if self.wanted.remove(&key) || due {
                 questions.extend(self.ask(&key, page));
             } else if stirred {
                 questions.extend(self.ask_with(&key, page, Host::ask_again));
@@ -417,8 +446,15 @@ impl SharedHosts {
             .filter(|other| other == key || self.read(other).is_none());
         let keys: Vec<_> = keys.collect();
         keys.iter()
-            .filter_map(|key| self.ask_with(key, VALUES, Host::ask_values))
+            .filter_map(|key| self.ask_for_draft(key))
             .collect()
+    }
+    /// The dialog needs the values only, but a connection that is open needs the Git server in every answer.
+    fn ask_for_draft(&mut self, key: &HostKey) -> Option<Question> {
+        match self.joins {
+            true => self.ask(key, LOOK),
+            false => self.ask_with(key, VALUES, Host::ask_values),
+        }
     }
     pub fn drop_draft(&mut self) {
         self.draft = None;
@@ -455,7 +491,7 @@ impl SharedHosts {
             looked: true,
             again: true,
         });
-        self.ask_with(key, VALUES, Host::ask_values)
+        self.ask_for_draft(key)
     }
     /// The user wants to save this for all: the host is read once more, and then [`Then::Save`].
     pub fn save(&mut self, key: &HostKey, value: &str) -> Option<Question> {
@@ -463,7 +499,7 @@ impl SharedHosts {
         draft.shown.as_ref()?;
         draft.save = Some(value.into());
         draft.said = None;
-        self.ask_with(key, VALUES, Host::ask_values)
+        self.ask_for_draft(key)
     }
     /// The host is read once more before a save.
     pub fn saving(&self) -> bool {
@@ -571,7 +607,7 @@ impl SharedHosts {
         }
         lines
     }
-    /// Whether the last reading of its host shows what this change for all hosts was for, and nothing
+    /// Whether the last reading of its host shows what this change was for, and nothing
     /// waits there. A reading from before the end of an operation does not count, see [`Self::ended`].
     pub fn shows(&self, key: &StateKey, request: &Request) -> bool {
         let own = self.host(&HostKey(key.connection.clone()));
@@ -585,7 +621,15 @@ impl SharedHosts {
             let now = read.any(name)?.at(Place::Shared);
             Some(SettingValue::same(now, value.as_ref()))
         });
-        read.copy().is_some_and(sent) && shown == Some(true)
+        // It follows that repository now. An address that is hidden is no other one.
+        let connects = request.connects().is_some_and(|(address, _)| {
+            let copy = read.copy();
+            copy.is_some_and(|copy| {
+                same_repository(&copy.address, address)
+                    || !same_repository(&copy.address, &copy.address)
+            })
+        });
+        read.copy().is_some_and(sent) && (shown == Some(true) || connects)
     }
     /// What to tell after this operation, once its host was read again: the inner `None` if nothing
     /// waits there. `before` is what was told until now; only a list of what waits there changes whether it

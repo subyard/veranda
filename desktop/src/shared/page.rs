@@ -10,8 +10,8 @@ use veranda_lib::shared::plan::{
     Request,
 };
 use veranda_lib::shared::state::{
-    cell, cells, names, next, Away, Cell, Host, HostKey, HostRead, Layer, Link, Newer, Place,
-    Reading, Server, SettingValue, State,
+    cell, cells, names, next, Away, Broken, Cell, Host, HostKey, HostRead, Layer, Link, Newer,
+    Place, Reading, Server, SettingValue, State,
 };
 use veranda_lib::shared::texts::{self, Verdict};
 
@@ -35,8 +35,10 @@ pub enum Press {
     },
     /// The page Repository of the host.
     Repository(HostKey),
-    /// The same, to connect it.
+    /// The dialog that connects this host.
     Connect(HostKey),
+    /// The same for a host that is chosen there: none is connected yet.
+    Start,
     /// The dialog of the setting on this host.
     Setting(HostKey, String),
     /// What each host has without the shared value, and then a plan.
@@ -81,15 +83,19 @@ impl Filter {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Table {
     pub about: String,
-    /// No host is connected: the page says what it is for.
-    pub first: bool,
+    /// No host is connected: the page says what it is for, and how far the user got.
+    pub first: Option<String>,
+    /// A host can start the list.
+    pub start: bool,
     /// The hosts in the order of the cells.
     pub hosts: Vec<String>,
     pub counts: [usize; 3],
     pub rows: Vec<TableRow>,
     /// Hosts that are not connected.
     pub apart: Option<String>,
-    pub apart_text: &'static str,
+    pub apart_text: String,
+    /// Connects the next one of them.
+    pub connect: Option<Button>,
     /// In place of the rows.
     pub empty: Option<String>,
 }
@@ -174,7 +180,7 @@ pub struct Moment {
 }
 
 /// Only a current answer says that a host is not connected.
-fn apart(host: &Host) -> bool {
+pub(super) fn apart(host: &Host) -> bool {
     let link = host.read().map(|read| &read.link);
     matches!(link, Some(Ok(Link::NotConnected)))
 }
@@ -246,9 +252,18 @@ impl SharedHosts {
         let left: Vec<_> = self.hosts().iter().filter(|host| apart(host)).collect();
         let left: Vec<_> = left.iter().map(|host| &*host.name).collect();
         let checks = members.iter().filter(|host| checking(host)).count();
-        if members.is_empty() {
+        // One that was interrupted follows the shared settings all the same.
+        let broken = |host: &&Host| {
+            let link = host.read().map(|read| &read.link);
+            matches!(
+                link,
+                Some(Ok(Link::Broken(Broken::Unreadable | Broken::Unlinked)))
+            )
+        };
+        if members.iter().all(broken) {
             return Table {
-                first: true,
+                first: Some(self.first(&members)),
+                start: !self.candidates().is_empty(),
                 ..Table::default()
             };
         }
@@ -295,7 +310,8 @@ impl SharedHosts {
                 0 => about,
                 _ => format!("{about} Checking {}…", plural(checks, "host")),
             },
-            first: false,
+            first: None,
+            start: false,
             hosts: members.iter().map(|host| host.name.clone()).collect(),
             counts,
             empty: rows.is_empty().then(|| match counts[0] {
@@ -304,10 +320,14 @@ impl SharedHosts {
                 _ => "No setting is in this filter.".into(),
             }),
             rows,
-            apart_text: match left.len() {
-                1 => "Its settings are kept only there.",
-                _ => "The settings of each are kept only there.",
+            apart_text: match left.as_slice() {
+                [] | [_] => "Its settings are kept only there.".into(),
+                [next, ..] => format!(
+                    "The settings of each are kept only there. The next one is {}.",
+                    within(next)
+                ),
             },
+            connect: self.apart().next().map(connect),
             apart: (!left.is_empty()).then(|| match left.as_slice() {
                 [one] => format!("{one} is not connected to the shared settings"),
                 several => format!(
@@ -316,6 +336,28 @@ impl SharedHosts {
                 ),
             }),
         }
+    }
+
+    /// What is left of an earlier attempt, below what the page is for.
+    fn first(&self, broken: &[&Host]) -> String {
+        let mut lines = vec![FIRST.to_owned()];
+        if !broken.is_empty() {
+            let each = broken.iter();
+            lines.extend(each.map(|host| format!("{}: {}", host.name, texts::standing(host))));
+            lines.push(match self.candidates().is_empty() {
+                true => "No other host is left that could start the list.".into(),
+                false => "Another host can start the list.".into(),
+            });
+        } else if let Some((key, address)) = self.kept_address() {
+            let host = self.hosts().iter().find(|host| host.key == *key);
+            lines.extend(host.map(|host| {
+                format!(
+                    "You entered {address} for {}. Nothing is connected yet.",
+                    within(&host.name)
+                )
+            }));
+        }
+        lines.join("\n\n")
     }
 
     /// Some setting is in the filter "Need attention".
@@ -678,6 +720,7 @@ fn host_row(
 fn place(place: Place) -> &'static str {
     match place {
         Place::Default => "default of Subyard",
+        Place::Template => "template of this yard, which comes with Subyard",
         Place::Shared => "shared settings",
         Place::Exception => "exception of this host in the shared settings",
         Place::YardException => "exception of this yard in the shared settings",
@@ -703,6 +746,7 @@ fn arrives(name: &str, any: Option<&Reading>, read: &HostRead, clock: Clock) -> 
     };
     Some(format!("Waiting: {what} ({}{by}).", clock(&change.time)))
 }
+const FIRST: &str = "It is kept in a private Git repository of yours. Create an empty one at your Git service; the first host starts the list there, and then the others are connected one by one. A value can then be saved for all of them at once, and this page shows where they differ. Secrets are never in it.";
 const NOT_READ: &str = "It is not known what it has now.";
 /// The shared value, and whether it is that of now.
 struct Shared {

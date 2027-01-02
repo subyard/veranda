@@ -423,8 +423,17 @@ impl Window {
         });
         let typed = field.clone();
         self.hear(&question, key, move |view, key, answer| {
-            if answer == "go" {
-                view.connect_herdr(key, &own, Some(typed.text().into()));
+            if answer != "go" {
+                return;
+            }
+            let (own, name) = (own.clone(), Some(typed.text().into()));
+            if view.linking.busy() {
+                // The look after the first try still runs. The name is not lost, it waits for that.
+                let next = Later::After(After::Connect { key: own, name });
+                let mut jobs = view.linking.jobs.borrow_mut();
+                jobs.follow(Some((key.clone(), next)));
+            } else {
+                view.connect_herdr(key, &own, name);
             }
         });
         Popup::question(question).present_on(&self.window, &field);

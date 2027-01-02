@@ -591,6 +591,18 @@ def local_ime_draft(root, committed='\uac00'):
     return (not drafts and committed == '') or len(drafts) == 1 and drafts[0]['value'] == committed
 
 
+# The keys of a US keyboard in the order of their Linux key codes, from 1.
+US_KEYS = ('Escape 1 2 3 4 5 6 7 8 9 0 minus equal BackSpace Tab q w e r t y u i o p bracketleft bracketright '
+           'Return Control_L a s d f g h j k l').split()
+
+
+def at_its_place(key):
+    """wtype numbers the keys of a command in the order of their first use, so a single letter would come
+    from the place of Escape. An input method for Korean goes by the place. The releases of the keys
+    before it press nothing and give the letter the code that it has on a real keyboard."""
+    return [*(part for name in US_KEYS[:US_KEYS.index(key)] for part in ('-p', name)), '-k', key]
+
+
 def compose_ime(keys, read, wait, capture, persisted):
     """Only physical ASCII keys enter GTK; preedit pixels need separate inspection."""
     # GTK4.18.6 GtkEntry's AT-SPI GetText reads committed EntryBuffer, not preedit layout.
@@ -729,6 +741,8 @@ def main():
             if backend == 'x11':
                 x11_keys(pid, arguments, owned)
             else:
+                if arguments in (('-k', 'r'), ('-k', 'k')):
+                    arguments = at_its_place(arguments[1])
                 subprocess.run(["wtype", "-s", "100", *arguments, "-s", "100"], check=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
             result["physical_key_commands"] += 1

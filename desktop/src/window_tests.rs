@@ -89,6 +89,9 @@ def send(value):
     with lock:
         sys.stdout.buffer.write(struct.pack('>I', len(body)) + body)
         sys.stdout.buffer.flush()
+        if value['type'] == 'response': mark(value['id'], 'answered')
+def mark(request, what):
+    with open(path('open'), 'a') as log: log.write(f'{os.getpid()} {request} {what}\n')
 def event(name, action):
     global sequence
     with open(os.path.join(fixtures, 'incus-lifecycle.frame'), 'rb') as source:
@@ -202,7 +205,7 @@ def refused(request, name):
     send(dict(version=1, type='response', id=request['id'], operationId=request['operationId'], error=error))
     return True
 def plan(request, stream=False):
-    with open(path('asked'), 'w') as log: json.dump(request['params']['arguments'], log)
+    store('asked', json.dumps(request['params']['arguments']))
     while os.path.exists(path('hold-plan')): time.sleep(0.01)
     if os.path.exists(path('refuse')):
         with open(os.path.join(fixtures, 'error-root-refusal.frame'), 'rb') as source:
@@ -307,7 +310,9 @@ while True:
         if request['operationId'] in running: running[request['operationId']].set()
         continue
     method = request['method']
-    with lock, open(path('requests'), 'a') as log: log.write(method + '\n')
+    with lock:
+        mark(request['id'], 'asked')
+        with open(path('requests'), 'a') as log: log.write(method + '\n')
     if method in ('operation.plan', 'operation.execute', 'session.prepare') and active_release() != release:
         reply(request, code='owner_context_changed')
         continue
@@ -1043,6 +1048,32 @@ impl Fixture {
         self.pump(Duration::from_millis(400));
         self.wait("a finished read", || self.connected());
     }
+    /// Every request was answered, and the answers brought no further one.
+    fn at_rest(&self) {
+        let waits = || {
+            let log = fs::read_to_string(self.root.join("open")).unwrap();
+            let mut open = std::collections::BTreeSet::new();
+            for line in log.lines() {
+                let (request, what) = line.rsplit_once(' ').unwrap();
+                match what {
+                    "asked" => open.insert(request),
+                    _ => open.remove(request),
+                };
+            }
+            // A session that ended answers nothing more.
+            open.iter().any(|request| {
+                let (process, _) = request.split_once(' ').unwrap();
+                std::path::Path::new("/proc").join(process).exists()
+            })
+        };
+        loop {
+            self.wait("the answers", || !waits());
+            self.pump(Duration::from_millis(300));
+            if !waits() {
+                return;
+            }
+        }
+    }
     /// The owner reports a change: actions are disabled until it was read again.
     fn owner_changes(&self, action: &str) {
         self.set("hold-reads", "");
@@ -1319,7 +1350,7 @@ fn a_refresh_without_changes_keeps_every_widget_and_reads_details_once() {
                 .is_some_and(|refresh| refresh.is_sensitive())
                 && fixture.connected()
         });
-        fixture.pump(Duration::from_millis(300));
+        fixture.at_rest();
     };
     // A yard, then its owner host.
     for (row, details) in [(1, "yard.status"), (0, "host.sync.status")] {

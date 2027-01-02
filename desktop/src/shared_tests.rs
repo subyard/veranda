@@ -315,6 +315,11 @@ fn after_a_save_for_all_every_host_is_read_again() {
     shared.changing(&key("local"));
     waits.server = Server::NotAsked;
     let asked = shared.draft(&model, &key("local"), NAME);
+    assert!(asked.is_empty(), "nobody asks in the middle");
+    let asked = shared.ended(&model, &key("local"), &take_shared(), End::Done, false);
+    assert!(asked.is_empty());
+    let asked = shared.follow(&model, false);
+    assert_eq!(asked.len(), 1);
     let look = shared.answered(&asked[0].host, asked[0].number, Ok(waits));
     assert!(matches!(look, Then::Look(look) if look.ask.server && !look.ask.unsent));
     let removal = save_for_all(NAME, None);
@@ -352,7 +357,8 @@ fn a_newer_question_asks_for_all_that_the_last_one_did() {
     let mut shared = page(&model, &[follows(), follows()]);
     let request = save_for_all(NAME, Some("z"));
     let late = shared.ended(&model, &here, &request, End::NotDone, false);
-    let asked = shared.draft(&model, &here, NAME);
+    let newer = [&here, &there].map(|key| shared.ask_with(key, VALUES, Host::ask_values));
+    let asked = newer.map(Option::unwrap);
     let needs = |ask: AlsoAsk| (ask.server, ask.applied, ask.unsent);
     let both: Vec<_> = asked.iter().map(|it| (&it.host, needs(it.ask))).collect();
     let (full, look) = ((true, true, true), (true, true, false));
@@ -361,7 +367,6 @@ fn a_newer_question_asks_for_all_that_the_last_one_did() {
     assert!(shared.read(&there).is_none(), "only the newer one counts");
     // A host that could not answer still owes it, and is asked when it is back.
     shared.answered(&there, asked[1].number, Err("Away.".into()));
-    shared.drop_draft();
     let lost = Err(NativeError::new("ssh_timeout", ""));
     model.update(&Some("a".into()), lost);
     assert!(shared.follow(&model, false).is_empty());
@@ -683,6 +688,265 @@ fn a_save_for_all_reads_the_host_once_more_and_stops_if_it_changed() {
     );
     shared.drop_draft();
     assert_eq!(shared.for_all(&here, &shown), ForAll::No);
+}
+
+/// What happens around a dialog of this computer, `H`. The other host is `B`.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Opens,
+    /// The window draws once more.
+    Draws,
+    /// The window reads the host itself, and its read ends.
+    Reads(&'static str),
+    HasRead(&'static str),
+    /// The connection is gone, and there again while the window still reads the host.
+    Lost(&'static str),
+    Returns(&'static str),
+    Changing(&'static str),
+    /// An operation ends that changes nothing on the server, while the page is closed or open.
+    Ends(&'static str),
+    EndsOnPage(&'static str),
+    EndsForAll(&'static str),
+    /// The setting gets another value there, and the window shows it.
+    Moves,
+    /// The page asks the host.
+    Asks(&'static str),
+    /// To the last question, or to the first one.
+    Answers(&'static str),
+    Fails(&'static str),
+    AnswersFirst(&'static str),
+}
+const H: &str = "local";
+const B: &str = "a";
+
+struct Dialog {
+    model: Model,
+    shared: SharedHosts,
+    asked: Vec<Question>,
+    /// What the setting is now.
+    value: &'static str,
+}
+impl Dialog {
+    /// Returns how many questions were sent, with those of the next draw.
+    fn step(&mut self, step: Step) -> usize {
+        let before = self.asked.len();
+        let mut asked = vec![];
+        let mut answer = |name: &str, first: bool, read| {
+            let mut questions = self.asked.iter().filter(|it| it.host == key(name));
+            let question = if first {
+                questions.next()
+            } else {
+                questions.next_back()
+            };
+            let question = question.unwrap();
+            self.shared.answered(&question.host, question.number, read);
+        };
+        let connection = |name: &str| key(name).0;
+        let now = || {
+            Ok(read(&[
+                (Place::Default, "off"),
+                (Place::Shared, self.value),
+            ]))
+        };
+        match step {
+            Step::Opens => asked = self.shared.draft(&self.model, &key(H), NAME),
+            Step::Draws => {}
+            Step::Reads(name) | Step::Returns(name) => {
+                let id = connection(name);
+                if matches!(step, Step::Returns(_)) {
+                    self.model.update(&id, Ok(fleet(id.clone())));
+                }
+                let mut hosts = self.model.hosts.iter_mut();
+                hosts.find(|host| host.connection == id).unwrap().phase = Phase::Reading;
+            }
+            Step::HasRead(name) => {
+                let id = connection(name);
+                self.model.update(&id, Ok(fleet(id.clone())));
+            }
+            Step::Lost(name) => {
+                let error = NativeError::new("ssh_timeout", "");
+                self.model.update(&connection(name), Err(error));
+            }
+            Step::Changing(name) => self.shared.changing(&key(name)),
+            Step::Ends(name) | Step::EndsOnPage(name) | Step::EndsForAll(name) => {
+                let request = match step {
+                    Step::EndsForAll(_) => save_for_all(NAME, Some("x")),
+                    _ => take_shared(),
+                };
+                let page = matches!(step, Step::EndsOnPage(_));
+                let (model, shared) = (&self.model, &mut self.shared);
+                asked = shared.ended(model, &key(name), &request, End::Done, page);
+            }
+            Step::Asks(name) => asked.extend(self.shared.ask(&key(name), ALL)),
+            Step::Moves => self.value = "y",
+            Step::Answers(name) => answer(name, false, now()),
+            Step::AnswersFirst(name) => answer(name, true, now()),
+            Step::Fails(name) => answer(name, false, Err("Away.".into())),
+        }
+        self.asked.extend(asked);
+        self.asked.extend(self.shared.follow(&self.model, false));
+        self.asked.len() - before
+    }
+    fn shows(&self) -> &'static str {
+        match self.shared.for_all(&key(H), &setting(self.value)) {
+            ForAll::No => "no",
+            ForAll::Reading => "reading",
+            ForAll::Closed(_) => "closed",
+            ForAll::Open { text, .. } if text.contains("Checking a.example") => "B checked",
+            ForAll::Open { text, .. } if text.contains("Nothing is known") => "B unknown",
+            ForAll::Open { .. } => "open",
+        }
+    }
+}
+
+/// Whatever a dialog finds, each host that it names is asked once it can be, and only as often as needed.
+/// The steps before the dialog, then those from there on with the number of questions and what it shows.
+#[test]
+fn a_dialog_waits_for_no_host_that_nobody_asks() {
+    use Step::*;
+    type Case = (
+        &'static str,
+        &'static [Step],
+        &'static [(Step, usize, &'static str)],
+    );
+    #[rustfmt::skip]
+    let cases: [Case; 23] = [
+        ("1 both read", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Draws, 0, "open"),
+        ]),
+        ("2 the window reads H", &[Reads(H)], &[
+            (Opens, 0, "reading"), (HasRead(H), 1, "reading"), (Draws, 0, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("3 H unread after an operation", &[Changing(H), Ends(H)], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("3 the same while the window reads H", &[Changing(H), Ends(H), Reads(H)], &[
+            (Opens, 0, "reading"), (HasRead(H), 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("4 a read of H failed", &[Asks(H), Fails(H)], &[
+            (Opens, 1, "reading"), (Fails(H), 0, "closed"), (Draws, 0, "closed"),
+        ]),
+        ("4 the same while the window reads H", &[Asks(H), Fails(H), Reads(H)], &[
+            (Opens, 0, "reading"), (HasRead(H), 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("5 H away", &[Lost(H)], &[
+            (Opens, 0, "closed"), (Returns(H), 0, "reading"), (HasRead(H), 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("5 H lost after the answer, and back with another value", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (Moves, 0, "closed"),
+            (Returns(H), 0, "closed"), (HasRead(H), 1, "closed"), (Draws, 0, "closed"), (Answers(H), 0, "open"),
+            (Draws, 0, "open"), (Changing(H), 0, "open"), (Ends(H), 0, "open"),
+        ]),
+        ("5 H lost twice before it answers again", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (HasRead(H), 1, "open"),
+            (Lost(H), 0, "closed"), (HasRead(H), 1, "open"), (Draws, 0, "open"), (Answers(H), 0, "open"),
+            (Draws, 0, "open"),
+        ]),
+        ("5 an operation takes the question after the return", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (HasRead(H), 1, "open"),
+            (Changing(H), 0, "open"), (Ends(H), 1, "open"), (Answers(H), 0, "open"), (Draws, 0, "open"),
+        ]),
+        ("6 an operation runs on H", &[Changing(H)], &[
+            (Opens, 0, "reading"), (Ends(H), 1, "reading"), (Draws, 0, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("7 one that the page follows", &[Changing(H)], &[
+            (Opens, 0, "reading"), (EndsOnPage(H), 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("7 one for all hosts", &[Changing(H)], &[
+            (Opens, 0, "reading"), (EndsForAll(H), 2, "reading"), (Answers(H), 0, "B checked"), (Answers(B), 0, "open"),
+        ]),
+        ("8 H asked by the page", &[Asks(H)], &[
+            (Opens, 0, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("9 the answer fails", &[], &[
+            (Opens, 1, "reading"), (Fails(H), 0, "closed"), (Draws, 0, "closed"),
+        ]),
+        ("10 an operation after the answer", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Changing(H), 0, "open"), (Ends(H), 0, "open"),
+        ]),
+        ("11 an operation before the answer", &[], &[
+            (Opens, 1, "reading"), (Changing(H), 0, "reading"), (Ends(H), 1, "reading"),
+            (AnswersFirst(H), 0, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("13 B unread after an operation", &[Changing(B), Ends(B)], &[
+            (Opens, 2, "reading"), (Answers(H), 0, "B checked"), (Answers(B), 0, "open"),
+        ]),
+        ("13 the same while the window reads B", &[Changing(B), Ends(B), Reads(B)], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "B checked"), (HasRead(B), 1, "B checked"), (Answers(B), 0, "open"),
+        ]),
+        ("14 an operation runs on B", &[Changing(B)], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "B checked"), (Ends(B), 1, "B checked"), (Answers(B), 0, "open"),
+        ]),
+        ("15 a read of B failed", &[Asks(B), Fails(B)], &[
+            (Opens, 2, "reading"), (Answers(H), 0, "B checked"), (Fails(B), 0, "B unknown"), (Draws, 0, "B unknown"),
+        ]),
+        ("16 B away", &[Lost(B)], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "B unknown"), (Returns(B), 0, "B checked"),
+            (HasRead(B), 1, "B checked"), (Answers(B), 0, "open"),
+        ]),
+        ("16 B lost while it is asked", &[Asks(B)], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "B checked"), (Lost(B), 0, "B unknown"),
+            (Returns(B), 0, "B checked"), (HasRead(B), 1, "B checked"), (Answers(B), 0, "open"),
+        ]),
+    ];
+    let mut wrong = vec![];
+    for (name, before, after) in cases {
+        let model = model(&[B]);
+        let shared = page(&model, &[follows(), follows()]);
+        let asked = vec![];
+        let mut dialog = Dialog {
+            model,
+            shared,
+            asked,
+            value: "x",
+        };
+        for step in before {
+            dialog.step(*step);
+        }
+        for (step, questions, shows) in after {
+            let now = (dialog.step(*step), dialog.shows());
+            if now != (*questions, *shows) {
+                wrong.push(format!("{name}: {step:?} gives {now:?}"));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A save compares once more. That question can be lost with the connection or to an operation.
+#[test]
+fn a_save_that_waits_for_its_host_is_asked_for_again() {
+    let here = key(H);
+    for again in [false, true] {
+        for steps in [
+            [Step::Changing(H), Step::Ends(H)],
+            [Step::Lost(H), Step::HasRead(H)],
+        ] {
+            let model = model(&[B]);
+            let mut shared = page(&model, &[follows(), follows()]);
+            let asked = shared.draft(&model, &here, NAME);
+            shared.answered(&here, asked[0].number, Ok(follows()));
+            if again {
+                let basis = shared.basis().unwrap();
+                shared.save_again(&here, (NAME, "z"), basis).unwrap();
+            } else {
+                shared.save(&here, "z").unwrap();
+            }
+            let asked = vec![];
+            let mut dialog = Dialog {
+                model,
+                shared,
+                asked,
+                value: "x",
+            };
+            assert_eq!(steps.map(|step| dialog.step(step)), [0, 1], "{steps:?}");
+            let number = dialog.asked[0].number;
+            let then = dialog.shared.answered(&here, number, Ok(follows()));
+            assert!(matches!(then, Then::Save(..)), "{then:?}");
+            assert_eq!(dialog.step(Step::Draws), 0);
+        }
+    }
 }
 
 /// "Did not reach" is said only of what the Git server lacks, and follows the host.

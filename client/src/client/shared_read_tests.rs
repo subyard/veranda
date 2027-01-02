@@ -455,6 +455,20 @@ mod engines {
             .env("GIT_SSH_COMMAND", "/bin/false");
         command
     }
+    /// The load, and what the processes of a host wait for.
+    fn seen(home: &Path) -> String {
+        let script =
+            "cat /proc/loadavg; ps axeww -o pid,ppid,stat,wchan:32,etimes,args | grep -F \"$0\"";
+        let home = format!("HOME={}", home.display());
+        // Its own lines match too, so it has none of the variables of the test run.
+        let mut command = Command::new("sh");
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+        let output = command.args(["-c", script, &home]).output();
+        output.map_or_else(
+            |error| error.to_string(),
+            |it| String::from_utf8_lossy(&it.stdout).into(),
+        )
+    }
     fn machines(root: &Path, engines: [&str; 2]) -> Vec<Machine> {
         let machine = |(at, engine): (usize, &str)| {
             let store = OwnerFixture::new();
@@ -529,7 +543,20 @@ mod engines {
                 unsent: true,
                 ..AlsoAsk::default()
             };
-            let read = self.machines[at].client.shared_host(None, ask);
+            let home = self.root.join(format!("host-{at}/home"));
+            let (answered, waits) = mpsc::channel::<()>();
+            let (read, seen) = std::thread::scope(|scope| {
+                let late = Err(mpsc::RecvTimeoutError::Timeout);
+                let watch = scope.spawn(move || {
+                    (waits.recv_timeout(Duration::from_millis(4500)) == late).then(|| seen(&home))
+                });
+                let read = self.machines[at].client.shared_host(None, ask);
+                drop(answered);
+                (read, watch.join().ok().flatten())
+            });
+            if let (Err(_), Some(seen)) = (&read, seen) {
+                eprintln!("half a second before the limit of a query:\n{seen}");
+            }
             read.map_err(|error| error.message)
         }
         fn row(&self, at: usize) -> (State, String, Option<Action>) {
@@ -626,7 +653,7 @@ mod engines {
                 hosts[at].changing();
                 let plan = trial.plan(at, request).unwrap();
                 assert_eq!(trial.execute(at, &plan), "done", "{request:?}");
-                for (host, number) in ended(&key(at), request, true, hosts) {
+                for (host, number) in ended(&key(at), request, true, true, hosts) {
                     let at = usize::from(host == key(1));
                     assert!(hosts[at].answered(number, trial.read(at)));
                 }

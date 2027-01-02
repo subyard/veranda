@@ -369,9 +369,11 @@ impl Model {
         }
     }
 
-    /// Asks for the hosts that were never read, one attempt for each start.
+    /// Asks for the hosts that were never read and are not being read, one attempt for each start.
     pub fn load_missing(&mut self) -> Vec<Load> {
-        self.load_others(|host| host.snapshot.is_none() && host.error.is_none())
+        self.load_others(|host| {
+            host.phase == Phase::Idle && host.snapshot.is_none() && host.error.is_none()
+        })
     }
 
     /// Asks for these hosts in the background. The open one is read by itself.
@@ -1364,5 +1366,30 @@ pub(crate) mod tests {
         assert!(model.hosts[1].error().is_none());
         model.removed("a");
         assert!(!model.loaded(&load, (true, true), read()));
+    }
+
+    #[test]
+    fn a_host_that_was_left_before_its_first_answer_is_read_in_the_background() {
+        let mut model = Model::new(vec![remote()]);
+        model.update(&None, Ok(fleet(None)));
+        model.initialize(None);
+        let far = Some("remote".to_owned());
+        let start = model.load_missing();
+        assert!(model.load_missing().is_empty(), "it is being read");
+        model.select(far.clone(), None);
+        let epoch = model.epoch;
+        let read = || Ok(fleet(Some("remote".into())));
+        assert!(!model.loaded(&start[0], (true, true), read()), "it is open");
+        assert!(model.load_missing().is_empty(), "the open host");
+        model.select(None, None);
+        assert_eq!(
+            model.read_complete(epoch, &far, true, read()),
+            ReadAction::Ignored
+        );
+        let loads = model.load_missing();
+        assert_eq!(loads.len(), 1);
+        assert_eq!(host_state(&model.hosts[1]), HostState::Connecting);
+        assert!(model.loaded(&loads[0], (true, true), read()));
+        assert!(model.load_missing().is_empty());
     }
 }

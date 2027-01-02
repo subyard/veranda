@@ -58,6 +58,8 @@ struct Draft {
     setting: String,
     /// The answer that belongs to what the dialog shows.
     shown: Option<HostRead>,
+    /// An answer is still needed: there was none yet, or the connection was away since.
+    due: bool,
     /// The value that is saved for all as soon as the host was read once more.
     save: Option<String>,
     /// Why the last attempt did not go on.
@@ -215,18 +217,19 @@ impl SharedHosts {
                 continue;
             }
             let back = self.lost.remove(&key);
-            if back && open {
-                self.wanted.insert(key.clone());
+            if back {
+                self.unread(&key);
+                if let Some(draft) = self.draft.as_mut().filter(|draft| draft.host == key) {
+                    draft.due = true;
+                }
+                if open {
+                    self.wanted.insert(key.clone());
+                }
             }
-            let own = self.host(&key).and_then(Host::away);
-            let ready = host.phase == Phase::Idle
-                && host.snapshot.is_some()
-                && own != Some(&Away::Changing);
-            if !ready {
+            if !self.ready(host) {
                 continue;
             }
-            // The dialog names every host, also one whose connection was not there when it opened.
-            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead));
+            let named = self.lacks(&key);
             let stirred = self.stirred.remove(&key);
             // After a change on the Git server a host is read when it is back, whatever is open.
             let owed = back && self.needs.get(&key).is_some_and(|needs| needs.server);
@@ -240,6 +243,36 @@ impl SharedHosts {
             }
         }
         questions
+    }
+    /// The window lets this host be read now.
+    fn ready(&self, host: &model::Host) -> bool {
+        let own = self.host(&HostKey(host.connection.clone()));
+        takes_part(host)
+            && why_away(host).is_none()
+            && host.phase == Phase::Idle
+            && host.snapshot.is_some()
+            && own.is_some_and(|own| own.away() != Some(&Away::Changing))
+    }
+    /// The open dialog lacks the answer of this host, and nothing is under way that brings it. The dialog
+    /// names every host. Of its own it needs one answer, one more after each return of the connection, and
+    /// another one for a save that waits.
+    fn lacks(&self, key: &HostKey) -> bool {
+        let (Some(draft), Some(host)) = (&self.draft, self.host(key)) else {
+            return false;
+        };
+        let own = draft.host == *key;
+        match host.away() {
+            Some(Away::NotRead) => !own || draft.due || draft.save.is_some(),
+            None => own && draft.due,
+            // A failed answer is not asked for again by itself.
+            Some(Away::Checking | Away::Changing | Away::Failed(_)) => false,
+        }
+    }
+    fn unread(&mut self, key: &HostKey) {
+        if let Some(own) = self.hosts.iter_mut().find(|host| host.key == *key) {
+            own.unread();
+            self.changes += 1;
+        }
     }
     /// Another machine may answer behind a changed key, so nothing that was known counts for it.
     fn lose(&mut self, key: &HostKey, why: String, forget: bool) {
@@ -318,9 +351,11 @@ impl SharedHosts {
                 let look = self.ask(key, LOOK);
                 return look.map_or(Then::Nothing, Then::Look);
             }
+            draft.due = false;
             draft.shown = Some(now);
             return Then::Shown;
         };
+        draft.due = false;
         let compared = still(&draft.setting, shown, &now);
         draft.said = texts::still(compared).map(Into::into);
         match compared {
@@ -367,7 +402,8 @@ impl SharedHosts {
                 needs.unsent = false;
             }
         }
-        let asked = ended(key, request, end == End::Done, &mut self.hosts);
+        let (done, asks) = (end == End::Done, page || request.publishes());
+        let asked = ended(key, request, done, asks, &mut self.hosts);
         self.changes += 1;
         let mut questions = vec![];
         for (host, number) in asked {
@@ -375,13 +411,11 @@ impl SharedHosts {
             let away = hosts
                 .find(|other| other.connection == host.0)
                 .and_then(why_away);
-            if page || request.publishes() {
-                let ask = match page || failed && host == *key {
-                    true => self.for_page(&host),
-                    false => ALL,
-                };
-                questions.push(self.question(host.clone(), number, ask));
-            }
+            let ask = match page || failed && host == *key {
+                true => self.for_page(&host),
+                false => ALL,
+            };
+            questions.push(self.question(host.clone(), number, ask));
             if let Some(why) = away {
                 questions.retain(|question| question.host != host);
                 self.lose(&host, why, false);
@@ -401,21 +435,22 @@ impl SharedHosts {
             host: key.clone(),
             setting: setting.into(),
             shown: None,
+            due: true,
             save: None,
             said: old.and_then(|old| old.said),
             looked: false,
             again: false,
         });
-        let answers = |host: &&model::Host| {
-            let read = host.snapshot.is_some() && why_away(host).is_none();
-            takes_part(host) && read && host.phase == Phase::Idle
-        };
-        let keys = model.hosts.iter().filter(answers);
-        let keys: Vec<_> = keys.map(|host| HostKey(host.connection.clone())).collect();
-        let keys = keys
-            .into_iter()
-            .filter(|other| other == key || self.read(other).is_none());
-        let keys: Vec<_> = keys.collect();
+        // A read that failed while the connection works is tried once more.
+        for host in &mut self.hosts {
+            if matches!(host.away(), Some(Away::Failed(_))) && !self.lost.contains(&host.key) {
+                host.unread();
+                self.changes += 1;
+            }
+        }
+        let ready = model.hosts.iter().filter(|host| self.ready(host));
+        let keys = ready.map(|host| HostKey(host.connection.clone()));
+        let keys: Vec<_> = keys.filter(|key| self.lacks(key)).collect();
         keys.iter()
             .filter_map(|key| self.ask_with(key, VALUES, Host::ask_values))
             .collect()
@@ -450,6 +485,7 @@ impl SharedHosts {
             host: key.clone(),
             setting: setting.into(),
             shown: Some(*basis),
+            due: false,
             save: Some(value.into()),
             said: None,
             looked: true,

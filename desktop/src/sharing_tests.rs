@@ -186,7 +186,7 @@ fn hosts_stand_side_by_side_and_a_row_asks_its_own_host() {
     assert!(!fixture.marked());
 
     // At rest no host is read.
-    fixture.pump(Duration::from_millis(500));
+    fixture.at_rest();
     fixture.set("requests", "");
     fixture.pump(Duration::from_secs(3));
     assert_eq!(
@@ -489,6 +489,65 @@ fn a_review_again_gives_way_to_another_dialog() {
         fixture.shows("The setting has changed on this host since this dialog was opened.")
     });
     assert_eq!(fixture.find::<adw::EntryRow>().text(), "ask");
+}
+
+/// The host of the dialog is being read when it opens, as after a change that the host reports.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_opened_during_a_read_says_what_all_hosts_would_get() {
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(0);
+    fixture.wait("the object", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    // The owner answers one request after the other, so the settings have to be there before.
+    fixture.edit(TITLE);
+    fixture.leave();
+    fixture.set("hold-reads", "");
+    fixture.button("Refresh").unwrap().emit_clicked();
+    fixture.edit(TITLE);
+    fixture.says("The host is being checked…");
+    fixture.unset("hold-reads");
+    fixture.wait("what the other host gets", || {
+        fixture.shows(&format!("{FAR} takes the value"))
+    });
+}
+
+/// The dialog of a setting waits for an operation on its host. That one ends without being sent, and the
+/// dialog goes on by itself.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_dialog_goes_on_when_an_operation_is_not_sent() {
+    let hosts = json!({"here": follows("prompt"), "far": follows("prompt")});
+    let fixture = Fixture::sharing(hosts, &[FAR]);
+    fixture.select(2);
+    fixture.wait("the server", || {
+        fixture.page() == FAR && fixture.connected()
+    });
+    // Its settings are there before the operation runs.
+    fixture.edit(TITLE);
+    fixture.wait("the answer", || {
+        fixture.shows("This computer takes the value")
+    });
+    fixture.leave();
+    fixture.select(3);
+    fixture.wait("its yard", || {
+        fixture.page().starts_with(&format!("{FAR} / "))
+    });
+    fixture.asks(NO_HELPER, &[(PROMPT, &invented())]);
+    fixture.click("Stop…");
+    fixture.confirm("Stop yard");
+    fixture.asked(&format!("Administrator password of {FAR}"));
+    fixture.select(2);
+    fixture.edit(TITLE);
+    fixture.says("The host is being checked…");
+    fixture.set("stream-lost", "");
+    fixture.wait("the end", || fixture.shows("Not started: Stop yard"));
+    fixture.wait("the answer", || {
+        fixture.shows("This computer takes the value")
+    });
+    fixture.unset("stream-lost");
 }
 
 /// Nobody knows how the save ended. What is known of its host is told all the same.

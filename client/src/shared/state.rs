@@ -386,9 +386,11 @@ impl HostRead {
 /// Why there is no current answer of a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Away {
+    /// There is no current answer, and no question is on its way.
     NotRead,
     /// An operation runs on it.
     Changing,
+    /// The question with the last number was handed out, and its answer is awaited.
     Checking,
     Failed(String),
 }
@@ -458,6 +460,16 @@ impl Host {
         self.received |= received;
         self.looked = false;
         self.drop_read(Away::Checking)
+    }
+    /// The last answer counts no more, and nobody is asked now. What the Git server said still counts.
+    pub fn unread(&mut self) {
+        self.drop_read(Away::NotRead);
+    }
+    /// The same after an operation of its own on the host, see [`Self::ask_after`].
+    pub(super) fn unread_after(&mut self, received: bool) {
+        self.received |= received;
+        self.looked = false;
+        self.unread();
     }
     /// The host does not answer any more, so its last answer is an earlier one.
     pub fn lost(&mut self, why: String) {

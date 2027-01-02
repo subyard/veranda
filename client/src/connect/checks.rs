@@ -247,6 +247,12 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         .listed
         .map_or(Access::Unknown, |listed| listed.access(fingerprint));
     let refused = matches!(facts.login, Some(Ok(Login::KeyRefused)));
+    // A key that is not here any more cannot be let in.
+    let here = facts.keys.is_none_or(|keys| keys.has(fingerprint));
+    let allow = || match here {
+        true => Repair::AllowComputer,
+        false => Repair::CreateKey,
+    };
     match access {
         Access::Stale => failed(
             id,
@@ -256,12 +262,12 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         Access::Changed => failed(
             id,
             "Someone changed the entry of this computer in the yard.",
-            Repair::AllowComputer,
+            allow(),
         ),
         Access::NotListed => failed(
             id,
             "The yard does not accept the key of this computer yet.",
-            Repair::AllowComputer,
+            allow(),
         ),
         Access::Active if refused => failed(
             id,
@@ -271,7 +277,7 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         Access::Unknown if refused => failed(
             id,
             "The yard refused the key of this computer.",
-            Repair::AllowComputer,
+            allow(),
         ),
         Access::Active => unknown(
             id,

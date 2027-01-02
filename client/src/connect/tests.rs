@@ -2266,6 +2266,11 @@ fn another_key_is_offered_if_the_agent_lacks_that_of_the_way_and_is_never_taken_
     assert_eq!(only_file.keys[0].holder, Holder::File(file));
     let checks = check(&only_file, "active", Running::Yes, refused());
     assert_eq!(checks[1].repair, None);
+    // Nor can a key be let in that is gone. Another one is made only by the button that says so.
+    let gone = check(&only_file, "other", Running::Yes, refused());
+    assert_eq!(gone[1].repair, Some(Repair::CreateKey));
+    let here = check(&find(&[&own], 0), "other", Running::Yes, refused());
+    assert_eq!(here[1].repair, Some(Repair::AllowComputer));
     let made = keys::create(&veranda).unwrap();
     let checks = check(&find(&[], 1), "active", Running::Yes, refused());
     assert_eq!(checks[1].repair, Some(Repair::UseKey(made)));

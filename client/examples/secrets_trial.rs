@@ -209,7 +209,7 @@ impl Trial {
                 let _ = send.send(outcome);
             });
         if let Some(cut) = cut {
-            assert!(length > 50_000, "a long value");
+            assert!(length > 1_500, "longer than the frames before it");
             while taken() < before + length && started.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(1));
             }

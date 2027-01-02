@@ -410,6 +410,14 @@ const CONSEQUENCES: &[(&str, &str)] = &[
         "materialize authorized active credential heads",
         "Hands the stored values to what uses them on this host.",
     ),
+    (
+        "atomically replace only verified mode-0600 consumer files",
+        "Replaces only files that Subyard wrote for this and has checked.",
+    ),
+    (
+        "materialize the approved credential consumer github-app-key in zone global",
+        "Hands the stored key to GitHub access on this host.",
+    ),
     // Projects.
     (
         "create one independent project copy with the prepared source",

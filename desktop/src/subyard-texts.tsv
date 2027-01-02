@@ -104,6 +104,9 @@ remove project registration after verified cleanup	Takes the project off the lis
 remove project registration after verified cleanup and keep the project workspace	Takes the project off the list and keeps its files.
 remove only the prepared owned project bind device without deleting the host directory	Closes the folder of the host to the yard. The folder itself stays.
 # Access and secrets
+materialize authorized active credential heads	Hands the stored values to what uses them on this host.
+atomically replace only verified mode-0600 consumer files	Replaces only files that Subyard wrote for this and has checked.
+materialize the approved credential consumer github-app-key in zone global	Hands the stored key to GitHub access on this host.
 let the computer with ssh-ed25519 key SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA into yard default as dev, labelled "laptop", through this host's SSH relay (source 127.0.0.1,::1) and without agent forwarding
 take access to yard default from ssh-ed25519 key SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, labelled "laptop"; SSH connections that are already open stay until they close
 add encrypted credential "example"

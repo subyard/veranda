@@ -192,6 +192,8 @@ fn herdr_gets_a_yard_after_the_yard_let_this_computer_in() {
     f.app_picture("connected");
     f.click("Open Herdr");
     f.wait("Herdr opens", || f.root.join("herdr-opened").exists());
+    // The window hears of it a moment later and is busy until then.
+    f.pump(Duration::from_millis(300));
 
     f.choose("Herdr", "Disconnect this computer…");
     f.wait("the question", || {

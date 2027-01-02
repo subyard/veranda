@@ -1418,14 +1418,13 @@ impl Window {
                         self.verify();
                     }
                     self.state.borrow_mut().outcome(id, &event.state);
+                    self.recheck.set(RECHECKS);
+                    self.save_state();
                     self.shared_ended(match event.state == "completed" {
                         true => End::Done,
                         false if ran => End::NotDone,
                         false => End::NotStarted,
                     });
-                    self.recheck.set(RECHECKS);
-                    self.save_state();
-                    self.render();
                 }
             }
         }

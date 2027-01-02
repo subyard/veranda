@@ -498,26 +498,27 @@ impl Window {
         let host = HostKey(key.connection.clone());
         self.shared.borrow_mut().changing(&host);
     }
-    /// It ended, or it never started.
+    /// It ended, or it never started. The window is drawn: only then an open dialog asks for what it lacks
+    /// now.
     pub(super) fn shared_ended(&self, end: End) {
         let ended = self.operation.borrow().as_ref().map(|operation| {
             let yard = operation.scope.yard.clone();
             let request = Request::of(yard, &operation.command, &operation.arguments);
             (HostKey(operation.key.connection.clone()), request)
         });
-        let Some((host, request)) = ended else {
-            return;
-        };
-        if end == End::Done {
-            self.saved_for_all(&host, &request);
+        if let Some((host, request)) = ended {
+            if end == End::Done {
+                self.saved_for_all(&host, &request);
+            }
+            let page = self.front.get() == Front::Shared;
+            let questions = {
+                let model = self.model.borrow();
+                let mut shared = self.shared.borrow_mut();
+                shared.ended(&model, &host, &request, end, page)
+            };
+            self.ask_shared(questions);
         }
-        let page = self.front.get() == Front::Shared;
-        let questions = {
-            let model = self.model.borrow();
-            let mut shared = self.shared.borrow_mut();
-            shared.ended(&model, &host, &request, end, page)
-        };
-        self.ask_shared(questions);
+        self.render();
     }
 
     /// "Take the shared version" on the page of a host.

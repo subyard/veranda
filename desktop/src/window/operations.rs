@@ -1309,8 +1309,9 @@ impl Window {
                 }
                 if ended {
                     self.shared_ended(End::NotStarted);
+                } else {
+                    self.render();
                 }
-                self.render();
                 self.withdraw_close_question();
             }
             Update::Discarded { request, result } => {

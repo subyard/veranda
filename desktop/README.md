@@ -276,6 +276,7 @@ for check in \
   sharing::a_save_for_all_that_is_reviewed_again_is_compared_with_its_dialog \
   sharing::a_review_again_gives_way_to_another_dialog \
   sharing::a_dialog_opened_during_a_read_says_what_all_hosts_would_get \
+  sharing::a_dialog_goes_on_when_an_operation_is_not_sent \
   sharing::an_unknown_end_of_a_save_says_what_waits_on_its_host \
   sharing::the_place_to_save_decides_anew_whether_there_is_something_to_save \
   sharing::a_review_reads_its_own_host_again \

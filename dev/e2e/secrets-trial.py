@@ -34,7 +34,7 @@ def revisions(keys):
 
 def of_name(keys, name):
     chosen = [entry for entry in revisions(keys).values() if entry[1]["label"] == name]
-    parents = {parent for _, value in chosen for parent in value["parents"]}
+    parents = {parent for _, value in chosen for parent in value["parents"] or ()}
     heads = [entry for entry in chosen if entry[1]["revisionId"] not in parents and entry[1]["state"] == "active"]
     print(f"ledger {name}: secrets {len({value['credentialId'] for _, value in chosen})} "
           f"revisions {len(chosen)} active heads {len(heads)}")

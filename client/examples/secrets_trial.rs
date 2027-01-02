@@ -115,15 +115,15 @@ fn say_progress(progress: &Progress) {
     println!("next {:?}", progress.next());
 }
 
-/// Every ssh process of this one: the session and the stream.
-fn end_connections() -> usize {
+/// The ssh processes of this one: the session and the stream.
+fn connections() -> Vec<u32> {
     let parent = |pid: u32| -> Option<(String, u32)> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let (name, rest) = stat.split_once('(')?.1.rsplit_once(')')?;
         Some((name.into(), rest.split_whitespace().nth(1)?.parse().ok()?))
     };
     let own = std::process::id();
-    let mut ended = 0;
+    let mut found = vec![];
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let Some(pid) = entry
             .file_name()
@@ -139,18 +139,30 @@ fn end_connections() -> usize {
             above = parent(above).map_or(0, |(_, next)| next);
         }
         if name == "ssh" && above == own {
-            let pid = pid.to_string();
-            ended += usize::from(
-                Command::new("kill")
-                    .args(["-KILL", &pid])
-                    .status()
-                    .is_ok_and(|status| status.success()),
-            );
+            found.push(pid);
         }
     }
-    ended
+    found
 }
-
+fn end_connections() -> usize {
+    let end = |pid: &u32| {
+        let mut kill = Command::new("kill");
+        kill.args(["-KILL", &pid.to_string()]);
+        kill.status().is_ok_and(|status| status.success())
+    };
+    connections().iter().filter(|pid| end(pid)).count()
+}
+/// The bytes that the connections took in so far, those to send among them.
+fn taken() -> u64 {
+    let of = |pid: &u32| {
+        let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+        io.lines()
+            .find_map(|line| line.strip_prefix("rchar: "))?
+            .parse::<u64>()
+            .ok()
+    };
+    connections().iter().filter_map(of).sum()
+}
 struct Trial {
     client: Arc<Client>,
     server: Server,
@@ -184,15 +196,24 @@ impl Trial {
         }
         Ok(())
     }
-    /// Confirms once. With `cut` the connections end that many milliseconds later.
+    /// Confirms once. With `cut` the connections end that many milliseconds after ssh took the value,
+    /// which is long enough to be told from everything else.
     fn confirm(&self, stream: Box<Plan>, value: Secret, cut: Option<u64>) -> bool {
         let (send, told) = mpsc::channel();
         let started = Instant::now();
+        let (length, before) = (value.len() as u64, taken());
         self.client
-            .confirm(stream, Some(value), move |Told { outcome, .. }| {
+            .confirm(stream, Some(value), move |Told { outcome, event }| {
+                let follow_ups = event.map(|event| event.follow_ups);
+                println!("follow-ups {follow_ups:?}");
                 let _ = send.send(outcome);
             });
         if let Some(cut) = cut {
+            assert!(length > 50_000, "a long value");
+            while taken() < before + length && started.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            println!("taken after {}", started.elapsed().as_millis());
             std::thread::sleep(Duration::from_millis(cut));
             println!("connections ended {}", end_connections());
         }
@@ -314,6 +335,8 @@ impl Trial {
             "enable" => profile_setup::enable("github"),
             "git-on" => git().turn_on.expect("the choice is offered"),
             "git-off" => git().turn_off.expect("the choice is offered"),
+            "materialize" => ("keys".into(), vec!["materialize".into(), "global".into()]),
+            "materialize-all" => ("keys".into(), vec!["materialize".into(), "--all".into()]),
             "apply" => git().apply.expect("an operation applies it"),
             _ => panic!("unknown operation"),
         };

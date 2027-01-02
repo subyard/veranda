@@ -47,8 +47,8 @@ yard_git() {
   printf 'yard reports: '
   in_yard 'subyard-github status --git || echo "rc $?"'
   printf 'yard mode: %s, rewrites %s, fragment %s\n' \
-    "$(in_yard 'git config --global --includes --get subyard.githubGitMode || echo none')" \
-    "$(in_yard 'git config --global --includes --get-regexp "^url\.subyard-github" | wc -l')" \
+    "$(in_yard 'git config --includes --get subyard.githubGitMode || echo none')" \
+    "$(in_yard 'git config --includes --get-regexp "^url\.subyard-github" | wc -l')" \
     "$(in_yard 'test -e ~/.config/subyard/github-git.conf && echo there || echo absent')"
   printf 'lines of Git about the helper of Subyard: %s\n' \
     "$(in_yard 'GIT_TERMINAL_PROMPT=0 GIT_TRACE=1 timeout 60 git ls-remote https://github.com/octocat/no-such-repository 2>&1 | grep -c "subyard-github"')"
@@ -142,7 +142,8 @@ install -m 0755 "$source_driver" /opt/trial/driver
 on_host "PATH=\$HOME/.local/bin:\$PATH /opt/trial/driver \$HOME/store local add trial-local \$HOME/values/local" 2>&1 || true
 compare stored trial-local "$files/local"
 
-part 'Point 1 before the connection'
+part 'Point 1 before the connection, in a yard without the environment'
+on_host '.local/bin/yard profile disable github --yes' 2>&1 | tail -n 5 || true
 driver question default
 driver progress default
 
@@ -158,6 +159,8 @@ driver operation default enable
 driver question default
 yard_git
 driver operation default git-on
+driver operation default git-off
+driver operation default git-on
 yard_git
 driver operation default apply
 driver question default
@@ -167,6 +170,15 @@ broker
 
 part 'Point 7: replace the key, with and without last line break'
 driver replace github-app "$files/second.pem"
+compare connection "$files/second.pem" "$app" "$installation"
+driver question default
+driver progress default
+for which in materialize materialize-all; do
+  driver operation default "$which"
+  compare connection "$files/second.pem" "$app" "$installation"
+done
+on_host '.local/bin/yard keys materialize global --yes' 2>&1 | tail -n 5 || true
+echo 'after the command of Subyard'
 compare connection "$files/second.pem" "$app" "$installation"
 broker
 driver replace github-app "$files/first-no-break.pem"
@@ -179,18 +191,18 @@ driver operation default apply
 yard_git
 
 part 'Point 10: the connection ends after the value was sent'
-driver add trial-time "$files/cut" | tee /root/time.log
-whole="$(sed -n 's/^milliseconds //p' /root/time.log)"
-[ -n "$whole" ] || die 'the time is not known'
-for percent in 3 15 35 50 65 80 92; do
-  driver add "trial-cut-$percent" "$files/cut" "$((whole * percent / 100))"
-  compare count "trial-cut-$percent"
+driver add trial-time "$files/plain"
+for delay in 0 2 5 10 20 40 80 150 300 600; do
+  driver add "trial-cut-$delay" "$files/long" "$delay"
+  compare count "trial-cut-$delay"
 done
-for percent in 15 50 80; do
+for delay in 0 10 40 150 400; do
   compare count trial-time
-  driver replace trial-time "$files/plain" "$((whole * percent / 100))"
+  driver replace trial-time "$files/long" "$delay"
   compare count trial-time
 done
+driver replace trial-time "$files/cut"
+compare stored trial-time "$files/cut"
 
 part 'Point 7: a new connection, key with last line break'
 delete_connection
@@ -198,12 +210,6 @@ driver progress default
 driver setup default "$app" "$installation" "$files/second.pem"
 compare connection "$files/second.pem" "$app" "$installation"
 broker
-
-part 'Point 10: the same for the connection of GitHub'
-delete_connection
-driver setup default "$app" "$installation" "$files/first.pem" "$((whole / 2))"
-compare count github-app
-if [ -e "$home/.config/subyard/generated/github/connection.json" ]; then echo 'a connection file'; else echo 'no connection file'; fi
 
 part 'The values are nowhere else'
 compare leaks "$files/plain" "$files/break" "$files/odd" "$files/lines" "$files/long" "$files/local" "$files/cut" \

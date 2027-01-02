@@ -130,9 +130,16 @@ impl<T> Jobs<T> {
         }
         // What was done needs the last word of Herdr. After another job it would start it again.
         let ask = matches!(job, Job::Connect { .. } | Job::RemoveMachine { .. });
+        let ends = matches!(job, Job::EndService);
+        // One service of Herdr serves all yards, so an older press in any of them would start it again.
+        if let Some(wish) = self.wish.as_mut().filter(|_| ends) {
+            (wish.ask, wish.pressed, wish.says) = (false, false, None);
+        }
         match &mut self.wish {
+            // A press from before this end knows nothing of what the job reports, so that stays.
             Some(wish) if wish.key == key => {
                 wish.ask |= ask;
+                wish.pressed = false;
                 wish.read = true;
             }
             // The user has gone to another yard.

@@ -64,6 +64,47 @@ fn a_press_counts_for_its_yard_and_its_read() {
 }
 
 #[test]
+fn a_press_from_before_the_end_of_a_job_leaves_what_it_reported() {
+    let (web, mut jobs) = (yard("web"), Jobs::<&str>::default());
+    for job in [Job::CreateKey, Job::EndService] {
+        let ends = matches!(job, Job::EndService);
+        // Before its start, while a look for the page runs, and before its end.
+        for early in [true, false] {
+            let (old, ..) = page(&mut jobs, &web).unwrap();
+            if early {
+                jobs.press(&web);
+                assert!(page(&mut jobs, &web).is_none());
+            }
+            let serial = jobs.start(web.clone(), job.clone(), None).unwrap();
+            assert_eq!(jobs.looked(old), None);
+            if !early {
+                jobs.press(&web);
+            }
+            jobs.ended(serial, false);
+            let (look, _, ask) = jobs.look().unwrap();
+            assert_eq!(ask, !ends);
+            assert_eq!(jobs.looked(look), Some((web.clone(), false)));
+        }
+    }
+    jobs.press(&web);
+    let (look, _, ask) = page(&mut jobs, &web).unwrap();
+    assert!(ask && jobs.looked(look).unwrap().1, "a later one counts");
+}
+
+#[test]
+fn no_older_press_in_another_yard_starts_the_ended_service() {
+    let (web, api, mut jobs) = (yard("web"), yard("api"), Jobs::<&str>::default());
+    let serial = jobs.start(web, Job::EndService, None).unwrap();
+    jobs.left(Some(&api));
+    jobs.press(&api);
+    jobs.ended(serial, true);
+    assert!(jobs.look().is_none(), "the page is not read yet");
+    let (look, _, ask) = page(&mut jobs, &api).unwrap();
+    assert!(!ask);
+    assert_eq!(jobs.looked(look), Some((api, false)));
+}
+
+#[test]
 fn a_page_has_one_look_and_the_newer_wishes_one_more() {
     let (web, mut jobs) = (yard("web"), Jobs::default());
     let (first, ..) = page(&mut jobs, &web).unwrap();

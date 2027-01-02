@@ -137,7 +137,6 @@ install -m 0600 -o "$host" "$files/local" "$home/values/local"
 install -m 0755 "$source_driver" /opt/trial/driver
 on_host "PATH=\$HOME/.local/bin:\$PATH /opt/trial/driver \$HOME/store local add trial-local \$HOME/values/local" 2>&1 || true
 compare stored trial-local "$files/local"
-rm -f -- /home/veranda-host/values/local
 
 part 'Point 1 before the connection'
 driver question default

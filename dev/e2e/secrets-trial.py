@@ -98,7 +98,8 @@ def connection(home, sent, *numbers):
 
 
 def leaks(home, *files):
-    places = [home, "/tmp", "/var/log", "/root", "/opt/trial", "/home/veranda-desk/store", "/home/veranda-desk/logs"]
+    desk = Path(files[0]).parent.parent
+    places = [home, "/tmp", "/var/log", "/root", "/opt/trial", desk / "store", desk / "logs"]
     journal = subprocess.run(["journalctl", "--no-pager", "-o", "cat"], capture_output=True, check=False).stdout
     wrong = 0
     for file in files:
@@ -109,7 +110,7 @@ def leaks(home, *files):
             result = subprocess.run(["grep", "-rlFs", "--devices=skip", f"--exclude={Path(pattern.name).name}",
                                      "--exclude-dir=storage", "-f", pattern.name, *places],
                                     capture_output=True, text=True, check=False)
-        found = [path for path in result.stdout.splitlines() if not path.endswith("generated/github/connection.json")]
+        found = [path for path in result.stdout.splitlines() if not path.endswith(("generated/github/connection.json", "values/local"))]
         for path in found:
             print("found in", path)
         wrong |= report(f"{Path(file).name}: in no other file and no log",

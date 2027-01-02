@@ -375,8 +375,8 @@ this computer was let in, the start after the stop of a restart. Only the same p
 What follows a job belongs to it, and only its own success leads there. A yard has one look at a time; newer wishes
 wait and make one more. "Check again" lets one look ask Herdr: that of its own yard, after its next read. Leaving the
 yard or a failed read ends that, and what waited. A name that is given while the look after the first try still runs
-waits for its end. A press from before the end of a job does not clear what the job
-reported, and after "End service…" it does not ask Herdr, in any yard.
+waits for its end. A press from before the end of a job does not clear a problem that
+the job reported, and after "End service…" it does not ask Herdr, in any yard.
 [`window/linking.rs`](../desktop/src/window/linking.rs) asks the questions and remembers each yard for itself.
 
 A pairing link has a plan like any other (`Operation::pair`). Orca has to answer before the confirmed plan is

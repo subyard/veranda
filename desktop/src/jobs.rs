@@ -122,7 +122,8 @@ impl<T> Jobs<T> {
         Some(serial)
     }
     /// The end of a job. A look at what it did comes next.
-    pub fn ended(&mut self, serial: u64, done: bool) -> Option<(StateKey, Job)> {
+    /// `reported` is whether its row now says what is wrong.
+    pub fn ended(&mut self, serial: u64, done: bool, reported: bool) -> Option<(StateKey, Job)> {
         let running = self.job.take_if(|running| running.serial == serial)?;
         let Running { key, job, then, .. } = running;
         if let Some(then) = then.filter(|_| done) {
@@ -136,10 +137,10 @@ impl<T> Jobs<T> {
             (wish.ask, wish.pressed, wish.says) = (false, false, None);
         }
         match &mut self.wish {
-            // A press from before this end knows nothing of what the job reports, so that stays.
+            // A press from before this end knows nothing of what the job reported, so that stays.
             Some(wish) if wish.key == key => {
                 wish.ask |= ask;
-                wish.pressed = false;
+                wish.pressed &= !reported;
                 wish.read = true;
             }
             // The user has gone to another yard.
@@ -182,9 +183,9 @@ impl<T> Jobs<T> {
         (!look.outdated).then_some((look.of.key, look.of.pressed))
     }
 
-    /// What follows an operation that ended, in place of what waited before.
+    /// What follows an operation that ended, in place of what waited before. Without it that stays.
     pub fn follow(&mut self, next: Option<(StateKey, T)>) {
-        self.next = next;
+        self.next = next.or(self.next.take());
     }
     pub fn next(&self) -> Option<&T> {
         self.next.as_ref().map(|(_, next)| next)

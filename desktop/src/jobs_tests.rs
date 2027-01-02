@@ -19,20 +19,20 @@ fn only_the_success_of_its_own_job_leads_on() {
     let first = jobs.start(web.clone(), Job::CreateKey, None).unwrap();
     // It could not start, so nothing follows when the other one ends.
     assert_eq!(jobs.start(web.clone(), Job::EndService, Some("stop")), None);
-    assert!(jobs.ended(first, true).is_some());
+    assert!(jobs.ended(first, true, false).is_some());
     assert_eq!(jobs.next(), None);
     jobs.left(None);
 
     let failed = jobs.start(web.clone(), Job::EndService, Some("stop"));
-    assert!(jobs.ended(failed.unwrap(), false).is_some());
+    assert!(jobs.ended(failed.unwrap(), false, true).is_some());
     assert_eq!(jobs.next(), None);
     jobs.left(None);
 
     let own = jobs.start(web.clone(), Job::EndService, Some("stop"));
     let own = own.unwrap();
-    assert!(jobs.ended(first, true).is_none());
+    assert!(jobs.ended(first, true, false).is_none());
     assert_eq!(jobs.next(), None);
-    jobs.ended(own, true);
+    jobs.ended(own, true, false);
     assert_eq!(jobs.take_next(), Some((web, "stop")));
 }
 
@@ -80,7 +80,7 @@ fn a_press_from_before_the_end_of_a_job_leaves_what_it_reported() {
             if !early {
                 jobs.press(&web);
             }
-            jobs.ended(serial, false);
+            jobs.ended(serial, false, true);
             let (look, _, ask) = jobs.look().unwrap();
             assert_eq!(ask, !ends);
             assert_eq!(jobs.looked(look), Some((web.clone(), false)));
@@ -92,12 +92,33 @@ fn a_press_from_before_the_end_of_a_job_leaves_what_it_reported() {
 }
 
 #[test]
+fn a_press_counts_after_a_job_that_reported_nothing() {
+    let (web, mut jobs) = (yard("web"), Jobs::<&str>::default());
+    let serial = jobs.start(web.clone(), Job::Device, None).unwrap();
+    jobs.press(&web);
+    jobs.ended(serial, false, false);
+    let (look, _, ask) = jobs.look().unwrap();
+    assert!(ask);
+    assert_eq!(jobs.looked(look), Some((web, true)));
+}
+
+#[test]
+fn an_operation_with_nothing_to_follow_leaves_what_waits() {
+    let (web, mut jobs) = (yard("web"), Jobs::default());
+    jobs.follow(Some((web.clone(), "connect")));
+    jobs.follow(None);
+    assert_eq!(jobs.next(), Some(&"connect"));
+    jobs.follow(Some((web.clone(), "start")));
+    assert_eq!(jobs.take_next(), Some((web, "start")));
+}
+
+#[test]
 fn no_older_press_in_another_yard_starts_the_ended_service() {
     let (web, api, mut jobs) = (yard("web"), yard("api"), Jobs::<&str>::default());
     let serial = jobs.start(web, Job::EndService, None).unwrap();
     jobs.left(Some(&api));
     jobs.press(&api);
-    jobs.ended(serial, true);
+    jobs.ended(serial, true, false);
     assert!(jobs.look().is_none(), "the page is not read yet");
     let (look, _, ask) = page(&mut jobs, &api).unwrap();
     assert!(!ask);
@@ -128,7 +149,7 @@ fn a_job_makes_an_older_look_worthless_and_is_followed_by_one() {
     let (old, ..) = page(&mut jobs, &web).unwrap();
     let job = jobs.start(web.clone(), Job::CreateKey, None).unwrap();
     assert!(page(&mut jobs, &web).is_none(), "a look waits for the job");
-    jobs.ended(job, true);
+    jobs.ended(job, true, false);
     assert!(jobs.look().is_none(), "two looks at the same yard");
     assert_eq!(jobs.looked(old), None);
     let (new, _, ask) = jobs.look().unwrap();

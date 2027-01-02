@@ -260,6 +260,8 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         ),
         Access::Changed => let_in("Someone changed the entry of this computer in the yard."),
         Access::NotListed => let_in("The yard does not accept the key of this computer yet."),
+        // Deleting a key here does not change the list of the yard.
+        Access::Active if refused && !here => failed(id, KEY_NOT_FOUND, Repair::CreateKey),
         Access::Active if refused => failed(
             id,
             "The yard lists the key of this computer but refused it. The key may be locked, or missing in the SSH agent.",

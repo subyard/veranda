@@ -770,7 +770,10 @@ impl Window {
             }
             Answer::Job(outcome) => {
                 let done = matches!(outcome, Outcome::Done(_));
-                let ended = self.linking.jobs.borrow_mut().ended(serial, done);
+                let reported = matches!(outcome, Outcome::Problem(..) | Outcome::Refused(_));
+                let mut jobs = self.linking.jobs.borrow_mut();
+                let ended = jobs.ended(serial, done, reported);
+                drop(jobs);
                 if let Some((key, job)) = ended {
                     if matches!(job, Job::Connect { .. }) {
                         self.linking.with(&key, |memory| memory.refused = None);

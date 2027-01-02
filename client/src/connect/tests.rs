@@ -2257,6 +2257,7 @@ fn another_key_is_offered_if_the_agent_lacks_that_of_the_way_and_is_never_taken_
     for lines in [&[KEY, &own][..], &[&own]] {
         let checks = check(&find(lines, 0), "active", Running::Yes, refused());
         assert_eq!(checks[1].repair, None);
+        assert!(checks[1].cause.unwrap().contains("may be locked"));
     }
     // Nothing else can be used: a file may need a passphrase, except the key that Veranda made.
     let elsewhere = place.path("elsewhere");
@@ -2264,10 +2265,8 @@ fn another_key_is_offered_if_the_agent_lacks_that_of_the_way_and_is_never_taken_
     place.write("elsewhere/id_ed25519.pub", KEY);
     let only_file = Keys::from(&veranda, Some(&elsewhere), listing(&[], 1));
     assert_eq!(only_file.keys[0].holder, Holder::File(file));
-    let checks = check(&only_file, "active", Running::Yes, refused());
-    assert_eq!(checks[1].repair, None);
     // Nor can a key be let in that is not found. Another one is made only by the button that says so.
-    for status in ["other", "changed"] {
+    for status in ["active", "other", "changed"] {
         let gone = check(&only_file, status, Running::Yes, refused());
         assert_eq!(gone[1].repair, Some(Repair::CreateKey));
         assert_eq!(gone[1].cause, Some(checks::KEY_NOT_FOUND));

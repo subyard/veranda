@@ -716,7 +716,11 @@ fn a_key_that_is_gone_is_made_only_by_its_own_button() {
     let f = Fixture::linking(true);
     f.connect_herdr();
     f.agent(None);
-    f.set("access", "[]");
+    // The yard still lists the key.
+    f.set(
+        "login-failure",
+        "dev@127.0.0.1: Permission denied (publickey).\n",
+    );
     f.click("Check again");
     f.wait("the repair", || f.is_open("Create key"));
     assert!(f.button("Allow computer…").is_none());

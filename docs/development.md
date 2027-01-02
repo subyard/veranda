@@ -374,13 +374,15 @@ this computer was let in, the start after the stop of a restart. Only the same p
 [`desktop/src/jobs.rs`](../desktop/src/jobs.rs) is the one record of what runs and what waits. One job runs at a time.
 What follows a job belongs to it, and only its own success leads there. A yard has one look at a time; newer wishes
 wait and make one more. "Check again" lets one look ask Herdr: that of its own yard, after its next read. Leaving the
-yard or a failed read ends that, and what waited.
+yard or a failed read ends that, and what waited. A press from before the end of a job does not clear what the job
+reported, and after "End service…" it does not ask Herdr, in any yard.
 [`window/linking.rs`](../desktop/src/window/linking.rs) asks the questions and remembers each yard for itself.
 
 A pairing link has a plan like any other (`Operation::pair`). Orca has to answer before the confirmed plan is
 sent (`orca::Target::ready`); if it does not, no link is issued. The link goes from the stream to Orca or to the
 clipboard on the thread that received it. The operation, its event and its note never have it.
-Closing takes the link out of the clipboard, and removes the note of a link that was not asked for yet (`worker::Sent`).
+What ends the window, closing or the restart after an update, goes through `Window::leave`: it takes the link out of the
+clipboard and removes the note of a link that was not asked for yet (`worker::Sent`).
 
 Accepted limits: `hc` removes by name, so another program can change the machine of that name after the last
 look. A yard that lies about its ID can have its own entry offered as an earlier one, and can show the name of a

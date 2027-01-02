@@ -1,4 +1,5 @@
 use super::*;
+use veranda_lib::connect::keys::Agent;
 
 #[test]
 fn a_yard_gets_a_name_that_the_app_takes() {
@@ -67,4 +68,19 @@ fn without_a_look_the_page_waits_and_a_refused_question_keeps_the_last_answer() 
     memory.looked(Look::default());
     let linked = memory.look.unwrap().linked;
     assert_eq!(linked, Some(Ok(Linked::Absent)));
+}
+
+#[test]
+fn a_missing_key_is_told_only_after_the_keys_were_looked_at() {
+    assert_eq!(Look::default().no_key(), None);
+    let look = Look {
+        keys: Some(Keys {
+            agent: Agent::Unavailable,
+            keys: vec![],
+            made: None,
+        }),
+        ..Look::default()
+    };
+    // Nothing is connected, so it is not the key of a connection.
+    assert_eq!(look.no_key(), Some(checks::NO_KEY));
 }

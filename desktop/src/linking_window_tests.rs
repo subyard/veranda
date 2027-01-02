@@ -483,7 +483,8 @@ fn a_herdr_with_an_earlier_agent_is_ended_only_after_a_question() {
     assert!(!f.file("hc-calls").contains("server stop"));
     f.click("End service…");
     f.choose_in_dialog("End service");
-    f.wait("the end", || f.file("hc-calls").contains("server stop"));
+    f.wait("the end", || f.shows("The Herdr service ended."));
+    assert!(f.file("hc-calls").contains("server stop"));
     f.click("Check again");
     f.wait("the connection", || f.shows("Connected as “"));
 }
@@ -594,6 +595,23 @@ fn a_link_leaves_the_clipboard_with_the_window() {
 
 #[test]
 #[ignore = "requires a private X11 display"]
+fn a_link_leaves_the_clipboard_before_another_version_starts() {
+    let f = Fixture::linking(true);
+    f.copies_link();
+    let window = f.window();
+    WidgetExt::activate_action(&window, "window.start-absent", None).unwrap();
+    // That version is not on this computer, so the window stays and can try again.
+    let failed = "Veranda 0.0.1 does not start on this computer.";
+    for _ in 0..2 {
+        f.wait("the failure", || f.shows(failed) && f.is_open("Try again"));
+        assert_eq!(f.copied(), None);
+        f.click("Try again");
+    }
+    assert!(window.is_visible());
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
 fn what_was_copied_after_a_link_stays() {
     let f = Fixture::linking(true);
     f.copies_link();
@@ -700,6 +718,7 @@ fn a_key_that_is_gone_is_made_only_by_its_own_button() {
     f.click("Check again");
     f.wait("the repair", || f.is_open("Create key"));
     assert!(f.button("Allow computer…").is_none());
+    assert!(f.shows("Veranda does not find the key of this connection on this computer."));
     f.app_picture("key-gone");
 }
 

@@ -1266,18 +1266,24 @@ impl Window {
         }
     }
 
-    fn close(&self) {
-        self.updates.cancel_transfer();
-        if self.closing.replace(true) {
-            return;
-        }
-        self.navigator.stop();
+    /// Whatever ends this window, closing or the start of another version, leaves nothing behind.
+    /// The worker still runs.
+    fn leave(&self) {
         self.leave_dialogs();
         self.leave_password();
         self.leave_link();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
+    }
+
+    fn close(&self) {
+        self.updates.cancel_transfer();
+        if self.closing.replace(true) {
+            return;
+        }
+        self.navigator.stop();
+        self.leave();
         self.refresh.set_sensitive(false);
         self.add_remote.set_sensitive(false);
         self.actions

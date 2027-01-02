@@ -185,6 +185,14 @@ impl Look {
             None => keys.offered(listed).cloned(),
         }
     }
+    /// Why there is no such key, as far as the keys were looked at.
+    pub fn no_key(&self) -> Option<&'static str> {
+        self.keys.as_ref()?;
+        Some(match self.route {
+            Some(_) => checks::KEY_NOT_FOUND,
+            None => checks::NO_KEY,
+        })
+    }
     /// The entry of Veranda in Herdr that keeps the yard in use.
     pub fn holds(&self) -> Option<&Owned> {
         match self.linked.as_ref()?.as_ref().ok()? {

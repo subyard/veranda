@@ -224,6 +224,7 @@ jobs:
             linking::the_entry_of_an_earlier_yard_goes_before_the_new_one_comes \
             linking::a_yard_stops_only_after_its_own_disconnection \
             linking::a_link_leaves_the_clipboard_with_the_window \
+            linking::a_link_leaves_the_clipboard_before_another_version_starts \
             linking::what_was_copied_after_a_link_stays \
             linking::check_again_asks_herdr_only_for_its_own_yard \
             linking::a_stop_has_no_start_after_it_unless_a_restart_is_repeated \

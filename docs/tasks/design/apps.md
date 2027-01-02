@@ -116,6 +116,7 @@ unknown kind is listed with its switch and "Connect this app from the app itself
 **`ssh-machine` (Herdr)**
 
 1. If the yard does not accept the key of this computer: plan `access add`, with the fingerprint.
+   If Veranda does not find the key of an earlier connection, the row says that and offers "Create key".
 2. `session.prepare` with kind `ssh`: user, relay port on the server, pinned key of the yard. The host that
    the user already trusts reports the key, so there is no question about it.
 3. A private SSH alias through the pinned connection to the server, in a file of Veranda. `~/.ssh/config` is
@@ -149,7 +150,7 @@ asked, because it starts a stopped service. `hc` writes its errors as JSON to th
   link is still valid only if Orca never got it; otherwise name the entry to look for and say nothing about
   the link.
 - "Copy pairing link" copies it for one paste and takes it out of the clipboard after a minute or
-  when Veranda closes, unless something else was copied.
+  when Veranda closes or restarts after an update, unless something else was copied.
 - Disconnect: `orca-ide environment rm` here. The yard keeps the permission: `orca-ide pair revoke ID` in the yard is
   not in the contract.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.

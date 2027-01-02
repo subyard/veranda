@@ -7314,7 +7314,11 @@ fn veranda_update_waits_for_a_choice_and_remembers_it() {
 pub(crate) fn update_examples(
     group: &gio::SimpleActionGroup,
     show: impl Fn(&str, &str, u64, bool) + 'static + Clone,
+    start: impl Fn(&str, &str) + 'static,
 ) {
+    let absent = gio::SimpleAction::new("start-absent", None);
+    absent.connect_activate(move |_, _| start("0.0.2", "0.0.1"));
+    group.add_action(&absent);
     for (name, install) in [("example", true), ("unpackaged", false)] {
         let action = gio::SimpleAction::new(name, None);
         let show = show.clone();

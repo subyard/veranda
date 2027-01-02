@@ -19,7 +19,6 @@ use veranda_lib::resources::Resource;
 
 /// A pairing link opens the yard, so it does not stay in the clipboard.
 const LINK_STAYS: Duration = Duration::from_secs(60);
-const NO_KEY: &str = "The key of this connection is not on this computer any more.";
 const STILL: &str = "Veranda is still busy with an app of this computer. Try again in a moment.";
 
 /// Goes on when what it waits for is done and its yard is still open.
@@ -309,8 +308,10 @@ impl Window {
     }
     /// A key is made only by the button that says so.
     fn no_key(&self, key: &StateKey) {
-        let looked = self.linking.with(key, |memory| memory.look.is_some());
-        self.notice(if looked { NO_KEY } else { operations::READING });
+        let why = self
+            .linking
+            .with(key, |memory| memory.look.as_ref()?.no_key());
+        self.notice(why.unwrap_or(operations::READING));
     }
     /// The name that the host suggests, or one made from that of the yard.
     fn suggested(&self, key: &StateKey, profile: &str) -> String {

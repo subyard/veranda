@@ -385,7 +385,10 @@ pub fn standing(host: &Host) -> String {
 pub fn standing_of(read: &HostRead) -> String {
     let copy = match &read.link {
         Ok(Link::NotConnected) => return "Not connected to the shared settings.".into(),
-        Ok(Link::Broken) => return "Its copy of the shared settings cannot be used.".into(),
+        Ok(Link::Broken(why)) => {
+            let (what, way) = broken(*why);
+            return format!("{what}. {way}");
+        }
         Ok(Link::Connected(copy)) => copy,
         Err(why) => return why.clone(),
     };
@@ -418,6 +421,23 @@ pub fn standing_of(read: &HostRead) -> String {
         Server::Failed(why) => format!("{} It has the settings it received last.", cause(*why)),
         Server::Unavailable(why) => format!("Cannot tell whether newer settings wait. {why}"),
         Server::NotAsked => "Connected. The Git server was not asked for newer settings.".into(),
+    }
+}
+/// What is wrong with the copy on a host, and what helps. Every page says it with these words.
+pub fn broken(why: Broken) -> (&'static str, &'static str) {
+    match why {
+        Broken::Unreadable => (
+            "The copy of the shared settings on this host cannot be read",
+            "Connect the same repository again. If that does not help, the copy has to be repaired on the host.",
+        ),
+        Broken::Unlinked => (
+            "The copy of the shared settings on this host has no connection to a repository",
+            "This can happen if the Git server refused the first change. No operation of Subyard repairs it: the copy has to be repaired on the host.",
+        ),
+        Broken::Interrupted => (
+            "An earlier change was interrupted",
+            "Receiving finishes it first and shows that in the plan.",
+        ),
     }
 }
 fn stuck(why: Stuck) -> &'static str {

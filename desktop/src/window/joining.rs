@@ -54,6 +54,8 @@ pub struct ConnectDialog {
     chosen: RefCell<Option<HostKey>>,
     /// A password was taken out of the address.
     refused: Cell<bool>,
+    /// What the text below the address is about.
+    said_of: RefCell<Option<(HostKey, String, Repository)>>,
     writing: Cell<bool>,
     send: Send,
 }
@@ -133,6 +135,7 @@ impl ConnectDialog {
             hosts: RefCell::default(),
             chosen: RefCell::default(),
             refused: Cell::new(false),
+            said_of: RefCell::default(),
             writing: Cell::new(false),
             send: Send::default(),
         });
@@ -245,6 +248,7 @@ impl ConnectDialog {
         *self.chosen.borrow_mut() = host.or(chosen);
         self.hosts.borrow_mut().clear();
         self.refused.set(false);
+        *self.said_of.borrow_mut() = None;
         self.address.set_text(address);
         match repository {
             None => self.unsaid.set_active(true),
@@ -289,11 +293,13 @@ impl ConnectDialog {
         let address = self.address();
         let asks = address.as_deref().is_some_and(|it| shared.asks(it));
         self.question.set_visible(asks);
-        let told = self
-            .wanted(shared)
-            .map(|(host, address, repository)| shared.joining(&host, &address, repository));
+        let wanted = self.wanted(shared);
+        let told = wanted
+            .as_ref()
+            .map(|(host, address, repository)| shared.joining(host, address, *repository));
         // What was said stays while the hosts are read once more.
-        if !matches!(told, Some(Told::Reading)) {
+        let other = self.said_of.replace(wanted.clone()) != wanted;
+        if other || !matches!(told, Some(Told::Reading)) {
             let join = match &told {
                 Some(Told::Open(join)) => Some(join),
                 _ => None,
@@ -309,9 +315,12 @@ impl ConnectDialog {
         let typed = self.address.text();
         let typed = typed.trim();
         let lacks = shared.lacks_user(typed);
-        let again = matches!(&told, Some(Told::Closed(_))) && closed.is_none();
+        let nobody = host.is_none().then(|| shared.no_start()).flatten();
+        let again = matches!(&told, Some(Told::Closed(_))) || nobody.is_some();
+        let again = again && closed.is_none();
         let note = match (&told, closed) {
             (_, Some(closed)) => closed,
+            _ if nobody.is_some() => nobody.as_deref().unwrap_or_default(),
             _ if self.refused.get() => ADDRESS_RULE,
             _ if address.is_none() && !typed.is_empty() => lacks.unwrap_or(ADDRESS_RULE),
             (None, _) if asks => "Say what is in the repository.",
@@ -380,7 +389,7 @@ impl Window {
         address: &str,
         repository: Option<Repository>,
     ) {
-        self.shared.borrow_mut().want_unread();
+        self.shared.borrow_mut().read_to_join();
         self.joining
             .open(&self.window, host, chosen, (address, repository));
         self.draw_joining();
@@ -399,7 +408,7 @@ impl Window {
         let reading = self
             .joining
             .host()
-            .filter(|host| shared.read(host).is_none());
+            .filter(|host| shared.current(host).is_none());
         let reading = reading.map(|key| {
             let model = self.model.borrow();
             let mut hosts = model.hosts.iter();
@@ -432,7 +441,7 @@ impl Window {
     }
     /// "Try again": every host, also those whose connection is gone.
     fn read_hosts(&self) {
-        self.shared.borrow_mut().open();
+        self.shared.borrow_mut().read_to_join();
         let loads = {
             let mut model = self.model.borrow_mut();
             model.load_others(|host| failure(host).is_some())
@@ -518,7 +527,7 @@ impl Window {
             operation.join = Some(join);
         }
         if repository == Repository::HasList {
-            self.shared.borrow_mut().want_members(host, address);
+            self.shared.borrow_mut().read_to_confirm(host);
             self.render();
         }
         Ok(())
@@ -555,6 +564,21 @@ impl Window {
                 "What the connection changes is not the same any more, or cannot be told now. Discard this plan and connect the host again.",
                 false,
             )),
+        }
+    }
+    /// An answer shows that the host is connected, also after an operation whose end nobody knows.
+    pub(super) fn joined_by_reading(&self, host: &HostKey) {
+        let connected = {
+            let shared = self.shared.borrow();
+            shared.read(host).is_some_and(|read| read.copy().is_some())
+        };
+        let key = self.model.borrow().state_key_for(&host.0, None);
+        let Some(key) = key.filter(|_| connected) else {
+            return;
+        };
+        let address = self.state.borrow().value(&key, ADDRESS).map(str::to_owned);
+        if let Some(address) = address {
+            self.joined(host, &address);
         }
     }
     /// The host follows the shared settings now, so its address is no draft any more.

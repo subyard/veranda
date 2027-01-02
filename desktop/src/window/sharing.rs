@@ -36,7 +36,12 @@ impl Window {
     /// Before the window is drawn: the hosts of the page are those of the window, and those that
     /// can be read now are read.
     pub(super) fn follow_shared(&self) {
-        let open = self.front.get() == Front::Shared || self.joining.dialog.is_mapped();
+        let open = self.front.get() == Front::Shared;
+        let planned = self.operation.borrow().as_ref().is_some_and(|operation| {
+            operation.join.is_some() && operation.busy() && !operation.submitted()
+        });
+        let joins = planned || self.joining.dialog.is_mapped();
+        self.shared.borrow_mut().joins(joins);
         if !self.settings.dialog.chosen() {
             self.shared.borrow_mut().no_dialog();
         }
@@ -444,6 +449,7 @@ impl Window {
             let at = rows::clock(Duration::ZERO);
             self.shared.borrow_mut().looked(&host, at);
             self.tell_unsent(&host);
+            self.joined_by_reading(&host);
         }
         let ended = matches!(then, Then::Save(..) | Then::ReadAgain)
             || again && !self.shared.borrow().saving();

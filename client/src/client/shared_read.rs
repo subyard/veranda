@@ -1,7 +1,7 @@
 //! Reads a host for [`crate::shared`]: one session, one call per yard. Nothing here changes anything.
 use super::*;
 use crate::shared::state::{
-    AppliedRead, Cause, Copy, HostRead, Layer, Link, News, Place, Reading, Running, Server,
+    AppliedRead, Broken, Cause, Copy, HostRead, Layer, Link, News, Place, Reading, Running, Server,
     SettingValue, Stuck, WaitingChange, YardApplied, YardRead, YardState,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -263,19 +263,35 @@ impl HostRead {
     }
 }
 
+impl HostSyncStatus {
+    /// Why the copy on the host cannot be used.
+    pub fn broken(&self) -> Option<Broken> {
+        match self.registration {
+            SyncRegistration::Broken => return Some(Broken::Unreadable),
+            SyncRegistration::Configured => {}
+            SyncRegistration::NotConfigured | SyncRegistration::Unknown(_) => return None,
+        }
+        match &self.git {
+            Some(git) if git.available => self.recovery_required.then_some(Broken::Interrupted),
+            Some(git) if !git.head.is_empty() => Some(Broken::Unlinked),
+            _ => Some(Broken::Unreadable),
+        }
+    }
+}
+
 /// `None` for a state that this Veranda does not know.
 fn link(status: &HostSyncStatus) -> Option<Link> {
     match status.registration {
         SyncRegistration::NotConfigured => return Some(Link::NotConnected),
-        SyncRegistration::Broken => return Some(Link::Broken),
         SyncRegistration::Unknown(_) => return None,
-        SyncRegistration::Configured => {}
+        SyncRegistration::Broken | SyncRegistration::Configured => {}
     }
-    let Some(git) = status.git.as_ref().filter(|git| git.available) else {
-        return Some(Link::Broken);
-    };
-    if status.recovery_required || git.upstream.is_empty() {
-        return Some(Link::Broken);
+    if let Some(why) = status.broken() {
+        return Some(Link::Broken(why));
+    }
+    let git = status.git.as_ref()?;
+    if git.upstream.is_empty() {
+        return Some(Link::Broken(Broken::Unlinked));
     }
     let changed = [git.staged, git.unstaged, git.untracked, git.conflicts];
     let touched = changed.iter().any(|count| *count > 0);

@@ -165,7 +165,7 @@ impl Action {
                     Place::Shared | Place::SavedForAll => "shared",
                     Place::Exception | Place::SavedForHost => "host",
                     Place::YardException | Place::SavedForYard => "yard",
-                    Place::Default | Place::Elsewhere => return None,
+                    Place::Default | Place::Template | Place::Elsewhere => return None,
                 };
                 let mut words = vec!["unset", name, "--scope", scope];
                 match place.in_git() {

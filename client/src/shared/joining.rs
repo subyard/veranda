@@ -60,6 +60,9 @@ pub struct Joined {
     pub changes: Vec<Change>,
     /// Titles of settings whose shared value is hidden by another one of the host.
     pub hides: Vec<String>,
+    /// Titles of settings with a value from a place that this Veranda does not know, so that it cannot
+    /// tell which one is stronger.
+    pub unclear: Vec<String>,
     /// Titles of settings that the other host does not know, so that nobody tells whether they are
     /// shared.
     pub unknown: Vec<String>,
@@ -67,35 +70,41 @@ pub struct Joined {
 /// Why it cannot be told what changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Untold {
-    /// Exceptions are kept by the host ID, and both have this one.
-    SameId(String),
     /// This yard of the host that joins was not read.
     Yard(String),
     NoYard,
+    /// No yard of the other host could be read.
+    Unread,
     /// The other host does not know everything that is on the Git server.
     Behind,
 }
 
-/// What changes on `host` when it joins the repository that `member` follows.
-pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
-    if host.host_id == member.host_id {
-        return Err(Untold::SameId(host.host_id.clone()));
+/// What the Git server told this host a moment ago, if that and its own answer are all that is shared.
+pub fn knows(member: &HostRead) -> Result<&News, Untold> {
+    if !member.yards.iter().any(|yard| yard.settings.is_ok()) {
+        return Err(Untold::Unread);
     }
-    if let Some(yard) = host.yards.iter().find(|yard| yard.settings.is_err()) {
-        return Err(Untold::Yard(yard.name.clone()));
-    }
-    if host.yards.is_empty() {
-        return Err(Untold::NoYard);
-    }
-    let news = match (&member.server, member.copy()) {
+    match (&member.server, member.copy()) {
         (Server::Answered(news), Some(copy)) if member.is_fresh() => {
             let all = news.behind == 0 || news.complete;
             let clean = !copy.unsent && copy.stuck.is_none();
             (all && clean).then_some(news)
         }
         _ => None,
-    };
-    let news = news.ok_or(Untold::Behind)?;
+    }
+    .ok_or(Untold::Behind)
+}
+
+/// What changes on `host` when it joins the repository that `member` follows. Exceptions are kept by the
+/// host ID, so the caller has to know that no other host has the same one.
+pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
+    if let Some(yard) = host.yards.iter().find(|yard| yard.settings.is_err()) {
+        return Err(Untold::Yard(yard.name.clone()));
+    }
+    if host.yards.is_empty() {
+        return Err(Untold::NoYard);
+    }
+    let news = knows(member)?;
     let waiting = |name: &str| {
         let mut changes = news.changes.iter().filter(|_| news.behind > 0);
         changes.find_map(|change| change.shared.get(name).cloned())
@@ -120,14 +129,14 @@ pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
         };
         let Some(after) = shared else { continue };
         let mut changes: Vec<(Option<&SettingValue>, Vec<String>)> = vec![];
-        let mut hides = false;
+        let (mut hides, mut unclear) = (false, false);
         for (yard, reading) in host.readings(name) {
             let before = reading.value.as_ref();
-            let own = reading
-                .layers
-                .iter()
-                .any(|layer| layer.place > Place::Shared);
-            if own && !reading.adds_up {
+            let has = |is: fn(Place) -> bool| reading.layers.iter().any(|layer| is(layer.place));
+            let own = has(|place| place > Place::Shared);
+            if has(|place| place == Place::Elsewhere) {
+                unclear |= reading.adds_up || !SettingValue::same(before, Some(&after));
+            } else if own && !reading.adds_up {
                 hides |= !SettingValue::same(before, Some(&after));
             } else if reading.adds_up || !SettingValue::same(before, Some(&after)) {
                 match changes.iter_mut().find(|(value, _)| *value == before) {
@@ -135,6 +144,9 @@ pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
                     None => changes.push((before, vec![yard.name.clone()])),
                 }
             }
+        }
+        if unclear {
+            joined.unclear.push(any.title.clone());
         }
         if hides {
             joined.hides.push(any.title.clone());
@@ -150,7 +162,9 @@ pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
             });
         }
     }
-    joined.hides.sort_by_key(|title| title.to_lowercase());
+    for titles in [&mut joined.hides, &mut joined.unclear] {
+        titles.sort_by_key(|title| title.to_lowercase());
+    }
     joined
         .changes
         .sort_by_key(|change| change.title.to_lowercase());

@@ -427,7 +427,7 @@ impl Window {
             let connected = |sync| {
                 !matches!(
                     shared(sync, None),
-                    Shared::NotSetUp | Shared::Broken | Shared::Unknown
+                    Shared::NotSetUp | Shared::Broken(_) | Shared::Unknown
                 )
             };
             if details.sync().value().is_ok_and(connected) {

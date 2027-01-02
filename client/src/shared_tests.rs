@@ -1,5 +1,5 @@
 //! Rows, their action and the words, each from plain answers of hosts.
-use super::joining::{connect, joins, Joined, Repository, Untold};
+use super::joining::{connect, joins, knows, Joined, Repository, Untold};
 use super::plan::*;
 use super::state::*;
 use super::texts;
@@ -341,7 +341,7 @@ fn each_state_has_its_evidence_and_its_action() {
         (State::Unknown, none())
     );
     assert_eq!(
-        is(|it| it.link = Ok(Link::Broken), &all),
+        is(|it| it.link = Ok(Link::Broken(Broken::Unlinked)), &all),
         (State::Unknown, none())
     );
     let elsewhere = [(Place::Shared, "x"), (Place::Elsewhere, "y")];
@@ -1287,6 +1287,25 @@ fn a_host_that_joins_is_told_every_value_that_changes() {
     assert_eq!(joins(&plain(), &waits(true, None)), Ok(Joined::default()));
     assert_eq!(joins(&plain(), &waits(false, None)), Err(Untold::Behind));
 
+    // The template of a yard is weaker than a shared value.
+    assert_eq!(Place::of("yard", "shipped profile"), Template);
+    let of_template = [(Default, "off"), (Template, "ask")];
+    let told = joins(&host(vec![yard("a", &of_template)]), &member).unwrap();
+    assert_eq!(texts(&told), ["ask now, prompt afterwards"]);
+    assert_eq!((told.hides.len(), told.unclear.len()), (0, 0));
+    // Nobody knows how strong another place is, unless nothing can change.
+    for role in ["derived", "later"] {
+        let place = Place::of("yard", role);
+        let told = |value| {
+            let layers = [(Default, "off"), (place, value)];
+            joins(&host(vec![yard("a", &layers)]), &member).unwrap()
+        };
+        assert_eq!(told("prompt"), Joined::default());
+        let told = told("ask");
+        assert_eq!((told.changes.len(), told.hides.len()), (0, 0));
+        assert_eq!(told.unclear.len(), 1);
+    }
+
     // Values that add up hide nothing.
     let mut adds = host(vec![yard("a", &[(SavedForHost, "one")])]);
     let settings = adds.yards[0].settings.as_mut().unwrap();
@@ -1306,9 +1325,6 @@ fn what_cannot_be_told_of_a_host_that_joins_is_said() {
     let host = read(vec![yard("a", &[(Place::Default, "off")])]);
     let mut member = host.clone();
     member.server = Server::Answered(News::default());
-    let same = Err(Untold::SameId("sample".into()));
-    assert_eq!(joins(&host, &member), same);
-    member.host_id = "member".into();
     assert_eq!(joins(&host, &member), Ok(Joined::default()));
     // The other host has an older Subyard without the setting.
     let mut older = member.clone();
@@ -1327,6 +1343,10 @@ fn what_cannot_be_told_of_a_host_that_joins_is_said() {
         spoil(&mut member);
         assert_eq!(joins(&host, &member), Err(Untold::Behind));
     }
+    let mut silent = member.clone();
+    silent.yards[0].settings = Err("no answer".into());
+    assert_eq!(knows(&silent).unwrap_err(), Untold::Unread);
+    assert_eq!(joins(&host, &silent), Err(Untold::Unread));
     let mut unread = host.clone();
     unread.yards[0].settings = Err("no answer".into());
     assert_eq!(joins(&unread, &member), Err(Untold::Yard("a".into())));

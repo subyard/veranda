@@ -10,8 +10,8 @@ use veranda_lib::shared::plan::{
     Request,
 };
 use veranda_lib::shared::state::{
-    cell, cells, names, next, Away, Cell, Host, HostKey, HostRead, Layer, Link, Newer, Place,
-    Reading, Server, SettingValue, State,
+    cell, cells, names, next, Away, Broken, Cell, Host, HostKey, HostRead, Layer, Link, Newer,
+    Place, Reading, Server, SettingValue, State,
 };
 use veranda_lib::shared::texts::{self, Verdict};
 
@@ -85,6 +85,8 @@ pub struct Table {
     pub about: String,
     /// No host is connected: the page says what it is for, and how far the user got.
     pub first: Option<String>,
+    /// A host can start the list.
+    pub start: bool,
     /// The hosts in the order of the cells.
     pub hosts: Vec<String>,
     pub counts: [usize; 3],
@@ -250,13 +252,18 @@ impl SharedHosts {
         let left: Vec<_> = self.hosts().iter().filter(|host| apart(host)).collect();
         let left: Vec<_> = left.iter().map(|host| &*host.name).collect();
         let checks = members.iter().filter(|host| checking(host)).count();
+        // One that was interrupted follows the shared settings all the same.
         let broken = |host: &&Host| {
             let link = host.read().map(|read| &read.link);
-            matches!(link, Some(Ok(Link::Broken)))
+            matches!(
+                link,
+                Some(Ok(Link::Broken(Broken::Unreadable | Broken::Unlinked)))
+            )
         };
         if members.iter().all(broken) {
             return Table {
                 first: Some(self.first(&members)),
+                start: !self.candidates().is_empty(),
                 ..Table::default()
             };
         }
@@ -304,6 +311,7 @@ impl SharedHosts {
                 _ => format!("{about} Checking {}…", plural(checks, "host")),
             },
             first: None,
+            start: false,
             hosts: members.iter().map(|host| host.name.clone()).collect(),
             counts,
             empty: rows.is_empty().then(|| match counts[0] {
@@ -334,11 +342,12 @@ impl SharedHosts {
     fn first(&self, broken: &[&Host]) -> String {
         let mut lines = vec![FIRST.to_owned()];
         if !broken.is_empty() {
-            let names: Vec<_> = broken.iter().map(|host| within(&host.name)).collect();
-            lines.push(format!(
-                "The copy of the shared settings on {} cannot be used: it was connected, and that did not end well. It has to be repaired there. Another host can start the list.",
-                list(&names)
-            ));
+            let each = broken.iter();
+            lines.extend(each.map(|host| format!("{}: {}", host.name, texts::standing(host))));
+            lines.push(match self.candidates().is_empty() {
+                true => "No other host is left that could start the list.".into(),
+                false => "Another host can start the list.".into(),
+            });
         } else if let Some((key, address)) = self.kept_address() {
             let host = self.hosts().iter().find(|host| host.key == *key);
             lines.extend(host.map(|host| {
@@ -711,6 +720,7 @@ fn host_row(
 fn place(place: Place) -> &'static str {
     match place {
         Place::Default => "default of Subyard",
+        Place::Template => "template of this yard, which comes with Subyard",
         Place::Shared => "shared settings",
         Place::Exception => "exception of this host in the shared settings",
         Place::YardException => "exception of this yard in the shared settings",

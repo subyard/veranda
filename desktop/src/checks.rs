@@ -320,7 +320,7 @@ fn shared_settings(sync: &HostSyncStatus, look: Option<&History>) -> Check {
             return check(CheckState::Info, "not set up")
                 .detail("The settings of this host are kept on it only");
         }
-        Shared::Broken => {
+        Shared::Broken(_) => {
             return check(CheckState::Problem, "their copy on this host does not work");
         }
         Shared::Unknown => return check(CheckState::Unknown, "their state is unknown"),

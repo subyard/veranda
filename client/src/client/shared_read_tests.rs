@@ -130,12 +130,30 @@ fn the_copy_of_a_host_is_judged_by_its_git_state() {
         status(|answer| answer["registration"] = json!("not-configured")),
         Some(Link::NotConnected)
     ));
-    for change in [
-        (|answer| answer["recoveryRequired"] = json!(true)) as fn(&mut Value),
-        |answer| answer["git"]["available"] = json!(false),
-        |answer| answer["registration"] = json!("broken"),
+    // A copy with changes and without a repository is not repaired by connecting it again.
+    for (change, why) in [
+        (
+            (|answer| answer["recoveryRequired"] = json!(true)) as fn(&mut Value),
+            Broken::Interrupted,
+        ),
+        (
+            |answer| answer["git"]["available"] = json!(false),
+            Broken::Unlinked,
+        ),
+        (
+            |answer| {
+                answer["git"]["available"] = json!(false);
+                answer["git"]["head"] = json!("");
+            },
+            Broken::Unreadable,
+        ),
+        (|answer| answer["git"] = Value::Null, Broken::Unreadable),
+        (
+            |answer| answer["registration"] = json!("broken"),
+            Broken::Unreadable,
+        ),
     ] {
-        assert!(matches!(status(change), Some(Link::Broken)));
+        assert_eq!(status(change), Some(Link::Broken(why)));
     }
     assert!(status(|answer| answer["registration"] = json!("later")).is_none());
 }
@@ -396,7 +414,7 @@ fn a_fresh_answer_decides_how_the_copy_stands() {
 #[cfg(target_os = "linux")]
 mod engines {
     use super::*;
-    use crate::shared::joining::{connect, joins, Repository, Untold};
+    use crate::shared::joining::{connect, joins, Repository};
     use crate::shared::plan::{ended, save_for_all, take_shared, way_out, Action, Keep, Request};
     use crate::shared::state::{cell, next, still, Host, HostKey, State, Still};
     use crate::transport::transport_tests::OwnerFixture;
@@ -524,6 +542,17 @@ mod engines {
             }
             trial.reopen(engines);
             trial
+        }
+        fn add_yard(&self, at: usize, name: &str, settings: &str) {
+            let yards = self.root.join(format!("host-{at}/config/yards"));
+            if !yards.exists() {
+                private(&yards);
+            }
+            private(&yards.join(name));
+            let file = yards.join(name).join("config.env");
+            std::fs::write(&file, settings).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            std::fs::set_permissions(&file, mode).unwrap();
         }
         fn address(&self) -> String {
             format!("file://{}", self.root.join("repo.git").display())
@@ -702,13 +731,25 @@ mod engines {
         let [previous, current] = released();
         for engines in [[&*current, &*previous], [&*previous, &*current]] {
             // The list is empty, or has a value that the second host has not and one that it hides.
-            for shared in [&[][..], &[(SETTING, "600"), ("E2E_VM_CPU", "4")]] {
+            for shared in [
+                &[][..],
+                &[
+                    (SETTING, "600"),
+                    ("E2E_VM_CPU", "4"),
+                    ("E2E_VM_DISK", "40GiB"),
+                ],
+            ] {
                 let mut trial = Trial::apart(engines);
+                // The second yard has a template and a value of its own.
+                let yard = "YARD_KIND=container\nYARD_TEMPLATE=test-vms\nSSH_PORT=64001\nE2E_VM_DISK=30GiB\n";
+                for at in 0..2 {
+                    trial.add_yard(at, "lab", yard);
+                }
                 let before = [0, 1].map(|at| trial.in_force(at));
                 let mut start = connect(&trial.address(), Repository::Empty);
                 // Both hosts are this computer, so one of them needs another name.
-                let same = joins(&trial.read(1).unwrap(), &trial.read(0).unwrap());
-                assert!(matches!(same, Err(Untold::SameId(_))), "{same:?}");
+                let id = |at| trial.read(at).unwrap().host_id;
+                assert_eq!(id(0), id(1));
                 start
                     .arguments
                     .extend(["--host-id", "alpha"].map(Into::into));
@@ -735,13 +776,19 @@ mod engines {
                     }
                 }
                 assert_eq!(trial.in_force(1), expected);
-                assert_eq!(told.unknown, [""; 0]);
+                assert!(told.unknown.is_empty() && told.unclear.is_empty());
                 let texts: Vec<_> = told.changes.iter().map(|it| &*it.text).collect();
                 if shared.is_empty() {
                     assert_eq!((texts.len(), told.hides.len()), (0, 0));
                 } else {
-                    assert_eq!(texts, ["300 now, 600 afterwards"]);
-                    assert_eq!(told.hides.len(), 1);
+                    assert_eq!(
+                        texts,
+                        [
+                            "20GiB now, 40GiB afterwards (yard default)",
+                            "300 now, 600 afterwards"
+                        ]
+                    );
+                    assert_eq!(told.hides.len(), 2);
                 }
                 for at in 0..2 {
                     let read = trial.read(at).unwrap();
@@ -792,13 +839,26 @@ mod engines {
             trial.refuse_changes(true);
             assert_eq!(trial.execute(0, &plan), "owner_request_failed");
             trial.refuse_changes(false);
-            let broken = || matches!(trial.read(0).unwrap().link, Ok(Link::Broken));
+            let broken = || trial.read(0).unwrap().link == Ok(Link::Broken(Broken::Unlinked));
             assert!(broken() && trial.in_force(0) == before);
             assert!(trial.plan(0, &start).is_err());
             let plan = trial.plan(1, &start).unwrap();
             assert_eq!(trial.execute(1, &plan), "done");
             trial.make(0, &["sync", "connect", &trial.address()]);
             assert!(broken(), "connecting it again does not repair it");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_gone_comes_back_by_connecting_the_same_repository() {
+        for engine in released() {
+            let trial = Trial::new([&engine, &engine]);
+            let copy = trial.root.join("host-1/home/.local/share/subyard-config");
+            std::fs::rename(&copy, trial.root.join("moved")).unwrap();
+            let link = || trial.read(1).unwrap().link;
+            assert_eq!(link(), Ok(Link::Broken(Broken::Unreadable)));
+            trial.make(1, &["sync", "connect", &trial.address()]);
+            assert!(matches!(link(), Ok(Link::Connected(_))));
         }
     }
 

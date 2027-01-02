@@ -885,6 +885,7 @@ pub struct SharedPage {
     setting: Setting,
     hosts: Hosts,
     first: adw::StatusPage,
+    start: gtk::Button,
     pub removal: RemovalDialog,
     view: RefCell<View>,
     filled: RefCell<Option<Filled>>,
@@ -938,6 +939,7 @@ impl SharedPage {
             setting,
             hosts,
             first,
+            start: choose,
             removal: RemovalDialog::new(&send),
             view: RefCell::default(),
             filled: RefCell::default(),
@@ -1052,6 +1054,7 @@ impl SharedPage {
                 let table = shared.table(filled.filter);
                 if let Some(text) = &table.first {
                     set_status(&self.first, Icon::Info, FIRST, text);
+                    self.start.set_visible(table.start);
                 }
                 self.first.set_visible(table.first.is_some());
                 self.settings.root.set_visible(table.first.is_none());

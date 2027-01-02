@@ -122,6 +122,10 @@ pub struct SharedHosts {
     wanted: BTreeSet<HostKey>,
     /// The same, because something happened there.
     stirred: BTreeSet<HostKey>,
+    /// The same for a connection that is being prepared. Leaving the page does not change that.
+    due: BTreeSet<HostKey>,
+    /// A dialog or a plan of a connection is open, so an answer that is missing is asked for.
+    joins: bool,
     /// Without a connection now. They are read again when it comes back.
     lost: BTreeSet<HostKey>,
     draft: Option<Draft>,
@@ -156,12 +160,6 @@ impl SharedHosts {
     pub fn open(&mut self) {
         self.wanted = self.hosts.iter().map(|host| host.key.clone()).collect();
     }
-    /// Reads those without a current answer.
-    pub fn want_unread(&mut self) {
-        let unread = self.hosts.iter().filter(|host| host.read().is_none());
-        let unread: Vec<_> = unread.map(|host| host.key.clone()).collect();
-        self.wanted.extend(unread);
-    }
     /// Reads one of them again, as soon as its connection is there.
     pub fn want(&mut self, key: &HostKey) {
         self.wanted.insert(key.clone());
@@ -176,10 +174,19 @@ impl SharedHosts {
     pub fn stirred(&mut self, key: &HostKey) {
         self.stirred.insert(key.clone());
     }
-    /// The host is being read, or will be.
+    /// It is to be read again, so its last answer is an old one.
+    fn marked(&self, key: &HostKey) -> bool {
+        let marks = [&self.wanted, &self.stirred, &self.due];
+        marks.iter().any(|marks| marks.contains(key))
+    }
+    /// The host is being read, or will be. One that was not read is asked only for a reason.
     pub fn checks(&self, key: &HostKey) -> bool {
         let away = self.host(key).and_then(Host::away);
-        matches!(away, Some(Away::Checking | Away::NotRead | Away::Changing))
+        match away {
+            Some(Away::Checking | Away::Changing) => true,
+            Some(Away::NotRead) => self.joins || self.marked(key),
+            Some(Away::Failed(_)) | None => self.marked(key),
+        }
     }
     /// The page is not shown any more.
     pub fn leave(&mut self) {
@@ -204,7 +211,7 @@ impl SharedHosts {
             let mut own = match old {
                 Some(at) => known.remove(at),
                 None => {
-                    if open {
+                    if open || self.joins {
                         self.wanted.insert(key.clone());
                     }
                     Host::new(key, &host.label)
@@ -223,28 +230,29 @@ impl SharedHosts {
             if let Some(why) = why_away(host) {
                 self.wanted.remove(&key);
                 self.stirred.remove(&key);
+                self.due.remove(&key);
                 self.lost.insert(key.clone());
                 self.lose(&key, why, failure(host) == Some(HostState::KeyChanged));
                 continue;
             }
             let back = self.lost.remove(&key);
-            if back && open {
+            if back && (open || self.joins) {
                 self.wanted.insert(key.clone());
             }
-            let own = self.host(&key).and_then(Host::away);
-            let ready = host.phase == Phase::Idle
-                && host.snapshot.is_some()
-                && own != Some(&Away::Changing);
+            let own = self.host(&key).and_then(Host::away).cloned();
+            let ready =
+                host.phase == Phase::Idle && host.snapshot.is_some() && own != Some(Away::Changing);
             if !ready {
                 continue;
             }
             // The dialog names every host, also one whose connection was not there when it opened.
-            let named = self.draft.is_some() && (back || own == Some(&Away::NotRead));
+            let named = self.draft.is_some() && (back || own == Some(Away::NotRead));
             let stirred = self.stirred.remove(&key);
             // After a change on the Git server a host is read when it is back, whatever is open.
             let owed = back && self.needs.get(&key).is_some_and(|needs| needs.server);
             let page = self.for_page(&key);
-            if self.wanted.remove(&key) {
+            let due = self.due.remove(&key) || self.joins && own == Some(Away::NotRead);
+            if self.wanted.remove(&key) || due {
                 questions.extend(self.ask(&key, page));
             } else if stirred {
                 questions.extend(self.ask_with(&key, page, Host::ask_again));

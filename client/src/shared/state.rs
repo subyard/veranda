@@ -32,6 +32,8 @@ impl SettingValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
     Default,
+    /// The template of one yard, which comes with Subyard. A shared value hides it.
+    Template,
     /// The shared settings, for every connected host.
     Shared,
     /// The shared settings, for this host only.
@@ -50,6 +52,7 @@ impl Place {
         let git = role.starts_with("Git ");
         match (scope, git) {
             ("default", _) => Self::Default,
+            ("yard", _) if role == "shipped profile" => Self::Template,
             ("shared", true) => Self::Shared,
             ("host", true) => Self::Exception,
             ("yard", true) => Self::YardException,
@@ -103,7 +106,8 @@ impl Reading {
     }
     /// What the yard would have without a value of its own.
     pub fn of_host(&self) -> Option<&Layer> {
-        self.layers.iter().rfind(|layer| !layer.place.of_a_yard())
+        let of_host = |layer: &&Layer| !layer.place.of_a_yard() && layer.place != Place::Template;
+        self.layers.iter().rfind(of_host)
     }
     pub(crate) fn scopes_allow(scopes: &[SettingScope], syncable: bool) -> bool {
         syncable && scopes.contains(&SettingScope::Shared)
@@ -139,8 +143,18 @@ pub struct YardRead {
 pub enum Link {
     NotConnected,
     /// Registered, but the copy on the host cannot be used.
-    Broken,
+    Broken(Broken),
     Connected(Copy),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Broken {
+    /// The copy is not there or cannot be read. The same repository can be connected again.
+    Unreadable,
+    /// The copy has changes, but Subyard finds no repository for it, as after a first change that the
+    /// server refused. Connecting it again says "done" or is refused, and nothing is better then.
+    Unlinked,
+    /// A change did not end. Receiving finishes it.
+    Interrupted,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {

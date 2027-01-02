@@ -292,12 +292,112 @@ fn the_page_offers_to_start_and_then_one_host_after_another() {
 
     // The server refused the first change.
     let mut broken = follows();
-    broken.link = Ok(Link::Broken);
-    let shared = page(&model, &[broken, apart("a", &[]), apart("b", &[])]);
-    let first = shared.table(Filter::All).first.unwrap();
-    assert!(first.contains("on this computer cannot be used") && first.contains("Another host"));
+    broken.link = Ok(Link::Broken(Broken::Unlinked));
+    let broken_first = [broken.clone(), apart("a", &[]), apart("b", &[])];
+    let shared = page(&model, &broken_first);
+    let table = shared.table(Filter::All);
+    let first = table.first.unwrap();
+    let (what, way) = texts::broken(Broken::Unlinked);
+    assert!(first.contains(&format!("This computer: {what}. {way}")));
+    assert!(table.start && first.contains("Another host can start the list."));
     let free: Vec<_> = shared.candidates().iter().map(|host| &host.key).collect();
     assert_eq!(free, [&key("a"), &key("b")]);
+    // It is not offered to be connected again, and nobody else is left.
+    let told = shared.joining(&key("local"), SHOWN, Repository::HasList);
+    assert_eq!(closed(told), format!("{what}. {way}"));
+    assert_eq!(shared.no_start(), None);
+    let shared = page(&model, &[broken.clone(), broken.clone(), broken]);
+    let table = shared.table(Filter::All);
+    assert!(!table.start && table.first.unwrap().contains("No other host is left"));
+    let why = shared.no_start().unwrap();
+    assert!(why.contains(&format!("a.example: {what}.")), "{why}");
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_can_be_connected_again_and_one_without_a_repository_not() {
+    let model = model(&["a"]);
+    let told = |why| {
+        let mut broken = apart("a", &[(Place::Default, "x")]);
+        broken.link = Ok(Link::Broken(why));
+        page(&model, &[follows(), broken]).joining(&key("a"), SHOWN, Repository::HasList)
+    };
+    open(told(Broken::Unreadable));
+    for why in [Broken::Unlinked, Broken::Interrupted] {
+        assert!(closed(told(why)).starts_with(texts::broken(why).0));
+    }
+}
+
+#[test]
+fn a_host_with_the_name_of_another_connected_one_is_not_connected() {
+    let model = model(&["a", "b"]);
+    let a = key("a");
+    let bare = apart("twin", &[(Place::Default, "off")]);
+    let mut twin = follows();
+    twin.host_id = "twin".into();
+    let told = |shared: &SharedHosts| closed(shared.joining(&a, SHOWN, Repository::HasList));
+    let same = "a.example and b.example have the same name for Subyard, “twin”";
+    // The first host alone would compare well.
+    let mut shared = page(&model, &[follows(), bare.clone(), twin.clone()]);
+    assert!(told(&shared).starts_with(same));
+    // Its last name counts while it does not answer.
+    let asked = shared.ask(&key("b"), ALL).unwrap();
+    assert!(told(&shared).starts_with(same));
+    shared.answered(&asked.host, asked.number, Err("No answer.".into()));
+    assert!(told(&shared).starts_with(same));
+    // The same repository can have another spelling.
+    copy(&mut twin).address = "ssh://git@git.example:2222/team/settings.git".into();
+    let shared = page(&model, &[follows(), bare, twin]);
+    assert!(told(&shared).starts_with(same));
+}
+
+#[test]
+fn a_host_that_is_marked_to_be_read_is_not_judged_by_its_old_answer() {
+    let model = model(&["a", "b"]);
+    let a = key("a");
+    let bare = apart("a", &[(Place::Default, "off")]);
+    let free = apart("b", &[]);
+    let mut shared = page(&model, &[follows(), bare.clone(), free.clone()]);
+    let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
+    open(told(&shared));
+    shared.read_to_confirm(&a);
+    // Nothing was asked yet, and the page is left.
+    shared.leave();
+    assert!(shared.checks(&a) && shared.current(&a).is_none());
+    assert_eq!(told(&shared), Told::Reading);
+    let asked = shared.follow(&model, false);
+    let hosts: Vec<_> = asked.iter().map(|it| it.host.clone()).collect();
+    assert_eq!(
+        hosts,
+        [key("local"), a.clone()],
+        "the third one decides nothing"
+    );
+    for (question, read) in asked.iter().zip([follows(), bare.clone()]) {
+        assert!(question.ask.server);
+        shared.answered(&question.host, question.number, Ok(read));
+    }
+    open(told(&shared));
+    // The dialog asks every host for a new answer.
+    shared.read_to_join();
+    assert_eq!(shared.follow(&model, false).len(), 3);
+}
+
+#[test]
+fn a_host_without_an_answer_is_awaited_only_if_somebody_asks_it() {
+    let model = model(&["a"]);
+    let a = key("a");
+    let mut shared = SharedHosts::default();
+    assert!(shared.follow(&model, false).is_empty() && !shared.checks(&a));
+    let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
+    assert_eq!(closed(told(&shared)), texts::away(&Away::NotRead));
+    // The dialog or the plan is open.
+    shared.joins(true);
+    assert!(shared.checks(&a));
+    assert_eq!(told(&shared), Told::Reading);
+    assert_eq!(shared.follow(&model, false).len(), 2);
+    assert!(
+        shared.follow(&model, false).is_empty(),
+        "each is asked once"
+    );
 }
 
 #[test]
@@ -340,7 +440,7 @@ fn a_connection_says_what_it_means_for_its_host() {
     let blind = open(shared.joining(&a, SHOWN, HasList));
     assert!(blind
         .text
-        .contains("it is not known which of the other values change"));
+        .contains("No host is known to follow this address, so it is not known which"));
 
     let told =
         |read: &HostRead| page(&model, &[follows(), read.clone()]).joining(&a, SHOWN, HasList);
@@ -366,6 +466,11 @@ fn a_connection_says_what_it_means_for_its_host() {
     assert!(closed(told(&follows())).contains("already"));
     let mut behind = follows();
     behind.server = Server::Failed(Cause::Network);
+    let mut silent = follows();
+    silent.yards[0].settings = Err("why".into());
+    let shared = page(&model, &[silent, bare.clone()]);
+    assert!(closed(shared.joining(&a, SHOWN, HasList))
+        .contains("no yard of this computer could be read"));
     let shared = page(&model, &[behind, bare.clone()]);
     assert!(closed(shared.joining(&a, SHOWN, HasList))
         .contains("this computer does not know everything"));
@@ -379,7 +484,7 @@ fn a_connection_waits_for_the_hosts_that_follow_the_same_settings() {
     let mut shared = page(&model, &[follows(), bare.clone(), follows()]);
     let told = |shared: &SharedHosts| shared.joining(&a, SHOWN, Repository::HasList);
     let before = open(told(&shared));
-    shared.want_members(&a, SHOWN);
+    shared.read_to_confirm(&a);
     let asked = shared.follow(&model, true);
     assert_eq!(asked.len(), 3);
     let mut answer = |host: &HostKey, read: Result<HostRead, String>| {

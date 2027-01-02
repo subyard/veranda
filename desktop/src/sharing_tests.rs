@@ -1182,6 +1182,14 @@ fn a_host_joins_only_while_what_was_said_of_its_values_is_true() {
     let own = || apart(json!({"default": "off", "host": "no"}));
     let fixture = Fixture::sharing(json!({"here": follows("prompt"), "far": own()}), &[FAR]);
     let connect = format!("Connect {FAR} to the shared settings…");
+    // The dialog asks anew when it opens: nothing told the window of this change.
+    fixture.shares(json!({"here": follows("prompt"), "far": apart(json!({"default": "off"}))}));
+    fixture.click(&connect);
+    fixture.wait("what is so now", || {
+        fixture.shows("off now, prompt afterwards")
+    });
+    fixture.leave();
+    fixture.shares(json!({"here": follows("prompt"), "far": own()}));
     fixture.click(&connect);
     fixture.wait("what stays", || fixture.shows("No value in force changes."));
     fixture.says(&format!("The shared value stays hidden for “{TITLE}”."));
@@ -1221,4 +1229,83 @@ fn a_host_joins_only_while_what_was_said_of_its_values_is_true() {
     fixture.shares(json!({"here": follows("prompt"), "far": own()}));
     fixture.click("Try again");
     fixture.wait("the way on", || fixture.is_open("Review plan"));
+}
+
+/// Nobody knows how the first connection ended, until the host itself shows it.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_connection_with_an_unknown_end_is_followed_up_once_its_host_shows_it() {
+    let bare = || apart(json!({"default": "off"}));
+    let fixture = Fixture::sharing(json!({"here": bare(), "far": bare()}), &[FAR]);
+    fixture.click(SET_UP);
+    fixture.wait("the dialog", || fixture.shows("Set up the shared settings"));
+    let line = || fixture.entry("Git address of the repository");
+    line().set_text(ADDRESS);
+    fixture.check("Nothing yet").set_active(true);
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.confirm("Start shared settings");
+    fixture.wait("the run", || fixture.shows("Starting the shared settings"));
+    fixture.set("crash", "");
+    fixture.wait("an unknown end", || fixture.shows("Outcome unknown"));
+    fixture.unset("crash");
+    assert!(fixture.stored("desktop").contains("config.git"));
+    fixture.shares(json!({"here": follows("prompt"), "far": bare()}));
+    fixture.click("Refresh");
+    let connect = format!("Connect {FAR} to the shared settings…");
+    fixture.wait("the next host", || fixture.is_open(&connect));
+    fixture.checked();
+    // The draft is used up, and the next host gets the address with the name of the user.
+    assert!(!fixture.stored("desktop").contains("config.git"));
+    fixture.click(&connect);
+    fixture.wait("the dialog", || fixture.shows("off now, prompt afterwards"));
+    assert_eq!(line().text(), ADDRESS);
+}
+
+/// The server refused the first change: both pages say the same of that host, and nothing leads to it.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_copy_without_a_repository_is_described_once_and_not_offered_again() {
+    let broken = || {
+        let git = json!({"available": false, "upstream": "not configured", "remote": ""});
+        with(has(json!({"default": "off"})), json!({"git": git}))
+    };
+    let fixture = Fixture::sharing(json!({"here": broken(), "far": broken()}), &[FAR]);
+    let what = "The copy of the shared settings on this host has no connection to a repository";
+    let way = "No operation of Subyard repairs it";
+    for host in ["This computer", FAR] {
+        fixture.says(&format!("{host}: {what}."));
+    }
+    fixture.says("No other host is left that could start the list.");
+    assert!(!fixture.is_open(SET_UP));
+    fixture.fits_folded("no host can start");
+    fixture.pictures("no-host", &[1080], || {});
+
+    // Another host can start, and the dialog says so if that ends.
+    let bare = apart(json!({"default": "off"}));
+    fixture.shares(json!({"here": broken(), "far": bare}));
+    fixture.click("Refresh");
+    fixture.wait("the other host", || fixture.is_open(SET_UP));
+    fixture.says("Another host can start the list.");
+    fixture.pictures("first-broken", &[1080], || {});
+    fixture.shares(json!({"here": broken(), "far": broken()}));
+    fixture.click(SET_UP);
+    fixture.wait("the reason", || {
+        fixture.shows("No host can start the list now.") && fixture.is_open("Try again")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    fixture.pictures("start-nobody", &[1080], || {});
+    fixture.leave();
+
+    // The page of the host itself.
+    fixture.select(0);
+    fixture.wait("this computer", || {
+        fixture.page() == "This computer" && fixture.connected()
+    });
+    fixture.stack().set_visible_child_name("Repository");
+    fixture.wait("the same words", || {
+        fixture.shows(what) && fixture.shows(way)
+    });
+    assert!(!fixture.is_open("Connect a repository…"));
+    fixture.pictures("broken-repository", &[1080], || {});
 }

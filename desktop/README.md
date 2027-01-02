@@ -290,6 +290,8 @@ for check in \
   sharing::the_list_starts_in_an_empty_repository_and_the_next_host_joins_it \
   sharing::a_start_without_a_plan_names_what_git_needs_and_the_other_case \
   sharing::a_host_joins_only_while_what_was_said_of_its_values_is_true \
+  sharing::a_connection_with_an_unknown_end_is_followed_up_once_its_host_shows_it \
+  sharing::a_copy_without_a_repository_is_described_once_and_not_offered_again \
   sharing::a_row_leads_to_the_setting_on_its_host \
   sharing::a_host_that_is_slow_holds_up_no_other \
   sharing::many_hosts_and_settings_fit_and_stay_quick \

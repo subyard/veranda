@@ -1,6 +1,6 @@
 //! What an operation is called, and what Veranda knows about each kind of it. The host only
 //! names a command.
-use crate::wording::on;
+use crate::wording::{on, within};
 use veranda_lib::actions::{Action, GitAddress, ToolId};
 use veranda_lib::protocol::PlanRecovery;
 
@@ -10,6 +10,14 @@ const OTHER: &str = "Confirm change";
 pub const LASTING: &str = "This cannot be undone.";
 /// Subyard refuses to end a yard that is in use, even from another computer.
 const DISCONNECT: &str = "Disconnect Herdr, VS Code and terminals from this yard first, on every computer that uses it. Subyard stops no yard that is in use.";
+
+const NO_START: &[&str] = &[
+    "Maybe Git has no name or no email address for the first change. Both belong to the Git settings of the account that runs Subyard on the host. No plan of Subyard sets them.",
+    "Maybe the repository is not empty, because another host started the list there. Then connect this host and choose that the repository has shared settings already.",
+];
+const NO_JOIN: &[&str] = &[
+    "Maybe the repository is still empty. Then connect this host and choose that the repository is empty.",
+];
 
 /// The same after Subyard refused it.
 pub fn in_use(yard: &str, host: &str) -> String {
@@ -36,6 +44,8 @@ pub struct Task {
     pub preset: Option<String>,
     /// What has to be done before it can work.
     pub first: Option<&'static str>,
+    /// What else often makes it impossible, where the host names no reason that can be recognized.
+    pub usual: &'static [&'static str],
     /// How Veranda leads back, if the host says that there is a way.
     way_back: &'static str,
     /// It only brings something new.
@@ -218,6 +228,16 @@ impl Task {
                 this.into(),
                 NO_WAY_BACK,
             ),
+            ("config", ["sync", "connect", _, rest @ ..]) if rest.contains(&"--init") => (
+                say(
+                    format!("Start the shared settings with {}", within(place.host)),
+                    format!("Starting the shared settings with {}", within(place.host)),
+                    format!("Started the shared settings with {}", within(place.host)),
+                ),
+                "Start shared settings",
+                "saved settings of this host, and another service: the Git server".into(),
+                NO_WAY_BACK,
+            ),
             ("config", ["sync", "connect", ..]) => (
                 say(
                     format!("Connect the shared settings to {object}"),
@@ -365,6 +385,13 @@ impl Task {
                 .map_or_else(|| confirm.to_owned(), |action| action.button()),
             changes,
             preset,
+            usual: match (command, &words[..]) {
+                ("config", ["sync", "connect", _, rest @ ..]) if rest.contains(&"--init") => {
+                    NO_START
+                }
+                ("config", ["sync", "connect", ..]) => NO_JOIN,
+                _ => &[],
+            },
             first: (command == "stop" || ends(command, &words)).then_some(DISCONNECT),
             way_back,
             adds: command == "clone",
@@ -571,6 +598,22 @@ mod tests {
             ),
             (
                 "config",
+                &["sync", "connect", "git@git.example:a.git", "--init"],
+                None,
+                false,
+                "Start the shared settings with atlas",
+                "Start shared settings",
+            ),
+            (
+                "config",
+                &["sync", "connect", "git@git.example:a.git"],
+                None,
+                false,
+                "Connect the shared settings to atlas",
+                "Connect",
+            ),
+            (
+                "config",
                 &["sync", "pull"],
                 None,
                 false,
@@ -764,6 +807,16 @@ mod tests {
             assert_eq!(first.is_some(), said, "{command}");
             assert!(first.is_none_or(|first| first.contains("Herdr")));
         }
+    }
+
+    #[test]
+    fn a_connection_names_the_likely_causes_of_a_refusal_without_a_reason() {
+        let usual = |arguments: &[&str]| task("config", arguments, None, false).usual;
+        let start = usual(&["sync", "connect", "git@git.example:a.git", "--init"]);
+        assert!(start[0].contains("no name or no email address") && start[1].contains("not empty"));
+        let join = usual(&["sync", "connect", "git@git.example:a.git"]);
+        assert!(join.len() == 1 && join[0].contains("still empty"));
+        assert!(usual(&["sync", "pull"]).is_empty());
     }
 
     #[test]

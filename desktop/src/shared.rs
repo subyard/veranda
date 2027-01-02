@@ -1,6 +1,7 @@
 //! "Shared settings": the settings that several hosts can share, host beside host. The latest answer
 //! of each host is all there is: nothing is stored, and nothing has to be continued. [`page`] has
-//! what the page shows of it.
+//! what the page shows of it, [`joining`] how a host is connected.
+pub mod joining;
 pub mod page;
 
 use crate::model::{self, Model, Phase};
@@ -11,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use veranda_lib::client::{AlsoAsk, Setting};
 use veranda_lib::functions::Function;
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::shared::plan::{ended, others, peer, save_for_all, Peer, Request};
+use veranda_lib::shared::plan::{
+    ended, others, peer, same_repository, save_for_all, Peer, Request,
+};
 use veranda_lib::shared::state::{
     still, Away, Copy, Host, HostKey, HostRead, Link, News, Place, Server, SettingValue, Still,
     Stuck,
@@ -129,6 +132,10 @@ pub struct SharedHosts {
     needs: BTreeMap<HostKey, AlsoAsk>,
     /// When the Git server was looked at last.
     looks: BTreeMap<HostKey, String>,
+    /// An address that was typed for a host and not used yet.
+    kept: Option<(HostKey, String)>,
+    /// The last one that a host was connected to, with the name of the user.
+    typed: Option<String>,
     changes: u64,
 }
 impl SharedHosts {
@@ -148,6 +155,12 @@ impl SharedHosts {
     /// Reads every host for the page.
     pub fn open(&mut self) {
         self.wanted = self.hosts.iter().map(|host| host.key.clone()).collect();
+    }
+    /// Reads those without a current answer.
+    pub fn want_unread(&mut self) {
+        let unread = self.hosts.iter().filter(|host| host.read().is_none());
+        let unread: Vec<_> = unread.map(|host| host.key.clone()).collect();
+        self.wanted.extend(unread);
     }
     /// Reads one of them again, as soon as its connection is there.
     pub fn want(&mut self, key: &HostKey) {
@@ -571,7 +584,7 @@ impl SharedHosts {
         }
         lines
     }
-    /// Whether the last reading of its host shows what this change for all hosts was for, and nothing
+    /// Whether the last reading of its host shows what this change was for, and nothing
     /// waits there. A reading from before the end of an operation does not count, see [`Self::ended`].
     pub fn shows(&self, key: &StateKey, request: &Request) -> bool {
         let own = self.host(&HostKey(key.connection.clone()));
@@ -585,7 +598,15 @@ impl SharedHosts {
             let now = read.any(name)?.at(Place::Shared);
             Some(SettingValue::same(now, value.as_ref()))
         });
-        read.copy().is_some_and(sent) && shown == Some(true)
+        // It follows that repository now. An address that is hidden is no other one.
+        let connects = request.connects().is_some_and(|(address, _)| {
+            let copy = read.copy();
+            copy.is_some_and(|copy| {
+                same_repository(&copy.address, address)
+                    || !same_repository(&copy.address, &copy.address)
+            })
+        });
+        read.copy().is_some_and(sent) && (shown == Some(true) || connects)
     }
     /// What to tell after this operation, once its host was read again: the inner `None` if nothing
     /// waits there. `before` is what was told until now; only a list of what waits there changes whether it

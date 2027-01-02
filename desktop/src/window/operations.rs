@@ -2,7 +2,6 @@
 use super::*;
 use std::time::Instant;
 use subyard_veranda::operation::{steps, unknown_bar, Ask, Asked, Button, Closed, Refused};
-use subyard_veranda::repository::ADDRESS;
 use subyard_veranda::result::Finding;
 use subyard_veranda::shared::page::View;
 use subyard_veranda::worker::PlanRequest;
@@ -204,12 +203,7 @@ impl Window {
                 }
             }
             Action::Repository => {
-                let key = self.model.borrow().state_key();
-                let state = self.state.borrow();
-                let draft = key.and_then(|key| state.value(&key, ADDRESS).map(str::to_owned));
-                drop(state);
-                let dialog = &self.repository.dialog;
-                dialog.present(&self.window, draft.as_deref().unwrap_or_default());
+                self.open_joining(Some(HostKey(self.scope().connection)));
             }
             Action::Read => self.read(true),
             Action::TakeShared => {
@@ -334,6 +328,7 @@ impl Window {
             place,
             take,
             basis: None,
+            join: None,
         };
         let mut operation = Operation::planning(ask, task);
         operation.target.before = before;
@@ -552,10 +547,12 @@ impl Window {
                 self.go_to(&key);
                 let now = self.model.borrow().basis();
                 let request = Request::of(None, &command, &arguments);
-                let asked = match request.saves_for_all() {
-                    Some(save) => self.save_again(now.as_ref(), save, enter),
-                    None if take => self.take_shared(now.as_ref(), enter),
-                    None => {
+                let host = HostKey(key.connection.clone());
+                let asked = match (request.saves_for_all(), request.connects()) {
+                    (Some(save), _) => self.save_again(now.as_ref(), save, enter),
+                    (_, Some(connection)) => self.join_again(&host, connection, enter),
+                    _ if take => self.take_shared(now.as_ref(), enter),
+                    _ => {
                         let wanted = (command, arguments, project);
                         self.request_plan(now.as_ref(), scope, wanted, enter)
                     }
@@ -707,6 +704,10 @@ impl Window {
     /// Why the plan under review cannot be confirmed now, and whether a new answer of the host is
     /// what is missing.
     fn obstacle(&self, operation: &Operation) -> Option<(&'static str, bool)> {
+        let obstacle = self.host_obstacle(operation);
+        obstacle.or_else(|| self.join_obstacle(operation))
+    }
+    fn host_obstacle(&self, operation: &Operation) -> Option<(&'static str, bool)> {
         let model = self.model.borrow();
         let idle = model.host().phase == subyard_veranda::model::Phase::Idle;
         let other = |text| Some((text, false));

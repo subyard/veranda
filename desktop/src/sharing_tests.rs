@@ -40,6 +40,14 @@ fn diverged(host: Value) -> Value {
     )
 }
 
+/// It is not connected to the shared settings.
+fn apart(layers: Value) -> Value {
+    let sync = json!({"registration": "not-configured", "git": null});
+    with(has(layers), json!({"sync": sync}))
+}
+const SET_UP: &str = "Set up shared settings…";
+const ADDRESS: &str = "ssh://git@git.example/config.git";
+
 fn inside(widget: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut parts = vec![];
     let mut next = widget.first_child();
@@ -653,25 +661,25 @@ fn a_receive_that_brings_nothing_is_an_answer_and_no_question() {
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn hosts_without_a_repository_are_led_to_connect_one() {
-    let apart = with(
-        has(json!({"default": "off", "host": "no"})),
-        json!({"sync": {"registration": "not-configured", "git": null}}),
-    );
+    let apart = apart(json!({"default": "off", "host": "no"}));
     let fixture = Fixture::sharing(json!({"here": apart, "far": apart}), &[FAR]);
     fixture.says("One list of settings for all your hosts");
     fixture.fits_folded("no host is connected");
-    fixture.click("Choose a host…");
+    assert!(fixture.is_open(SET_UP));
+    fixture.press("<Alt>2");
     fixture.wait("the hosts", || {
         fixture.shows("Which hosts follow the shared settings.")
     });
     fixture.fits_folded("the hosts");
     fixture.click(&format!("Connect {FAR} to the shared settings…"));
-    fixture.wait("the page of the host", || {
-        fixture.page() == FAR && fixture.is_open("Connect a repository…")
-    });
+    let title = format!("Connect {FAR} to the shared settings");
+    fixture.wait("the dialog", || fixture.shows(&title));
+    assert_eq!(fixture.page(), names::SHARED);
+    fixture.leave();
     // One of them has it: the other one stands apart.
     fixture.shares(json!({"here": follows("prompt"), "far": apart}));
-    fixture.compare();
+    fixture.click("Refresh");
+    fixture.checked();
     // The page is where the user left it.
     fixture.says("Which hosts follow the shared settings.");
     fixture.press("<Alt>1");
@@ -1041,4 +1049,176 @@ fn this_computer_asks_during_a_save_for_all_and_is_read_after_it() {
         fixture.root.join("looked-far").exists()
     });
     fixture.nowhere(&right);
+}
+
+/// Two hosts and an empty repository, from the first page until both follow the shared settings.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_list_starts_in_an_empty_repository_and_the_next_host_joins_it() {
+    let bare = || apart(json!({"default": "off"}));
+    let fixture = Fixture::sharing(json!({"here": bare(), "far": bare()}), &[FAR]);
+    fixture.pictures("first", &[1080], || {});
+    let line = || fixture.entry("Git address of the repository");
+    fixture.click(SET_UP);
+    fixture.wait("the dialog", || fixture.shows("Set up the shared settings"));
+    assert!(!fixture.is_open("Review plan"));
+    line().set_text("https://me:secret@git.example/config.git");
+    assert_eq!(line().text(), "");
+    fixture.says("without a password or token");
+    line().set_text(ADDRESS);
+    fixture.wait("the question", || {
+        fixture.shows("Say what is in the repository.")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    fixture.fits_folded("the question");
+
+    // Leaving keeps the address, and the page says how far the user got.
+    fixture.leave();
+    let kept = format!("You entered {ADDRESS} for this computer.");
+    fixture.wait("what is kept", || fixture.shows(&kept));
+    assert!(!fixture.stored("desktop").contains("secret"));
+    fixture.pictures("first-again", &[1080], || {});
+    fixture.click(SET_UP);
+    fixture.wait("the dialog", || fixture.shows("Set up the shared settings"));
+    assert_eq!(line().text(), ADDRESS);
+    fixture.check("Nothing yet").set_active(true);
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.says("This computer starts the list. No value changes");
+    fixture.says("Git needs a name and an email address for the first change.");
+    fixture.pictures("start", &[1080, 360], || {});
+    fixture.fits_folded("the start");
+    fixture.click("Review plan");
+    fixture.wait("the plan", || fixture.is_open("Start shared settings"));
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!(fixture.planned(), format!("sync connect {ADDRESS} --init"));
+    fixture.says("Start the shared settings with this computer?");
+    assert!(!fixture.shows("Git needs a name"), "the plan is there");
+    fixture.pictures("start-plan", &[1080], || {});
+    fixture.confirm("Start shared settings");
+    fixture.wait("the run", || fixture.shows("Starting the shared settings"));
+    fixture.shares(json!({"here": follows("prompt"), "far": bare()}));
+    fixture.set("finish", "");
+    fixture.wait("the end", || {
+        fixture.shows("Started the shared settings with this computer")
+            && fixture.shows("The host shows the result.")
+    });
+    fixture.unset("finish");
+    fixture.checked();
+    assert!(!fixture.stored("desktop").contains("config.git"));
+
+    // The page offers the other host by itself.
+    let connect = format!("Connect {FAR} to the shared settings…");
+    fixture.wait("the next host", || fixture.is_open(&connect));
+    fixture.fits_folded("the next host");
+    fixture.pictures("next", &[1080], || {});
+    fixture.click(&connect);
+    fixture.wait("what changes", || {
+        fixture.shows("off now, prompt afterwards")
+    });
+    assert_eq!(line().text(), ADDRESS, "with the name of the user");
+    fixture.says(&format!(
+        "{FAR} keeps the values that are saved on it, and these hide the shared ones."
+    ));
+    assert!(!fixture.shows("What is in the repository?"));
+    fixture.pictures("join", &[1080], || {});
+    fixture.fits_folded("a host that joins");
+    fixture.click("Review plan");
+    fixture.wait("the plan", || fixture.is_open("Connect"));
+    fixture.pump(Duration::from_millis(300));
+    assert_eq!(fixture.planned(), format!("sync connect {ADDRESS}"));
+    fixture.says("off now, prompt afterwards");
+    fixture.pictures("join-plan", &[1080], || {});
+    fixture.fits_folded("the plan of a host that joins");
+    fixture.confirm("Connect");
+    fixture.wait("the run", || {
+        fixture.shows("Connecting the shared settings")
+    });
+    fixture.shares(json!({"here": follows("prompt"), "far": follows("prompt")}));
+    fixture.set("finish", "");
+    fixture.wait("both hosts", || fixture.shows("prompt on 2 hosts"));
+    fixture.checked();
+    assert!(!fixture.shows("not connected to the shared settings"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_start_without_a_plan_names_what_git_needs_and_the_other_case() {
+    let bare = apart(json!({"default": "off"}));
+    let fixture = Fixture::sharing(json!({"here": bare, "far": bare}), &[FAR]);
+    let error = json!({"code": "plan_failed", "message": "synthetic"});
+    fixture.set("refuse-plan", &error.to_string());
+    fixture.click(SET_UP);
+    fixture.wait("the dialog", || fixture.shows("Set up the shared settings"));
+    fixture
+        .entry("Git address of the repository")
+        .set_text(ADDRESS);
+    fixture.check("Nothing yet").set_active(true);
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.wait("the refusal", || {
+        fixture.shows("Not possible now: Start the shared settings with this computer")
+            && fixture.shows("“Details” has the likely causes.")
+    });
+    fixture.click("Details");
+    fixture.wait("the causes", || {
+        fixture.shows("Maybe Git has no name or no email address for the first change.")
+            && fixture.shows("Maybe the repository is not empty")
+    });
+    fixture.pictures("no-plan", &[1080], || {});
+    fixture.leave();
+    // The same again, after the user set the name.
+    fixture.unset("refuse-plan");
+    fixture.click("Review again");
+    fixture.wait("the plan", || fixture.is_open("Start shared settings"));
+    fixture.click("Discard");
+    fixture.wait("the page", || fixture.dialogs() == 0);
+    fixture.says(&format!("You entered {ADDRESS} for this computer."));
+}
+
+/// The plan names files and no values, so what the dialog said has to be true until the end.
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_host_joins_only_while_what_was_said_of_its_values_is_true() {
+    let own = || apart(json!({"default": "off", "host": "no"}));
+    let fixture = Fixture::sharing(json!({"here": follows("prompt"), "far": own()}), &[FAR]);
+    let connect = format!("Connect {FAR} to the shared settings…");
+    fixture.click(&connect);
+    fixture.wait("what stays", || fixture.shows("No value in force changes."));
+    fixture.says(&format!("The shared value stays hidden for “{TITLE}”."));
+    // Subyard does not show the name of the user.
+    fixture.says("Subyard shows this address without the name of the user.");
+    fixture.pictures("join-own", &[1080], || {});
+    fixture.click("Review plan");
+    fixture.wait("the plan", || fixture.is_open("Connect"));
+    // Its own value is gone meanwhile.
+    fixture.shares(json!({"here": follows("prompt"), "far": apart(json!({"default": "off"}))}));
+    fixture.pump(Duration::from_millis(300));
+    fixture.click("Refresh");
+    fixture.wait("the obstacle", || {
+        fixture.shows("What the connection changes is not the same any more")
+    });
+    assert!(!fixture.is_open("Connect"));
+    fixture.pictures("join-moved", &[1080], || {});
+    fixture.click("Discard");
+    fixture.wait("the page", || fixture.dialogs() == 0);
+
+    // The host with the shared values cannot be read.
+    fixture.set("hold-shared-here", "");
+    fixture.click("Refresh");
+    fixture.click(&connect);
+    fixture.wait("the reading", || fixture.shows("The hosts are being read."));
+    assert!(!fixture.is_open("Review plan"));
+    let unknown = json!({"history": {"fetch": "failed", "fetchFailure": "network"}});
+    let blind = with(follows("prompt"), unknown);
+    fixture.shares(json!({"here": blind, "far": own()}));
+    fixture.unset("hold-shared-here");
+    fixture.wait("the reason", || {
+        fixture.shows("It is not known which values change") && fixture.is_open("Try again")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    fixture.fits_folded("a host that cannot be compared");
+    fixture.pictures("join-unknown", &[1080], || {});
+    fixture.shares(json!({"here": follows("prompt"), "far": own()}));
+    fixture.click("Try again");
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
 }

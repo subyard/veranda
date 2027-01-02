@@ -6,6 +6,13 @@ use veranda_lib::functions::{Subyard, UNKNOWN};
 use veranda_lib::history::{ChangedSetting, Commit, Fetch, FetchFailure, History};
 use veranda_lib::hosts::KnownHost;
 
+/// What an address has to look like.
+pub const ADDRESS_RULE: &str = "Use an SSH or HTTPS address without a password or token, such as git@git.example:team/settings.git.";
+pub const USER_MISSING: &str = "Subyard shows this address without the name of the user. Write it in front of the server, as in git@git.example:team/settings.git, if the Git service needs one.";
+/// An address of SSH needs a user for nearly every Git service; HTTPS has none here.
+pub fn has_user(address: &str) -> bool {
+    address.starts_with("https://") || address.contains('@')
+}
 /// The draft of the address of the repository.
 pub const ADDRESS: &str = "sync:repository";
 

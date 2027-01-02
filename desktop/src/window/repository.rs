@@ -1,19 +1,17 @@
 //! The shared settings of a host: how its copy stands, what changed, and a look at the Git server.
 use super::action::{Action, Callback, Sender};
-use super::note::Note;
-use super::popup::Popup;
 use super::rows::*;
 use super::settings::Object;
 use adw::prelude::*;
 use gtk::Orientation;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use subyard_veranda::checks::{Known, Missing};
 use subyard_veranda::repository::{
-    change_row, details, last_look, looked, overall, shared, sync_notes, List, ADDRESS,
+    change_row, details, last_look, looked, overall, shared, sync_notes, List,
 };
 use subyard_veranda::sections::Gate;
-use subyard_veranda::state::{repository_url, Scope};
+use subyard_veranda::state::Scope;
 use subyard_veranda::status::Icon;
 use veranda_lib::client::{HostSyncStatus, Part};
 use veranda_lib::history::{Fetch, History};
@@ -62,7 +60,6 @@ pub struct RepositoryPage {
     changes: [Changes; 3],
     details: Facts,
     scope: Rc<RefCell<Option<Scope>>>,
-    pub dialog: Rc<ConnectDialog>,
     sender: Sender,
 }
 impl RepositoryPage {
@@ -168,7 +165,6 @@ impl RepositoryPage {
             no_history,
             changes,
             details,
-            dialog: ConnectDialog::new(&sender, &scope),
             scope,
             sender,
         }
@@ -203,7 +199,6 @@ impl RepositoryPage {
             .set_visible(sync.is_none() && missing.is_none() && known.asked);
         self.content.set_visible(sync.is_some());
         let (Some(sync), Some(subyard)) = (sync, object.subyard) else {
-            self.dialog.render(object, false, false);
             return;
         };
         let note = sync_notes(sync, subyard).git;
@@ -233,8 +228,6 @@ impl RepositoryPage {
             allow(button, object.changes, usable && sensible);
         }
         allow(&self.take, taking, usable && overall.take);
-        self.dialog
-            .render(object, known.current, usable && overall.connect);
 
         self.render_look(sync, history, look, connected, object.state.advanced);
         let (stored, missing) = history.split(object.state.advanced);
@@ -310,127 +303,5 @@ impl Changes {
         let rest = history.and_then(|history| self.list.rest(history, shown));
         set_text(&self.rest, rest.as_deref().unwrap_or_default());
         self.rest.set_visible(rest.is_some());
-    }
-}
-
-/// The address of the repository to connect.
-pub struct ConnectDialog {
-    pub dialog: Popup,
-    origin: gtk::Label,
-    fields: gtk::ListBox,
-    address: adw::EntryRow,
-    note: Note,
-    review: gtk::Button,
-    usable: Cell<bool>,
-    /// Whether the host is being read, while its answer is not the one of now.
-    old: Cell<Option<bool>>,
-    writing: Cell<bool>,
-    scope: Rc<RefCell<Option<Scope>>>,
-    sender: Sender,
-}
-impl ConnectDialog {
-    fn new(sender: &Sender, scope: &Rc<RefCell<Option<Scope>>>) -> Rc<Self> {
-        let content = gtk::Box::new(Orientation::Vertical, 18);
-        let title = heading("title-2");
-        title.set_text("Connect a settings repository");
-        let origin = quiet_text("");
-        let fields = boxed();
-        let address = entry_row();
-        address.set_title("Git address of the repository");
-        fields.append(&address);
-        content.append(&title);
-        content.append(&origin);
-        content.append(&fields);
-        let title = "Connect a settings repository";
-        let (dialog, note, buttons) = super::operation_bar::noted(title, &content, "dim-label");
-        let send = sender.clone();
-        note.again.connect_clicked(move |_| send.send(Action::Read));
-        let review = gtk::Button::with_mnemonic("_Review plan");
-        review.add_css_class("suggested-action");
-        buttons.append(&review);
-        let view = Rc::new(Self {
-            dialog,
-            origin,
-            fields,
-            address,
-            note,
-            review,
-            usable: Cell::new(false),
-            old: Cell::new(None),
-            writing: Cell::new(false),
-            scope: scope.clone(),
-            sender: sender.clone(),
-        });
-        let weak = Rc::downgrade(&view);
-        view.address.connect_changed(move |_| {
-            if let Some(view) = weak.upgrade().filter(|view| !view.writing.get()) {
-                view.written();
-            }
-        });
-        let weak = Rc::downgrade(&view);
-        view.review.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.ask();
-            }
-        });
-        let weak = Rc::downgrade(&view);
-        view.address.connect_entry_activated(move |_| {
-            if let Some(view) = weak.upgrade().filter(|view| view.review.is_sensitive()) {
-                view.ask();
-            }
-        });
-        view
-    }
-    fn written_address(&self) -> Option<String> {
-        let text = self.address.text();
-        let text = text.trim();
-        repository_url(text).then(|| text.to_owned())
-    }
-    /// Only an address that cannot hold a password is saved as a draft.
-    fn written(&self) {
-        let field = ADDRESS.to_owned();
-        self.sender.send(match self.written_address() {
-            Some(address) => Action::Draft(field, address),
-            None => Action::Forget(vec![field]),
-        });
-        self.check();
-    }
-    fn ask(&self) {
-        let scope = self.scope.borrow().clone();
-        if let (Some(scope), Some(address)) = (scope, self.written_address()) {
-            let arguments = vec!["sync".into(), "connect".into(), address];
-            self.sender
-                .send(Action::Plan(scope, "config".into(), arguments));
-        }
-    }
-    fn check(&self) {
-        let valid = self.written_address().is_some();
-        if !self.address.text().trim().is_empty() && !valid {
-            self.note.say("Use an SSH or HTTPS address without a password or token, such as git@git.example:team/settings.git.");
-        } else if self.usable.get() {
-            self.note.say("Git signs in with the keys of the host. Veranda keeps no password and no key for it.");
-        } else if let Some(reading) = self.old.get() {
-            self.note.old(reading);
-        } else {
-            // The page behind the dialog says why.
-            self.note.say("No repository can be connected now.");
-        }
-        self.review.set_sensitive(valid && self.usable.get());
-    }
-    fn render(&self, object: &Object<'_>, current: bool, usable: bool) {
-        let origin = subyard_veranda::wording::on(object.host);
-        set_text(&self.origin, &format!("It is connected {origin}."));
-        self.fields.set_sensitive(object.writable);
-        self.usable.set(usable && object.changes.open);
-        self.old.set((!current).then_some(object.reading));
-        self.check();
-    }
-    /// The text of the field is that of the draft until the user writes.
-    pub fn present(&self, parent: &impl IsA<gtk::Widget>, draft: &str) {
-        self.writing.set(true);
-        self.address.set_text(draft);
-        self.writing.set(false);
-        self.check();
-        self.dialog.present_on(parent, &self.address);
     }
 }

@@ -2190,11 +2190,15 @@ fn a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it() {
     fixture.wait("the reason", || {
         fixture.shows("Use an SSH or HTTPS address without a password")
     });
+    assert_eq!(line().text(), "", "the password is taken out");
     assert!(!fixture.is_open("Review plan"));
     line().set_text("ssh://git.example/a.git");
     fixture.wait("the draft", || {
-        saved("ssh://git.example/a.git") && fixture.is_open("Review plan")
+        saved("ssh://git.example/a.git") && fixture.shows("Say what is in the repository.")
     });
+    assert!(!fixture.is_open("Review plan"));
+    fixture.check("Shared settings").set_active(true);
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
     line().set_text("ssh://git.example/a.git?word");
     fixture.wait("no draft", || !saved("git.example"));
     line().set_text("ssh://git.example/b.git");
@@ -2203,6 +2207,7 @@ fn a_repository_is_connected_by_an_address_and_nothing_else_is_kept_of_it() {
     fixture.refresh();
     open();
     assert_eq!(line().text(), "ssh://git.example/b.git");
+    fixture.check("Shared settings").set_active(true);
     fixture.wait("the read", || fixture.is_open("Review plan"));
     fixture.click("Review plan");
     fixture.wait("the plan in place of the address", || {
@@ -6171,6 +6176,20 @@ impl Fixture {
             .unwrap()
     }
     fn app_picture(&self, scene: &str) {
+        self.pictures(scene, &[360, 1080], || {
+            if scene == "attention" {
+                self.app_switch("Herdr")
+                    .ancestor(gtk::ScrolledWindow::static_type())
+                    .and_downcast::<gtk::ScrolledWindow>()
+                    .unwrap()
+                    .vadjustment()
+                    .set_value(0.);
+                self.pump(Duration::from_millis(100));
+            }
+        });
+    }
+    /// Pictures of the window in both colour schemes, where somebody wants them.
+    fn pictures(&self, scene: &str, widths: &[i32], ready: impl Fn()) {
         let Some(dir) = std::env::var_os("VERANDA_APP_SHOTS") else {
             return;
         };
@@ -6180,18 +6199,10 @@ impl Fixture {
             ("dark", adw::ColorScheme::ForceDark),
         ] {
             adw::StyleManager::default().set_color_scheme(scheme);
-            for width in [360, 1080] {
+            for &width in widths {
                 window.set_default_size(width, 820);
                 self.pump(Duration::from_millis(480));
-                if scene == "attention" {
-                    self.app_switch("Herdr")
-                        .ancestor(gtk::ScrolledWindow::static_type())
-                        .and_downcast::<gtk::ScrolledWindow>()
-                        .unwrap()
-                        .vadjustment()
-                        .set_value(0.);
-                    self.pump(Duration::from_millis(100));
-                }
+                ready();
                 let file = std::path::Path::new(&dir).join(format!("{scene}-{theme}-{width}.png"));
                 assert!(std::process::Command::new("import")
                     .args(["-window", "root"])

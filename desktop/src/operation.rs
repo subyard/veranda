@@ -2,6 +2,7 @@
 use crate::follow_ups::Left;
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
 use crate::result::{self, Finding, Target};
+use crate::shared::joining::Join;
 use crate::shared::Unsent;
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
@@ -91,6 +92,8 @@ pub struct Ask {
     pub take: bool,
     /// What the dialog of a save for all showed. A new review is compared with it.
     pub basis: Option<Box<HostRead>>,
+    /// What the dialog said that a connection to the shared settings means.
+    pub join: Option<Join>,
 }
 /// The page where an operation was asked for, and where its review belongs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +143,7 @@ pub struct Operation<P = OperationPlan> {
     pub place: Asked,
     pub take: bool,
     pub basis: Option<Box<HostRead>>,
+    pub join: Option<Join>,
     pub app_change: bool,
     app_after: Option<Instant>,
     app_latest: Option<veranda_lib::read_start::ReadStart>,
@@ -282,6 +286,7 @@ impl<P> Operation<P> {
             place: ask.place,
             take: ask.take,
             basis: ask.basis,
+            join: ask.join,
             unsent: None,
             app_change: false,
             app_after: None,
@@ -882,6 +887,7 @@ impl Operation<OperationPlan> {
             ],
             warnings: judgement.warnings.into_iter().chain(restart).collect(),
             first: self.task.first,
+            join: self.join.clone(),
             consequences: judgement
                 .consequences
                 .into_iter()
@@ -1119,6 +1125,8 @@ pub struct Review {
     pub warnings: Vec<String>,
     /// What has to be done before confirming.
     pub first: Option<&'static str>,
+    /// What Veranda found out about the values, which the plan does not name.
+    pub join: Option<Join>,
     /// In words for the user, or marked as those of Subyard. Beside each stands whether it needs
     /// administrator rights.
     pub consequences: Vec<(String, &'static str)>,
@@ -1376,7 +1384,10 @@ impl<P> Operation<P> {
                 Outcome::NotPlanned(_) => bar(
                     Icon::Error,
                     format!("Not possible now: {}", task.title),
-                    "The host gave no plan. Nothing was changed.",
+                    match self.task.usual {
+                        [] => "The host gave no plan. Nothing was changed.",
+                        _ => "The host gave no plan. Nothing was changed. “Details” has the likely causes.",
+                    },
                     free(&[Button::Details, Button::ReviewAgain, Button::Dismiss]),
                 ),
                 Outcome::NotSubmitted(_) => bar(
@@ -1521,9 +1532,9 @@ impl<P> Operation<P> {
         };
         let Some(refusals) = &error.refusals else {
             add(error.plain(), None, None);
-            // Nothing was named, so the usual reason is worth a look.
-            if let Some(first) = self.task.first {
-                add(first.into(), None, None);
+            // Nothing was named, so the usual reasons are worth a look.
+            for usual in self.task.first.iter().chain(self.task.usual) {
+                add((*usual).into(), None, None);
             }
             return Causes {
                 rows: causes,

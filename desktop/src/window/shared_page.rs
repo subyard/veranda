@@ -520,6 +520,7 @@ struct Settings {
     list: gtk::ListBox,
     empty: gtk::Label,
     apart: adw::ActionRow,
+    connect: Control,
     apart_list: gtk::ListBox,
     /// The settings in the order of the list.
     shown: Rc<RefCell<Vec<String>>>,
@@ -601,6 +602,8 @@ impl Settings {
         let apart = row();
         apart.set_activatable(true);
         apart.add_prefix(&image(Icon::Info));
+        let connect = Control::new(send);
+        apart.add_suffix(&connect.root);
         apart.add_suffix(&next());
         let to = send.clone();
         apart.connect_activated(move |_| press(&to, Press::Show(View::Hosts)));
@@ -624,6 +627,7 @@ impl Settings {
             list,
             empty,
             apart,
+            connect,
             apart_list,
             shown,
             rows: RefCell::default(),
@@ -667,7 +671,11 @@ impl Settings {
         set_text(&self.empty, table.empty.as_deref().unwrap_or_default());
         self.empty.set_visible(table.empty.is_some());
         if let Some(apart) = &table.apart {
-            set_row(&self.apart, apart, table.apart_text);
+            set_row(&self.apart, apart, &table.apart_text);
+        }
+        self.connect.root.set_visible(table.connect.is_some());
+        if let Some(connect) = &table.connect {
+            self.connect.set(connect);
         }
         self.apart_list.set_visible(table.apart.is_some());
         self.chips.set_visible(table.counts[0] > 0);
@@ -889,19 +897,13 @@ impl SharedPage {
         let (send, folds) = (Send::default(), Folds::default());
         let settings = Settings::new(&send, &folds);
         let choose = gtk::Button::builder()
-            .label("Choose a host…")
+            .label("Set up shared settings…")
             .halign(gtk::Align::Center)
             .css_classes(["pill", "suggested-action"])
             .build();
         let to = send.clone();
-        choose.connect_clicked(move |_| press(&to, Press::Show(View::Hosts)));
+        choose.connect_clicked(move |_| press(&to, Press::Start));
         let first = status_page(&choose);
-        set_status(
-            &first,
-            Icon::Info,
-            "One list of settings for all your hosts",
-            "It is kept in a private Git repository of yours. Connect each host to it: then a value can be saved for all of them at once, and this page shows where they differ. Secrets are never in it.",
-        );
         first.set_visible(false);
         let table = gtk::Box::new(Orientation::Vertical, 0);
         table.append(&first);
@@ -1048,8 +1050,11 @@ impl SharedPage {
             View::Hosts => self.hosts.set(&shared.hosts_page(), &self.send),
             View::Settings => {
                 let table = shared.table(filled.filter);
-                self.first.set_visible(table.first);
-                self.settings.root.set_visible(!table.first);
+                if let Some(text) = &table.first {
+                    set_status(&self.first, Icon::Info, FIRST, text);
+                }
+                self.first.set_visible(table.first.is_some());
+                self.settings.root.set_visible(table.first.is_none());
                 self.settings.set(&table, &self.folds);
             }
         }
@@ -1057,6 +1062,7 @@ impl SharedPage {
         *self.filled.borrow_mut() = Some(filled);
     }
 }
+const FIRST: &str = "One list of settings for all your hosts";
 const SETTINGS: &str = "Settings";
 const HOSTS: &str = "Hosts";
 fn section(stack: &adw::ViewStack) -> View {

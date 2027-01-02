@@ -229,6 +229,9 @@ pub struct PlanDialog {
     facts: [adw::ActionRow; 4],
     warning: gtk::Label,
     first: gtk::Label,
+    /// What Veranda found out about the values.
+    join: gtk::Label,
+    values: Group<usize, super::rows::Line>,
     consequences: gtk::ListBox,
     happens: gtk::Label,
     details: adw::ExpanderRow,
@@ -257,7 +260,8 @@ impl PlanDialog {
             fact
         });
         let warning = text("warning");
-        let first = text("body");
+        let (first, join) = (text("body"), text("body"));
+        let values = Group::new("Values that change");
         let happens = heading("heading");
         happens.set_text("What will happen");
         let consequences = boxed();
@@ -271,6 +275,8 @@ impl PlanDialog {
             fact_list.upcast_ref(),
             warning.upcast_ref(),
             first.upcast_ref(),
+            join.upcast_ref(),
+            values.root.upcast_ref(),
             happens.upcast_ref(),
             consequences.upcast_ref(),
             detail_list.upcast_ref(),
@@ -293,6 +299,8 @@ impl PlanDialog {
             facts,
             warning,
             first,
+            join,
+            values,
             consequences,
             happens,
             details,
@@ -332,6 +340,10 @@ impl PlanDialog {
             fill(&self.consequences, review.consequences.iter().map(line));
             set_text(&self.first, review.first.unwrap_or_default());
             self.first.set_visible(review.first.is_some());
+            let join = review.join.as_ref();
+            set_text(&self.join, join.map_or("", |join| &join.text));
+            self.join.set_visible(join.is_some());
+            super::joining::fill_values(&self.values, join);
             for old in self.inside.take() {
                 self.details.remove(&old);
             }

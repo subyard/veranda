@@ -922,6 +922,35 @@ mod tests {
         }
     }
 
+    /// A computer can have any name, such as one that looks like an ID.
+    #[test]
+    fn only_the_name_of_this_computer_is_taken_out_where_it_belongs() {
+        for name in ["ip-10-0-134-9", "0123abcdef45", "my_old-box"] {
+            let found = |text: &str| {
+                let text = text.replace("NAME", name);
+                detector::raw(&detector::without_computer(&text, name), &[]).is_some()
+            };
+            for text in [
+                "Allow computer NAME to open yard default on this computer",
+                "Computer NAME can open yard default on this computer",
+                "NAME",
+                "Remove NAME",
+            ] {
+                assert!(detector::raw(&text.replace("NAME", name), &[]).is_some());
+                assert!(!found(text), "{name}: {text}");
+            }
+            for text in [
+                "Allow computer NAME-2 to open yard default",
+                "Allow computer ip-10-0-134-8 to open yard default",
+                "Allow computer NAME to open yard-ssh-active",
+                "It is NAME",
+                "Remove NAME-2",
+            ] {
+                assert!(found(text), "{name}: {text}");
+            }
+        }
+    }
+
     /// The detector itself, with the texts that it has to find when they are not quoted.
     #[test]
     fn the_detector_finds_what_is_for_no_user() {

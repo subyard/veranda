@@ -614,12 +614,14 @@ impl Fixture {
             return;
         }
         let names = self.setting_names();
+        let computer = veranda_lib::connect::keys::computer_name();
         for text in self.said().into_iter().chain(self.prefilled()) {
             // Orca gets names with a random ending.
             let text = self
                 .servers()
                 .iter()
                 .fold(text, |text, name| text.replace(name, "web"));
+            let text = detector::without_computer(&text, &computer);
             let raw = detector::raw(&text, &names);
             assert!(raw.is_none(), "{what}: {raw:?} in {text:?}");
         }

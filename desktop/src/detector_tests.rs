@@ -109,6 +109,23 @@ fn without_fingerprints(text: &str) -> String {
     own
 }
 
+/// The access of this computer is shown with its real name, which can look like an ID. Only the
+/// whole name after "computer" is taken out, and the row and its button that have nothing else.
+pub fn without_computer(text: &str, name: &str) -> String {
+    if text.strip_prefix("Remove ").unwrap_or(text) == name {
+        return String::new();
+    }
+    let named = format!("omputer {name}");
+    let mut pieces = text.split(&named);
+    let mut own = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let longer = piece.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-".contains(c));
+        own += if longer { &named } else { "omputer" };
+        own += piece;
+    }
+    own
+}
+
 /// The first thing in a text that is none for a user. `settings` are the names that the host has
 /// for its settings.
 pub fn raw(text: &str, settings: &[String]) -> Option<String> {

@@ -2,6 +2,7 @@ use crate::follow_ups::Marks;
 use crate::model::{Basis, Link};
 use crate::password::Obstacle;
 use crate::probe::{Probe, Request};
+use crate::secret::{self, Look, Purpose};
 use crate::shared::Question;
 use crate::state::{AppState, Scope, StateKey};
 use async_channel::{Receiver, Sender};
@@ -22,6 +23,7 @@ use veranda_lib::follow_ups::FollowUp;
 use veranda_lib::functions::Subyard;
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, NativeError};
+use veranda_lib::profile_setup::{progress, Progress};
 use veranda_lib::protected::{self, Outcome, Told};
 use veranda_lib::shared::state::{HostKey, HostRead};
 
@@ -117,6 +119,19 @@ pub enum Update {
     Planned {
         request: u64,
         result: Result<Planned, NativeError>,
+        /// For a plan that stores a value.
+        purpose: Option<Arc<Purpose>>,
+    },
+    /// What the host shows of the value of this request.
+    ValueLooked {
+        number: u64,
+        request: u64,
+        look: Look,
+    },
+    /// The steps of each environment of a yard that needs a connection.
+    Connections {
+        basis: Basis,
+        answers: Vec<(String, Progress)>,
     },
     /// This computer asks for the administrator password, or does not any more.
     Password(askpass::Event),
@@ -932,6 +947,7 @@ pub struct Worker {
     /// It waits for a server that is not one of the hosts, so nothing else waits behind it.
     looks: Arc<SlowQueue>,
     apps: Arc<SlowQueue>,
+    connections: Arc<SlowQueue>,
     loader: Arc<Loader>,
     /// It asks Git servers as well, so it holds up no inventory.
     shared: Arc<Loader<Question>>,
@@ -1336,6 +1352,7 @@ impl Worker {
                 slow,
                 looks: Arc::default(),
                 apps: Arc::default(),
+                connections: Arc::default(),
                 loader: Arc::default(),
                 shared: Arc::default(),
                 cancellation: None,
@@ -1537,11 +1554,47 @@ impl Worker {
         let (native, replies) = (self.client.clone(), self.updates.clone());
         thread::spawn(move || {
             let request = ask.request;
-            let result = plan(&native, ask, &cancel);
+            let (result, purpose) = match plan(&native, ask, &cancel) {
+                Ok((plan, purpose)) => (Ok(plan), purpose.map(Arc::new)),
+                Err(error) => (Err(error), None),
+            };
             // Nobody listens any more once the window is closed.
-            let _ = replies.send_blocking(Update::Planned { request, result });
+            let _ = replies.send_blocking(Update::Planned {
+                request,
+                result,
+                purpose,
+            });
         });
         true
+    }
+    /// Asks the host what became of a value, as `verify` does for any other operation.
+    pub fn look(&self, request: u64, number: u64, purpose: Arc<Purpose>) {
+        let replies = self.updates.clone();
+        thread::spawn(move || {
+            let look = purpose.look();
+            let _ = replies.send_blocking(Update::ValueLooked {
+                request,
+                number,
+                look,
+            });
+        });
+    }
+    /// Asks which steps of the connections of a yard are done.
+    pub fn connections(&self, basis: Basis, profiles: Vec<String>) {
+        let native = self.client.clone();
+        let read = move |basis: Basis, replies: &Sender<Update>| {
+            let Scope { connection, yard } = basis.scope().clone();
+            let Some(yard) = yard else {
+                return;
+            };
+            let answers = profiles.into_iter().map(|profile| {
+                let found = progress(&native, connection.clone(), yard.clone(), &profile);
+                (profile, found)
+            });
+            let answers = answers.collect();
+            let _ = replies.send_blocking(Update::Connections { basis, answers });
+        };
+        self.connections.ask(basis, read, &self.updates);
     }
     /// Reads the host once more after the operation of this request, on a thread of its own and
     /// whatever page is open. It always answers: see `Client::verify`.
@@ -1666,6 +1719,7 @@ impl Worker {
         self.slow.stop();
         self.looks.stop();
         self.apps.stop();
+        self.connections.stop();
         thread::spawn(move || {
             native.shutdown();
             if let Some(cancellation) = cancellation {
@@ -1687,7 +1741,11 @@ impl Worker {
     }
 }
 
-fn plan(native: &Arc<Client>, ask: PlanRequest, cancel: &Planning) -> Result<Planned, NativeError> {
+fn plan(
+    native: &Arc<Client>,
+    ask: PlanRequest,
+    cancel: &Planning,
+) -> Result<(Planned, Option<Purpose>), NativeError> {
     let PlanRequest {
         scope: Scope { connection, yard },
         command,
@@ -1696,6 +1754,10 @@ fn plan(native: &Arc<Client>, ask: PlanRequest, cancel: &Planning) -> Result<Pla
         enter,
         ..
     } = ask;
+    if let Some(request) = secret::Request::of(&command, &arguments) {
+        let (plan, purpose) = request.plan(native, connection, yard, &cancel.stream)?;
+        return Ok((Planned::Stream(plan), Some(purpose)));
+    }
     if enter {
         let request = protected::Request {
             kind: protected::Kind::RootPassword,
@@ -1706,10 +1768,11 @@ fn plan(native: &Arc<Client>, ask: PlanRequest, cancel: &Planning) -> Result<Pla
             chosen,
         };
         let plan = native.plan_protected(request, &cancel.stream)?;
-        return Ok(Planned::Stream(Box::new(plan)));
+        return Ok((Planned::Stream(Box::new(plan)), None));
     }
     let both = (&cancel.session, &cancel.stream);
-    native.plan_authorized(connection, yard, (command, arguments, chosen), both)
+    let plan = native.plan_authorized(connection, yard, (command, arguments, chosen), both)?;
+    Ok((plan, None))
 }
 
 /// The end of a stream in the form of the event that ends an operation of a session.

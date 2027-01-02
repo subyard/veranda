@@ -177,7 +177,7 @@ impl StreamOwner {
         change(&mut self.limits);
         self
     }
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         self.fixture.store_root().parent().unwrap().into()
     }
     pub(crate) fn command(&self) -> Command {
@@ -284,20 +284,20 @@ fn secret(value: &str) -> Option<Secret> {
     Some(Secret::new(value.as_bytes().to_vec()))
 }
 /// The outcome in words, without its secret.
-fn told(outcome: &Outcome) -> String {
+pub(crate) fn told(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Done(link) => format!("done{}", if link.is_some() { " link" } else { "" }),
         Outcome::Unchanged(error) => format!("unchanged {}", error.code),
         Outcome::Unknown(error) => format!("unknown {}", error.code),
     }
 }
-fn contains(bytes: &[u8], part: &str) -> bool {
+pub(crate) fn contains(bytes: &[u8], part: &str) -> bool {
     bytes
         .windows(part.len())
         .any(|window| window == part.as_bytes())
 }
 /// Every file below a directory.
-fn files(root: &std::path::Path) -> Vec<PathBuf> {
+pub(crate) fn files(root: &std::path::Path) -> Vec<PathBuf> {
     fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -424,7 +424,7 @@ fn a_secret_cannot_be_printed_copied_or_serialized() {
 /// Looks for a marker in the writable memory of this process. The marker is given masked, so
 /// the search does not find itself.
 #[cfg(target_os = "linux")]
-fn copies_in_memory(masked: &[u8; 32]) -> usize {
+pub(crate) fn copies_in_memory(masked: &[u8; 32]) -> usize {
     use std::os::unix::fs::FileExt;
     let memory = fs::File::open("/proc/self/mem").unwrap();
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
@@ -927,6 +927,7 @@ fn a_stream_may_plan_as_long_as_a_session() {
 fn errors_before_a_plan_say_why_and_leave_no_process() {
     for (before, code) in [
         ("error:plan_failed", "plan_failed"),
+        ("error:internal", "owner_request_failed"),
         (
             "error:interactive_or_payload_command",
             "protected_operation",

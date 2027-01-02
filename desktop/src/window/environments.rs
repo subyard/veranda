@@ -1,5 +1,6 @@
 //! The environments of a yard: which ones are on, what the host found, and their setup.
 use super::action::{Action, Callback, Sender};
+use super::app_rows::SwitchLine;
 use super::rows::*;
 use super::settings::Object;
 use adw::prelude::*;
@@ -7,6 +8,7 @@ use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use subyard_veranda::checks::Known;
+use subyard_veranda::connection::{Connection, Lead, SWITCH};
 use subyard_veranda::profiles::{
     difference, drafts, hidden_choices, rows, EnvironmentRow, ProfileForm,
 };
@@ -14,6 +16,7 @@ use subyard_veranda::sections::Gate;
 use subyard_veranda::status::Icon;
 use subyard_veranda::wording;
 use veranda_lib::client::{Part, Profiles, Setting};
+use veranda_lib::profile_setup::Operation;
 
 struct EnvironmentLine {
     root: gtk::Widget,
@@ -36,6 +39,9 @@ pub struct EnvironmentsPage {
     checking: gtk::Label,
     content: gtk::Box,
     notes: gtk::Label,
+    /// The connections that environments need on the host.
+    connections: gtk::Box,
+    lines: RefCell<Rows<String, ConnectionLines>>,
     environments: Group<String, EnvironmentLine>,
     empty: gtk::Label,
     bar: gtk::Box,
@@ -70,6 +76,8 @@ impl EnvironmentsPage {
         let notes = quiet_text("");
         content.append(&environments.root);
         content.append(&notes);
+        let connections = gtk::Box::new(Orientation::Vertical, 18);
+        content.append(&connections);
         page.append(&checking);
         page.append(&content);
 
@@ -111,6 +119,8 @@ impl EnvironmentsPage {
             checking,
             content,
             notes,
+            connections,
+            lines: RefCell::default(),
             environments,
             empty,
             bar,
@@ -198,7 +208,7 @@ impl EnvironmentsPage {
         &self,
         object: &Object<'_>,
         known: Known<'_, Profiles>,
-        settings: Option<&Part<Vec<Setting>>>,
+        (settings, connections): (Option<&Part<Vec<Setting>>>, &[Connection]),
         resources: Option<&Part<veranda_lib::resources::Resources>>,
         callback: Callback,
     ) {
@@ -241,6 +251,7 @@ impl EnvironmentsPage {
         *self.drafts.borrow_mut() = drafts(object.state, key);
         *self.form.borrow_mut() = form;
 
+        self.render_connections(object, connections);
         self.environments.update(keys, |name| self.line(name));
         self.environments.list.set_visible(!shown.is_empty());
         self.empty.set_visible(shown.is_empty());
@@ -259,6 +270,120 @@ impl EnvironmentsPage {
         allow(&self.review, object.changes, known.current && changed);
     }
 }
+
+/// The connection of one environment: what is done of it, the button that leads on and the switch.
+struct ConnectionLines {
+    root: gtk::ListBox,
+    line: Line,
+    lead: gtk::Button,
+    /// What that button does now.
+    leads: Rc<RefCell<Option<Lead>>>,
+    again: gtk::Button,
+    row: adw::ActionRow,
+    switch: SwitchLine,
+}
+impl Row for ConnectionLines {
+    fn root(&self) -> &gtk::Widget {
+        self.root.upcast_ref()
+    }
+}
+impl EnvironmentsPage {
+    fn connection(&self, profile: &str) -> ConnectionLines {
+        let root = boxed();
+        let line = Line::new();
+        let lead = gtk::Button::builder().valign(gtk::Align::Center).build();
+        let again = gtk::Button::with_label("Check again");
+        again.set_valign(gtk::Align::Center);
+        let buttons = gtk::Box::new(Orientation::Horizontal, 8);
+        buttons.append(&lead);
+        buttons.append(&again);
+        let (row, part) = (line.row.downgrade(), buttons.clone());
+        self.folds.add(move |narrow| {
+            let Some(row) = row.upgrade() else {
+                return false;
+            };
+            if let Some(place) = part.parent().and_downcast::<gtk::Box>() {
+                place.remove(&part);
+            }
+            match title_box(&row).filter(|_| narrow) {
+                Some(place) => place.append(&part),
+                None => row.add_suffix(&part),
+            }
+            part.set_orientation(match narrow {
+                true => Orientation::Vertical,
+                false => Orientation::Horizontal,
+            });
+            true
+        });
+        let leads = Rc::new(RefCell::new(None::<Lead>));
+        let (sender, scope, wanted) = (self.sender.clone(), self.scope.clone(), leads.clone());
+        let own = profile.to_owned();
+        lead.connect_clicked(move |_| {
+            let (wanted, scope) = (wanted.borrow().clone(), scope.borrow().clone());
+            match (wanted, scope) {
+                (Some(Lead::Connect(_)), _) => sender.send(Action::Connect(own.clone())),
+                (Some(Lead::Plan(_, (command, arguments))), Some(scope)) => {
+                    sender.send(Action::Plan(scope, command, arguments));
+                }
+                _ => {}
+            }
+        });
+        let sender = self.sender.clone();
+        again.connect_clicked(move |_| sender.send(Action::Read));
+        let row = super::rows::row();
+        let switch = SwitchLine::new(&self.sender, row.clone());
+        root.append(line.root());
+        root.append(&row);
+        ConnectionLines {
+            root,
+            line,
+            lead,
+            leads,
+            again,
+            row,
+            switch,
+        }
+    }
+    fn render_connections(&self, object: &Object<'_>, connections: &[Connection]) {
+        let keys = connections.iter().map(|one| one.profile.clone()).collect();
+        self.connections.set_visible(!connections.is_empty());
+        let mut lines = self.lines.borrow_mut();
+        lines.update(&self.connections, keys, |profile| self.connection(profile));
+        for ((_, line), connection) in lines.iter().zip(connections) {
+            let (shown, current) = (&connection.shown, connection.current);
+            line.line.set(Some(shown.icon), &shown.title, &shown.text);
+            line.lead.set_visible(shown.button.is_some());
+            if let Some(lead) = &shown.button {
+                name_button(
+                    &line.lead,
+                    match lead {
+                        Lead::Connect(label) => label,
+                        Lead::Plan(label, _) => label,
+                    },
+                );
+            }
+            *line.leads.borrow_mut() = shown.button.clone();
+            allow(&line.lead, object.changes, current);
+            line.again.set_visible(shown.again);
+            line.again.set_sensitive(current);
+            line.row.set_visible(shown.switch.is_some());
+            let change = shown.switch.as_ref().map(|switch| {
+                let ask = |(command, arguments): &Operation| {
+                    Action::Plan(object.scope.clone(), command.clone(), arguments.clone())
+                };
+                (
+                    switch.on,
+                    switch.change.as_ref().map(ask).map_err(String::as_str),
+                )
+            });
+            set_row(&line.row, SWITCH, SWITCH_TEXT);
+            line.switch
+                .turn(SWITCH, change, object.changes.open && current);
+        }
+    }
+}
+const SWITCH_TEXT: &str =
+    "The switch shows what is saved for Git in this yard. The line above says whether the yard has it.";
 
 fn set_line(line: &EnvironmentLine, row: &EnvironmentRow, object: &Object<'_>, current: bool) {
     set_row(&line.row, &row.name, &row.detail);

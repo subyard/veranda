@@ -30,6 +30,10 @@ pub enum Action {
     Create,
     /// Name a Git repository to copy into the open yard.
     AddProject,
+    /// Name a secret to add to the selected host.
+    AddSecret,
+    /// Fill in the form of an environment that needs a connection on its host.
+    Connect(String),
     /// Take a project out of the open yard.
     RemoveProject(String),
     /// The user did what an operation left to do.

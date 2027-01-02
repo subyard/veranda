@@ -2,11 +2,13 @@
 use crate::follow_ups::Left;
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
 use crate::result::{self, Finding, Target};
+use crate::secret::{self, Look, Purpose, Sheet, Source};
 use crate::shared::Unsent;
 use crate::state::{Scope, StateKey};
 use crate::status::Icon;
 use crate::task::{in_use, Task, LASTING};
 use crate::wording::{self, plural};
+use std::sync::Arc;
 use std::time::Instant;
 use veranda_lib::actions::{Action, Notes, Place};
 use veranda_lib::client::{
@@ -121,8 +123,20 @@ pub struct Root {
     declined: bool,
     /// It was confirmed, and the host never got it or says that it started nothing.
     kept: bool,
-    /// How it ended, if that has to do with the password.
+    /// How it ended, if that has to do with the password or the value.
     pub told: Option<password::Told>,
+    /// The stream takes a value that the host stores.
+    pub secret: Option<Value>,
+}
+/// The value that an operation stores.
+pub struct Value {
+    pub sheet: Sheet,
+    /// Looks at the host afterwards. Only a test has none.
+    pub purpose: Option<Arc<Purpose>>,
+    /// The file that it was read from.
+    pub source: Option<Source>,
+    /// How often the host was asked about it.
+    pub looks: u64,
 }
 
 /// The plan type is generic only so the state transitions can be unit tested
@@ -524,6 +538,9 @@ impl<P> Operation<P> {
             .and_then(|refusals| refusals.root());
         let told = match (&self.outcome, error) {
             (None | Some(Outcome::Completed), _) => None,
+            (Some(_), Some(error)) if self.root.secret.is_some() => {
+                Some(secret::ended(error, self.root.kept))
+            }
             (Some(Outcome::Cancelled), _) if self.root.declined => {
                 Some(password::dialog_cancelled(true))
             }
@@ -549,6 +566,59 @@ impl<P> Operation<P> {
             }),
         };
         self.root.told = told;
+    }
+    /// The plan is one for a value that the host stores.
+    pub fn takes_value(&mut self, value: Value) {
+        // The password is no matter of it.
+        self.root.notice = None;
+        self.root.work = None;
+        if self.command == "keys" && self.arguments.first().is_some_and(|word| word == "rotate") {
+            self.task.name_replaced(value.sheet.name());
+        }
+        self.root.secret = Some(value);
+    }
+    /// The host has to be asked about the value of this operation, which has ended: the number of
+    /// this look. Only the answer to the newest counts.
+    pub fn look(&mut self) -> Option<u64> {
+        let open =
+            self.verifying() || (self.outcome == Some(Outcome::Unknown) && self.finding.is_none());
+        let value = self.root.secret.as_mut().filter(|_| open)?;
+        value.looks += 1;
+        Some(value.looks)
+    }
+    /// Takes what the host showed of the value after this request and look.
+    pub fn looked(&mut self, request: u64, number: u64, look: Look) -> bool {
+        let waits = self.request == request && self.finding.is_none();
+        let value = self.root.secret.as_ref();
+        if !waits || value.is_none_or(|value| value.looks != number) {
+            return false;
+        }
+        match &self.outcome {
+            Some(Outcome::Completed) => {}
+            // That the host shows it is no proof, so the outcome stays what it is.
+            Some(Outcome::Unknown) => {
+                self.root.told = Some(password::Told {
+                    text: look.unconfirmed,
+                    next: Next::Refresh,
+                });
+            }
+            _ => return false,
+        }
+        self.finding = Some(look.finding);
+        true
+    }
+    /// The file whose value the host is known to have, if it can be deleted.
+    pub fn source(&self) -> Option<&Source> {
+        let stored =
+            self.finding == Some(Finding::Confirmed) && self.outcome == Some(Outcome::Completed);
+        let value = self.root.secret.as_ref().filter(|_| stored)?;
+        value.source.as_ref().filter(|source| source.can_go())
+    }
+    /// The file is gone, or another one stands in its place.
+    pub fn forget_source(&mut self) {
+        if let Some(value) = self.root.secret.as_mut() {
+            value.source = None;
+        }
     }
     /// The owner stopped without a reason that it names, after a plan with such a stop.
     fn restart_due(&self, error: &NativeError) -> bool {
@@ -750,6 +820,7 @@ impl<P> Operation<P> {
             );
         }
         said.extend(self.left_to_do());
+        said.extend(self.source().map(Source::left));
         let left = self.follow_ups.iter().any(|next| next.needs_user(place));
         Bar {
             icon: if left && icon == Icon::Ok {
@@ -759,7 +830,13 @@ impl<P> Operation<P> {
             },
             title,
             detail: said.join(" "),
-            buttons: buttons.iter().map(|button| (*button, None)).collect(),
+            buttons: self
+                .source()
+                .map(|_| Button::DeleteFile)
+                .iter()
+                .chain(buttons)
+                .map(|button| (*button, None))
+                .collect(),
         }
     }
     fn left_to_do(&self) -> impl Iterator<Item = String> + '_ {
@@ -863,6 +940,12 @@ impl Operation<OperationPlan> {
         let blocked = notice.and_then(|notice| notice.obstacle.as_deref());
         let obstacle = obstacle.or(blocked);
         let restart = notice.and_then(|notice| notice.restart.clone());
+        let sheet = self.root.secret.as_ref().map(|value| &value.sheet);
+        let own = sheet.map_or(&[][..], |sheet| &sheet.warnings);
+        let named = |text: String| {
+            let reader = sheet.and_then(|sheet| sheet.reader(&text));
+            reader.map(str::to_owned).unwrap_or(text)
+        };
         Some(Review {
             heading: format!("{}?", self.task.title),
             origin: format!(
@@ -875,24 +958,32 @@ impl Operation<OperationPlan> {
                 ("Starts from", self.task.preset.clone()),
                 ("Can be undone", judgement.undo),
                 ("Changes", Some(judgement.changes)),
-                (
-                    "Administrator password",
-                    notice.map(|notice| notice.fact(&judgement.consequences)),
-                ),
+                match sheet {
+                    Some(_) => ("Secret value", Some(Sheet::fact(self.place()))),
+                    None => (
+                        "Administrator password",
+                        notice.map(|notice| notice.fact(&judgement.consequences)),
+                    ),
+                },
             ],
-            warnings: judgement.warnings.into_iter().chain(restart).collect(),
+            warnings: own
+                .iter()
+                .cloned()
+                .chain(judgement.warnings)
+                .chain(restart)
+                .collect(),
             first: self.task.first,
             consequences: judgement
                 .consequences
                 .into_iter()
                 .map(|told| {
                     let mark = notice.map_or("", |notice| notice.mark(&told));
-                    (told.text, mark)
+                    (named(told.text), mark)
                 })
                 .collect(),
             said: judgement.said,
             confirm: self.task.confirm.clone(),
-            guarded: judgement.guarded,
+            guarded: judgement.guarded || sheet.is_some_and(|sheet| sheet.guarded),
             obstacle: if expired {
                 let over = "This plan is no longer valid. Review a new one.";
                 Some(note.unwrap_or_else(|| over.into()))
@@ -1194,10 +1285,12 @@ pub enum Button {
     Repository,
     /// Asks for the same update again, after Subyard only repaired itself.
     Update,
+    /// Deletes the file that had the stored value.
+    DeleteFile,
     Dismiss,
 }
 impl Button {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Review,
         Self::ReviewAgain,
         Self::EnterPassword,
@@ -1207,6 +1300,7 @@ impl Button {
         Self::Refresh,
         Self::Repository,
         Self::Update,
+        Self::DeleteFile,
         Self::Dismiss,
     ];
     pub fn label(self) -> &'static str {
@@ -1220,6 +1314,7 @@ impl Button {
             Self::Refresh => "Refresh state",
             Self::Repository => "Repository",
             Self::Update => "Update Subyard",
+            Self::DeleteFile => "Delete file…",
             Self::Dismiss => "Dismiss",
         }
     }
@@ -1256,7 +1351,12 @@ impl<P> Operation<P> {
                 (Button::Cancel, reason.map(str::to_owned)),
             ]
         };
-        let runs = if self.root.asking {
+        let stores = self.root.secret.is_some();
+        let runs = if stores && self.root.asking {
+            secret::WAITS.into()
+        } else if stores && self.root.given {
+            secret::RUNS.into()
+        } else if self.root.asking {
             "Waits for the administrator password.".into()
         } else if self.root.given && self.root.streamed {
             password::SERVER_RUNS.into()

@@ -14,6 +14,7 @@ const AFTER_YARD: &[&str] = &[
 /// Whole names that tests give to hosts, yards, projects and environments, names of packages and
 /// ordinary words.
 const NAMES: &[&str] = &[
+    "API_TOKEN",
     "0-dev",
     "a-yard-with-quite-a-long-name",
     "agent-sessions",
@@ -26,6 +27,7 @@ const NAMES: &[&str] = &[
     "example-build",
     "example-owner",
     "example-spare",
+    "example-token",
     "here",
     "host-side",
     "lab",

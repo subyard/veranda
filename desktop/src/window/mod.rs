@@ -17,11 +17,12 @@ mod note;
 mod operation_bar;
 mod operations;
 mod overview;
-mod password;
+pub mod password;
 mod popup;
 mod repository;
 pub mod rows;
 mod search;
+mod secret;
 mod settings;
 mod shared_page;
 mod sharing;
@@ -48,6 +49,7 @@ use popup::Popup;
 use repository::{Look, RepositoryPage};
 use rows::{find, icon_button, reveal, set_name, set_row, set_text, set_tooltip};
 use search::SearchDialog;
+use secret::{AddSecretDialog, ConnectDialog};
 use settings::{Object, SettingsPage};
 use shared_page::SharedPage;
 use std::cell::{Cell, RefCell};
@@ -56,6 +58,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 use subyard_veranda::checks::Known;
+use subyard_veranda::connection::{forms, missing, shown, Connection};
 use subyard_veranda::failure as failures;
 use subyard_veranda::fleet;
 use subyard_veranda::follow_ups::Marks;
@@ -68,6 +71,7 @@ use subyard_veranda::profiles::ProfileForm;
 use subyard_veranda::remote::{Flow, Phase};
 use subyard_veranda::repository::{shared, Shared, ADDRESS};
 use subyard_veranda::search::{self as places, Hit, Place as Found};
+use subyard_veranda::secret::GITHUB;
 use subyard_veranda::sections::{Gates, Moment, Section};
 use subyard_veranda::shared::{offered, page::View as SharedView, End, SharedHosts};
 use subyard_veranda::state::{
@@ -78,10 +82,11 @@ use subyard_veranda::task::{Place, Task};
 use subyard_veranda::wording::{self, names};
 use subyard_veranda::worker::{Details, OwnerCommand, Planning, Remainder, Update, Worker};
 use veranda_lib::actions::{Action as Planned, Extent};
-use veranda_lib::client::{product_version, Part, Setting, SlowParts};
-use veranda_lib::functions::Function;
+use veranda_lib::client::{product_version, Part, Profiles, Setting, SlowParts};
+use veranda_lib::functions::{Function, Subyard};
 use veranda_lib::history::History;
 use veranda_lib::local_fleet::{LocalProject, LocalYard, NativeError, YardKey};
+use veranda_lib::profile_setup::{Form, Progress};
 use veranda_lib::protocol::ReadinessFreshness;
 use veranda_lib::shared::state::HostKey;
 use veranda_lib::words::visible;
@@ -93,6 +98,9 @@ enum Front {
     Everything,
     Shared,
 }
+
+/// The steps of each environment that needs a connection.
+type Steps = Vec<(String, Progress)>;
 
 struct Window {
     updates: update::Updates,
@@ -173,6 +181,11 @@ struct Window {
     overview: Overview,
     creation: Rc<CreateDialog>,
     adding: Rc<AddProjectDialog>,
+    secrets: Rc<AddSecretDialog>,
+    connecting: Rc<ConnectDialog>,
+    /// What the steps of the connections of a yard were read for, and the answer.
+    connections_asked: RefCell<Option<Basis>>,
+    connections: RefCell<Option<(Basis, Steps)>>,
     connect: ConnectPage,
     workspace_content: gtk::Box,
     flow: RefCell<Option<Flow>>,
@@ -344,10 +357,12 @@ impl Window {
     }
 
     /// The dialogs that belong to the open object.
-    fn dialogs(&self) -> [&Popup; 5] {
+    fn dialogs(&self) -> [&Popup; 7] {
         [
             &self.shared_page.removal.dialog,
             &self.adding.dialog,
+            &self.secrets.dialog,
+            &self.connecting.dialog,
             &self.creation.dialog,
             &self.settings.dialog.dialog,
             &self.repository.dialog.dialog,
@@ -567,21 +582,68 @@ impl Window {
                     })
                 })
                 .map(|apps| &apps.resources);
+            let connections = self.connections(&model, profiles, object.subyard);
             self.environments.render(
                 &object,
                 profiles,
-                settings.part,
+                (settings.part, &connections),
                 resources,
                 callback.clone(),
             );
+            let github = connections
+                .iter()
+                .any(|one| one.profile == GITHUB && one.form.is_some() && one.missing);
+            self.connecting
+                .render(&object, connections, current, callback.clone());
             // It needs the list of projects and not the details.
             let from_list = self.callback(model.basis());
             self.adding
-                .render(&object, &gates.adding, model.yard(), from_list);
+                .render(&object, &gates.adding, model.yard(), github, from_list);
         }
         if scope.yard.is_none() {
             self.render_host_pages(&model, &object, &gates, answer, (current, asked), callback);
         }
+    }
+
+    /// The environments of the open yard that need a connection, with what is done of it. That is
+    /// read while the page or the dialog that shows it is open: the host has to make a plan for the
+    /// answer.
+    fn connections(
+        &self,
+        model: &Model,
+        profiles: Known<'_, Profiles>,
+        subyard: Option<&Subyard>,
+    ) -> Vec<Connection> {
+        let list = profiles.part.and_then(|part| part.value().ok());
+        let Some((list, subyard)) = list.zip(subyard) else {
+            return vec![];
+        };
+        let forms = forms(subyard, &list.profiles);
+        let open = self.front.get() == Front::Object
+            && (self.stack.visible_child_name().as_deref() == Some("Environments")
+                || self.adding.dialog.parent().is_some());
+        let asks: Vec<_> = forms.iter().filter(|(_, form)| form.is_ok()).collect();
+        if let Some(basis) = model.basis().filter(|_| open && !asks.is_empty()) {
+            if self.connections_asked.borrow().as_ref() != Some(&basis) {
+                let profiles = asks.iter().map(|(name, _)| name.clone()).collect();
+                *self.connections_asked.borrow_mut() = Some(basis.clone());
+                self.worker.borrow().connections(basis, profiles);
+            }
+        }
+        let answers = self.connections.borrow();
+        let (current, answers) = known(model, &answers).unzip();
+        let connection = |(profile, form): (String, Result<Form, String>)| {
+            let found = answers.and_then(|all| all.iter().find(|(name, _)| *name == profile));
+            let progress = found.map(|(_, progress)| progress);
+            Connection {
+                missing: missing(progress, current.unwrap_or(false)),
+                shown: shown(&profile, &form, progress),
+                current: current.unwrap_or(false),
+                profile,
+                form: form.ok(),
+            }
+        };
+        forms.into_iter().map(connection).collect()
     }
 
     /// The pages that only a host has.
@@ -633,8 +695,17 @@ impl Window {
         let destination = host.connection.is_some().then_some(&*host.label);
         let servers = slow.and_then(|parts| parts.known_hosts.as_ref());
         let servers = part(servers, slow_current, asked);
-        self.keys
-            .render(object, destination, sync, servers, callback.clone());
+        let ledger = slow.and_then(|parts| parts.credentials.as_ref());
+        let ledger = part(ledger, slow_current, asked);
+        self.keys.render(
+            object,
+            destination,
+            sync,
+            (servers, ledger),
+            callback.clone(),
+        );
+        let adding = self.keys.adding();
+        self.secrets.render(object, &adding, callback.clone());
         let network = part(slow.map(|parts| &parts.network), slow_current, asked);
         self.network.render(object, network);
         let presets = part(answer.map(|details| details.profiles()), current, asked);
@@ -1412,8 +1483,9 @@ impl Window {
                     }
                     if event.state == "completed" {
                         self.completed();
-                        self.verify();
                     }
+                    // Only what was done is looked up, or a value that may have been stored.
+                    self.verify();
                     self.state.borrow_mut().outcome(id, &event.state);
                     self.shared_ended(match event.state == "completed" {
                         true => End::Done,
@@ -1643,7 +1715,14 @@ impl Window {
             Update::Closed => unreachable!(),
             Update::Password(event) => self.password_event(event),
             Update::StreamLost(id) => self.stream_lost(&id),
+            Update::Connections { basis, answers } => {
+                if self.model.borrow().standing(&basis) != Standing::Other {
+                    *self.connections.borrow_mut() = Some((basis, answers));
+                    self.render();
+                }
+            }
             Update::Planned { .. }
+            | Update::ValueLooked { .. }
             | Update::Verified { .. }
             | Update::Executed { .. }
             | Update::Discarded { .. }
@@ -1979,6 +2058,10 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         overview,
         creation: CreateDialog::new(),
         adding: AddProjectDialog::new(),
+        secrets: AddSecretDialog::new(),
+        connecting: ConnectDialog::new(),
+        connections_asked: RefCell::default(),
+        connections: RefCell::default(),
         connect,
         workspace_content,
         flow: RefCell::new(None),

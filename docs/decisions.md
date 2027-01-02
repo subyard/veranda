@@ -151,6 +151,8 @@ Current decisions only. Change an entry in place when a decision changes.
   unknown. Then Veranda reads the current state; it never sends again by itself, and a plan is used
   once.
 - The bytes are kept only in memory, for as short as possible, and are overwritten after use.
+- A value to store is asked for only after its plan is confirmed, and the plan says who can read it. No form takes it
+  together with other fields.
 
 ## Settings on several hosts
 

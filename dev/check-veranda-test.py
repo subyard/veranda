@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Regression for the shared runner's isolated Linux temporary-path probe."""
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -45,6 +48,19 @@ class RustTemporaryPathTest(unittest.TestCase):
         self.assertEqual(dict(os.environ), ambient)
         self.assertFalse(paths[0].is_symlink())
         self.assertFalse(paths[0].parent.exists())
+
+
+class ContractArgumentsTest(unittest.TestCase):
+    def test_help_and_unknown_arguments_download_nothing(self):
+        script = str(Path(__file__).with_name("check-contract.py"))
+        for argument, code in (("--help", 0), ("-h", 0), ("--unknown", 2), ("unknown", 2)):
+            with self.subTest(argument), patch.object(sys, "argv", [script, argument]), \
+                    patch("urllib.request.urlopen", side_effect=AssertionError("download")) as download, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ended:
+                    runpy.run_path(script, run_name="__main__")
+                self.assertEqual(ended.exception.code, code)
+                download.assert_not_called()
 
 
 class ShippedDesktopTest(unittest.TestCase):

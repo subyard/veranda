@@ -1,7 +1,7 @@
 //! One operation at a time: its plan, its run and its outcome.
 use super::*;
 use std::time::Instant;
-use subyard_veranda::operation::{steps, unknown_bar, Ask, Asked, Button, Closed, Refused};
+use subyard_veranda::operation::{steps, unknown_bar, Ask, Asked, Button, Closed, Refused, Value};
 use subyard_veranda::repository::ADDRESS;
 use subyard_veranda::result::Finding;
 use subyard_veranda::shared::page::View;
@@ -168,7 +168,15 @@ impl Window {
                     Err(reason) => self.notice(&reason),
                 }
             }
-            Action::AddProject => self.adding.present(&self.window),
+            Action::AddProject => {
+                self.adding.present(&self.window);
+                // It asks whether the host has a connection for private repositories.
+                self.render();
+            }
+            Action::AddSecret => self.secrets.present(&self.window),
+            Action::Connect(profile) => {
+                self.connecting.show(&self.window, &profile);
+            }
             Action::RemoveProject(id) => {
                 let scope = self.scope();
                 let found = {
@@ -630,6 +638,7 @@ impl Window {
             Button::Details => self.show_operation(),
             Button::Cancel => self.cancel_operation(),
             Button::Refresh => self.look_again(),
+            Button::DeleteFile => self.ask_delete_source(),
             Button::Repository => {
                 let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
                 if let Some(key) = key {
@@ -873,7 +882,20 @@ impl Window {
 
     /// Asks the host of the finished operation what it shows now, whatever page is open.
     pub(super) fn verify(&self) {
+        let number = self
+            .operation
+            .borrow_mut()
+            .as_mut()
+            .and_then(|op| op.look());
         let operation = self.operation.borrow();
+        if let Some((number, operation)) = number.zip(operation.as_ref()) {
+            let value = operation.root.secret.as_ref();
+            if let Some(purpose) = value.and_then(|value| value.purpose.clone()) {
+                let worker = self.worker.borrow();
+                worker.look(operation.request, number, purpose);
+            }
+            return;
+        }
         if let Some(operation) = operation.as_ref().filter(|operation| operation.verifying()) {
             if operation.app_change {
                 self.read_app_result(operation);
@@ -1221,7 +1243,11 @@ impl Window {
     /// Answers of the worker about the current operation.
     pub(super) fn operation_update(&self, update: Update) {
         match update {
-            Update::Planned { request, result } => {
+            Update::Planned {
+                request,
+                result,
+                purpose,
+            } => {
                 if let Err(error) = &result {
                     if self.way_on(request, error) {
                         return;
@@ -1250,6 +1276,15 @@ impl Window {
                             let time = deadline.saturating_duration_since(Instant::now());
                             let obstacle = self.worker.borrow().password_obstacle();
                             operation.reviewed(request, plan, rows::clock(time), obstacle);
+                            if let Some(purpose) = purpose {
+                                let sheet = purpose.sheet(operation.place());
+                                operation.takes_value(Value {
+                                    sheet,
+                                    purpose: Some(purpose),
+                                    source: None,
+                                    looks: 0,
+                                });
+                            }
                             self.expire_later(request, deadline);
                         }
                         Err(error) => operation.not_planned(error),
@@ -1279,6 +1314,20 @@ impl Window {
                 }
             }
             Update::Verified { request, result } => self.verified(request, result),
+            Update::ValueLooked {
+                request,
+                number,
+                look,
+            } => {
+                let mut operation = self.operation.borrow_mut();
+                let taken = operation
+                    .as_mut()
+                    .is_some_and(|one| one.looked(request, number, look));
+                drop(operation);
+                if taken {
+                    self.render_operation();
+                }
+            }
             Update::Executed { request, result } => {
                 let mut started = None;
                 let mut operations = self.operation.borrow_mut();

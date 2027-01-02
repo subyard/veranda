@@ -84,14 +84,21 @@ pub enum Unfit {
 /// Takes the answer of one dialog exactly once. Dropping it answers that nobody did.
 pub struct Reply {
     limit: usize,
+    /// The host stores the bytes as they are. Otherwise the answer is one line.
+    stored: bool,
     take: Option<Box<dyn FnOnce(Option<Secret>) + Send>>,
 }
 impl Reply {
     pub fn new(limit: usize, take: impl FnOnce(Option<Secret>) + Send + 'static) -> Self {
         Self {
             limit,
+            stored: false,
             take: Some(Box::new(take)),
         }
+    }
+    /// The answer is a value that the host stores, and not a password.
+    pub fn stored(&self) -> bool {
+        self.stored
     }
     /// How many bytes an answer may have.
     pub fn limit(&self) -> usize {
@@ -103,7 +110,7 @@ impl Reply {
             Err(Unfit::Empty)
         } else if bytes.len() > self.limit {
             Err(Unfit::TooLong)
-        } else if bytes.iter().any(|byte| b"\r\n\0".contains(byte)) {
+        } else if !self.stored && bytes.iter().any(|byte| b"\r\n\0".contains(byte)) {
             Err(Unfit::LineEnd)
         } else {
             Ok(())
@@ -128,11 +135,11 @@ impl Drop for Reply {
     }
 }
 
-/// Asks for the password of a server instead. The answer confirms the plan on a thread of its own,
+/// Asks for what the plan of a stream needs instead: a value to store or the password of a server. The answer confirms the plan on a thread of its own,
 /// which tells how that ended; without an answer the plan is dropped and nothing was changed.
 /// `lost` tells that the stream is over, so an open dialog waits for nothing. Both come from
-/// threads of their own, never from within a call of the window. Gives a plan back that takes no
-/// password.
+/// threads of their own, never from within a call of the window. Gives a plan back that takes
+/// nothing.
 pub fn for_stream(
     client: &Arc<Client>,
     plan: Box<Plan>,
@@ -140,14 +147,15 @@ pub fn for_stream(
     ended: impl FnOnce(Option<Told>) + Send + 'static,
 ) -> Result<Reply, Box<Plan>> {
     let limit = plan.max_input().unwrap_or(0);
-    if limit == 0 || plan.password() == Password::NotNeeded {
+    let stored = plan.stores_value();
+    if limit == 0 || (!stored && plan.password() == Password::NotNeeded) {
         return Err(plan);
     }
     plan.on_end(move || {
         std::thread::spawn(lost);
     });
     let client = client.clone();
-    Ok(Reply::new(limit, move |answer| match answer {
+    let mut reply = Reply::new(limit, move |answer| match answer {
         Some(value) => client.confirm(plan, Some(value), |end| ended(Some(end))),
         None => {
             std::thread::spawn(move || {
@@ -155,7 +163,9 @@ pub fn for_stream(
                 ended(None);
             });
         }
-    }))
+    });
+    reply.stored = stored;
+    Ok(reply)
 }
 
 /// What the helper and the window say to each other, in fixed binary form.

@@ -652,7 +652,7 @@ fn a_dialog_of_a_server_ends_with_its_stream() {
     let lost = queue.lose(&Key::Question(10), start).unwrap();
     assert_eq!(
         lost.text,
-        "The connection to the server was lost. Nothing was changed."
+        "The connection to Subyard was lost. Nothing was changed."
     );
     assert_eq!(answers.try_recv(), Ok((10, None)));
     assert_eq!(queue.lose(&Key::Question(10), start), None);

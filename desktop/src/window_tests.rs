@@ -167,8 +167,8 @@ def ask(request, cancelled):
             if not fits(helper.stdout.read()[:-1], right): break
         else: return None
     return 'root-authorization-failed'
-# The one plan and execution of a stream that takes a password.
-def stream():
+# The one plan and execution of a stream that takes a password, or a value to store.
+def stream(stores=False):
     def read():
         prefix = sys.stdin.buffer.read(4)
         if not prefix: sys.exit()
@@ -182,13 +182,19 @@ def stream():
             time.sleep(0.01)
             if os.getppid() != test or os.path.exists(path('stream-lost')): os._exit(1)
     threading.Thread(target=lost, daemon=True).start()
-    plan(read(), stream=True)
+    plan(read(), stream='value' if stores else 'password')
     request = read()
     size = request['params'].get('inputBytes', 0)
     if size:
         send(dict(version=1, type='event', event='input.ready', sequence=1, revision=1,
                   operationId=request['operationId'], data={}))
         answer = sys.stdin.buffer.read(size)
+        if stores:
+            # The value itself is kept nowhere.
+            store('received', hashlib.sha256(answer).hexdigest())
+            if os.path.exists(path('lose-answer')): os._exit(1)
+            while not os.path.exists(path('finish')): time.sleep(0.01)
+            return finish(request)
         with open(path('questions')) as source: right = json.load(source)[0][1]
         if not fits(answer, right): return refuse(request, 'root-authorization-failed')
     # A closed input cancels the operation.
@@ -213,6 +219,8 @@ def plan(request, stream=False):
             error = json.loads(source.read()[4:])['error']
         return send(dict(version=1, type='response', id=request['id'], error=error, operationId=request['operationId']))
     if refused(request, 'refuse-plan'): return
+    connects = request['params']['arguments'][:1] == ['setup'] and not stream
+    if connects and not os.path.exists(path('connected')): return reply(request, code='plan_failed')
     result = fixture('operation-exact')
     planned[request['operationId']] = (request['params']['command'], request['params']['arguments'])
     if os.path.exists(path('activates')):
@@ -226,7 +234,15 @@ def plan(request, stream=False):
     result['plan'].pop('privilege')
     if os.path.exists(path('privilege')):
         with open(path('privilege')) as source: result['plan']['privilege'] = json.load(source)
-    if stream: result['input'] = dict(kind='root-password', maxBytes=511)
+    if stream == 'password': result['input'] = dict(kind='root-password', maxBytes=511)
+    if stream == 'value':
+        result['input'] = dict(maxBytes=65536)
+        result['plan'].update(consequences=['host host-0123456789abcdef can read the value',
+                                            'host host-fedcba9876543210 can read the value'])
+        if os.path.exists(path('readers')):
+            with open(path('readers')) as source: result['plan']['consequences'] = json.load(source)
+    if connects:
+        for step in result['plan']['steps']: step['decision'] = 'skip'
     result['plan'].update(operationId=request['operationId'], command=request['params']['command'],
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
@@ -251,9 +267,30 @@ settings_file = 'settings-version-' + host
 def settings_version():
     return os.stat(path(settings_file)).st_mtime_ns if os.path.exists(path(settings_file)) else None
 opened_version = settings_version()
+def credentials():
+    listed = json.dumps(fixture('credential-status'))
+    if os.path.exists(path('credentials')):
+        with open(path('credentials')) as source: listed = source.read()
+    # No key looks like the placeholder of the public fixture, which a test can start from too.
+    return json.loads(listed.replace('A' * 43, 'mXq3' * 10 + 'Zs8'))
 def carry_out(command, arguments):
     """The state of the owner has the result, unless `kept` says that nothing comes of it."""
     if os.path.exists(path('kept')): return
+    if command == 'keys':
+        listed = credentials()
+        if arguments[0] == 'add':
+            new = dict(listed['credentials'][0], label=arguments[1], credentialId='cred-' + '1' * 32)
+            listed['credentials'].append(new)
+        for has in listed['credentials']:
+            if has['credentialId'] == arguments[1]: has['heads'] = ['host-0123456789abcdef-000000000002-bbbbbbbb']
+        store('credentials', json.dumps(listed))
+    if command == 'profile' and arguments[0] == 'setup': store('connected', '')
+    if command in ('profile', 'config', 'init') and os.path.exists(path('github')):
+        with open(path('github')) as source: github = json.load(source)
+        if arguments[:1] == ['enable']: github.update(selected=True, effective=True)
+        if arguments[:2] == ['set', 'GITHUB_GIT_MODE']: github.update(mode=arguments[2], convergence='changes-required')
+        if command == 'init': github.update(convergence='current')
+        store('github', json.dumps(github))
     if command in ('herdr','orca','init','config','integration'): store(settings_file, command)
     if command in ('update', 'migrate') and os.path.exists(path('next-subyard')):
         with open(path('next-subyard')) as source: store('subyard', source.read())
@@ -293,6 +330,9 @@ def execute(request):
     time.sleep(1)
     open(path('unwound'), 'w').close()
     reply(request, code='cancelled')
+if '--protected-input' in arguments:
+    stream(stores=True)
+    sys.exit()
 if '--root-password' in arguments:
     stream()
     sys.exit()
@@ -341,7 +381,7 @@ while True:
     names = {'rpc.negotiate': 'negotiate', 'owner.inventory': 'owner-inventory', 'context.get': 'context',
              'profile.list': 'profile-list', 'settings.list': 'settings-list',
              'host.sync.status': 'host-sync-status', 'yard.status': 'yard-status',
-             'network.status': 'network-status', 'host.list': 'host-list',
+             'credential.status': 'credential-status', 'network.status': 'network-status', 'host.list': 'host-list',
              'settings.validate': 'settings-validate', 'settings.applied': 'settings-applied'}
     while method == 'host.sync.status' and os.path.exists(path('hold-status-' + host)): time.sleep(0.01)
     if method == 'owner.inventory' and os.path.exists(path('unloaded')):
@@ -371,6 +411,8 @@ while True:
         result['capabilities'] += ['resource-list-v1','yard-access-v1','yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1', 'release-readiness-v1',
                                    'root-authorization-v1', 'root-password-input-v1',
                                    'settings-applied-v1', 'config-set-pull-v1', 'config-sync-set-aside-v1']
+        if os.path.exists(path('stores')):
+            result['capabilities'] += ['operation-input-v1', 'credential-trust-v1', 'profile-setup-input-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
             result.update(engineVersion=version, contractRevision=int(revision),
@@ -389,6 +431,17 @@ while True:
             named = [has['name'] for has in more]
             result[part] = [has for has in result[part] if has['name'] not in named] + [
                 dict(result[part][0], **has) for has in more]
+    if method == 'credential.status': result = credentials()
+    # An environment with a connection, its switch for Git and what its yard has of them.
+    if os.path.exists(path('github')):
+        with open(path('github')) as source: github = json.load(source)
+        mode = github.pop('mode')
+        if method == 'profile.list':
+            result['profiles'].append(dict(result['profiles'][0], name='github', summary='GitHub access', **github))
+        if method == 'settings.list':
+            result['settings'].append(dict(result['settings'][0], name='GITHUB_GIT_MODE', kind='scalar', type='string', default='off',
+                value=mode, application='yard init', enum=['off', 'broker-first', 'broker-last'], scopes=['shipped', 'yard', 'command'],
+                editable=True, provenance=[dict(scope='yard', role='scalar settings', status='effective' if mode != 'off' else 'unset', value=mode)]))
     if method == 'profile.list':
         used = [has['name'] for has in result['profiles'] if has['effective']]
         result['selection'].update(requested=used, effective=used)
@@ -2284,6 +2337,11 @@ fn keys_and_network_say_what_the_host_knows_and_an_empty_network_has_no_page() {
     fixture.set("sync", r#"{"credentials": {"state": "available", "records": 2, "conflicts": 1, "peers": [
         {"name": "harbor", "role": "active", "manualOnly": true, "trusted": true, "lastAttempt": 2, "lastSuccess": 2,
          "consecutiveFailures": 0, "nextRetry": 0, "failed": false}]}}"#);
+    // Only how many there are is known.
+    fixture.set(
+        "credentials",
+        r#"{"credentials": [], "self": null, "peers": []}"#,
+    );
     fixture.select(0);
     fixture.refresh();
     let stack = fixture.stack();
@@ -4712,7 +4770,7 @@ fn a_server_gets_its_password_once_after_the_confirmation() {
     confirm();
     fixture.set("stream-lost", "");
     fixture.wait("the end", || fixture.shows("Not started: Stop yard"));
-    assert!(fixture.shows("The connection to the server was lost. Nothing was changed."));
+    assert!(fixture.shows("The connection to Subyard was lost. Nothing was changed."));
     fixture.wait("the closed dialog", || fixture.dialogs() == 0);
     assert_eq!(sent(), 0);
     fixture.unset("stream-lost");
@@ -7266,4 +7324,422 @@ pub(crate) fn update_examples(
         });
         group.add_action(&action);
     }
+}
+
+/// An environment with a connection as a released Subyard describes it, and what its yard has.
+const GITHUB: &str = r#"{"selected": false, "requested": false, "effective": false, "convergence": "unknown",
+    "mode": "off", "setup": {"title": "GitHub App", "instructions": ["Create a GitHub App and install it for your repositories."],
+    "fields": [{"name": "app_id", "label": "App ID", "kind": "numeric-string"},
+               {"name": "installation_id", "label": "Installation ID", "kind": "positive-integer"}]}}"#;
+const SECRET: &str = "Secret value";
+
+impl Fixture {
+    /// A host that takes values to store.
+    fn that_stores(yards: &[&str]) -> Self {
+        let fixture = Self::open(yards);
+        fixture.set("stores", "");
+        fixture.set("github", GITHUB);
+        fixture.install("0.44.0 7");
+        fixture
+    }
+    fn secrets(&self) {
+        self.select(0);
+        self.stack().set_visible_child_name("Keys and secrets");
+        self.wait("the secrets", || {
+            self.shows("example-token") && self.is_open("Add secret…")
+        });
+    }
+    fn github(&self) {
+        self.select(1);
+        self.stack().set_visible_child_name("Environments");
+        self.wait("the connection", || self.shows("GitHub connection"));
+    }
+    /// The digest of the value that the host got.
+    fn received(&self) -> Option<String> {
+        fs::read_to_string(self.root.join("received")).ok()
+    }
+    /// A file of the user with a value, outside of everything that Veranda writes.
+    fn file_with(&self, value: &str) -> PathBuf {
+        let path = std::env::temp_dir().join("token.txt");
+        fs::write(&path, value).unwrap();
+        path
+    }
+    fn choose(&self, file: &std::path::Path) {
+        crate::window::password::CHOSEN.set(Some(file.into()));
+        self.click("Choose file…");
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_secret_is_named_reviewed_and_then_entered_once() {
+    let (right, other) = (invented(), invented());
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.secrets();
+    fixture.click("Add secret…");
+    fixture.wait("the form", || {
+        fixture.shows("It is stored on this computer.")
+    });
+    assert!(!fixture.is_open("Review plan"));
+    fixture.find::<adw::EntryRow>().set_text("API_TOKEN");
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.reviews("Enter value…");
+    for text in [
+        "Add secret API_TOKEN on this computer?",
+        "This computer can read the value.",
+        "example-build can read the value.",
+        "You enter it after you confirm this plan.",
+    ] {
+        assert!(fixture.shows(text), "{text}: {}", fixture.text());
+    }
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    assert!(fixture.shows("API_TOKEN, to be stored on this computer."));
+    assert!(
+        fixture.stored("desktop").contains("unknown"),
+        "saved before"
+    );
+    fixture.leave_password();
+    fixture.wait("the end", || {
+        fixture.shows("You cancelled the dialog for the value. Nothing was changed.")
+    });
+    assert_eq!(fixture.received(), None);
+
+    fixture.press_bar("Review again");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.answer(&right);
+    fixture.wait("the run", || fixture.shows("The host stores the value"));
+    fixture.set("finish", "");
+    fixture.wait("the result", || {
+        fixture.shows("Added secret API_TOKEN on this computer")
+            && fixture.shows("The host shows the result.")
+    });
+    fixture.wait("its row", || fixture.shows("API_TOKEN"));
+    assert_eq!(fixture.received(), Some(digest(&right)));
+    assert_eq!(fixture.requested("stream operation.execute"), 1);
+    fixture.nowhere(&right);
+
+    // Another value takes the place of the first. Its name comes from the list.
+    fixture.press_bar("Dismiss");
+    fixture.wait("the list", || fixture.is_open("Replace API_TOKEN"));
+    fixture.click("Replace API_TOKEN");
+    fixture.reviews("Enter value…");
+    assert!(fixture.shows("Replace secret API_TOKEN on this computer?"));
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.answer(&other);
+    fixture.wait("the result", || {
+        fixture.shows("Replaced secret API_TOKEN on this computer")
+            && fixture.shows("The host shows the result.")
+    });
+    assert_eq!(fixture.received(), Some(digest(&other)));
+    fixture.nowhere(&other);
+    fixture.nowhere(&right);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go() {
+    let value = format!("{}\nsecond line\n", invented());
+    let fixture = Fixture::that_stores(&["default"]);
+    let file = fixture.file_with(&value);
+    let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+    fixture.secrets();
+    fixture.set("finish", "");
+    fixture.click("Replace example-token");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    // Something was typed already, which goes when a file is chosen.
+    let field = fixture.field();
+    field.set_text("typed");
+    fixture.choose(&file);
+    fixture.wait("the file", || fixture.shows(&name));
+    assert!(field.text().is_empty() && !field.is_mapped());
+    assert!(!fixture.shows("second line"));
+    fixture.click("Enter instead");
+    fixture.wait("the field", || field.is_mapped());
+    fixture.choose(&file);
+    fixture.wait("the file", || fixture.shows(&name));
+    fixture.click("Save");
+    fixture.wait("the result", || {
+        fixture.shows(&format!("The file {name} on this computer still has it."))
+    });
+    assert_eq!(fixture.received(), Some(digest(&value)));
+    // JSON writes a line break as two characters, so each line is looked for.
+    for line in value.lines() {
+        fixture.nowhere(line);
+    }
+    fixture.press_bar("Delete file…");
+    fixture.wait("the question", || fixture.shows(&format!("Delete {name}?")));
+    assert!(file.exists());
+    fixture.click("Delete file");
+    fixture.wait("the end of the file", || !file.exists());
+    fixture.wait("the bar without it", || {
+        fixture.button("Delete file…").is_none()
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_file_that_took_the_name_of_the_sent_one_is_not_deleted() {
+    let fixture = Fixture::that_stores(&["default"]);
+    let file = fixture.file_with(&invented());
+    fixture.secrets();
+    fixture.set("finish", "");
+    fixture.click("Replace example-token");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.choose(&file);
+    fixture.wait("the file", || fixture.shows("token.txt"));
+    fixture.click("Save");
+    fixture.wait("the result", || fixture.shows("still has it."));
+    fixture.press_bar("Delete file…");
+    fixture.wait("the question", || fixture.shows("Delete token.txt?"));
+    fs::rename(&file, file.with_file_name("moved.txt")).unwrap();
+    fixture.file_with("another key");
+    fixture.click("Delete file");
+    fixture.wait("what became of it", || {
+        fixture.shows("so it was not deleted")
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "another key");
+    assert!(fixture.button("Delete file…").is_none());
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_form_that_the_host_changes_keeps_no_value_under_another_name() {
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.github();
+    fixture.wait("the form", || fixture.is_open("Connect GitHub…"));
+    fixture.click("Connect GitHub…");
+    fixture.wait("the fields", || fixture.shows("Installation ID"));
+    let fields = || -> Vec<_> {
+        let widgets = fixture.widgets().into_iter();
+        let rows = widgets.filter_map(|one| one.downcast::<adw::EntryRow>().ok());
+        rows.map(|row| (row.title().to_string(), row)).collect()
+    };
+    for ((_, row), value) in fields().iter().zip(["7", "42"]) {
+        row.set_text(value);
+    }
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    // The same fields in the other order.
+    let mut github: serde_json::Value = serde_json::from_str(GITHUB).unwrap();
+    github["setup"]["fields"].as_array_mut().unwrap().reverse();
+    fixture.set("github", &github.to_string());
+    fixture.refresh();
+    fixture.wait("the new form", || fields()[0].0 == "Installation ID");
+    let fields = fields();
+    assert_eq!(fields[1].0, "App ID");
+    assert!(fields.iter().all(|(_, row)| row.text().is_empty()));
+    assert!(!fixture.is_open("Review plan"));
+    fixture.wait("the reason", || {
+        fixture.shows("The host has changed this form.")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_project_offers_the_github_connection_only_while_the_host_shows_none() {
+    let fixture = Fixture::that_stores(&["default"]);
+    let asks = || {
+        let link = fixture.button("GitHub connection…");
+        link.is_some_and(|link| link.is_mapped())
+    };
+    fixture.set("connected", "");
+    fixture.select(1);
+    fixture.stack().set_visible_child_name("Overview");
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the question to the host", || {
+        fixture.requested("operation.plan") > 0
+    });
+    fixture.pump(Duration::from_millis(600));
+    assert!(fixture.shows("It is copied to yard") && !asks());
+    fixture.leave();
+    fixture.unset("connected");
+    fixture.refresh();
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the link", asks);
+    fixture.leave();
+
+    // It is connected meanwhile, and the host has not answered again yet.
+    fixture.set("connected", "");
+    fixture.refresh();
+    fixture.set("hold-plan", "");
+    let asked = fixture.requested("operation.plan");
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the question to the host", || {
+        fixture.requested("operation.plan") > asked
+    });
+    fixture.pump(Duration::from_millis(300));
+    assert!(!asks(), "an earlier answer does not count");
+    fixture.unset("hold-plan");
+    fixture.pump(Duration::from_millis(600));
+    assert!(fixture.shows("It is copied to yard") && !asks());
+    fixture.leave();
+
+    fixture.unset("connected");
+    fixture.refresh();
+    ActionRowExt::activate(&fixture.row(ADD));
+    fixture.wait("the link", asks);
+    fixture.click("GitHub connection…");
+    fixture.wait("the page", || {
+        fixture.dialogs() == 0 && fixture.is_open("Connect GitHub…")
+    });
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_value_whose_answer_is_lost_stays_unconfirmed() {
+    let value = invented();
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.secrets();
+    fixture.set("lose-answer", "");
+    fixture.click("Replace example-token");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.answer(&value);
+    fixture.wait("the look at the host", || {
+        fixture.shows("The list shows this secret unchanged so far")
+    });
+    assert!(!fixture.shows("Nothing was changed"));
+    assert_eq!(fixture.received(), Some(digest(&value)));
+    let heads = r#""heads": ["host-0123456789abcdef-000000000009-cccccccc"]"#;
+    let listed = include_str!("../../contract/yard-rpc/v1/fixtures/credential-status.json");
+    let listed: serde_json::Value = serde_json::from_str(listed).unwrap();
+    let mut listed = listed["result"].clone();
+    let changed: serde_json::Value = serde_json::from_str(&format!("{{{heads}}}")).unwrap();
+    listed["credentials"][0]["heads"] = changed["heads"].clone();
+    fixture.set("credentials", &listed.to_string());
+    fixture.press_bar("Refresh state");
+    fixture.wait("the next look", || {
+        fixture.shows("This secret has changed in the list")
+    });
+    // The page behind it can be read later than the look: this waits for it.
+    fixture.refresh();
+    fixture.wait("the keys of this host", || fixture.shows("Signing key"));
+    fixture.nowhere(&value);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn github_is_connected_and_then_used_for_git_with_one_switch() {
+    let value = invented();
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.set("finish", "");
+    fixture.github();
+    let switch = || {
+        let mut widgets = fixture.widgets().into_iter();
+        let named = |one: &gtk::Widget| {
+            one.widget_name()
+                .ends_with("Use GitHub for Git in this yard")
+        };
+        let found = widgets.find(|one| one.is::<gtk::Switch>() && named(one));
+        found.unwrap().downcast::<gtk::Switch>().unwrap()
+    };
+    fixture.wait("the form", || fixture.is_open("Connect GitHub…"));
+    assert!(!switch().is_sensitive() && !switch().is_active());
+    fixture.click("Connect GitHub…");
+    fixture.wait("the fields", || fixture.shows("Installation ID"));
+    assert!(fixture.shows("Create a GitHub App and install it for your repositories."));
+    let fields: Vec<_> = {
+        let widgets = fixture.widgets().into_iter();
+        widgets
+            .filter_map(|one| one.downcast::<adw::EntryRow>().ok())
+            .collect()
+    };
+    fields[0].set_text("seven");
+    fixture.wait("the reason", || fixture.shows("App ID: Enter only digits."));
+    assert!(!fixture.is_open("Review plan"));
+    fields[0].set_text("7");
+    fields[1].set_text("42");
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.reviews("Enter value…");
+    assert!(fixture.shows("Connect GitHub on this computer?"));
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.answer(&value);
+    fixture.wait("the result", || {
+        fixture.shows("Connected GitHub on this computer")
+            && fixture.shows("The host shows the result.")
+    });
+    fixture.nowhere(&value);
+    fixture.press_bar("Dismiss");
+
+    // The first press sets up the yard, the second saves the choice, and then the yard is updated.
+    fixture.wait("the switch", || switch().is_sensitive());
+    switch().set_active(true);
+    fixture.reviews("Set up");
+    assert!(fixture.shows("Set up yard default on this computer for GitHub?"));
+    assert!(!switch().is_active(), "it shows what is saved");
+    fixture.click("Set up");
+    fixture.wait("the next step", || fixture.is_open("Use it for Git…"));
+    fixture.press_bar("Dismiss");
+    fixture.click("Use it for Git…");
+    fixture.reviews("Turn on");
+    fixture.click("Turn on");
+    fixture.wait("the choice", || {
+        fixture.is_open("Update this yard…") && switch().is_active()
+    });
+    fixture.press_bar("Dismiss");
+    fixture.click("Update this yard…");
+    fixture.reviews("Apply settings");
+    fixture.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn the_dialogs_for_a_secret_fit_the_narrowest_window() {
+    let fixture = Fixture::that_stores(&["default"]);
+    let unclear = r#"["Somebody in the network of the whole organization can read the value"]"#;
+    fixture.set("readers", unclear);
+    fixture.secrets();
+    fixture.fits_folded("the secrets");
+    fixture.click("Add secret…");
+    fixture.wait("the form", || {
+        fixture.shows("It is stored on this computer.")
+    });
+    fixture.find::<adw::EntryRow>().set_text("API_TOKEN");
+    fixture.fits_folded("a new secret");
+    fixture.wait("the way on", || fixture.is_open("Review plan"));
+    fixture.click("Review plan");
+    fixture.reviews("Enter value…");
+    fixture.fits_folded("the plan");
+    let confirms = fixture.button("Enter value…").unwrap();
+    assert!(!confirms.has_focus(), "nobody knows who can read it");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    assert!(fixture.shows("Somebody in the network of the whole organization"));
+    assert!(fixture.shows("Subyard does not say in a form Veranda knows who can read this."));
+    fixture.fits_folded("the value");
+    let hint = "This value has a line break, which is stored too.";
+    fixture.field().set_text("invented");
+    assert!(!fixture.shows(hint));
+    fixture.field().set_text("invented\n");
+    assert!(fixture.shows(hint));
+    fixture.field().set_text("invented");
+    assert!(!fixture.shows(hint));
+    let file = fixture.file_with("invented value with one line\n");
+    fixture.choose(&file);
+    fixture.wait("the note", || {
+        fixture.shows("This file ends with a line break")
+    });
+    fixture.fits_folded("the file");
+    fs::remove_file(file).unwrap();
+    fixture.leave();
+    fixture.wait("the end", || fixture.shows("Cancelled: "));
+    fixture.press_bar("Dismiss");
+    fixture.github();
+    fixture.wait("the form", || fixture.is_open("Connect GitHub…"));
+    fixture.fits_folded("the connection");
+    fixture.click("Connect GitHub…");
+    fixture.wait("the fields", || fixture.shows("Installation ID"));
+    fixture.fits_folded("the form");
+    fixture.leave();
 }

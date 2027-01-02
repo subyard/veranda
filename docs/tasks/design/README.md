@@ -31,7 +31,7 @@ on "Show advanced details". The notes under the window explain the scene.
 | [Apps](apps.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
 | Connecting apps | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
 | First run | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
-| Secrets and GitHub | `secret` `github` `trust` |
+| [Secrets and GitHub](first-run.md) (built, without changing trust) | `secret` `github` `trust` |
 | [Shared settings](shared-settings.md) (built) | all other `sh-*`; `repo-diverged` |
 | Starting shared settings | `sh-first-setup` `sh-join` |
 

@@ -3,6 +3,7 @@
 
 The source archive of the pinned ref supplies the published contract tree. Every differing, missing and extra file is reported.
 """
+import argparse
 import io
 import json
 from pathlib import Path
@@ -16,6 +17,8 @@ SOURCE = "api/yard-rpc/v1/"
 
 
 def main():
+    # Help and unknown arguments end here, before the download.
+    argparse.ArgumentParser(description=__doc__).parse_args()
     lock = json.loads((ROOT / "dev" / "engines.json").read_text())
     ref = lock["contract"]["ref"]
     url = f"https://codeload.github.com/{lock['repository']}/tar.gz/{ref}"

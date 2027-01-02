@@ -41,6 +41,8 @@ GTK-free library, tested without a display:
 | `navigator.rs` | rows, filter and folding of the navigator |
 | `fleet.rs` | "Hosts and yards": groups, counts, filters |
 | `search.rs` | results of the search |
+| `secret.rs` | what the plan, the dialog and the end of a stored value say; rows of secrets and fingerprints |
+| `connection.rs` | the steps of an environment that needs a connection, as one button and one switch |
 | `operation.rs` | phases of an operation; `Bar` and `Review` |
 | `wording.rs` | sentences and names |
 | `follow_ups.rs` | what an operation left to do, and how Veranda sees that it is done |
@@ -152,6 +154,7 @@ with the mirrored fixture.
 | `owner.inventory` (`mode`, `startState`, `waitingForAddresses`) | origin of a project; state of a yard |
 | `host.sync.history` | Repository: history, "Refresh" against the Git server |
 | `host.list` | Keys and secrets: servers that the host knows |
+| `credential.status` | Keys and secrets: the secrets and the fingerprints of hosts |
 | `access.list` | not in this window; Apps needs it |
 
 - `next` of a refusal can hold a command and `reason` of a problem is unverified text: neither is the answer

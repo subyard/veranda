@@ -6,6 +6,7 @@ use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
 };
+use crate::credentials::{CredentialDetails, Ledger};
 use crate::diagnostics::{Class, DiagnosticLog};
 use crate::follow_ups::{self, FollowUp};
 use crate::functions::{Function, Subyard, Unavailable};
@@ -1719,10 +1720,15 @@ impl Client {
             true => None,
             false => Some(self.history_part(&session, false)?),
         };
+        let credentials = match of_yard {
+            true => None,
+            false => Some(self.ledger_part(&session)?),
+        };
         Ok(SlowParts {
             read,
             readiness,
             known_hosts,
+            credentials,
             history,
             release: match of_yard {
                 true => None,
@@ -1779,6 +1785,58 @@ impl Client {
         // The copy of the host is not on the Git server.
         let saved = read!(page("history", false));
         Ok(Part::Read(History::new(incoming, outgoing, saved)))
+    }
+    /// Only the profiles of a yard, such as after one was connected.
+    pub fn profiles(
+        &self,
+        connection: Option<String>,
+        yard: String,
+    ) -> Result<Part<Profiles>, NativeError> {
+        self.profiles_part(
+            self.session(SessionKey {
+                connection,
+                yard: Some(yard),
+            })?
+            .as_ref(),
+        )
+    }
+    /// Only the settings of a yard.
+    pub fn settings(
+        &self,
+        connection: Option<String>,
+        yard: String,
+    ) -> Result<Part<Vec<Setting>>, NativeError> {
+        self.settings_part(
+            self.session(SessionKey {
+                connection,
+                yard: Some(yard),
+            })?
+            .as_ref(),
+        )
+    }
+    /// The credentials that a host knows and the hosts that share them.
+    pub fn credentials(
+        &self,
+        connection: Option<String>,
+    ) -> Result<CredentialDetails, NativeError> {
+        let session = self.session(SessionKey {
+            connection,
+            yard: None,
+        })?;
+        Ok(CredentialDetails {
+            ledger: self.ledger_part(&session)?,
+            subyard: session.rpc.subyard.clone(),
+        })
+    }
+    fn ledger_part(&self, session: &Session) -> Result<Part<Ledger>, NativeError> {
+        self.part(
+            session,
+            Function::CredentialList,
+            "credential.status",
+            // The answer names neither a host nor a yard.
+            ("", ""),
+            Ledger::accept,
+        )
     }
     pub fn host(&self, connection: Option<String>) -> Result<HostDetails, NativeError> {
         let session = self.session(SessionKey {
@@ -3029,6 +3087,8 @@ pub struct Profile {
     eligibility: Eligibility,
     convergence: Convergence,
     diagnostic: Option<ProfileDiagnostic>,
+    /// Read by `profile_setup`, so that an unknown form costs only the form.
+    setup: Option<Value>,
     #[serde(deserialize_with = "nullable_vec")]
     resources: Vec<String>,
 }
@@ -3386,6 +3446,7 @@ pub struct SlowParts {
     pub network: Part<Network>,
     /// Only for a host.
     pub known_hosts: Option<Part<KnownHosts>>,
+    pub credentials: Option<Part<Ledger>>,
     pub history: Option<Part<History>>,
     pub release: Option<Part<Release>>,
 }
@@ -3405,6 +3466,7 @@ impl SlowParts {
             readiness: yard.then(|| Part::Failed(error.clone())),
             network: Part::Failed(error.clone()),
             known_hosts: (!yard).then(|| Part::Failed(error.clone())),
+            credentials: (!yard).then(|| Part::Failed(error.clone())),
             history: (!yard).then(|| Part::Failed(error.clone())),
             release: (!yard).then(|| Part::Failed(error.clone())),
         }
@@ -3882,6 +3944,11 @@ mod tests {
 #[path = "client_tests.rs"]
 mod client_tests;
 
+/// The changes of `credentials` and `profile_setup` on scripted streams.
+#[cfg(test)]
+#[path = "secret_change_tests.rs"]
+mod secret_change_tests;
+
 #[cfg(test)]
 #[path = "compatibility_tests.rs"]
 mod compatibility_tests;
@@ -3974,11 +4041,21 @@ impl Profile {
     pub fn convergence(&self) -> &str {
         self.convergence.label()
     }
+    pub(crate) fn converged(&self) -> &Convergence {
+        &self.convergence
+    }
     pub fn diagnostic(&self) -> Option<&str> {
         self.diagnostic.as_ref().map(ProfileDiagnostic::label)
     }
     pub fn resources(&self) -> &[String] {
         &self.resources
+    }
+    /// The host told of a form for it, whether Veranda understands that or not.
+    pub fn has_form(&self) -> bool {
+        self.setup.is_some()
+    }
+    pub(crate) fn setup(&self) -> Option<&Value> {
+        self.setup.as_ref()
     }
 }
 impl Setting {

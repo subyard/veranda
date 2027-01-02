@@ -18,7 +18,10 @@ struct Fix {
 }
 impl Fix {
     fn new(sender: &Sender) -> Self {
-        let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+        let button = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
         let action = Rc::new(RefCell::new(None::<apps::Action>));
         let current = action.clone();
         let send = sender.clone();
@@ -103,7 +106,8 @@ impl RowFix {
 pub(super) struct SwitchLine {
     line: adw::ActionRow,
     toggle: gtk::Switch,
-    change: Rc<RefCell<Option<apps::Switch>>>,
+    /// The position that is known, and what asks for the other one.
+    change: Rc<RefCell<Option<(bool, Action)>>>,
     off: Fix,
 }
 impl Row for SwitchLine {
@@ -114,16 +118,12 @@ impl Row for SwitchLine {
 impl SwitchLine {
     pub fn new(sender: &Sender, line: adw::ActionRow) -> Self {
         let toggle = gtk::Switch::builder().valign(gtk::Align::Center).build();
-        let change = Rc::new(RefCell::new(None::<apps::Switch>));
+        let change = Rc::new(RefCell::new(None::<(bool, Action)>));
         let current = change.clone();
         let send = sender.clone();
         toggle.connect_state_set(move |toggle, value| {
             let change = current.borrow().clone();
-            if let Some(apps::Switch {
-                on: Some(on),
-                change: Ok(plan),
-            }) = change
-            {
+            if let Some((on, action)) = change {
                 if value != on {
                     // GTK publishes the requested accessible state after state-set returns.
                     // Restore the slider and its checked state together after that, using
@@ -134,7 +134,7 @@ impl SwitchLine {
                             toggle.set_active(toggle.state());
                         }
                     });
-                    send.send(Action::App(Box::new(apps::Action::Plan(plan))));
+                    send.send(action);
                 }
                 return glib::Propagation::Stop;
             }
@@ -152,9 +152,7 @@ impl SwitchLine {
     }
     pub fn set(&self, name: &str, text: &str, change: Option<&apps::Switch>, controls: Controls) {
         set_row(&self.line, name, text);
-        self.change.take();
         let on = change.and_then(|c| c.on);
-        self.toggle.set_visible(on.is_some());
         let off = change
             .filter(|c| c.on.is_none())
             .and_then(|c| c.change.as_ref().ok())
@@ -163,17 +161,28 @@ impl SwitchLine {
                 action: apps::Action::Plan(plan.clone()),
             });
         self.off.set(name, off.as_ref(), controls);
-        if let (Some(active), Some(change)) = (on, change) {
+        let change = change.zip(on).map(|(change, on)| {
+            let plan = change.change.as_ref().map_err(String::as_str);
+            let ask = |plan: &apps::Plan| Action::App(Box::new(apps::Action::Plan(plan.clone())));
+            (on, plan.map(ask))
+        });
+        self.turn(name, change, controls == Controls::Open);
+    }
+    /// The position, and what asks for the other one or why nothing does. None hides the switch.
+    pub fn turn(&self, name: &str, change: Option<(bool, Result<Action, &str>)>, open: bool) {
+        self.change.take();
+        self.toggle.set_visible(change.is_some());
+        if let Some((active, change)) = change {
             self.toggle.set_active(active);
             self.toggle.set_state(active);
             let verb = if active { "Turn off" } else { "Turn on" };
             set_name(&self.toggle, &format!("{verb} {name}"));
-            self.toggle
-                .set_sensitive(controls == Controls::Open && change.change.is_ok());
-            let why = change.change.as_ref().err().map(String::as_str);
+            self.toggle.set_sensitive(open && change.is_ok());
+            let why = change.as_ref().err().copied();
             set_tooltip(&self.toggle, why);
             rows::describe(&self.toggle, why.unwrap_or_default());
-            self.change.replace(Some(change.clone()));
+            self.change
+                .replace(change.ok().map(|action| (active, action)));
         }
     }
 }

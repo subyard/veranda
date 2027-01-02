@@ -330,6 +330,8 @@ pub struct Dialog {
     pub title: &'static str,
     pub intro: String,
     pub steps: Vec<String>,
+    /// What the plan warned about.
+    pub warning: String,
     /// Another question of this computer than the one for the password, marked as its words.
     pub question: Option<String>,
     /// Of the one hidden field.
@@ -341,8 +343,19 @@ pub struct Dialog {
     pub operations: Vec<String>,
     /// When the plan behind it can no longer be confirmed.
     pub expires: Option<Instant>,
+    /// It asks for a value that the host stores, which can come from a file too.
+    pub stored: bool,
 }
 impl Dialog {
+    /// The steps that are shown at once, and those that are folded. Who can read a value is never
+    /// folded: the list scrolls, and the field stays below it.
+    pub fn lines(&self) -> (&[String], &[String]) {
+        if self.stored {
+            (&self.steps, &[])
+        } else {
+            folded(&self.steps)
+        }
+    }
     /// For a question of this computer. `works` may have other operations too.
     pub fn local<'a>(question: &Question, works: impl IntoIterator<Item = &'a Work>) -> Self {
         let waiting: Vec<_> = works
@@ -402,12 +415,14 @@ impl Dialog {
             title: "Administrator password needed",
             intro,
             steps,
+            warning: String::new(),
             question: None,
             label: format!("Administrator password of {place}"),
             error: None,
             note,
             operations: works.iter().map(|work| work.operation.clone()).collect(),
             expires: None,
+            stored: false,
         }
     }
 }
@@ -620,7 +635,7 @@ pub struct Told {
     pub next: Next,
 }
 impl Told {
-    fn new(cause: &str, rest: &str, next: Next) -> Self {
+    pub(crate) fn new(cause: &str, rest: &str, next: Next) -> Self {
         Self {
             text: format!("{cause} {rest}"),
             next,
@@ -669,7 +684,7 @@ fn plan_expired() -> Told {
 /// The stream of a server ended while its dialog waited.
 fn stream_lost() -> Told {
     Told::new(
-        "The connection to the server was lost.",
+        "The connection to Subyard was lost.",
         UNCHANGED,
         Next::PlanAgain,
     )

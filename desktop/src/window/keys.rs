@@ -8,9 +8,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use subyard_veranda::checks::Known;
 use subyard_veranda::repository::{known_row, peer_row, secret_rows, sync_notes, KeyRow};
+use subyard_veranda::secret::{own_row, secret_row, with_identity};
+use subyard_veranda::sections::Gate;
 use subyard_veranda::state::Scope;
 use subyard_veranda::status::Icon;
 use veranda_lib::client::HostSyncStatus;
+use veranda_lib::credentials::{Change, Ledger};
+use veranda_lib::functions::Function;
 use veranda_lib::hosts::KnownHosts;
 
 pub struct KeysPage {
@@ -28,7 +32,14 @@ pub struct KeysPage {
     no_peers: gtk::Label,
     note: gtk::Label,
     sync: gtk::Button,
-    secrets: Group<usize, Line>,
+    /// What is known without the list, or the keys of the host itself.
+    own_keys: gtk::ListBox,
+    own_key: Line,
+    counted: Group<usize, Line>,
+    secrets: Group<String, SecretLine>,
+    add: gtk::Button,
+    /// Why no secret can be added now, and whether the page is the one of now.
+    adding: RefCell<(Gate, bool)>,
     scope: Rc<RefCell<Option<Scope>>>,
     sender: Sender,
     menu: gtk::MenuButton,
@@ -70,11 +81,22 @@ impl KeysPage {
         let note = quiet_text("");
         peers.root.append(&no_peers);
         peers.root.append(&note);
-        let secrets = Group::new("Secrets");
+        let own_keys = boxed();
+        let own_key = Line::new();
+        own_key.row.set_subtitle_selectable(true);
+        own_keys.append(own_key.root());
+        peers.root.append(&own_keys);
+        let secrets: Group<String, SecretLine> = Group::new("Secrets");
+        let add = gtk::Button::with_label("Add secret…");
+        add.set_valign(gtk::Align::Center);
+        secrets.head.append(&add);
+        let counted: Group<usize, Line> = Group::new("Secrets");
+        counted.head.set_visible(false);
         let explanation = quiet_text("Passwords, tokens and key files that yards on this host may use. Hosts that share secrets exchange them encrypted.");
         secrets
             .root
             .insert_child_after(&explanation, secrets.root.first_child().as_ref());
+        secrets.root.append(&counted.root);
         shared.append(&peers.root);
         shared.append(&secrets.root);
         page.append(&connection.root);
@@ -90,6 +112,8 @@ impl KeysPage {
                 send.send(Action::Plan(scope, "keys".into(), arguments));
             }
         });
+        let send = sender.clone();
+        add.connect_clicked(move |_| send.send(Action::AddSecret));
         Self {
             root: super::clamped(&page),
             about,
@@ -104,7 +128,12 @@ impl KeysPage {
             no_peers,
             note,
             sync,
+            own_keys,
+            own_key,
+            counted,
             secrets,
+            add,
+            adding: RefCell::default(),
             scope,
             sender,
             menu,
@@ -116,7 +145,7 @@ impl KeysPage {
         object: &Object<'_>,
         destination: Option<&str>,
         known: Known<'_, HostSyncStatus>,
-        servers: Known<'_, KnownHosts>,
+        (servers, ledger): (Known<'_, KnownHosts>, Known<'_, Ledger>),
         callback: Callback,
     ) {
         self.sender.set(callback);
@@ -169,18 +198,115 @@ impl KeysPage {
             return;
         };
         let credentials = sync.credentials();
-        let peers = credentials.peers().iter();
-        say(&self.peers, peers.map(|peer| peer_row(peer, &unix_moment)));
+        let (list, _) = ledger.split(false);
+        let trust = subyard.offers(Function::CredentialTrust).err();
+        let advanced = object.state.advanced;
+        let peers = credentials.peers().iter().map(|peer| {
+            let row = peer_row(peer, &unix_moment);
+            with_identity(row, peer.name(), list, advanced)
+        });
+        say(&self.peers, peers);
+        for (_, line) in self.peers.rows.borrow().iter() {
+            line.row.set_subtitle_selectable(true);
+        }
+        let own = list.and_then(own_row);
+        self.own_keys.set_visible(own.is_some());
+        if let Some(own) = own {
+            self.own_key.set(Some(own.icon), &own.title, &own.detail);
+        }
         let told = credentials.state() == "available";
         self.peers.show(&self.no_peers);
         if !told {
             self.no_peers.set_visible(false);
         }
-        let note = sync_notes(sync, subyard).credentials;
+        let missing = sync_notes(sync, subyard).credentials;
+        // The fingerprints are beside the trust, and so is the reason if the host tells none.
+        let fingerprints = trust
+            .as_ref()
+            .filter(|_| told && !credentials.peers().is_empty());
+        let note = missing.or(fingerprints.map(|answer| &*answer.text));
         set_text(&self.note, note.unwrap_or_default());
         self.note.set_visible(note.is_some());
-        allow(&self.sync, object.changes, known.current && note.is_none());
-        say(&self.secrets, secret_rows(credentials).into_iter());
+        allow(
+            &self.sync,
+            object.changes,
+            known.current && missing.is_none(),
+        );
+        self.render_secrets(object, list, known.current && ledger.current);
+        let counted = match list {
+            // A conflict of the whole list is said beside its rows too.
+            Some(list) if !list.credentials().is_empty() => vec![],
+            _ => secret_rows(credentials),
+        };
+        self.counted.root.set_visible(!counted.is_empty());
+        say(&self.counted, counted.into_iter());
+    }
+}
+
+impl KeysPage {
+    /// Whether a secret can be added now.
+    pub fn adding(&self) -> (Gate, bool) {
+        self.adding.borrow().clone()
+    }
+    fn render_secrets(&self, object: &Object<'_>, list: Option<&Ledger>, current: bool) {
+        // Without the function its own answer stands at the buttons.
+        let missing = object.subyard.and_then(|subyard| {
+            let answer = subyard.offers(Function::Credentials).err()?;
+            Some(Gate {
+                open: false,
+                reason: Some(answer.text),
+            })
+        });
+        let gate = missing.unwrap_or_else(|| object.changes.clone());
+        allow(&self.add, &gate, current);
+        let credentials = list.map_or(&[][..], Ledger::credentials);
+        let keys = credentials.iter().map(|one| one.id().to_owned()).collect();
+        self.secrets.update(keys, |id| {
+            let line = SecretLine::new();
+            let (sender, scope, id) = (self.sender.clone(), self.scope.clone(), id.clone());
+            line.replace.connect_clicked(move |_| {
+                if let Some(scope) = scope.borrow().clone() {
+                    let arguments = Change::Replace(id.clone()).arguments();
+                    sender.send(Action::Plan(scope, "keys".into(), arguments));
+                }
+            });
+            line
+        });
+        self.secrets.list.set_visible(!credentials.is_empty());
+        for ((_, line), credential) in self.secrets.rows.borrow().iter().zip(credentials) {
+            let (row, replaceable) = secret_row(credential);
+            line.line.set(Some(row.icon), &row.title, &row.detail);
+            set_name(&line.replace, &format!("Replace {}", row.title));
+            let gate = match replaceable {
+                Err(reason) if gate.open => Gate {
+                    open: false,
+                    reason: Some(reason.into()),
+                },
+                _ => gate.clone(),
+            };
+            allow(&line.replace, &gate, current);
+        }
+        *self.adding.borrow_mut() = (gate, current);
+    }
+}
+
+/// A stored secret, whose value can be replaced.
+struct SecretLine {
+    line: Line,
+    replace: gtk::Button,
+}
+impl Row for SecretLine {
+    fn root(&self) -> &gtk::Widget {
+        self.line.root()
+    }
+}
+impl SecretLine {
+    fn new() -> Self {
+        let line = Line::new();
+        let replace = gtk::Button::with_label("Replace…");
+        replace.set_valign(gtk::Align::Center);
+        line.row.add_suffix(&replace);
+        Self { line, replace }
     }
 }
 

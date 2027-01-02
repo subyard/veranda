@@ -79,6 +79,7 @@ impl Section {
 
 /// Whether the controls of one function work, and the text for the disabled ones if the host does
 /// not offer it.
+#[derive(Clone, Default)]
 pub struct Gate {
     pub open: bool,
     pub reason: Option<String>,

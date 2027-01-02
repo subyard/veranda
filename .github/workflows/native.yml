@@ -238,7 +238,15 @@ jobs:
             the_hidden_field_shows_as_many_characters_as_are_sent \
             both_messages_of_the_bar_are_complete_or_scroll \
             a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen \
-            the_password_dialog_fits_the_narrowest_window; do
+            the_password_dialog_fits_the_narrowest_window \
+            a_secret_is_named_reviewed_and_then_entered_once \
+            a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
+            a_file_that_took_the_name_of_the_sent_one_is_not_deleted \
+            a_form_that_the_host_changes_keeps_no_value_under_another_name \
+            a_project_offers_the_github_connection_only_while_the_host_shows_none \
+            a_value_whose_answer_is_lost_stays_unconfirmed \
+            github_is_connected_and_then_used_for_git_with_one_switch \
+            the_dialogs_for_a_secret_fit_the_narrowest_window; do
             GDK_BACKEND=x11 GSK_RENDERER=cairo TMPDIR="$fixture_root" HOME="$fixture_root" \
               XDG_RUNTIME_DIR="$fixture_root/runtime" xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
               "$checks" "window_tests::$check" --ignored --exact --test-threads=1

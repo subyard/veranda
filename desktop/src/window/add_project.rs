@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::Orientation;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use subyard_veranda::sections::Gate;
+use subyard_veranda::sections::{Gate, Section};
 use subyard_veranda::state::{Scope, StateKey};
 use subyard_veranda::wording::on;
 use veranda_lib::actions::{Action as Planned, GitAddress, InputError, ProjectName};
@@ -21,6 +21,8 @@ pub struct AddProjectDialog {
     name: adw::EntryRow,
     note: Note,
     review: gtk::Button,
+    /// Leads to the connection that a private repository needs.
+    private: gtk::Box,
     /// The yard that the entries were made for. Another one starts with empty fields. They are
     /// not saved: an address can tell more than the user wants to keep.
     yard: RefCell<Option<StateKey>>,
@@ -57,9 +59,25 @@ impl AddProjectDialog {
         content.append(&title);
         content.append(&origin);
         content.append(&fields);
+        let private = gtk::Box::new(Orientation::Horizontal, 8);
+        private.append(&{
+            let text = quiet_text("Private repository on GitHub?");
+            text.set_valign(gtk::Align::Center);
+            text
+        });
+        let connect = gtk::Button::with_mnemonic("_GitHub connection…");
+        connect.add_css_class("flat");
+        private.append(&connect);
+        content.append(&private);
         let sender = Sender::default();
         let (dialog, note, buttons) =
             super::operation_bar::noted("Add project", &content, "dim-label");
+        let (close, send) = (dialog.closer(), sender.clone());
+        // The page shows what the host has and offers the form.
+        connect.connect_clicked(move |_| {
+            close();
+            send.send(Action::Open(Section::Environments));
+        });
         let send = sender.clone();
         note.again.connect_clicked(move |_| send.send(Action::Read));
         let review = gtk::Button::with_mnemonic("_Review plan");
@@ -72,6 +90,7 @@ impl AddProjectDialog {
             name,
             note,
             review,
+            private,
             yard: RefCell::default(),
             scope: RefCell::default(),
             projects: RefCell::default(),
@@ -194,9 +213,11 @@ impl AddProjectDialog {
         object: &Object<'_>,
         gate: &Gate,
         yard: Option<&LocalYard>,
+        github: bool,
         callback: Callback,
     ) {
         self.sender.set(callback);
+        self.private.set_visible(github);
         let same = self.yard.borrow().as_ref() == object.key;
         *self.scope.borrow_mut() = Some(object.scope.clone());
         let projects = yard.map_or(&[][..], |yard| &yard.projects);

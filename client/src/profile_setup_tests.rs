@@ -224,3 +224,53 @@ fn only_a_step_that_is_known_to_be_open_is_offered() {
         }
     }
 }
+
+/// Subyard 0.45.0 refuses the question about the connection from the moment a choice is saved until
+/// it is applied.
+#[test]
+fn a_saved_choice_leads_on_although_the_host_refuses_every_other_plan() {
+    let refused = |codes: &[&str]| {
+        let refusal = |code: &&str| {
+            json!({"source":"release-gate","code":code,"text":"T",
+                "repair":{"command":"migrate","arguments":[]}})
+        };
+        let refusals: Vec<_> = codes.iter().map(refusal).collect();
+        let data = json!({"schemaVersion":1,"refusals":refusals});
+        let mut error = NativeError::new("owner_repair_required", "T");
+        error.refusals = Some(Box::new(crate::refusals::parse(&data).ok().unwrap()));
+        Step::Unknown(Some(error))
+    };
+    let gated = || refused(&["transition-required"]);
+    let next = |connected, enabled, value: &str, scope: &str, applied| {
+        let setting = mode(json!({"value":value,"provenance":[
+            {"scope":scope,"role":"r","status":"effective","value":value}]}));
+        let git = Some(Git::of(Some(&setting), applied));
+        let progress = Progress {
+            connected,
+            enabled,
+            git,
+        };
+        (progress.next(), progress.text())
+    };
+    for value in ["broker-first", "off"] {
+        let (found, text) = next(gated(), Step::Done, value, "yard", Step::NotDone);
+        assert_eq!(found, Next::ApplyGit, "{value}");
+        assert!(!text.contains("connection"), "nobody knows it: {text}");
+    }
+    for (connected, enabled, scope, applied) in [
+        (gated(), Step::Done, "default", Step::NotDone),
+        (gated(), Step::Done, "yard", Step::Done),
+        (gated(), Step::Done, "yard", Step::Unknown(None)),
+        (gated(), Step::NotDone, "yard", Step::NotDone),
+        (
+            refused(&["transition-required", "recovery-pending"]),
+            Step::Done,
+            "yard",
+            Step::NotDone,
+        ),
+        (Step::Unknown(None), Step::Done, "yard", Step::NotDone),
+    ] {
+        let (found, _) = next(connected, enabled, "off", scope, applied);
+        assert_eq!(found, Next::CheckAgain, "{scope}");
+    }
+}

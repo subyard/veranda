@@ -360,6 +360,12 @@ impl Progress {
     fn stand(&self) -> (Next, &'static str) {
         match &self.connected {
             Step::Done => (),
+            Step::Unknown(Some(error)) if self.waits_for_git(error) => {
+                return (
+                    Next::ApplyGit,
+                    "The choice for Git is saved. This yard has to be updated before the choice takes effect.",
+                )
+            }
             Step::NotDone => return (Next::Connect, "The connection is not complete on the host."),
             Step::Unknown(Some(error)) if refused(error) => {
                 return (
@@ -398,6 +404,16 @@ impl Progress {
             (_, Step::NotDone) => (Next::ApplyGit, "The connection and the choice for Git are saved. This yard has to be updated before the choice takes effect."),
             (_, Step::Unknown(_)) => (Next::CheckAgain, "The connection and the choice for Git are saved. Veranda cannot tell whether this yard has the choice yet. A stopped yard cannot be checked. Check again."),
         }
+    }
+    /// While the yard does not have a saved choice, the host refuses the plan that asks for the
+    /// connection. The operation that applies the choice ends that.
+    fn waits_for_git(&self, error: &NativeError) -> bool {
+        let gate = ErrorCode::TransitionRequiredGate.as_str();
+        let gated = error.refusals.as_ref().is_some_and(|refusals| {
+            !refusals.items.is_empty() && refusals.items.iter().all(|item| item.code == gate)
+        });
+        let open = |git: &Git| git.chosen && git.applied == Step::NotDone;
+        gated && self.enabled == Step::Done && self.git.as_ref().is_some_and(open)
     }
 }
 const SAVE_GIT: &str =

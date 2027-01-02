@@ -138,6 +138,9 @@ fn switch(profile: &str, progress: &Progress, git: &Git) -> Switch {
         (_, Step::Unknown(_), _) if progress.next() == Next::TryConnect => {
             blocked("Connect it first.")
         }
+        (_, Step::Unknown(_), _) if progress.next() == Next::ApplyGit => {
+            blocked("Update this yard first.")
+        }
         (_, Step::Unknown(_), _) | (_, _, Step::Unknown(_)) => {
             blocked("Veranda cannot tell what is done already. Check again.")
         }

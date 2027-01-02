@@ -174,3 +174,22 @@ fn what_cannot_be_read_is_no_reason_to_switch() {
         assert!(shown.switch.unwrap().change.is_err());
     }
 }
+
+#[test]
+fn a_saved_choice_is_applied_before_the_host_tells_of_the_connection_again() {
+    let data = json!({"schemaVersion":1,"refusals":[{"source":"release-gate","code":"transition-required","text":"T"}]});
+    let mut error = NativeError::new("owner_repair_required", "Made up.");
+    error.refusals = veranda_lib::refusals::parse(&data).ok().map(Box::new);
+    let gated = || Step::Unknown(Some(error.clone()));
+    for (value, change) in [
+        ("broker-first", None),
+        ("off", Some("Update this yard first.")),
+    ] {
+        let git = git(value, true, Step::NotDone);
+        let shown = see(&progress(gated(), Step::Done, git));
+        assert_eq!(label(&shown), Some("Update this yard…"), "{value}");
+        assert!(!shown.again, "{value}");
+        let blocked = shown.switch.unwrap().change.err();
+        assert_eq!(blocked.as_deref(), change, "{value}");
+    }
+}

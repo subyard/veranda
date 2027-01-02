@@ -108,11 +108,10 @@ One dialog connects a host, from this page and from the Repository page of the h
   one. Subyard shows an address without the name of its user, so after a restart the dialog says that it may be missing.
 - A host that joins keeps its own values, which are stronger. The dialog says so before the plan, names the settings
   whose shared value stays hidden, and lists every value in force that changes. The list stands in the plan too.
-- The dialog reads every host anew when it opens. First it compares the host ID with that of every connected host, also
-  by the last answer of one that is off; then it takes one host that knows all that is shared and compares the values.
-- The offer is closed with a reason while that list cannot be made: a yard was not read, no connected host knows all
-  that is shared, or another connected host has the same host ID. If no host is known to follow the address, the dialog
-  says that the changes are not known. It says the same of a setting with a value from a place that Veranda does not know.
+- The dialog reads every host anew when it opens, takes one host that knows all that is shared and compares the values.
+- The offer is closed with a reason while that list cannot be made: a yard was not read, or no connected host knows all
+  that is shared. It stays open, with a sentence on what is not known, if no host is known to follow the address, and for a
+  setting with a value from a place that Veranda does not know.
 - Exceptions that the shared settings kept for a host of this name come back with it. Only the plan shows that, by
   its file; the dialog says so.
 - **Leaving in the middle** needs no note: the page offers what the answers of the hosts leave open. An address that was
@@ -124,4 +123,7 @@ One dialog connects a host, from this page and from the Repository page of the h
 - A host needs a Git identity (`user.name`, `user.email`) before it can start the list or save. The refusal
   has no typed reason, and no plan sets them: the dialog says it before, and a refusal names it as a likely cause.
 - The host ID is the host name unless it was chosen when the host connected. Two hosts with one ID share one set of
-  exceptions, and Subyard does not notice. Veranda does not connect the second one.
+  exceptions, and Subyard does not notice. Saved connections have different IDs, so the only pair that Veranda can see is
+  this computer and one server. It does not connect the second one while the first one says that it is connected, or said so
+  in its last answer; another repository does not count. If the first one is silent, the offer stays open and the dialog
+  names it: it can be the same machine under another address.

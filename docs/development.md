@@ -326,8 +326,9 @@ is worked out from the answers of two hosts.
 - Subyard gives no typed reason for three refusals of `config sync connect`: without `--init` on an empty
   repository, with it on one that is not empty, and with it while Git has no `user.name` or `user.email`. The user says
   which case it is, and a refusal without a reason names the likely causes (`Task::usual`).
-- `--host-id` is not sent: it would give a saved connection another identity. Two hosts with one host ID are
-  not connected to the same settings.
+- `--host-id` is not sent: it would give a saved connection another identity. The saved connections allow each host ID
+  once, so only this computer and one server can have the same. `SharedHosts::twin` finds it by the ID of the saved
+  connection, which is known without an answer; only an answer that it is connected closes the offer.
 - If the Git server refuses the first change, Subyard leaves that host with a copy that no operation repairs:
   `host.sync.status` then has a `head` and `available: false` (`Broken::Unlinked`). The repository stays empty, so another
   host can start the list. Without a `head` the copy is gone, and connecting the same repository brings it back.

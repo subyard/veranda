@@ -42,7 +42,9 @@ driver() { # <arguments...>
 compare() { python3 -I "$root/dev/e2e/secrets-trial.py" "$home" "$@" || failed=1; }
 # A replaced key reaches the file that GitHub access reads only with a second operation.
 old_key_stays() { # <file>
-  if python3 -I "$root/dev/e2e/secrets-trial.py" "$home" connection "$1" "$app" "$installation" | grep -q '^FAIL the host uses the sent key'; then
+  local said
+  said="$(python3 -I "$root/dev/e2e/secrets-trial.py" "$home" connection "$1" "$app" "$installation" || true)"
+  if grep -q '^FAIL the host uses the sent key' <<<"$said"; then
     echo 'KNOWN GAP the host still uses the key from before'
   else
     echo 'FAIL the gap is closed or something else is wrong'

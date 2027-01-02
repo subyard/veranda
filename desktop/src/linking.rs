@@ -204,8 +204,6 @@ pub struct Memory {
     pub restarted: bool,
     /// Why its last start was refused.
     pub start_refused: Option<NativeError>,
-    /// What is done now, for which app.
-    pub working: Option<(App, String)>,
     /// What came of it, if there is something to do.
     pub said: Option<(App, String)>,
 }
@@ -218,13 +216,13 @@ impl Memory {
         self.restarted &= !accepted;
         self.look = Some(look.after(self.look.as_ref()));
     }
-    /// In the form of the page.
-    pub fn connections(&self, target: &Target) -> Connections {
+    /// In the form of the page. `working` is what is done now, for which app.
+    pub fn connections(&self, target: &Target, working: Option<(App, String)>) -> Connections {
         let mut now = Connections {
             herdr: Link::Looking,
             orca: Link::Looking,
             start_refused: self.start_refused.clone(),
-            working: self.working.clone(),
+            working,
             said: self.said.clone(),
             ..Connections::default()
         };
@@ -341,7 +339,7 @@ impl Job {
 /// How a job ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The look says the rest.
+    /// The look that follows says the rest.
     Looked,
     Done(String),
     /// The user has to do something; the row shows it.
@@ -361,26 +359,15 @@ pub enum Outcome {
     },
     NoKey(String),
 }
-pub struct Answer {
-    pub outcome: Outcome,
-    /// How things are after it.
-    pub look: Option<Look>,
+pub enum Answer {
+    Look(Box<Look>),
+    Job(Outcome),
 }
 
 pub fn run(client: &Arc<Client>, target: &Target, job: Job) -> Answer {
-    // A look that follows a press may ask Herdr, and what was done needs its last word.
-    let ask = match &job {
-        Job::Look { ask } => Some(*ask),
-        Job::CreateKey => Some(false),
-        Job::Connect { .. } | Job::RemoveMachine { .. } => Some(true),
-        Job::RemoveServer { .. } => Some(false),
-        // A look would start the service at once again.
-        Job::EndService | Job::Find(_) | Job::Device | Job::Paste(_) | Job::Open(_) => None,
-    };
-    let outcome = carry_out(client, target, job);
-    Answer {
-        outcome,
-        look: ask.map(|ask| Look::take(client, target, ask)),
+    match job {
+        Job::Look { ask } => Answer::Look(Box::new(Look::take(client, target, ask))),
+        job => Answer::Job(carry_out(client, target, job)),
     }
 }
 

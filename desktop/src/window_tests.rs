@@ -29,6 +29,8 @@ def has_access():
     except FileNotFoundError: return None
 # The login of an app to a yard.
 if remote and sys.argv[1] == '-F' and '/apps/' in sys.argv[2]:
+    with open(path('logins'), 'a') as log: log.write('login\n')
+    while os.path.exists(path('hold-login')): time.sleep(0.01)
     if os.path.exists(path('login-failure')):
         sys.stderr.write(open(path('login-failure')).read())
         sys.exit(255)

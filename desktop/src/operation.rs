@@ -646,7 +646,6 @@ impl<P> Operation<P> {
             self.next_apps.clone_from(&previous.next_apps);
             self.app_change = previous.app_change;
             self.fingerprint.clone_from(&previous.fingerprint);
-            self.after.clone_from(&previous.after);
         }
     }
 
@@ -717,7 +716,7 @@ impl<P> Operation<P> {
                 match self.pair.as_ref().map(|pair| &pair.to) {
                     None => "The host shows the result.",
                     Some(To::Orca(_)) => "Orca lists it now.",
-                    Some(To::Clipboard) => "The link stays in the clipboard for one minute.",
+                    Some(To::Clipboard) => "Veranda takes the link out of the clipboard after one minute.",
                 }
                 .into(),
                 &[Button::Dismiss][..],

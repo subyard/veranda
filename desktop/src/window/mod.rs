@@ -1037,6 +1037,7 @@ impl Window {
         };
         self.probe.selection_started(&scope);
         let needs_read = self.model.borrow_mut().select(connection, yard);
+        self.left_yard();
         self.worker
             .borrow()
             .save(self.model.borrow().selection.clone());
@@ -1077,6 +1078,7 @@ impl Window {
         if self.front.replace(front) == front {
             return;
         }
+        self.left_yard();
         if front != Front::Shared {
             self.shared.borrow_mut().leave();
         }
@@ -1272,6 +1274,7 @@ impl Window {
         self.navigator.stop();
         self.leave_dialogs();
         self.leave_password();
+        self.leave_link();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
@@ -1536,6 +1539,9 @@ impl Window {
                         .read_complete(generation, &connection, current, result);
                 match action {
                     ReadAction::Applied => {
+                        if !success {
+                            self.linking.unread();
+                        }
                         self.answered();
                         self.render();
                         self.probe.read_finished(&connection, request, || {

@@ -879,6 +879,20 @@ impl ReviewedToken {
     }
 }
 
+/// Whether a confirmed request was sent. Its thread and the window that closes decide that together.
+#[derive(Default)]
+pub struct Sent(std::sync::OnceLock<bool>);
+impl Sent {
+    /// False if the window has closed before.
+    fn now(&self) -> bool {
+        *self.0.get_or_init(|| true)
+    }
+    /// From now on it is not sent. False if it was.
+    pub fn never(&self) -> bool {
+        !*self.0.get_or_init(|| false)
+    }
+}
+
 fn receive_event(
     events: &Mutex<Invalidations>,
     operations: &Mutex<HashMap<String, Heard>>,
@@ -1676,7 +1690,7 @@ impl Worker {
     }
     /// Sends the plan of a pairing link. Orca of this computer has to answer first, or no link is
     /// asked for. The link goes straight to where it is wanted, and the operation ends without it.
-    pub fn pair(&self, plan: Box<protected::Plan>, target: orca::Target, to: To) {
+    pub fn pair(&self, plan: Box<protected::Plan>, target: orca::Target, to: To, sent: Arc<Sent>) {
         let id = plan.review().operation_id.clone();
         let (native, updates, ended) = (self.client.clone(), self.updates.clone(), self.ended(&id));
         thread::spawn(move || {
@@ -1697,6 +1711,9 @@ impl Worker {
                     }
                 }
             };
+            if !sent.now() {
+                return;
+            }
             native.confirm(plan, None, move |Told { outcome, event }| {
                 let link = match outcome {
                     Outcome::Done(link) => link,

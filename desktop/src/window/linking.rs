@@ -3,11 +3,13 @@
 use super::device::DeviceDialog;
 use super::*;
 use subyard_veranda::apps::{self, Connections};
+use subyard_veranda::jobs::Jobs;
 use subyard_veranda::linking::{
     self, After, Answer, App, Do, Job, Memory, Outcome, Pair, Target, To,
 };
 use subyard_veranda::operation::Asked;
 use subyard_veranda::password::{Next, Told};
+use subyard_veranda::worker::Sent;
 use veranda_lib::client::YardApps;
 use veranda_lib::connect::herdr::SERVICE_ENDS;
 use veranda_lib::connect::keys::{self, Access, ComputerKey, Listed};
@@ -17,55 +19,48 @@ use veranda_lib::resources::Resource;
 
 /// A pairing link opens the yard, so it does not stay in the clipboard.
 const LINK_STAYS: Duration = Duration::from_secs(60);
+const NO_KEY: &str = "The key of this connection is not on this computer any more.";
 const STILL: &str = "Veranda is still busy with an app of this computer. Try again in a moment.";
 
-struct Work {
-    serial: u64,
-    key: StateKey,
-    job: Job,
-}
 /// Goes on when what it waits for is done and its yard is still open.
 enum Later {
     After(After),
     Act(Action),
 }
+/// The confirmed plan of a link, its yard and the name of that.
+struct Pairing {
+    id: String,
+    key: StateKey,
+    yard: String,
+    /// Whether the request was sent.
+    sent: Arc<Sent>,
+}
 pub(super) struct Linking {
     /// What is known of each yard that was looked at.
     yards: RefCell<Vec<(StateKey, Memory)>>,
-    work: RefCell<Option<Work>>,
-    serial: Cell<u64>,
-    /// The next look asks Herdr too: the user wants to know.
-    ask: Cell<bool>,
-    /// A look that had to wait.
-    stale: Cell<bool>,
+    jobs: RefCell<Jobs<Later>>,
     /// The yard of a planned pairing link, and its request.
     linkable: RefCell<Option<(u64, orca::Target)>>,
-    /// The operation whose link goes to Orca, and its yard.
-    pairing: RefCell<Option<(String, StateKey, String)>>,
-    next: RefCell<Option<(StateKey, Later)>>,
+    pairing: RefCell<Option<Pairing>>,
+    /// The link that Veranda put into the clipboard.
+    copied: RefCell<Option<gtk::gdk::ContentProvider>>,
     waiting: Cell<bool>,
-    /// The user has decided about the connection of Herdr already.
-    decided: Cell<bool>,
     pub device: DeviceDialog,
 }
 impl Linking {
     pub fn new() -> Self {
         Self {
             yards: RefCell::default(),
-            work: RefCell::default(),
-            serial: Cell::default(),
-            ask: Cell::default(),
-            stale: Cell::default(),
+            jobs: RefCell::default(),
             linkable: RefCell::default(),
             pairing: RefCell::default(),
-            next: RefCell::default(),
+            copied: RefCell::default(),
             waiting: Cell::default(),
-            decided: Cell::default(),
             device: DeviceDialog::new(),
         }
     }
-    pub fn check_again(&self) {
-        self.ask.set(true);
+    pub fn unread(&self) {
+        self.jobs.borrow_mut().unread();
     }
     fn with<T>(&self, key: &StateKey, act: impl FnOnce(&mut Memory) -> T) -> T {
         let mut yards = self.yards.borrow_mut();
@@ -76,11 +71,8 @@ impl Linking {
         });
         act(&mut yards[place].1)
     }
-    /// A job that the user asked for, not a look by the way.
     fn busy(&self) -> bool {
-        let work = self.work.borrow();
-        work.as_ref()
-            .is_some_and(|work| !matches!(work.job, Job::Look { ask: false }))
+        self.jobs.borrow().busy()
     }
 }
 
@@ -133,7 +125,9 @@ impl Window {
         apps: Option<&YardApps>,
     ) -> Connections {
         target(model, key, apps).map_or_else(Connections::default, |target| {
-            self.linking.with(key, |memory| memory.connections(&target))
+            let working = self.linking.jobs.borrow().working(key);
+            self.linking
+                .with(key, |memory| memory.connections(&target, working))
         })
     }
     fn target(&self, key: &StateKey) -> Option<Target> {
@@ -151,25 +145,51 @@ impl Window {
             && self.open_yard().as_ref() == Some(key)
     }
 
+    /// The user wants to know how things are, as soon as the page is read.
+    pub(super) fn check_this(&self) {
+        if let Some(key) = self.open_yard() {
+            self.linking.jobs.borrow_mut().press(&key);
+        }
+    }
+    /// Another page may be open now.
+    pub(super) fn left_yard(&self) {
+        let open = self.open_yard().filter(|key| self.is_open(key));
+        self.linking.jobs.borrow_mut().left(open.as_ref());
+    }
     /// The apps of the yard were read, so what this computer has of it is looked at too.
     pub(super) fn look(&self) {
         let Some(key) = self.open_yard() else {
             return;
         };
-        let apps = self.apps.answer.borrow();
-        let apps = apps.as_ref().and_then(|(_, answer)| answer.as_ref().ok());
-        if of(apps, "herdr").is_none() && of(apps, "orca").is_none() {
-            return;
+        let known = {
+            let apps = self.apps.answer.borrow();
+            let apps = apps.as_ref().and_then(|(_, answer)| answer.as_ref().ok());
+            of(apps, "herdr").is_some() || of(apps, "orca").is_some()
+        };
+        if known {
+            self.linking.jobs.borrow_mut().read(&key);
+            self.next_look();
+        } else {
+            self.linking.unread();
         }
-        if self.linking.busy() {
-            self.linking.stale.set(true);
-            return;
-        }
-        let ask = self.linking.ask.take();
-        self.start(key, Job::Look { ask });
     }
-    /// One at a time. A look by the way gives way to what the user wants.
+    fn next_look(&self) {
+        let begun = self.linking.jobs.borrow_mut().look();
+        let Some((serial, key, ask)) = begun else {
+            return;
+        };
+        match self.target(&key).filter(|_| self.is_open(&key)) {
+            Some(target) => self.worker.borrow().link(serial, target, Job::Look { ask }),
+            None => {
+                self.linking.jobs.borrow_mut().looked(serial);
+            }
+        }
+    }
     fn start(&self, key: StateKey, job: Job) {
+        self.start_then(key, job, None);
+    }
+    /// One at a time. What follows belongs to this job alone.
+    fn start_then(&self, key: StateKey, job: Job, then: Option<Later>) {
         if self.closing.get() {
             return;
         }
@@ -178,22 +198,19 @@ impl Window {
             return;
         }
         let Some(target) = self.target(&key) else {
-            // Nobody asked for a look by the way.
-            if !matches!(job, Job::Look { ask: false }) {
-                self.notice(operations::GONE);
-            }
+            self.notice(operations::GONE);
             return;
         };
-        let serial = self.linking.serial.get() + 1;
-        self.linking.serial.set(serial);
-        self.linking.with(&key, |memory| {
-            memory.working = job.working();
-            if memory.working.is_some() {
-                memory.said = None;
+        let begun = {
+            let mut jobs = self.linking.jobs.borrow_mut();
+            jobs.start(key.clone(), job.clone(), then)
+        };
+        if let Some(serial) = begun {
+            if job.working().is_some() {
+                self.linking.with(&key, |memory| memory.said = None);
             }
-        });
-        self.worker.borrow().link(serial, target, job.clone());
-        self.linking.work.replace(Some(Work { serial, key, job }));
+            self.worker.borrow().link(serial, target, job);
+        }
         self.render_pages();
     }
 
@@ -209,11 +226,15 @@ impl Window {
             }
         }
         match what {
-            Do::Look => self.start(key, Job::Look { ask: true }),
+            Do::Look => {
+                self.linking.jobs.borrow_mut().press(&key);
+                self.look();
+                self.render_pages();
+            }
             Do::CreateKey => self.start(key, Job::CreateKey),
             Do::Allow => match self.offered(&key) {
                 Some(own) => self.allow(basis, &key, &own, None),
-                None => self.start(key, Job::CreateKey),
+                None => self.no_key(&key),
             },
             Do::UseKey(other) => {
                 let text = format!(
@@ -229,7 +250,7 @@ impl Window {
             }
             Do::Connect(App::Herdr) => match self.offered(&key) {
                 Some(own) => self.connect_herdr(&key, &own, None),
-                None => self.start(key, Job::CreateKey),
+                None => self.no_key(&key),
             },
             Do::Connect(App::Orca) => {
                 let name = self.suggested(&key, "orca");
@@ -285,6 +306,11 @@ impl Window {
         let listed = self.target(key)?.listed;
         self.linking
             .with(key, |memory| memory.look.as_ref()?.key(listed.as_ref()))
+    }
+    /// A key is made only by the button that says so.
+    fn no_key(&self, key: &StateKey) {
+        let looked = self.linking.with(key, |memory| memory.look.is_some());
+        self.notice(if looked { NO_KEY } else { operations::READING });
     }
     /// The name that the host suggests, or one made from that of the yard.
     fn suggested(&self, key: &StateKey, profile: &str) -> String {
@@ -422,9 +448,7 @@ impl Window {
             let look = memory.look.as_ref()?;
             look.holds().cloned()
         });
-        let Some(own) = holds.filter(|_| {
-            here && apps::Plan::disturbs(command, arguments) && !self.linking.decided.get()
-        }) else {
+        let Some(own) = holds.filter(|_| here && apps::Plan::disturbs(command, arguments)) else {
             return false;
         };
         let question = adw::AlertDialog::new(
@@ -450,14 +474,12 @@ impl Window {
             match answer {
                 "try" => view.decided(again),
                 "go" => {
-                    let wait = (key.clone(), Later::Act(again));
-                    view.linking.next.replace(Some(wait));
                     let own = own.clone();
                     let job = Job::RemoveMachine {
                         own,
                         earlier: false,
                     };
-                    view.start(key.clone(), job);
+                    view.start_then(key.clone(), job, Some(Later::Act(again)));
                 }
                 _ => {}
             }
@@ -465,10 +487,22 @@ impl Window {
         Popup::question(question).present(&self.window);
         true
     }
+    /// The user has decided about the connection of Herdr, so nothing is asked before the plan.
     fn decided(&self, action: Action) {
-        self.linking.decided.set(true);
-        self.act(action);
-        self.linking.decided.set(false);
+        let now = self.model.borrow().basis();
+        let asked = match action {
+            Action::Plan(scope, command, arguments) => {
+                self.request_plan(now.as_ref(), scope, (command, arguments, None), false)
+            }
+            Action::App(action) => match *action {
+                apps::Action::Plan(plan) => self.app_plan(now.as_ref(), &plan),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        if let Err(reason) = asked {
+            self.notice(&reason);
+        }
     }
     /// From the details of a refusal: the yard of that operation.
     pub(super) fn disconnect(&self, key: &StateKey, app: App) {
@@ -544,8 +578,14 @@ impl Window {
             self.no_link(id, "The plan does not fit its yard any more.");
             return;
         };
-        self.linking.pairing.replace(Some((id.into(), key, yard)));
-        self.worker.borrow().pair(stream, target, to);
+        let sent = Arc::<Sent>::default();
+        self.linking.pairing.replace(Some(Pairing {
+            id: id.into(),
+            key,
+            yard,
+            sent: sent.clone(),
+        }));
+        self.worker.borrow().pair(stream, target, to, sent);
         self.render_operation();
     }
     fn no_link(&self, id: &str, why: &str) {
@@ -568,13 +608,36 @@ impl Window {
             self.notice("The pairing link cannot be copied.");
             return false;
         }
-        self.notice("Copied the pairing link. It leaves the clipboard after one minute.");
+        self.notice(
+            "Copied the pairing link. Veranda takes it out of the clipboard after one minute.",
+        );
+        self.linking.copied.replace(Some(content.clone()));
+        let weak = self.weak.borrow().clone();
         glib::timeout_add_local_once(LINK_STAYS, move || {
-            if clipboard.content().as_ref() == Some(&content) {
-                let _ = clipboard.set_content(gtk::gdk::ContentProvider::NONE);
+            if let Some(view) = weak.upgrade() {
+                let current = view.linking.copied.borrow().as_ref() == Some(&content);
+                if current {
+                    view.clear_link();
+                }
             }
         });
         true
+    }
+    /// What the user has copied since stays.
+    fn clear_link(&self) {
+        let clipboard = self.window.clipboard();
+        let copied = self.linking.copied.take();
+        if copied.is_some() && clipboard.content() == copied {
+            let _ = clipboard.set_content(gtk::gdk::ContentProvider::NONE);
+        }
+    }
+    /// The window closes. A link that was not asked for yet never is.
+    pub(super) fn leave_link(&self) {
+        self.clear_link();
+        let pairing = self.linking.pairing.take();
+        if let Some(pairing) = pairing.filter(|pairing| pairing.sent.never()) {
+            self.forget_intent(&pairing.id);
+        }
     }
     /// What came of the link is the result of its operation, which the host cannot show.
     fn paired(&self, id: Option<&str>) {
@@ -608,13 +671,12 @@ impl Window {
             }
         });
         let goes_on = after.filter(|after| completed && *after != After::Restarted);
-        self.linking
-            .next
-            .replace(goes_on.map(|after| (key, Later::After(after))));
+        let next = goes_on.map(|after| (key, Later::After(after)));
+        self.linking.jobs.borrow_mut().follow(next);
     }
     /// The page is being drawn, so what waits for its data goes on after that.
     pub(super) fn go_on_later(&self) {
-        let waits = self.linking.next.borrow().is_some();
+        let waits = self.linking.jobs.borrow().next().is_some();
         if !waits || self.linking.busy() || self.linking.waiting.replace(true) {
             return;
         }
@@ -627,7 +689,8 @@ impl Window {
         });
     }
     fn go_on(&self) {
-        let Some((key, later)) = self.linking.next.take() else {
+        let next = self.linking.jobs.borrow_mut().take_next();
+        let Some((key, later)) = next else {
             return;
         };
         // The user who left does not want it any more.
@@ -665,7 +728,7 @@ impl Window {
                 if matches!(*paired, orca::Paired::Added(_)) {
                     self.paired(Some(&id));
                 }
-                if let Some((_, key, yard)) = asked.filter(|(asked, ..)| *asked == id) {
+                if let Some(Pairing { key, yard, .. }) = asked.filter(|asked| asked.id == id) {
                     self.came_out(&key, None, linking::paired(&paired, &yard));
                     if self.is_open(&key) {
                         self.look();
@@ -676,47 +739,45 @@ impl Window {
             Update::PairingLink(link) => {
                 let asked = self.linking.pairing.take();
                 let copied = self.copy_link(&link);
-                let id = asked.as_ref().map(|(id, ..)| id.as_str());
+                let id = asked.as_ref().map(|asked| asked.id.as_str());
                 self.paired(id.filter(|_| copied));
             }
             _ => {}
         }
     }
     fn linked(&self, serial: u64, answer: Answer) {
-        let current = |work: &Option<Work>| work.as_ref().is_some_and(|w| w.serial == serial);
-        if !current(&self.linking.work.borrow()) {
-            return;
+        match answer {
+            Answer::Look(look) => {
+                let looked = self.linking.jobs.borrow_mut().looked(serial);
+                if let Some((key, pressed)) = looked {
+                    self.linking.with(&key, |memory| {
+                        if pressed {
+                            (memory.refused, memory.said) = (None, None);
+                        }
+                        memory.looked(*look);
+                    });
+                }
+            }
+            Answer::Job(outcome) => {
+                let done = matches!(outcome, Outcome::Done(_));
+                let ended = self.linking.jobs.borrow_mut().ended(serial, done);
+                if let Some((key, job)) = ended {
+                    if matches!(job, Job::Connect { .. }) {
+                        self.linking.with(&key, |memory| memory.refused = None);
+                    }
+                    self.came_out(&key, Some(job), outcome);
+                }
+            }
         }
-        let Some(Work { key, job, .. }) = self.linking.work.take() else {
-            return;
-        };
-        let looked = answer.look.is_some();
-        self.linking.with(&key, |memory| {
-            memory.working = None;
-            if matches!(job, Job::Look { ask: true } | Job::Connect { .. }) {
-                memory.refused = None;
-            }
-            if let Some(look) = answer.look {
-                memory.looked(look);
-            }
-        });
-        let done = matches!(answer.outcome, Outcome::Done(_));
-        let waits = matches!(&*self.linking.next.borrow(), Some((_, Later::Act(_))));
-        self.came_out(&key, Some(job), answer.outcome);
-        if waits && done {
+        self.next_look();
+        let acts = matches!(self.linking.jobs.borrow().next(), Some(Later::Act(_)));
+        if acts {
             self.go_on_later();
-        } else if waits {
-            self.linking.next.take();
-        }
-        let again = self.linking.stale.take() || !looked;
-        if again && self.is_open(&key) && !self.linking.busy() {
-            self.look();
         }
         self.render_pages();
     }
     /// Shows how something ended: in the row of its yard, and as a dialog only over that yard.
     fn came_out(&self, key: &StateKey, job: Option<Job>, outcome: Outcome) {
-        let quiet = matches!(job, Some(Job::Look { ask: false }));
         let (mut said, mut refused) = (None, None);
         let open = self.is_open(key);
         let yard = self.model.borrow().find(key).and_then(|scope| scope.yard);
@@ -788,14 +849,12 @@ impl Window {
             } => self.allow_device(key, &public, &fingerprint),
             Outcome::NoKey(text) => self.linking.device.say(&text),
         }
-        if !quiet {
-            self.linking.with(key, |memory| {
-                memory.said = said;
-                if refused.is_some() {
-                    memory.refused = refused;
-                }
-            });
-        }
+        self.linking.with(key, |memory| {
+            memory.said = said;
+            if refused.is_some() {
+                memory.refused = refused;
+            }
+        });
     }
 
     /// The button of the dialog for another device.

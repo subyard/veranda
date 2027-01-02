@@ -148,7 +148,8 @@ asked, because it starts a stopped service. `hc` writes its errors as JSON to th
   `add`. `NAME` gets an ending that no other server has, so that the new entry is known by it. Say that the
   link is still valid only if Orca never got it; otherwise name the entry to look for and say nothing about
   the link.
-- "Copy pairing link" copies it for one paste and clears the clipboard after a minute.
+- "Copy pairing link" copies it for one paste and takes it out of the clipboard after a minute or
+  when Veranda closes, unless something else was copied.
 - Disconnect: `orca-ide environment rm` here. The yard keeps the permission: `orca-ide pair revoke ID` in the yard is
   not in the contract.
 - Issuing the link restarts Orca in the yard and ends the agents inside its service: the plan says so.

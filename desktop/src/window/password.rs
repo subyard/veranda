@@ -469,7 +469,7 @@ impl Window {
         }
         self.withdraw_close_question();
     }
-    fn forget_intent(&self, id: &str) {
+    pub(super) fn forget_intent(&self, id: &str) {
         let proof = NotSubmitted(NativeError::new(
             "not_sent",
             "Nothing was sent to the host.",

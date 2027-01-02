@@ -154,7 +154,7 @@ impl Window {
                 self.creation.present(&self.window);
             }
             Action::CheckApps => {
-                self.linking.check_again();
+                self.check_this();
                 self.apps.invalidate();
                 self.detect_apps();
                 self.read(true);
@@ -510,7 +510,19 @@ impl Window {
         }
         // Without an operation there is no button either.
         if let Some((key, wanted, enter, page)) = again {
+            let operation = self.operation.borrow();
+            let before = operation
+                .as_ref()
+                .map(|one| (one.request, one.after.clone()));
+            drop(operation);
             self.ask_at(key, wanted, page, enter);
+            // The same intent once more, so it leads where the first one did.
+            let now = &mut *self.operation.borrow_mut();
+            if let (Some(now), Some((request, after))) = (now, before) {
+                if now.request != request {
+                    now.after = after;
+                }
+            }
         }
     }
 

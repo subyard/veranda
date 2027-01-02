@@ -222,6 +222,14 @@ jobs:
             linking::another_key_is_used_only_after_it_was_chosen \
             linking::a_herdr_with_an_earlier_agent_is_ended_only_after_a_question \
             linking::the_entry_of_an_earlier_yard_goes_before_the_new_one_comes \
+            linking::a_yard_stops_only_after_its_own_disconnection \
+            linking::a_link_leaves_the_clipboard_with_the_window \
+            linking::what_was_copied_after_a_link_stays \
+            linking::check_again_asks_herdr_only_for_its_own_yard \
+            linking::a_stop_has_no_start_after_it_unless_a_restart_is_repeated \
+            linking::a_page_that_is_read_often_has_one_login_at_a_time \
+            linking::a_key_that_is_gone_is_made_only_by_its_own_button \
+            linking::a_link_that_was_never_asked_for_leaves_no_outcome_behind \
             sharing::a_save_for_all_that_is_reviewed_again_is_compared_with_its_dialog \
             sharing::a_review_again_gives_way_to_another_dialog \
             sharing::an_unknown_end_of_a_save_says_what_waits_on_its_host \

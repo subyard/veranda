@@ -13,9 +13,10 @@ const PHONE: &str =
 const LINK: &str = "invented-pairing-link";
 
 const HC: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 root = os.path.dirname(os.path.abspath(__file__))
 def path(name): return os.path.join(root, name)
+while os.path.exists(path('hold-hc')): time.sleep(0.01)
 def machines():
     try: return json.load(open(path('machines')))
     except FileNotFoundError: return []
@@ -26,6 +27,7 @@ if sys.argv[1] == 'server':
     save([dict(one, state='connected') for one in machines()])
     print(json.dumps({'stopped': True})); sys.exit()
 if sys.argv[2] == 'ls': print(json.dumps({'machines': machines()}))
+elif sys.argv[2] == 'rm' and os.path.exists(path('hc-fails')): sys.exit(1)
 elif sys.argv[2] == 'rm':
     save([one for one in machines() if one['name'] != sys.argv[3]]); print('{}')
 else:
@@ -33,9 +35,12 @@ else:
     save(machines() + [{'name': name, 'id': 'core1', 'target': via, 'state': 'connected'}]); print('{}')
 "#;
 const ORCA: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 root = os.path.dirname(os.path.abspath(__file__))
 def path(name): return os.path.join(root, name)
+if os.path.exists(path('hold-orca')):
+    open(path('orca-held'), 'w').close()
+    while os.path.exists(path('hold-orca')): time.sleep(0.01)
 def servers():
     try: return json.load(open(path('servers')))
     except FileNotFoundError: return []
@@ -58,7 +63,10 @@ impl Fixture {
     /// A yard with both apps up, and both on this computer. `known` is whether the yard lets this
     /// computer in already.
     fn linking(known: bool) -> Self {
-        let fixture = Self::open(&["default"]);
+        Self::linking_yards(known, &["default"])
+    }
+    fn linking_yards(known: bool, yards: &[&str]) -> Self {
+        let fixture = Self::open(yards);
         // It answers as Orca in the yard would: the check only opens the port.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         fixture.set("port", &port.local_addr().unwrap().port().to_string());
@@ -336,7 +344,7 @@ fn orca_gets_a_link_that_nobody_sees() {
     f.reviews("Copy pairing link");
     f.click("Copy pairing link");
     f.wait("the clipboard", || {
-        f.shows("It leaves the clipboard after one minute.")
+        f.shows("Veranda takes it out of the clipboard after one minute.")
     });
     assert!(!f.said().iter().any(|text| text.contains(LINK)));
     let content = f.window().clipboard().content().unwrap();
@@ -508,4 +516,214 @@ fn the_entry_of_an_earlier_yard_goes_before_the_new_one_comes() {
     f.wait("no entry", || f.file("machines") == "[]");
     f.connect_herdr();
     assert_ne!(f.file("machines"), earlier);
+}
+
+/// What follows the disconnection waits for it and for nothing else.
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_yard_stops_only_after_its_own_disconnection() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    f.click("Connect Orca");
+    f.reviews("Connect");
+    f.set("finish", "");
+    f.choose_in_dialog("Connect");
+    f.wait("Orca", || {
+        f.shows("Orca lists it now.") && f.shows("Paired with Orca")
+    });
+    f.pump(Duration::from_millis(500));
+    let plans = f.requested("operation.plan");
+    let kept = f.file("machines");
+
+    // Another job runs, so the disconnection cannot start. Then that one ends well.
+    f.set("hold-orca", "");
+    f.choose("Orca", "Disconnect this computer…");
+    f.choose_in_dialog("Disconnect");
+    f.wait("the other job", || f.root.join("orca-held").exists());
+    f.stack().set_visible_child_name("Overview");
+    f.click("Stop…");
+    f.choose_in_dialog("Disconnect and continue");
+    f.wait("the refusal", || f.shows("Veranda is still busy"));
+    f.unset("hold-orca");
+    f.wait("the end", || f.file("servers") == "[]");
+    f.pump(Duration::from_millis(1500));
+    assert_eq!(f.requested("operation.plan"), plans);
+    assert_eq!(f.file("machines"), kept);
+
+    // It starts and fails.
+    f.set("hc-fails", "");
+    f.click("Stop…");
+    f.choose_in_dialog("Disconnect and continue");
+    f.pump(Duration::from_millis(1500));
+    assert_eq!(f.requested("operation.plan"), plans);
+
+    f.unset("hc-fails");
+    f.click("Stop…");
+    f.choose_in_dialog("Disconnect and continue");
+    f.reviews("Stop yard");
+    assert_eq!(f.file("machines"), "[]");
+    f.discard();
+}
+
+impl Fixture {
+    /// Issues a link for another device.
+    fn copies_link(&self) {
+        self.choose("Orca", "Connect a phone or another computer…");
+        self.reviews("Copy pairing link");
+        self.set("finish", "");
+        self.click("Copy pairing link");
+        self.wait("the clipboard", || self.copied().as_deref() == Some(LINK));
+    }
+    fn copied(&self) -> Option<String> {
+        let content = gtk::gdk::Display::default()?.clipboard().content()?;
+        content.value(String::static_type()).ok()?.get().ok()
+    }
+    fn closes(&self) {
+        self.window().close();
+        self.wait("the closed window", || self.app.windows().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_link_leaves_the_clipboard_with_the_window() {
+    let f = Fixture::linking(true);
+    f.copies_link();
+    f.closes();
+    assert_eq!(f.copied(), None);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn what_was_copied_after_a_link_stays() {
+    let f = Fixture::linking(true);
+    f.copies_link();
+    f.window().clipboard().set_text("mine");
+    f.closes();
+    assert_eq!(f.copied().as_deref(), Some("mine"));
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn check_again_asks_herdr_only_for_its_own_yard() {
+    let f = Fixture::linking_yards(true, &["default", "other"]);
+    let ready = || f.shows("Ready in this yard.") && !f.shows("Looking at");
+    f.set("hold-apps", "");
+    f.click("Check again");
+    f.pump(Duration::from_millis(300));
+    f.select(2);
+    f.stack().set_visible_child_name("Apps");
+    f.unset("hold-apps");
+    f.wait("the other yard", ready);
+    f.pump(Duration::from_millis(1000));
+    assert_eq!(f.file("hc-calls"), "", "asked for the other yard");
+    f.select(1);
+    f.stack().set_visible_child_name("Apps");
+    f.wait("the first yard", ready);
+    f.pump(Duration::from_millis(1000));
+    assert_eq!(f.file("hc-calls"), "", "asked after the user had left");
+    f.click("Check again");
+    f.wait("Herdr", || !f.file("hc-calls").is_empty());
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_stop_has_no_start_after_it_unless_a_restart_is_repeated() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    let closed = "Connection closed by 127.0.0.1 port 2222\n";
+    f.set("login-failure", closed);
+    f.click("Check again");
+    let refusal = r#"{"code": "precondition-blocked", "message": "no", "data": {"schemaVersion": 1,
+        "refusals": [{"source": "host", "code": "yard-ssh-active", "text": "no"}]}}"#;
+    let refused = || {
+        f.set("refuse-plan", refusal);
+        f.click("Restart yard…");
+        f.choose_in_dialog("Continue anyway");
+        f.wait("the refusal", || f.shows("Not possible now"));
+        f.unset("refuse-plan");
+    };
+    refused();
+    f.click("Review again");
+    f.reviews("Stop yard");
+    f.set("finish", "");
+    f.click("Stop yard");
+    f.reviews("Start yard");
+    f.unset("login-failure");
+    f.click("Start yard");
+    f.wait("the connection", || f.shows("Connected as “"));
+    f.unset("finish");
+
+    f.set("login-failure", closed);
+    f.click("Check again");
+
+    refused();
+    f.stack().set_visible_child_name("Overview");
+    f.click("Stop…");
+    f.choose_in_dialog("Continue anyway");
+    f.reviews("Stop yard");
+    let plans = f.requested("operation.plan");
+    f.set("finish", "");
+    f.click("Stop yard");
+    f.wait("the stopped yard", || f.is_open("Start"));
+    f.stack().set_visible_child_name("Apps");
+    f.pump(Duration::from_millis(1500));
+    assert_eq!(f.requested("operation.plan"), plans);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_page_that_is_read_often_has_one_login_at_a_time() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    f.wait("the look", || !f.shows("Connecting Herdr"));
+    f.pump(Duration::from_millis(500));
+    f.set("logins", "");
+    f.set("hold-login", "");
+    for _ in 0..4 {
+        f.refresh();
+        f.pump(Duration::from_millis(300));
+    }
+    assert_eq!(f.file("logins").lines().count(), 1);
+    f.unset("hold-login");
+    f.wait("the newer look", || f.file("logins").lines().count() == 2);
+    f.pump(Duration::from_millis(1000));
+    assert_eq!(f.file("logins").lines().count(), 2);
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_key_that_is_gone_is_made_only_by_its_own_button() {
+    let f = Fixture::linking(true);
+    f.connect_herdr();
+    f.agent(None);
+    f.set("access", "[]");
+    f.click("Check again");
+    f.wait("the repair", || f.is_open("Create key"));
+    assert!(f.button("Allow computer…").is_none());
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
+fn a_link_that_was_never_asked_for_leaves_no_outcome_behind() {
+    let f = Fixture::linking(true);
+    f.click("Connect Orca");
+    f.reviews("Connect");
+    f.set("hold-orca", "");
+    f.choose_in_dialog("Connect");
+    f.wait("the question to Orca", || f.root.join("orca-held").exists());
+    f.window().close();
+    f.pump(Duration::from_millis(300));
+    if f.shows("An operation is still running") {
+        f.click("Cancel operation and close");
+    }
+    f.wait("the closed window", || f.app.windows().is_empty());
+    f.unset("hold-orca");
+    f.pump(Duration::from_millis(1000));
+    assert_eq!(f.requested("operation.execute"), 0);
+    let state = f.stored("desktop");
+    assert!(
+        state.contains("operations") && !state.contains("unknown"),
+        "{state}"
+    );
 }

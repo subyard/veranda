@@ -186,7 +186,7 @@ fn hosts_stand_side_by_side_and_a_row_asks_its_own_host() {
     assert!(!fixture.marked());
 
     // At rest no host is read.
-    fixture.pump(Duration::from_millis(500));
+    fixture.at_rest();
     fixture.set("requests", "");
     fixture.pump(Duration::from_secs(3));
     assert_eq!(

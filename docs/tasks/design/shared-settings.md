@@ -98,14 +98,26 @@ replaces another.
 
 ## Setting up and joining
 
-Built is the way from this page to a host and its dialog for the address of a repository that has a list already. The
-rest is not built yet.
+One dialog connects a host, from this page and from the Repository page of the host. Each host has a plan of its own.
 
-- **No repository yet:** the address of an empty private repository that the user creates at the Git service, and the hosts.
-  The first host starts the list, the others connect. No value changes.
-- A host that joins keeps its own values, which are stronger. Afterwards each has "Use shared value…".
+- **No repository yet:** the user creates an empty private repository at the Git service and enters its address. One
+  host is chosen and starts the list there. No value changes.
+- **What is in the repository** is a question to the user when no known host follows the address: the refusals of
+  Subyard do not tell an empty one from another.
+- **The next host:** the page offers the hosts that are not connected one after another, with the address of the last
+  one. Subyard shows an address without the name of its user, so after a restart the dialog says that it may be missing.
+- A host that joins keeps its own values, which are stronger. The dialog says so before the plan, names the settings
+  whose shared value stays hidden, and lists every value in force that changes. The list stands in the plan too.
+- The offer is closed with a reason while that list cannot be made: a yard was not read, no connected host knows all
+  that is shared, or both hosts have one host ID. If no known host follows the address, the dialog says that the
+  changes are not known.
+- Exceptions that the shared settings kept for a host of this name come back with it. Only the plan shows that, by
+  its file; the dialog says so.
+- **Leaving in the middle** needs no note: the page offers what the answers of the hosts leave open. An address that was
+  entered stays as a draft, and the first page names it and its host. A host whose first change the server refused has a
+  copy that cannot be used; the page says so and that another host can start the list.
 - A host signs in to the Git server with its own key. "auth" as the reason of a failure can also be a locked key.
 - A host needs a Git identity (`user.name`, `user.email`) before it can start the list or save. The refusal
-  has no typed reason.
+  has no typed reason, and no plan sets them: the dialog says it before, and a refusal names it as a likely cause.
 - The host ID is the host name unless it was chosen when the host connected. Two hosts with one ID share one set of
-  exceptions, and Subyard does not notice.
+  exceptions, and Subyard does not notice. Veranda does not connect the second one.

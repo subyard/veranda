@@ -33,7 +33,7 @@ on "Show advanced details". The notes under the window explain the scene.
 | First run | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
 | Secrets and GitHub | `secret` `github` `trust` |
 | [Shared settings](shared-settings.md) (built) | all other `sh-*`; `repo-diverged` |
-| Starting shared settings | `sh-first-setup` `sh-join` |
+| [Starting shared settings](shared-settings.md#setting-up-and-joining) (built) | `sh-first-setup` `sh-join` |
 
 The scenes of the shared settings that are marked "not built" show one review for several hosts. Veranda changes one
 host at a time ([shared-settings.md](shared-settings.md)); they stay only for the look of the pages.

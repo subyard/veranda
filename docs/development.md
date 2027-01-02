@@ -301,8 +301,8 @@ asks as the real tool does, and the built helper. It searches everything that is
 ## Shared settings
 
 [`client/src/shared.rs`](../client/src/shared.rs) holds the logic of the
-[design](tasks/design/shared-settings.md) without GTK or a connection. Nothing in it decides about a
-change from the answers of more than one host.
+[design](tasks/design/shared-settings.md) without GTK or a connection. Only what a host gets when it joins
+is worked out from the answers of two hosts.
 
 - `Client::shared_host` reads one host in one session, with one call for each yard. The Git server and
   whether settings are applied are asked only on request (`AlsoAsk`), because both take time.
@@ -316,6 +316,16 @@ change from the answers of more than one host.
   answer the host counts a change as not sent although the server has it.
 - `plan::take_shared` is a request that a diverged host refuses, and `plan::way_out` the one that Subyard
   offers in the refusal. The contract allows it only from there.
+- `joining::joins` compares a host that is not connected with one that follows the repository. The plan of
+  `config sync connect` names the files that arrive and no values, so the window shows this list before the plan and in
+  it, reads both hosts again while the plan is open, and closes the confirmation if the list is another one.
+- Subyard gives no typed reason for three refusals of `config sync connect`: without `--init` on an empty
+  repository, with it on one that is not empty, and with it while Git has no `user.name` or `user.email`. The user says
+  which case it is, and a refusal without a reason names the likely causes (`Task::usual`).
+- `--host-id` is not sent: it would give a saved connection another identity. Two hosts with one host ID are
+  not connected to the same settings.
+- If the Git server refuses the first change, Subyard leaves that host with a copy that no operation repairs. The
+  repository stays empty, so another host can start the list.
 - `texts` has the words, without commands.
 
 The window reads the hosts of the page four at a time on threads of their own, because a Git server can be slow.

@@ -58,6 +58,8 @@ struct Draft {
     setting: String,
     /// The answer that belongs to what the dialog shows.
     shown: Option<HostRead>,
+    /// An answer is still needed: there was none yet, or the connection was away since.
+    due: bool,
     /// The value that is saved for all as soon as the host was read once more.
     save: Option<String>,
     /// Why the last attempt did not go on.
@@ -217,6 +219,9 @@ impl SharedHosts {
             let back = self.lost.remove(&key);
             if back {
                 self.unread(&key);
+                if let Some(draft) = self.draft.as_mut().filter(|draft| draft.host == key) {
+                    draft.due = true;
+                }
                 if open {
                     self.wanted.insert(key.clone());
                 }
@@ -249,15 +254,16 @@ impl SharedHosts {
             && own.is_some_and(|own| own.away() != Some(&Away::Changing))
     }
     /// The open dialog lacks the answer of this host, and nothing is under way that brings it. The dialog
-    /// names every host. Of its own it needs one answer, and another one for a save that waits.
+    /// names every host. Of its own it needs one answer, one more after each return of the connection, and
+    /// another one for a save that waits.
     fn lacks(&self, key: &HostKey) -> bool {
         let (Some(draft), Some(host)) = (&self.draft, self.host(key)) else {
             return false;
         };
         let own = draft.host == *key;
         match host.away() {
-            Some(Away::NotRead) => !own || draft.shown.is_none() || draft.save.is_some(),
-            None => own && draft.shown.is_none(),
+            Some(Away::NotRead) => !own || draft.due || draft.save.is_some(),
+            None => own && draft.due,
             // A failed answer is not asked for again by itself.
             Some(Away::Checking | Away::Changing | Away::Failed(_)) => false,
         }
@@ -345,9 +351,11 @@ impl SharedHosts {
                 let look = self.ask(key, LOOK);
                 return look.map_or(Then::Nothing, Then::Look);
             }
+            draft.due = false;
             draft.shown = Some(now);
             return Then::Shown;
         };
+        draft.due = false;
         let compared = still(&draft.setting, shown, &now);
         draft.said = texts::still(compared).map(Into::into);
         match compared {
@@ -427,6 +435,7 @@ impl SharedHosts {
             host: key.clone(),
             setting: setting.into(),
             shown: None,
+            due: true,
             save: None,
             said: old.and_then(|old| old.said),
             looked: false,
@@ -476,6 +485,7 @@ impl SharedHosts {
             host: key.clone(),
             setting: setting.into(),
             shown: Some(*basis),
+            due: false,
             save: Some(value.into()),
             said: None,
             looked: true,

@@ -707,6 +707,8 @@ enum Step {
     Ends(&'static str),
     EndsOnPage(&'static str),
     EndsForAll(&'static str),
+    /// The setting gets another value there, and the window shows it.
+    Moves,
     /// The page asks the host.
     Asks(&'static str),
     /// To the last question, or to the first one.
@@ -721,6 +723,8 @@ struct Dialog {
     model: Model,
     shared: SharedHosts,
     asked: Vec<Question>,
+    /// What the setting is now.
+    value: &'static str,
 }
 impl Dialog {
     /// Returns how many questions were sent, with those of the next draw.
@@ -738,6 +742,12 @@ impl Dialog {
             self.shared.answered(&question.host, question.number, read);
         };
         let connection = |name: &str| key(name).0;
+        let now = || {
+            Ok(read(&[
+                (Place::Default, "off"),
+                (Place::Shared, self.value),
+            ]))
+        };
         match step {
             Step::Opens => asked = self.shared.draft(&self.model, &key(H), NAME),
             Step::Draws => {}
@@ -768,8 +778,9 @@ impl Dialog {
                 asked = shared.ended(model, &key(name), &request, End::Done, page);
             }
             Step::Asks(name) => asked.extend(self.shared.ask(&key(name), ALL)),
-            Step::Answers(name) => answer(name, false, Ok(follows())),
-            Step::AnswersFirst(name) => answer(name, true, Ok(follows())),
+            Step::Moves => self.value = "y",
+            Step::Answers(name) => answer(name, false, now()),
+            Step::AnswersFirst(name) => answer(name, true, now()),
             Step::Fails(name) => answer(name, false, Err("Away.".into())),
         }
         self.asked.extend(asked);
@@ -777,7 +788,7 @@ impl Dialog {
         self.asked.len() - before
     }
     fn shows(&self) -> &'static str {
-        match self.shared.for_all(&key(H), &setting("x")) {
+        match self.shared.for_all(&key(H), &setting(self.value)) {
             ForAll::No => "no",
             ForAll::Reading => "reading",
             ForAll::Closed(_) => "closed",
@@ -799,7 +810,7 @@ fn a_dialog_waits_for_no_host_that_nobody_asks() {
         &'static [(Step, usize, &'static str)],
     );
     #[rustfmt::skip]
-    let cases: [Case; 20] = [
+    let cases: [Case; 23] = [
         ("1 both read", &[], &[
             (Opens, 1, "reading"), (Answers(H), 0, "open"), (Draws, 0, "open"),
         ]),
@@ -820,6 +831,20 @@ fn a_dialog_waits_for_no_host_that_nobody_asks() {
         ]),
         ("5 H away", &[Lost(H)], &[
             (Opens, 0, "closed"), (Returns(H), 0, "reading"), (HasRead(H), 1, "reading"), (Answers(H), 0, "open"),
+        ]),
+        ("5 H lost after the answer, and back with another value", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (Moves, 0, "closed"),
+            (Returns(H), 0, "closed"), (HasRead(H), 1, "closed"), (Draws, 0, "closed"), (Answers(H), 0, "open"),
+            (Draws, 0, "open"), (Changing(H), 0, "open"), (Ends(H), 0, "open"),
+        ]),
+        ("5 H lost twice before it answers again", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (HasRead(H), 1, "open"),
+            (Lost(H), 0, "closed"), (HasRead(H), 1, "open"), (Draws, 0, "open"), (Answers(H), 0, "open"),
+            (Draws, 0, "open"),
+        ]),
+        ("5 an operation takes the question after the return", &[], &[
+            (Opens, 1, "reading"), (Answers(H), 0, "open"), (Lost(H), 0, "closed"), (HasRead(H), 1, "open"),
+            (Changing(H), 0, "open"), (Ends(H), 1, "open"), (Answers(H), 0, "open"), (Draws, 0, "open"),
         ]),
         ("6 an operation runs on H", &[Changing(H)], &[
             (Opens, 0, "reading"), (Ends(H), 1, "reading"), (Draws, 0, "reading"), (Answers(H), 0, "open"),
@@ -873,6 +898,7 @@ fn a_dialog_waits_for_no_host_that_nobody_asks() {
             model,
             shared,
             asked,
+            value: "x",
         };
         for step in before {
             dialog.step(*step);
@@ -912,6 +938,7 @@ fn a_save_that_waits_for_its_host_is_asked_for_again() {
                 model,
                 shared,
                 asked,
+                value: "x",
             };
             assert_eq!(steps.map(|step| dialog.step(step)), [0, 1], "{steps:?}");
             let number = dialog.asked[0].number;

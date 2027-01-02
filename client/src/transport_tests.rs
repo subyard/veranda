@@ -88,6 +88,8 @@ elif mode == 'future-vocabulary':
 elif mode.startswith('capabilities-'):
     count = int(mode.removeprefix('capabilities-'))
     result['capabilities'] += ['future-capability'] * (count - len(result['capabilities']))
+elif mode == 'manager-apps':
+    result['capabilities'].append('session-prepare-ssh-v1')
 elif mode == 'capability-missing':
     result['capabilities'].remove('owner-inventory-v1')
     result['capabilities'].remove('settings-review-v1')
@@ -184,6 +186,9 @@ while True:
             reply(request, {'cancelled':True})
         continue
     method = request['method']
+    if method == 'operation.plan':
+        with open(os.path.join(os.path.dirname(pid_file), 'planned'), 'a') as planned:
+            planned.write(json.dumps(request['params']) + '\n')
     if mode == 'exited-parent-inherited-pipes':
         subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
                          stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
@@ -435,7 +440,7 @@ while True:
              'yard.status':'yard-status', 'yard.readiness':'yard-readiness', 'network.status':'network-status',
              'resource.list':'resource-list','access.list':'access-list',
              'host.list':'host-list', 'host.sync.history':'host-sync-history',
-             'settings.validate':'settings-validate'}
+             'settings.validate':'settings-validate', 'session.prepare':'session-ssh'}
     # The published contract has no fixture of this answer.
     tools = {'yard':'default', 'observed':'unknown', 'observed_scope':'yard',
              'selection':{'requested':['lathe'], 'effective':['lathe', 'plumb'],
@@ -537,6 +542,14 @@ impl OwnerFixture {
     }
     pub(crate) fn store_root(&self) -> PathBuf {
         self.root.join("connections")
+    }
+    /// The parameters of every plan that the owner was asked for.
+    pub(crate) fn planned(&self) -> Vec<Value> {
+        fs::read_to_string(self.root.join("planned"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
     /// What an owner that unwinds an operation recorded, in order.
     pub(crate) fn unwound(&self) -> String {

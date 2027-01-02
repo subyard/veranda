@@ -170,26 +170,27 @@ pub(crate) fn validate_key(key: &str) -> Result<(), NativeError> {
     if key.len() > 8192 {
         return Err(invalid_key());
     }
-    let fields: Vec<_> = key.split(' ').collect();
-    if fields.len() != 2
-        || ![
-            "ssh-ed25519",
-            "ecdsa-sha2-nistp256",
-            "ecdsa-sha2-nistp384",
-            "ecdsa-sha2-nistp521",
-            "ssh-rsa",
-        ]
-        .contains(&fields[0])
-        || fields[1].is_empty()
-        || !fields[1]
+    match key.split(' ').collect::<Vec<_>>()[..] {
+        [kind, key] if public_key(kind, key) => Ok(()),
+        _ => Err(invalid_key()),
+    }
+}
+/// Whether the two words of a line can be a public key.
+pub(crate) fn public_key(kind: &str, key: &str) -> bool {
+    [
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "ssh-rsa",
+    ]
+    .contains(&kind)
+        && !key.is_empty()
+        && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-    {
-        return Err(invalid_key());
-    }
-    Ok(())
 }
-fn fingerprint(key: &str) -> Result<String, NativeError> {
+pub(crate) fn fingerprint(key: &str) -> Result<String, NativeError> {
     let mut command = Command::new("ssh-keygen");
     command.args(["-l", "-E", "sha256", "-f", "-"]);
     let public_key = format!("{key}\n");

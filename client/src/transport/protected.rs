@@ -32,14 +32,13 @@ impl Secret {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// For a reader that writes straight into the final place.
+    pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
     /// The bytes themselves, to hand them on once. Do not keep or log them.
     pub fn expose(&self) -> &[u8] {
         &self.0
-    }
-    /// To fill the bytes in place, so that no other buffer holds them.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
-        &mut self.0
     }
 }
 impl Drop for Secret {

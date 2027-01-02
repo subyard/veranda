@@ -29,7 +29,7 @@ on "Show advanced details". The notes under the window explain the scene.
 | [Wording](window.md#wording) (built) | `setting-file` `no-subyard`; any scene with `x=0` and `x=1` |
 | [Administrator password](../../development.md#administrator-password) (built) | `op-password` `op-password-wrong` `fr-password` `fr-server-password` |
 | [Apps](apps.md) | `apps` `apps-off` `apps-working` `apps-ready` `apps-attn` `apps-vm` `apps-stopped` |
-| Connecting apps | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
+| [Connecting apps](apps.md#connect) (built) | `journey` `apps-ready` `apps-attn2` `apps-projects` `apps-remote` `apps-orca` |
 | First run | `first-run` and all `fr-*`; `connect-nokey` `connect-nosubyard` `connect-old` `install` |
 | Secrets and GitHub | `secret` `github` `trust` |
 | [Shared settings](shared-settings.md) (built) | all other `sh-*`; `repo-diverged` |

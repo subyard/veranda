@@ -4,6 +4,8 @@ pub mod checks;
 pub mod failure;
 pub mod fleet;
 pub mod follow_ups;
+pub mod jobs;
+pub mod linking;
 pub mod model;
 pub mod navigator;
 pub mod network;

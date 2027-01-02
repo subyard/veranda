@@ -100,6 +100,10 @@
       "operation-exact-plan-v1",
       "operation-steps-v1"
     ],
+    "yardConnection": [
+      "session-prepare-v1",
+      "session-prepare-ssh-v1"
+    ],
     "cancellation": [
       "cancellation"
     ],

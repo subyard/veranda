@@ -332,6 +332,67 @@ host is taken for its result. A refusal of this computer proves nothing: steps b
 The tests write out the order of the six places and go through every combination of values in two yards.
 The locked engines prove the plans that the page relies on, with a repository in a temporary directory.
 
+## Connecting an app
+
+[`client/src/connect/`](../client/src/connect/) connects a yard to Herdr or Orca on this computer, as
+the [design](tasks/design/apps.md#connect) says. All calls block. Each changes one thing, and none
+replaces or removes an entry that it was not asked to.
+
+- `keys.rs`: the key that this computer offers, from the SSH agent, the usual `~/.ssh/id_*.pub` or a key
+  that Veranda made on request. A private key is only a path for `ssh`. `Client::plan_access_add` and
+  `plan_access_revoke` are ordinary plans.
+- `route.rs`: the way to a yard, in `apps/host-HOST/id-YARD/` below the data directory of Veranda. Only
+  `ssh_config` counts there: it holds the record as comments and what `ssh` reads, so one replacement
+  publishes both, and directives that do not fit the record count as damaged. The names of its other files
+  have everything that varies in them, so an interrupted change leaves the old way whole. Only files of
+  exactly these forms are cleaned up. An empty file is damaged, not absent. Forgetting compares
+  the whole record that the user was shown under the lock. The hop through the server is made from saved data and
+  uses the pin of the saved connection, so it ends when that connection is removed.
+  The login of a check only reads the ID of Herdr in the yard; it starts nothing there. It counts only for the
+  way that it tried: if another window replaced the file meanwhile, the answer is `app_entry_changed`.
+- `herdr::linked` alone decides whose an entry of Herdr is and whether it is connected. The recorded command as
+  target makes an entry `Owned`, and `Herdr::remove` takes nothing else. Remove first, then forget the record.
+- `herdr.rs` and `orca.rs` run `hc` and `orca-ide`. Only fields and error kinds of their JSON count. After a
+  change their list decides whether it happened. A server of
+  Orca is addressed by its ID, never by a name, and only one from the record of Veranda (`Recorded`) can be
+  removed; a new one is known by the name that Veranda made for it alone.
+- The pairing link goes from the protected stream through a pipe to a shell that becomes `orca-ide`, because
+  `std::process::Command` does not overwrite its arguments. This constant script is the only exception from the
+  rule against shells. Other users of the computer see the link for the length of the call. The process group
+  of the call ends with it.
+- `checks.rs` turns what was read into the checks of the page, without asking anything itself. A yard or app
+  that does not run comes first, and `Herdr::connect` refuses it. The caller tells it what only the page knows:
+  whether the last start was refused (`start_refused`), and whether the yard was restarted because of SSH
+  (`restarted`).
+- `open.rs` opens the app. Nothing is told to it, and it outlives Veranda.
+
+[`desktop/src/linking.rs`](../desktop/src/linking.rs) is the part of the window without GTK. A `Job` runs on a thread
+of the worker, and a `Look` at this computer follows it. A look by the way never asks Herdr and keeps
+its last answer as long as the way is the same. `After` is what follows an operation: the connection after
+this computer was let in, the start after the stop of a restart. Only the same plan asked for once more keeps it.
+
+[`desktop/src/jobs.rs`](../desktop/src/jobs.rs) is the one record of what runs and what waits. One job runs at a time.
+What follows a job belongs to it, and only its own success leads there. A yard has one look at a time; newer wishes
+wait and make one more. "Check again" lets one look ask Herdr: that of its own yard, after its next read. Leaving the
+yard or a failed read ends that, and what waited. A name that is given while the look after the first try still runs
+waits for its end. A press from before the end of a job does not clear a problem that
+the job reported, and after "End service…" it does not ask Herdr, in any yard.
+[`window/linking.rs`](../desktop/src/window/linking.rs) asks the questions and remembers each yard for itself.
+
+A pairing link has a plan like any other (`Operation::pair`). Orca has to answer before the confirmed plan is
+sent (`orca::Target::ready`); if it does not, no link is issued. The link goes from the stream to Orca or to the
+clipboard on the thread that received it. The operation, its event and its note never have it.
+What ends the window, closing or the restart after an update, goes through `Window::leave`: it takes the link out of the
+clipboard and removes the note of a link that was not asked for yet (`worker::Sent`).
+
+Accepted limits: `hc` removes by name, so another program can change the machine of that name after the last
+look. A yard that lies about its ID can have its own entry offered as an earlier one, and can show the name of a
+machine of the user on its row, but changes nothing that Veranda did not make. A connected entry of Veranda is
+not compared by ID, because the pinned way is the proof. An entry whose record is gone is one of the other
+machines, and the user removes it in Herdr.
+
+Only Linux was tried. On macOS and Windows the search for the apps answers `app_connect_unsupported`.
+
 ## Engine admission
 
 Compatibility is by API, as the [decision](decisions.md#compatibility-with-subyard) records.

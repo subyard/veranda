@@ -3,6 +3,8 @@
 use super::*;
 #[path = "detector_tests.rs"]
 mod detector;
+#[path = "linking_window_tests.rs"]
+mod linking;
 #[path = "sharing_tests.rs"]
 mod sharing;
 use std::fs;
@@ -21,6 +23,22 @@ root = os.path.dirname(os.path.abspath(sys.argv[0]))
 remote = os.path.basename(sys.argv[0]) == 'ssh'
 fixtures = os.environ['VERANDA_WINDOW_FRAMES']
 def path(name): return os.path.join(root, name)
+def has_access():
+    try:
+        with open(path('access')) as source: return json.load(source)
+    except FileNotFoundError: return None
+# The login of an app to a yard.
+if remote and sys.argv[1] == '-F' and '/apps/' in sys.argv[2]:
+    with open(path('logins'), 'a') as log: log.write('login\n')
+    while os.path.exists(path('hold-login')): time.sleep(0.01)
+    if os.path.exists(path('login-failure')):
+        sys.stderr.write(open(path('login-failure')).read())
+        sys.exit(255)
+    if any(one['status'] == 'active' for one in has_access() or []):
+        print(json.dumps(dict(id='core1')))
+        sys.exit()
+    sys.stderr.write('dev@127.0.0.1: Permission denied (publickey).\n')
+    sys.exit(255)
 if remote and os.path.exists(path('ssh-starts')):
     with open(path('ssh-starts'), 'a') as log: log.write('start\n')
 if remote and os.path.exists(path('ssh-failure')):
@@ -182,7 +200,7 @@ def stream():
             time.sleep(0.01)
             if os.getppid() != test or os.path.exists(path('stream-lost')): os._exit(1)
     threading.Thread(target=lost, daemon=True).start()
-    plan(read(), stream=True)
+    plan(read(), stream='link' if '--protected-input' in arguments else True)
     request = read()
     size = request['params'].get('inputBytes', 0)
     if size:
@@ -195,6 +213,12 @@ def stream():
     threading.Thread(target=lambda: sys.stdin.buffer.read(1) or os._exit(1), daemon=True).start()
     if os.path.exists(path('late-refusal')): return refuse(request, 'root-authorization-unavailable')
     while not os.path.exists(path('finish')): time.sleep(0.01)
+    if '--protected-input' in arguments:
+        link = b'invented-pairing-link'
+        send(dict(version=1, type='event', event='output.ready', sequence=1, revision=1,
+                  operationId=request['operationId'], data=dict(outputBytes=len(link))))
+        sys.stdout.buffer.write(link)
+        sys.stdout.buffer.flush()
     finish(request)
 def refused(request, name):
     if not os.path.exists(path(name)): return False
@@ -226,7 +250,8 @@ def plan(request, stream=False):
     result['plan'].pop('privilege')
     if os.path.exists(path('privilege')):
         with open(path('privilege')) as source: result['plan']['privilege'] = json.load(source)
-    if stream: result['input'] = dict(kind='root-password', maxBytes=511)
+    if stream == 'link': result['output'] = dict(maxBytes=4096)
+    elif stream: result['input'] = dict(kind='root-password', maxBytes=511)
     result['plan'].update(operationId=request['operationId'], command=request['params']['command'],
                           arguments=request['params']['arguments'])
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
@@ -254,6 +279,15 @@ opened_version = settings_version()
 def carry_out(command, arguments):
     """The state of the owner has the result, unless `kept` says that nothing comes of it."""
     if os.path.exists(path('kept')): return
+    if command == 'access' and has_access() is not None:
+        computers = has_access()
+        if arguments[0] == 'revoke': computers = [one for one in computers if one['fingerprint'] != arguments[1]]
+        else:
+            import base64
+            digest = hashlib.sha256(base64.b64decode(arguments[2].split()[1])).digest()
+            computers.append(dict(fingerprint='SHA256:' + base64.b64encode(digest).decode().rstrip('='),
+                type='ssh-ed25519', label=arguments[4], source='127.0.0.1', status='active'))
+        store('access', json.dumps(computers))
     if command in ('herdr','orca','init','config','integration'): store(settings_file, command)
     if command in ('update', 'migrate') and os.path.exists(path('next-subyard')):
         with open(path('next-subyard')) as source: store('subyard', source.read())
@@ -293,7 +327,7 @@ def execute(request):
     time.sleep(1)
     open(path('unwound'), 'w').close()
     reply(request, code='cancelled')
-if '--root-password' in arguments:
+if '--root-password' in arguments or '--protected-input' in arguments:
     stream()
     sys.exit()
 threading.Thread(target=changes, daemon=True).start()
@@ -330,7 +364,12 @@ while True:
             allows_coding_tools=True, suppressed=False)))
         continue
     if method == 'access.list':
-        reply(request, dict(fixture('access-list'), yard=selected))
+        result = dict(fixture('access-list'), yard=selected)
+        if has_access() is not None: result.update(computers=has_access(), otherKeys=0)
+        reply(request, result)
+        continue
+    if method == 'session.prepare' and request['params'].get('kind') == 'ssh':
+        reply(request, dict(fixture('session-ssh'), yardName=selected))
         continue
     if method == 'yard.readiness':
         threads.append(threading.Thread(target=checks, args=[request]))
@@ -369,7 +408,7 @@ while True:
     if method == 'rpc.negotiate':
         result['contractRevision'] = CONTRACT_REVISION
         result['capabilities'] += ['resource-list-v1','yard-access-v1','yard-readiness-detail-v1', 'network-status-v1', 'host-list-v1', 'host-sync-history-v1', 'settings-review-v1', 'release-readiness-v1',
-                                   'root-authorization-v1', 'root-password-input-v1',
+                                   'root-authorization-v1', 'root-password-input-v1', 'operation-output-v1', 'session-prepare-ssh-v1',
                                    'settings-applied-v1', 'config-set-pull-v1', 'config-sync-set-aside-v1']
         if os.path.exists(path('subyard')):
             with open(path('subyard')) as source: version, revision, *lacks = source.read().split()
@@ -575,7 +614,14 @@ impl Fixture {
             return;
         }
         let names = self.setting_names();
+        let computer = veranda_lib::connect::keys::computer_name();
         for text in self.said().into_iter().chain(self.prefilled()) {
+            // Orca gets names with a random ending.
+            let text = self
+                .servers()
+                .iter()
+                .fold(text, |text, name| text.replace(name, "web"));
+            let text = detector::without_computer(&text, &computer);
             let raw = detector::raw(&text, &names);
             assert!(raw.is_none(), "{what}: {raw:?} in {text:?}");
         }
@@ -6183,7 +6229,7 @@ impl Fixture {
             for width in [360, 1080] {
                 window.set_default_size(width, 820);
                 self.pump(Duration::from_millis(480));
-                if scene == "attention" {
+                if ["attention", "key-gone", "no-key"].contains(&scene) {
                     self.app_switch("Herdr")
                         .ancestor(gtk::ScrolledWindow::static_type())
                         .and_downcast::<gtk::ScrolledWindow>()
@@ -6720,6 +6766,24 @@ fn apps_of_a_yard_verify_a_switch_once_after_leaving() {
 
 #[test]
 #[ignore = "requires a private X11 display"]
+fn apps_of_a_yard_keep_a_press_while_the_page_is_drawn_again() {
+    let f = Fixture::open(&["default"]);
+    f.services("up");
+    f.window().set_default_size(1080, 780);
+    f.stack().set_visible_child_name("Apps");
+    f.wait("the switch", || {
+        f.shows("Ready in this yard.") && f.app_switch("Herdr").is_sensitive()
+    });
+    f.pump(Duration::from_millis(500));
+    // A switch moves for a moment before it tells of the press. The breakpoint draws the page anew.
+    f.app_switch("Herdr").activate();
+    f.window().set_default_size(500, 780);
+    f.reviews("Turn off");
+    f.discard();
+}
+
+#[test]
+#[ignore = "requires a private X11 display"]
 fn apps_of_a_yard_do_not_confirm_a_repair_just_because_the_service_is_up() {
     let f = Fixture::open(&["default"]);
     f.services("up");
@@ -7252,7 +7316,11 @@ fn veranda_update_waits_for_a_choice_and_remembers_it() {
 pub(crate) fn update_examples(
     group: &gio::SimpleActionGroup,
     show: impl Fn(&str, &str, u64, bool) + 'static + Clone,
+    start: impl Fn(&str, &str) + 'static,
 ) {
+    let absent = gio::SimpleAction::new("start-absent", None);
+    absent.connect_activate(move |_, _| start("0.0.2", "0.0.1"));
+    group.add_action(&absent);
     for (name, install) in [("example", true), ("unpackaged", false)] {
         let action = gio::SimpleAction::new(name, None);
         let show = show.clone();

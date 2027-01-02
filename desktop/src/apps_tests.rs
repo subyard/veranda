@@ -1,6 +1,8 @@
 use super::*;
 use crate::model::tests::fleet;
 use serde_json::{json, Value};
+use veranda_lib::connect::checks::HerdrFacts;
+use veranda_lib::connect::keys::{Agent, ComputerKey, Holder, Keys, Listed};
 use veranda_lib::local_fleet::NativeError;
 use veranda_lib::vocabulary::CONTRACT_REVISION;
 use Answer::{Failed, Passed, Unknown as Open, Waiting};
@@ -115,6 +117,8 @@ impl Yard {
                 orca: Link::Connected("atlas-web".into()),
                 orca_port: Some(true),
                 keys: Some(vec![MINE.into()]),
+                ours: true,
+                ..Connections::default()
             },
         }
     }
@@ -333,7 +337,7 @@ fn each_state_of_herdr_has_its_sentence_and_button() {
             |yard| yard.connections.herdr = Link::NotConnected,
             "Ready in this yard. Not connected to Herdr on this computer yet.",
             Attention,
-            Some(("Connect", "NotYet")),
+            Some(("Connect", "Do(Connect(Herdr))")),
         ),
         (
             |yard| yard.connections.herdr = Link::Unknown,
@@ -345,19 +349,19 @@ fn each_state_of_herdr_has_its_sentence_and_button() {
             |yard| yard.access["computers"] = json!([]),
             "The key of this computer is missing in this yard.",
             Attention,
-            Some(("Allow this computer…", "NotYet")),
+            Some(("Allow computer…", "Do(Allow)")),
         ),
         (
             |_| {},
             "Connected as “atlas-web” · 1 project.",
             Good,
-            Some(("Open Herdr", "NotYet")),
+            Some(("Open Herdr", "Do(Open(Herdr))")),
         ),
         (
             |yard| yard.yard.projects.clear(),
             "Connected as “atlas-web” · no projects yet.",
             Good,
-            Some(("Open Herdr", "NotYet")),
+            Some(("Open Herdr", "Do(Open(Herdr))")),
         ),
         (
             |yard| yard.resources[0]["state"] = json!("unknown"),
@@ -469,7 +473,7 @@ fn vs_code_needs_itself_its_extension_and_the_key() {
             |yard| yard.access["computers"] = json!([]),
             "The key of this computer is missing in this yard.",
             Attention,
-            Some("Allow this computer…"),
+            Some("Allow computer…"),
         ),
         (
             |yard| yard.connections.keys = None,
@@ -745,21 +749,186 @@ fn turning_an_app_off_names_the_sessions_that_end() {
 }
 
 #[test]
-fn what_other_tasks_add_is_in_the_menu_but_not_shown() {
-    let shown = |row: Row| -> Vec<(String, bool)> {
+fn the_menu_has_what_an_app_can_do_besides_its_button() {
+    let shown = |row: Row| -> Vec<(String, Action)> {
         let menu = row.menu.into_iter();
-        menu.map(|item| (item.label.clone(), item.shown()))
-            .collect()
+        menu.map(|item| (item.label, item.action)).collect()
     };
-    let phone = ("Connect a phone or another computer…".to_owned(), false);
-    let leave = ("Disconnect this computer…".to_owned(), false);
+    let phone = |app| {
+        let label = "Connect a phone or another computer…".to_owned();
+        (label, Action::Do(Do::Device(app)))
+    };
+    let leave = |app| {
+        let label = "Disconnect this computer…".to_owned();
+        (label, Action::Do(Do::Disconnect(app)))
+    };
     assert_eq!(
         shown(Yard::new(&[machine()]).row()),
-        [phone.clone(), leave.clone()]
+        [phone(App::Herdr), leave(App::Herdr)]
     );
-    assert_eq!(shown(Yard::new(&[pairing()]).row()), [phone.clone(), leave]);
-    let row = Yard::with(machine(), |yard| yard.connections.herdr = Link::Unknown).row();
-    assert_eq!(shown(row), [phone]);
+    assert_eq!(
+        shown(Yard::new(&[pairing()]).row()),
+        [phone(App::Orca), leave(App::Orca)]
+    );
+    let row = Yard::with(machine(), |yard| {
+        yard.connections.herdr = Link::Unknown;
+        yard.connections.ours = false;
+    });
+    assert_eq!(shown(row.row()), [phone(App::Herdr)]);
+    // A link would lead another device to an address that it cannot reach.
+    let mut local = pairing();
+    local["client"]["endpoint"]["route"] = json!("loopback");
+    let row = Yard::with(local, |yard| yard.connections.orca = Link::Never).row();
+    assert_eq!(shown(row), []);
+}
+
+fn herdr_facts<'a>(keys: &'a Keys, listed: &'a Listed) -> HerdrFacts<'a> {
+    HerdrFacts {
+        running: veranda_lib::connect::Running::Yes,
+        start_refused: None,
+        restarted: false,
+        keys: Some(keys),
+        listed: Some(listed),
+        route: None,
+        login: None,
+        linked: None,
+        refused: None,
+        projects: None,
+    }
+}
+fn my_key() -> ComputerKey {
+    ComputerKey {
+        public: "ssh-ed25519 AAAA".into(),
+        fingerprint: MINE.into(),
+        holder: Holder::Agent,
+        in_agent: true,
+    }
+}
+fn my_keys(keys: Vec<ComputerKey>) -> Keys {
+    Keys {
+        agent: Agent::Ready,
+        keys,
+        made: None,
+    }
+}
+
+#[test]
+fn letting_this_computer_in_is_a_part_of_connecting_and_a_missing_key_comes_first() {
+    let empty = Listed {
+        computers: vec![],
+        complete: true,
+    };
+    let row = |keys: Keys| {
+        Yard::with(machine(), |yard| {
+            yard.access["computers"] = json!([]);
+            yard.connections.herdr = Link::Never;
+            yard.connections.ours = false;
+            let print = keys.keys.iter().map(|key| key.fingerprint.clone());
+            yard.connections.keys = Some(print.collect());
+            yard.connections.herdr_checks = connecting::herdr(&herdr_facts(&keys, &empty));
+        })
+        .row()
+    };
+    let known = row(my_keys(vec![my_key()]));
+    assert_eq!(label(&known), Some("Connect"));
+    assert_eq!(
+        known.button.unwrap().action,
+        Action::Do(Do::Connect(App::Herdr))
+    );
+    let key = known.checks.iter().find(|check| check.id == "key").unwrap();
+    assert_eq!(key.answer, Failed);
+    assert_eq!(key.button.as_ref().unwrap().action, Action::Do(Do::Allow));
+    let none = row(my_keys(vec![]));
+    assert_eq!(none.button.unwrap().action, Action::Do(Do::CreateKey));
+}
+
+#[test]
+fn a_row_tells_what_is_done_here_and_what_came_of_it() {
+    let doing = Yard::with(machine(), |yard| {
+        yard.connections.working = Some((App::Herdr, "Connecting…".into()));
+    })
+    .row();
+    assert_eq!((&*doing.sentence, doing.button), ("Connecting…", None));
+    let told = |app| {
+        Yard::with(machine(), |yard| {
+            yard.connections.said = Some((app, "It did not answer.".into()));
+        })
+        .row()
+        .detail
+    };
+    assert_eq!(told(App::Herdr).as_deref(), Some("It did not answer."));
+    assert_ne!(told(App::Orca).as_deref(), Some("It did not answer."));
+}
+
+#[test]
+fn a_connection_that_nobody_asked_about_is_not_called_connected() {
+    let row = |link| Yard::with(machine(), |yard| yard.connections.herdr = link).row();
+    let before = row(Link::Unasked);
+    assert_eq!(
+        before.sentence,
+        "Ready in this yard. Veranda connected it to Herdr on this computer before."
+    );
+    assert_eq!(before.button.unwrap().action, Action::Do(Do::Look));
+    let looking = row(Link::Looking);
+    assert_eq!((looking.state, looking.button), (Info, None));
+}
+
+#[test]
+fn a_yard_whose_start_was_refused_can_be_read_again() {
+    let row = Yard::with(machine(), |yard| {
+        yard.yard.state = "stopped".into();
+        yard.running = false;
+        yard.resources[0]["state"] = json!("unknown");
+        let error = NativeError::new("owner_request_failed", "No.");
+        yard.connections.start_refused = Some(error);
+    })
+    .row();
+    assert_eq!(
+        row.sentence,
+        "The yard could not be started. It may be gone."
+    );
+    assert_eq!(label(&row), Some("Start yard"));
+    assert_eq!(row.other.unwrap().action, Action::CheckAgain);
+}
+
+#[test]
+fn the_computers_with_access_are_listed_and_one_can_be_taken_out() {
+    let mut yard = Yard::new(&[machine()]);
+    let other = "SHA256:AAAAjGFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
+    let list = yard.access["computers"].as_array_mut().unwrap();
+    list.push(
+        json!({"fingerprint": other, "type": "ssh-ed25519", "label": "phone", "status": "stale"}),
+    );
+    let page = yard.page();
+    let people = page.computers.unwrap();
+    assert_eq!(people[0].text, format!("This computer. {MINE}"));
+    assert_eq!(
+        people[1].text,
+        format!("Works only from an earlier address of the host. {other}")
+    );
+    let plan = people[1].remove.as_ref().unwrap();
+    assert_eq!(words(plan), format!("access revoke {other}"));
+    assert_eq!(
+        plan.fingerprint.as_deref(),
+        Some(&*format!("phone · {other}"))
+    );
+    assert!(plan.ends().is_some());
+    assert_eq!(page.others, None);
+    yard.access["otherKeys"] = json!(2);
+    assert!(yard.page().others.is_some());
+    yard.runs("init", &[]);
+    assert!(yard.page().computers.unwrap()[0].remove.is_err());
+
+    let changed = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).into()).collect();
+        matches_change(&yard.apps(), "access", &words)
+    };
+    assert_eq!(changed(&["revoke", other]), Some(false));
+    assert_eq!(changed(&["revoke", "SHA256:gone"]), Some(true));
+    let add = |label| changed(&["add", "--key", "ssh-ed25519 AAAA", "--label", label]);
+    assert_eq!(add("laptop"), Some(true));
+    // It is there and cannot log in from here.
+    assert_eq!(add("phone"), Some(false));
 }
 
 #[test]

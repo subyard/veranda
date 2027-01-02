@@ -94,9 +94,17 @@ impl Window {
         #[cfg(all(test, target_os = "linux"))]
         {
             let weak = self.weak.borrow().clone();
-            crate::window_tests::update_examples(group, move |v, n, s, i| {
-                weak.upgrade().unwrap().question(v, n, s, i)
-            });
+            let starts = weak.clone();
+            crate::window_tests::update_examples(
+                group,
+                move |v, n, s, i| weak.upgrade().unwrap().question(v, n, s, i),
+                move |old, target| {
+                    let view = starts.upgrade().unwrap();
+                    let pending = (old.into(), target.into());
+                    view.state.borrow_mut().update.pending = Some(pending);
+                    view.start_version(target.into());
+                },
+            );
         }
         u.details.set_visible(false);
         let output = gio::SimpleAction::new("package-output", Some(glib::VariantTy::STRING));
@@ -622,6 +630,7 @@ impl Window {
     fn start_version(&self, target: String) {
         self.updates.restart.replace(Some(target));
         self.closing.set(true);
+        self.leave();
         self.worker.borrow_mut().close();
     }
 

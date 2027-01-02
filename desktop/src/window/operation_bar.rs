@@ -488,7 +488,10 @@ impl DetailsDialog {
         texts: (&str, &str),
         causes: Causes,
         support: Vec<(String, String)>,
-        repair: impl Fn(&Offer) + Clone + 'static,
+        (repair, disconnect): (
+            impl Fn(&Offer) + Clone + 'static,
+            impl Fn() + Clone + 'static,
+        ),
     ) {
         self.fill(texts, vec![], causes.missing, support);
         self.rows.set_visible(!causes.rows.is_empty());
@@ -501,6 +504,12 @@ impl DetailsDialog {
                 button.set_valign(gtk::Align::Center);
                 let repair = repair.clone();
                 button.connect_clicked(move |_| repair(&offer));
+                row.add_suffix(&button);
+            } else if cause.disconnect {
+                let button = gtk::Button::with_label("Disconnect Herdr here…");
+                button.set_valign(gtk::Align::Center);
+                let disconnect = disconnect.clone();
+                button.connect_clicked(move |_| disconnect());
                 row.add_suffix(&button);
             }
             self.rows.append(&row);

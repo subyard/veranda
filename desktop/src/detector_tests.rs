@@ -5,11 +5,12 @@
 /// Words of the sentences of Veranda after "yard". Any other one is taken for a command, so a new
 /// sentence is looked at once by whoever adds it.
 const AFTER_YARD: &[&str] = &[
-    "and", "any", "by", "can", "cannot", "changed", "checks", "did", "do", "ends", "first", "for",
-    "from", "gets", "has", "hides", "identity", "if", "in", "instead", "installs", "is", "itself",
-    "keep", "keeps", "kind", "may", "need", "needs", "network", "of", "on", "or", "reaches",
-    "returns", "running", "runs", "should", "state", "that", "to", "until", "uses", "what", "when",
-    "with", "yet",
+    "accepts", "already", "and", "answers", "any", "but", "by", "can", "cannot", "changed",
+    "checks", "closes", "could", "did", "do", "does", "ends", "first", "for", "from", "gets",
+    "has", "hides", "identity", "if", "in", "installs", "instead", "is", "issued", "itself",
+    "keep", "keeps", "kind", "let", "lets", "lists", "may", "need", "needs", "network", "of", "on",
+    "or", "reaches", "refused", "refuses", "returns", "running", "runs", "should", "state", "that",
+    "to", "until", "uses", "what", "when", "with", "yet",
 ];
 /// Whole names that tests give to hosts, yards, projects and environments, names of packages and
 /// ordinary words.
@@ -17,6 +18,7 @@ const NAMES: &[&str] = &[
     "0-dev",
     "a-yard-with-quite-a-long-name",
     "agent-sessions",
+    "atlas-web",
     "build",
     "build-server-of-the-team",
     "command-line",
@@ -31,6 +33,8 @@ const NAMES: &[&str] = &[
     "lab",
     "lab-one",
     "lab-two",
+    "my-phone",
+    "old-laptop",
     "other",
     "qemu-system-x86",
     "read-only",
@@ -40,10 +44,12 @@ const NAMES: &[&str] = &[
     "shop-3",
     "sign-in",
     "sign-ins",
+    "ssh-ed25519",
     "web",
     "web-one",
     "web-two",
     "work",
+    "work-laptop",
     "work-one",
     "work-two",
     "yard-00",
@@ -91,6 +97,35 @@ const PHRASES: &[&str] = &[
     "takes effect after yard",
 ];
 
+/// Users compare the fingerprint of a key, so it is shown as it is. Its letters can look like an ID.
+fn without_fingerprints(text: &str) -> String {
+    let mut pieces = text.split("SHA256:");
+    let mut own = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let print = |c: &char| c.is_ascii_alphanumeric() || "+/".contains(*c);
+        let length = piece.chars().take_while(print).count();
+        own += if length == 43 { &piece[43..] } else { piece };
+    }
+    own
+}
+
+/// The access of this computer is shown with its real name, which can look like an ID. Only the
+/// whole name after "computer" is taken out, and the row and its button that have nothing else.
+pub fn without_computer(text: &str, name: &str) -> String {
+    if text.strip_prefix("Remove ").unwrap_or(text) == name {
+        return String::new();
+    }
+    let named = format!("omputer {name}");
+    let mut pieces = text.split(&named);
+    let mut own = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let longer = piece.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-".contains(c));
+        own += if longer { &named } else { "omputer" };
+        own += piece;
+    }
+    own
+}
+
 /// The first thing in a text that is none for a user. `settings` are the names that the host has
 /// for its settings.
 pub fn raw(text: &str, settings: &[String]) -> Option<String> {
@@ -135,6 +170,7 @@ pub fn raw(text: &str, settings: &[String]) -> Option<String> {
     }) {
         return Some(option.into());
     }
+    let own = without_fingerprints(&own);
     let parts = own.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
     for part in parts.filter(|part| !NAMES.contains(part)) {
         let letters = part.bytes().any(|b| b.is_ascii_alphabetic());

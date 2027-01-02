@@ -132,6 +132,8 @@ functions! {
         OperationExactPlanV1,
         OperationStepsV1,
     ];
+    /// The SSH address and host key of a yard, for an app on the user's computer.
+    YardConnection: "yardConnection", "Connection of an app", [SessionPrepareV1, SessionPrepareSshV1];
     /// Of a running operation or request. Closing a session needs nothing: the end of input
     /// cancels what it runs.
     Cancellation: "cancellation", "Cancellation", [Cancellation];

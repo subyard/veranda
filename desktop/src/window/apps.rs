@@ -1,9 +1,10 @@
 //! Reads belong to the open yard or to the switch being checked. Local detection is shared.
-use super::app_rows::{Controls, Service, SwitchLine};
+use super::app_rows::{Controls, PersonLine, Service, SwitchLine};
 use super::rows::{boxed, heading, quiet_text};
 use super::*;
 use std::time::Instant;
 use subyard_veranda::apps::{self, Again, Asked, Connections, Facts, Running};
+use subyard_veranda::linking::{App, Do};
 use subyard_veranda::result::Finding;
 use veranda_lib::client::{Verified, YardApps};
 use veranda_lib::installed::Installed;
@@ -36,6 +37,10 @@ pub(super) struct Apps {
     tools: gtk::ListBox,
     switches: RefCell<rows::Rows<String, SwitchLine>>,
     note: gtk::Label,
+    computers: gtk::ListBox,
+    people: RefCell<rows::Rows<String, PersonLine>>,
+    others: gtk::Label,
+    another: gtk::Button,
     sender: action::Sender,
     report: Rc<RefCell<String>>,
     save: gtk::Button,
@@ -107,6 +112,21 @@ impl Apps {
         let note = quiet_text("");
         page.append(&note);
         let sender = action::Sender::default();
+        let title = heading("title-3");
+        title.set_text("Computers with access");
+        page.append(&title);
+        let computers = boxed();
+        page.append(&computers);
+        let others = quiet_text("");
+        page.append(&others);
+        let another = gtk::Button::with_label("Allow another computer…");
+        another.set_halign(gtk::Align::Start);
+        let send = sender.clone();
+        another.connect_clicked(move |_| {
+            let wanted = apps::Action::Do(Do::Device(App::Herdr));
+            send.send(Action::App(Box::new(wanted)));
+        });
+        page.append(&another);
         let send = sender.clone();
         let report = Rc::new(RefCell::new(String::new()));
         let (buttons, _) = bottom::buttons(8, true);
@@ -165,6 +185,10 @@ impl Apps {
             switches: RefCell::default(),
             message,
             note,
+            computers,
+            people: RefCell::default(),
+            others,
+            another,
             sender,
             save,
             report,
@@ -310,6 +334,11 @@ impl Apps {
             .borrow_mut()
             .update(&self.tools, vec![], |_| unreachable!());
         self.note.set_visible(false);
+        self.people
+            .borrow_mut()
+            .update(&self.computers, vec![], |_| unreachable!());
+        self.others.set_visible(false);
+        self.another.set_sensitive(false);
         self.save.set_sensitive(false);
     }
     fn say(&self, message: &str) {
@@ -372,6 +401,34 @@ impl Apps {
         };
         rows::set_text(&self.note, note);
         self.note.set_visible(true);
+        let none = vec![];
+        let computers = page.computers.as_ref().unwrap_or(&none);
+        let mut people = self.people.borrow_mut();
+        people.update(
+            &self.computers,
+            computers
+                .iter()
+                .map(|one| one.fingerprint.clone())
+                .collect(),
+            |_| PersonLine::new(&self.sender),
+        );
+        report.push_str("\n\nComputers with access");
+        for ((_, line), one) in people.iter().zip(computers) {
+            line.set(one, controls);
+            report.push_str(&format!("\n{} — {}", one.name, one.text));
+        }
+        self.computers.set_visible(!computers.is_empty());
+        let others = match &page.computers {
+            Err(reason) => Some(reason.as_str()),
+            Ok(list) if list.is_empty() && page.others.is_none() => {
+                Some("No computer was let into this yard yet.")
+            }
+            Ok(_) => page.others,
+        };
+        rows::set_text(&self.others, others.unwrap_or_default());
+        self.others.set_visible(others.is_some());
+        self.another
+            .set_sensitive(controls == Controls::Open && page.computers.is_ok());
         self.save.set_sensitive(true);
         self.report.replace(report);
     }
@@ -463,6 +520,9 @@ impl Window {
             .as_ref()
             .filter(|(k, _)| Some(k) == key.as_ref())
             .map(|(_, time)| *time);
+        let links = key.as_ref().map_or_else(Connections::default, |key| {
+            self.links(model, key, Some(apps))
+        });
         let facts = Facts {
             connection: model.selection.connection_id.as_deref(),
             yard,
@@ -478,7 +538,7 @@ impl Window {
             asked: &view.asked.get(),
             settings,
             installed: &view.installed.get().unwrap_or_default(),
-            connections: &Connections::default(),
+            connections: &links,
         };
         let Some(page) = apps::page(&facts).filter(|_| apps.host == snapshot.owner.id) else {
             view.clear();
@@ -525,6 +585,9 @@ impl Window {
         if !current {
             view.cancel_timer();
             return;
+        }
+        if running.is_none() && !stale {
+            self.go_on_later();
         }
         if let Some(again) = again {
             self.again(
@@ -672,6 +735,7 @@ impl Window {
             return;
         }
         let (_, basis) = self.apps.checking.take().unwrap();
+        let mut looks = false;
         let mut operations = self.operation.borrow_mut();
         if let Some(op) = operations.as_mut().filter(|op| op.request == request) {
             let accepted = answer
@@ -687,9 +751,13 @@ impl Window {
                 self.apps.pending.set(false);
                 self.apps.request.replace(Some(b.clone()));
                 self.apps.answer.replace(Some((b, answer)));
+                looks = true;
             }
         }
         drop(operations);
+        if looks {
+            self.look();
+        }
         self.render();
     }
 
@@ -703,12 +771,17 @@ impl Window {
                 self.observe_apps(op, apps);
             }
             self.apps.answer.replace(Some((basis, answer)));
+            self.look();
         }
         self.render();
     }
     pub(super) fn app_action(&self, basis: Option<&Basis>, action: apps::Action) {
         match action {
             apps::Action::Plan(plan) => {
+                let again = Action::App(Box::new(apps::Action::Plan(plan.clone())));
+                if self.disconnect_first(plan.command(), plan.arguments(), again) {
+                    return;
+                }
                 if let Err(reason) = self.app_plan(basis, &plan) {
                     self.notice(&reason);
                 }
@@ -720,10 +793,11 @@ impl Window {
                 gio::Cancellable::NONE,
                 |_| {},
             ),
-            apps::Action::NotYet => {}
+            apps::Action::CheckAgain => self.action(basis, Action::CheckApps),
+            apps::Action::Do(what) => self.link(basis, what),
         }
     }
-    fn app_plan(&self, basis: Option<&Basis>, plan: &apps::Plan) -> Result<(), String> {
+    pub(super) fn app_plan(&self, basis: Option<&Basis>, plan: &apps::Plan) -> Result<(), String> {
         if self.apps.pending.get() {
             return Err("Checking apps…".into());
         }
@@ -744,6 +818,8 @@ impl Window {
         if let Some(op) = self.operation.borrow_mut().as_mut() {
             op.app_change = plan.app_change;
             op.ends = plan.ends().map(Into::into);
+            op.fingerprint.clone_from(&plan.fingerprint);
+            op.after.clone_from(&plan.then);
         }
         Ok(())
     }

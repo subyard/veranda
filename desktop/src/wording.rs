@@ -922,6 +922,35 @@ mod tests {
         }
     }
 
+    /// A computer can have any name, such as one that looks like an ID.
+    #[test]
+    fn only_the_name_of_this_computer_is_taken_out_where_it_belongs() {
+        for name in ["ip-10-0-134-9", "0123abcdef45", "my_old-box"] {
+            let found = |text: &str| {
+                let text = text.replace("NAME", name);
+                detector::raw(&detector::without_computer(&text, name), &[]).is_some()
+            };
+            for text in [
+                "Allow computer NAME to open yard default on this computer",
+                "Computer NAME can open yard default on this computer",
+                "NAME",
+                "Remove NAME",
+            ] {
+                assert!(detector::raw(&text.replace("NAME", name), &[]).is_some());
+                assert!(!found(text), "{name}: {text}");
+            }
+            for text in [
+                "Allow computer NAME-2 to open yard default",
+                "Allow computer ip-10-0-134-8 to open yard default",
+                "Allow computer NAME to open yard-ssh-active",
+                "It is NAME",
+                "Remove NAME-2",
+            ] {
+                assert!(found(text), "{name}: {text}");
+            }
+        }
+    }
+
     /// The detector itself, with the texts that it has to find when they are not quoted.
     #[test]
     fn the_detector_finds_what_is_for_no_user() {
@@ -942,6 +971,8 @@ mod tests {
             "Use `it`",
             "Subyard says: “fine” but SSH_PORT",
             "Subyard says: “no end",
+            "SHA256:deadbeef",
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA deadbeef",
         ] {
             assert!(detector::raw(text, &[]).is_some(), "{text}");
         }
@@ -949,6 +980,7 @@ mod tests {
             "Starts the yard web.",
             "Subyard says: “run yard init --x SSH_PORT”",
             "SSH and 100000 files – 1234 of them.",
+            "phone · SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ] {
             assert_eq!(detector::raw(text, &[]), None);
         }
@@ -1076,7 +1108,7 @@ mod tests {
                 if path.is_dir() {
                     open.push(path);
                 // Its messages stand among the advanced details; the page has a text of its own.
-                } else if !name.ends_with("_tests.rs") && name != "compatibility.rs" {
+                } else if !name.ends_with("tests.rs") && name != "compatibility.rs" {
                     files.push(path);
                 }
             }

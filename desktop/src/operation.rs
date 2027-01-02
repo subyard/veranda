@@ -1,5 +1,6 @@
 //! An exact owner plan is transient and consumed once. Outcomes survive navigation.
 use crate::follow_ups::Left;
+use crate::linking::{After, Pair, To};
 use crate::password::{self, Known, Next, Notice, Obstacle, Work};
 use crate::result::{self, Finding, Target};
 use crate::shared::Unsent;
@@ -148,6 +149,12 @@ pub struct Operation<P = OperationPlan> {
     /// Apps chosen for init, until the new yard has a verified identity.
     pub next_apps: Vec<String>,
     pub ends: Option<String>,
+    /// The key that it is about, for the review.
+    pub fingerprint: Option<String>,
+    /// What goes on by itself after it.
+    pub after: Option<After>,
+    /// It issues a pairing link for this.
+    pub pair: Option<Pair>,
     pub task: Task,
     pub phase: Phase,
     pub plan: Option<P>,
@@ -290,6 +297,9 @@ impl<P> Operation<P> {
             app_retry: None,
             next_apps: vec![],
             ends: None,
+            fingerprint: None,
+            after: None,
+            pair: None,
             task,
             phase: Phase::Planning,
             plan: None,
@@ -635,6 +645,7 @@ impl<P> Operation<P> {
             self.ends.clone_from(&previous.ends);
             self.next_apps.clone_from(&previous.next_apps);
             self.app_change = previous.app_change;
+            self.fingerprint.clone_from(&previous.fingerprint);
         }
     }
 
@@ -702,7 +713,12 @@ impl<P> Operation<P> {
             Some(Finding::Confirmed) => (
                 Icon::Ok,
                 task.done.clone(),
-                "The host shows the result.".into(),
+                match self.pair.as_ref().map(|pair| &pair.to) {
+                    None => "The host shows the result.",
+                    Some(To::Orca(_)) => "Orca lists it now.",
+                    Some(To::Clipboard) => "Veranda takes the link out of the clipboard after one minute.",
+                }
+                .into(),
                 &[Button::Dismiss][..],
             ),
             Some(Finding::Silent) => (
@@ -872,7 +888,10 @@ impl Operation<OperationPlan> {
             ),
             facts: [
                 // Told from the request: the plan of the host may not name it.
-                ("Starts from", self.task.preset.clone()),
+                match &self.fingerprint {
+                    Some(key) => ("Fingerprint of the key", Some(key.clone())),
+                    None => ("Starts from", self.task.preset.clone()),
+                },
                 ("Can be undone", judgement.undo),
                 ("Changes", Some(judgement.changes)),
                 (
@@ -1477,6 +1496,8 @@ pub struct Cause {
     pub next: Option<String>,
     /// The way out that the host offers.
     pub offer: Option<Offer>,
+    /// An app of this computer can be what is connected.
+    pub disconnect: bool,
 }
 
 impl<P> Operation<P> {
@@ -1506,24 +1527,30 @@ impl<P> Operation<P> {
                 text,
                 next: None,
                 offer: None,
+                disconnect: false,
             });
             return Causes {
                 rows: causes,
                 missing,
             };
         }
-        let mut add = |text: String, next: Option<String>, offer| {
-            let cause = Cause { text, next, offer };
+        let mut add = |text: String, next: Option<String>, offer, disconnect| {
+            let cause = Cause {
+                text,
+                next,
+                offer,
+                disconnect,
+            };
             // Several refusals can have the same words and the same way out.
             if !causes.contains(&cause) {
                 causes.push(cause);
             }
         };
         let Some(refusals) = &error.refusals else {
-            add(error.plain(), None, None);
+            add(error.plain(), None, None, false);
             // Nothing was named, so the usual reason is worth a look.
             if let Some(first) = self.task.first {
-                add(first.into(), None, None);
+                add(first.into(), None, None, false);
             }
             return Causes {
                 rows: causes,
@@ -1537,10 +1564,11 @@ impl<P> Operation<P> {
             } else if refusal.asks() && offer.is_none() {
                 missing = missing.or(Some(NOT_OFFERED));
             }
-            add(self.explained(refusal), refusal.help(), offer);
+            let in_use = refusal.code == "yard-ssh-active" && self.scope.yard.is_some();
+            add(self.explained(refusal), refusal.help(), offer, in_use);
         }
         for more in refusals.left_out() {
-            add(more, None, None);
+            add(more, None, None, false);
         }
         Causes {
             rows: causes,

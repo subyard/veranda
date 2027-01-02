@@ -31,17 +31,20 @@ impl Fix {
         Self { button, action }
     }
     fn set(&self, name: &str, fix: Option<&apps::Button>, controls: Controls) {
-        let fix = fix.filter(|b| b.shown());
         self.button.set_visible(fix.is_some());
         self.action.replace(fix.map(|b| b.action.clone()));
         if let Some(b) = fix {
             rows::name_button(&self.button, &b.label);
-            if matches!(b.label.as_str(), "Repair" | "Turn off") {
-                set_name(&self.button, &format!("{} {name}", b.label));
+            if matches!(
+                b.label.as_str(),
+                "Repair" | "Turn off" | "Connect" | "Remove…"
+            ) {
+                let does = b.label.trim_end_matches('…');
+                set_name(&self.button, &format!("{does} {name}"));
             }
             self.button.set_sensitive(match controls {
                 Controls::Earlier => false,
-                Controls::ReadOnly => !matches!(b.action, apps::Action::Plan(_)),
+                Controls::ReadOnly => !b.action.changes(),
                 Controls::Open => true,
             });
         }
@@ -50,7 +53,8 @@ impl Fix {
 
 // Keep a slot before the switch even when the action is below the text.
 struct RowFix {
-    fix: Fix,
+    /// The second one is for another place that the problem can have.
+    fixes: [Fix; 2],
     beside: gtk::Box,
     below: gtk::Box,
     line: gtk::ListBoxRow,
@@ -59,8 +63,11 @@ impl RowFix {
     fn new(sender: &Sender, list: &gtk::ListBox, row: &adw::ActionRow) -> Self {
         let beside = gtk::Box::new(Orientation::Horizontal, 0);
         row.add_suffix(&beside);
-        let fix = Fix::new(sender);
-        beside.append(&fix.button);
+        let fixes = [Fix::new(sender), Fix::new(sender)];
+        beside.set_spacing(6);
+        for fix in &fixes {
+            beside.append(&fix.button);
+        }
         let (buttons, _) = bottom::buttons(6, true);
         buttons.set_margin_end(12);
         buttons.set_margin_top(6);
@@ -72,30 +79,41 @@ impl RowFix {
             .build();
         list.append(&line);
         Self {
-            fix,
+            fixes,
             beside,
             below: buttons,
             line,
         }
     }
-    fn set(&self, name: &str, action: Option<&apps::Button>, controls: Controls, narrow: bool) {
-        self.fix.set(name, action, controls);
-        let button = &self.fix.button;
+    fn set(
+        &self,
+        name: &str,
+        actions: [Option<&apps::Button>; 2],
+        controls: Controls,
+        narrow: bool,
+    ) {
         let (from, to) = if narrow {
             (&self.beside, &self.below)
         } else {
             (&self.below, &self.beside)
         };
-        let moving = button.is_ancestor(from);
-        let focus = moving && button.has_focus();
-        self.line.set_visible(narrow && button.get_visible());
-        self.beside.set_visible(!narrow && button.get_visible());
-        if moving {
-            from.remove(button);
-            to.append(button);
-            if focus {
-                button.grab_focus();
+        for (fix, action) in self.fixes.iter().zip(actions) {
+            fix.set(name, action, controls);
+        }
+        // Hiding a place takes the focus away, and a hidden place takes none.
+        let mut buttons = self.fixes.iter().map(|fix| &fix.button);
+        let focus = buttons.find(|button| button.is_ancestor(from) && button.has_focus());
+        let shown = actions.iter().any(Option::is_some);
+        self.line.set_visible(narrow && shown);
+        self.beside.set_visible(!narrow && shown);
+        for Fix { button, .. } in &self.fixes {
+            if button.is_ancestor(from) {
+                from.remove(button);
+                to.append(button);
             }
+        }
+        if let Some(button) = focus {
+            button.grab_focus();
         }
     }
 }
@@ -164,8 +182,11 @@ impl SwitchLine {
             });
         self.off.set(name, off.as_ref(), controls);
         if let (Some(active), Some(change)) = (on, change) {
-            self.toggle.set_active(active);
-            self.toggle.set_state(active);
+            // A switch tells of a press only after it has moved. Setting it ends the movement and the press.
+            if self.toggle.is_active() != active || self.toggle.state() != active {
+                self.toggle.set_active(active);
+                self.toggle.set_state(active);
+            }
             let verb = if active { "Turn off" } else { "Turn on" };
             set_name(&self.toggle, &format!("{verb} {name}"));
             self.toggle
@@ -175,6 +196,91 @@ impl SwitchLine {
             rows::describe(&self.toggle, why.unwrap_or_default());
             self.change.replace(Some(change.clone()));
         }
+    }
+}
+/// What an app can do besides its main button.
+struct More {
+    button: gtk::MenuButton,
+    shown: Rc<RefCell<Vec<apps::Button>>>,
+    actions: gtk::gio::SimpleActionGroup,
+}
+impl More {
+    fn new(sender: &Sender) -> Self {
+        let button = gtk::MenuButton::builder()
+            .icon_name("veranda-more-symbolic")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let shown = Rc::new(RefCell::new(Vec::<apps::Button>::new()));
+        let actions = gtk::gio::SimpleActionGroup::new();
+        for place in 0..2 {
+            let action = gtk::gio::SimpleAction::new(&format!("do-{place}"), None);
+            let (shown, send) = (shown.clone(), sender.clone());
+            action.connect_activate(move |_, _| {
+                let wanted = shown.borrow().get(place).map(|one| one.action.clone());
+                if let Some(wanted) = wanted {
+                    send.send(Action::App(Box::new(wanted)));
+                }
+            });
+            actions.add_action(&action);
+        }
+        button.insert_action_group("app", Some(&actions));
+        Self {
+            button,
+            shown,
+            actions,
+        }
+    }
+    fn set(&self, name: &str, entries: &[apps::Button], controls: Controls) {
+        self.button.set_visible(!entries.is_empty());
+        set_name(&self.button, &format!("More for {name}"));
+        for (place, entry) in entries.iter().enumerate() {
+            let open = match controls {
+                Controls::Earlier => false,
+                Controls::ReadOnly => !entry.action.changes(),
+                Controls::Open => true,
+            };
+            let action = self.actions.lookup_action(&format!("do-{place}"));
+            if let Some(action) = action.and_downcast::<gtk::gio::SimpleAction>() {
+                action.set_enabled(open);
+            }
+        }
+        let same = self.shown.borrow().as_slice() == entries;
+        if !same {
+            let menu = gtk::gio::Menu::new();
+            for (place, entry) in entries.iter().enumerate() {
+                menu.append(Some(&entry.label), Some(&format!("app.do-{place}")));
+            }
+            self.button.set_menu_model(Some(&menu));
+            self.shown.replace(entries.to_vec());
+        }
+    }
+}
+
+/// A computer that the yard lets in.
+pub(super) struct PersonLine {
+    line: adw::ActionRow,
+    remove: Fix,
+}
+impl Row for PersonLine {
+    fn root(&self) -> &gtk::Widget {
+        self.line.upcast_ref()
+    }
+}
+impl PersonLine {
+    pub fn new(sender: &Sender) -> Self {
+        let line = row();
+        let remove = Fix::new(sender);
+        line.add_suffix(&remove.button);
+        Self { line, remove }
+    }
+    pub fn set(&self, person: &apps::Person, controls: Controls) {
+        set_row(&self.line, &person.name, &person.text);
+        let remove = person.remove.as_ref().ok().map(|plan| apps::Button {
+            label: "Remove…".into(),
+            action: apps::Action::Plan(plan.clone()),
+        });
+        self.remove.set(&person.name, remove.as_ref(), controls);
     }
 }
 struct Check {
@@ -213,6 +319,7 @@ impl Check {
 pub(super) struct Service {
     list: gtk::ListBox,
     main: SwitchLine,
+    more: More,
     icon: gtk::Image,
     note: adw::ActionRow,
     fix: RowFix,
@@ -232,10 +339,12 @@ impl Service {
         let icon = rows::image(Icon::Unknown);
         line.add_prefix(&icon);
         list.append(&line);
+        let more = More::new(sender);
         let note = row();
         list.append(&note);
         let fix = RowFix::new(sender, &list, &line);
         let main = SwitchLine::new(sender, line);
+        main.line.add_suffix(&more.button);
         let checks = rows::expander("Checks");
         let inside = gtk::Box::new(Orientation::Vertical, 0);
         checks.add_row(&inside);
@@ -243,6 +352,7 @@ impl Service {
         Self {
             list,
             main,
+            more,
             icon,
             note,
             fix,
@@ -283,8 +393,9 @@ impl Service {
             set_row(&self.note, note, "");
             report.push_str(&format!("{note}\n"));
         }
-        self.fix
-            .set(&app.name, app.button.as_ref(), controls, narrow);
+        let actions = [app.button.as_ref(), app.other.as_ref()];
+        self.fix.set(&app.name, actions, controls, narrow);
+        self.more.set(&app.name, &app.menu, controls);
         self.checks
             .set_title(app.summary.as_deref().unwrap_or("Checks"));
         rows::describe(&self.checks, &format!("Checks for {}", app.name));
@@ -316,11 +427,13 @@ impl Service {
                 .map_or_else(|| status.to_string(), |why| format!("{status} · {why}"));
             set_row(&item.line, &check.title, &cause);
             report.push_str(&format!("{} — {cause}\n", check.title));
-            let fix = check
-                .button
-                .as_ref()
-                .filter(|b| check.answer == Answer::Failed && Some(*b) != app.button.as_ref());
-            item.fix.set(&app.name, fix, controls, narrow);
+            // Not once more what the row offers already.
+            let offers = [&check.button, &check.other].map(|button| {
+                button
+                    .as_ref()
+                    .filter(|button| !actions.contains(&Some(*button)))
+            });
+            item.fix.set(&app.name, offers, controls, narrow);
         }
         self.checks.set_visible(group.is_some());
     }

@@ -2,6 +2,10 @@
 use crate::actions::{Chosen, InputError};
 #[cfg(target_os = "linux")]
 use crate::askpass;
+use crate::connect::keys::{self, ComputerKey, Keys};
+use crate::connect::orca::{self, Pairing};
+use crate::connect::route::{Route, Routes};
+use crate::connect::{Endpoint, OtherDevice, Prepared, YardRef};
 use crate::connections::{
     ConnectionStore, ConnectionSummary, ConsentedConnection, NavigationSelection, RemoveAssessment,
     TrustAssessment,
@@ -2457,6 +2461,173 @@ impl Client {
         let descriptor: Descriptor = session.rpc.decode("session.prepare", prepared)?;
         descriptor.validate(kind, &session.current_yard, host_scope, project.as_deref())?;
         Ok((session, descriptor))
+    }
+    /// The files of Veranda for the apps of this computer. Reading them needs no connection.
+    pub fn routes(&self) -> Result<Routes, NativeError> {
+        let store = self.store.lock().map_err(|_| unavailable())?;
+        Ok(Routes::new(store.apps_directory()))
+    }
+    /// The SSH keys that this computer can offer to a yard.
+    pub fn computer_keys(&self) -> Result<Keys, NativeError> {
+        Ok(Keys::find(self.routes()?.directory()))
+    }
+    /// Makes a key that only Veranda uses. Call it only when the user asks for one.
+    pub fn create_computer_key(&self) -> Result<ComputerKey, NativeError> {
+        keys::create(self.routes()?.directory())
+    }
+    /// Plans to let a key into a yard. `public` is that of a [`ComputerKey`] or of [`keys::pasted`].
+    pub fn plan_access_add(
+        &self,
+        connection: Option<String>,
+        yard: String,
+        public: &str,
+        label: &str,
+    ) -> Result<OperationPlan, NativeError> {
+        crate::ssh::validate_key(public)?;
+        if keys::label(label) != label {
+            return Err(NativeError::new(
+                "access_label_invalid",
+                "Use 1 to 64 letters, digits, dots, dashes, underscores or @ for the name of the computer.",
+            ));
+        }
+        let arguments = ["add", "--key", public, "--label", label];
+        self.plan_access(connection, yard, &arguments)
+    }
+    /// Plans to take the access of one computer away. Open connections may stay until they end.
+    pub fn plan_access_revoke(
+        &self,
+        connection: Option<String>,
+        yard: String,
+        fingerprint: &str,
+    ) -> Result<OperationPlan, NativeError> {
+        if !crate::ssh::valid_fingerprint(fingerprint) {
+            return Err(transport::invalid());
+        }
+        self.plan_access(connection, yard, &["revoke", fingerprint])
+    }
+    fn plan_access(
+        &self,
+        connection: Option<String>,
+        yard: String,
+        arguments: &[&str],
+    ) -> Result<OperationPlan, NativeError> {
+        let session = self.session(SessionKey {
+            connection: connection.clone(),
+            yard: Some(yard.clone()),
+        })?;
+        session.rpc.require(Function::Access)?;
+        let arguments = arguments.iter().map(|word| (*word).into()).collect();
+        self.plan(connection, Some(yard), "access".into(), arguments)
+    }
+    /// Asks the host for the SSH address and key of the yard and writes the way to it. The answer
+    /// comes over the pinned connection to that host, so the user is not asked about the key.
+    pub fn prepare_route(
+        &self,
+        connection: Option<String>,
+        yard: String,
+        key: &ComputerKey,
+    ) -> Result<Route, NativeError> {
+        let (session, endpoint) = self.yard_endpoint(connection, yard)?;
+        let yard = self.yard_ref(&session)?;
+        let through = match &session._pin {
+            Some(bound) => {
+                let store = self.store.lock().map_err(|_| unavailable())?;
+                Some(store.registered_ssh_command_bound(bound)?.through()?)
+            }
+            None => None,
+        };
+        self.routes()?.put(&yard, &endpoint, key, through)
+    }
+    /// What the user enters on a phone or another computer. Changes nothing.
+    pub fn other_device(
+        &self,
+        connection: Option<String>,
+        yard: String,
+    ) -> Result<OtherDevice, NativeError> {
+        let (session, endpoint) = self.yard_endpoint(connection, yard)?;
+        let through = session.key.connection.as_ref().map(|id| {
+            let known = self.connections()?.into_iter();
+            known
+                .filter(|connection| connection.id == *id)
+                .map(|connection| connection.destination)
+                .next()
+                .ok_or_else(unavailable)
+        });
+        Ok(OtherDevice {
+            through: through.transpose()?,
+            endpoint,
+        })
+    }
+    fn yard_endpoint(
+        &self,
+        connection: Option<String>,
+        yard: String,
+    ) -> Result<(Arc<Session>, Endpoint), NativeError> {
+        let session = self.session(SessionKey {
+            connection,
+            yard: Some(yard),
+        })?;
+        session.rpc.require(Function::YardConnection)?;
+        let parameters = json!({"kind":"ssh","scope":"yard"});
+        let prepared = session
+            .rpc
+            .call("session.prepare", "", parameters, QUERY_TIMEOUT)
+            .inspect_err(|error| {
+                if context_changed(error) {
+                    self.renew(&session, Instant::now(), Duration::ZERO);
+                }
+            })?;
+        let prepared: Prepared = session.rpc.decode("session.prepare", prepared)?;
+        let endpoint = prepared.accept(&session.current_yard)?;
+        Ok((session, endpoint))
+    }
+    /// The yard of a session, as its host lists it now. The host must be the one that the
+    /// connection was registered for.
+    fn yard_ref(&self, session: &Arc<Session>) -> Result<YardRef, NativeError> {
+        let snapshot = self.snapshot(session)?;
+        let yard = snapshot.owner.yard(&session.current_yard);
+        yard.filter(|yard| Some(yard.key()) == session.yard_key)
+            .map(|yard| YardRef::new(&snapshot.owner, yard))
+            .ok_or_else(|| {
+                NativeError::new(
+                    "yard_unavailable",
+                    "This yard is not in the list of its host. Refresh and try again.",
+                )
+            })
+    }
+    /// Plans a new pairing link, for Orca on this computer or for the clipboard. The confirmation has to
+    /// show [`orca::ENDS`] too.
+    pub fn plan_pairing(
+        self: &Arc<Self>,
+        connection: Option<String>,
+        yard: String,
+        pairing: &Pairing,
+        cancel: &protected::Cancel,
+    ) -> Result<orca::Plan, NativeError> {
+        pairing.require()?;
+        let session = self.session(SessionKey {
+            connection: connection.clone(),
+            yard: Some(yard.clone()),
+        })?;
+        let target = self.yard_ref(&session)?;
+        let plan = self.plan_protected(
+            protected::Request {
+                kind: protected::Kind::PairingLink,
+                connection,
+                yard: Some(yard),
+                command: pairing.command.clone(),
+                arguments: vec![pairing.verb.clone()],
+                chosen: None,
+            },
+            cancel,
+        )?;
+        Ok(orca::Plan {
+            plan: Box::new(plan),
+            target: orca::Target {
+                yard: target,
+                routes: self.routes()?,
+            },
+        })
     }
     /// Whether an owner still runs an operation of this client. Never waits for one.
     pub fn executing(&self) -> bool {

@@ -6,15 +6,20 @@
 //! Names, titles, details and causes can hold text of the host or of an app, so a row shows them
 //! as plain text (`rows::row`), never as markup.
 use crate::checks::CheckState;
+use crate::linking::{After, App, Do};
 use crate::navigator::NavKey;
 use crate::status::{yard_state, YardState};
 use crate::wording::{app, plural, problem};
 use std::time::{Duration, Instant};
+use veranda_lib::access::{Access, Computer};
 use veranda_lib::client::{Part, Setting, YardApps};
+use veranda_lib::connect::checks as connecting;
+use veranda_lib::connect::checks::Repair;
+use veranda_lib::connect::orca::Pairing;
 use veranda_lib::functions::{Function, Subyard};
 use veranda_lib::installed::{Installed, Presence};
 use veranda_lib::integrations::{is_name, Integrations};
-use veranda_lib::local_fleet::LocalYard;
+use veranda_lib::local_fleet::{LocalYard, NativeError};
 use veranda_lib::protocol::{
     AccessStatus, AppKind, AppRoute, ReadinessFreshness, RecordKind, RecordState, ResourceState,
     UnsupportedCode, YardKind,
@@ -36,6 +41,9 @@ const PAUSES: [u64; 5] = [0, 5, 15, 30, 60];
 const OLD_CHECK: &str = "The last check of the yard is old. Choose “Check again”.";
 /// The command that turns a coding tool on and off.
 const INTEGRATION: &str = "integration";
+/// The one that lets a computer in and takes it out.
+const ACCESS: &str = "access";
+const REVOKED: &str = "Apps on that computer cannot log in to this yard any more. A connection that is open now can stay until it ends.";
 
 const STOPPED: &str = "Start the yard to see its apps.";
 const UNKNOWN: &str = "Veranda cannot tell the state of this app.";
@@ -51,6 +59,10 @@ pub struct Plan {
     arguments: Vec<String>,
     ends: Option<String>,
     pub app_change: bool,
+    /// The key that is let in or taken out, as the review shows it.
+    pub fingerprint: Option<String>,
+    /// What goes on by itself when it is done.
+    pub then: Option<After>,
 }
 impl Plan {
     /// For what ends no session.
@@ -61,6 +73,55 @@ impl Plan {
             arguments: arguments.iter().map(|word| (*word).into()).collect(),
             ends: None,
             app_change: false,
+            fingerprint: None,
+            then: None,
+        }
+    }
+    /// Lets a key into the yard under this name.
+    pub fn allow(yard: NavKey, public: &str, fingerprint: &str, label: &str) -> Self {
+        let arguments = ["add", "--key", public, "--label", label];
+        Self::access(yard, &arguments, fingerprint, None)
+    }
+    /// Takes a computer out of it again.
+    fn revoke(facts: &Facts, computer: &Computer) -> Self {
+        let arguments = ["revoke", &computer.fingerprint];
+        // The request does not name the computer, so the review does.
+        let named = format!("{} · {}", computer.label, computer.fingerprint);
+        Self::access(facts.key(), &arguments, &named, Some(REVOKED.into()))
+    }
+    fn access(yard: NavKey, arguments: &[&str], fingerprint: &str, ends: Option<String>) -> Self {
+        Self {
+            yard,
+            command: ACCESS.into(),
+            arguments: arguments.iter().map(|word| (*word).into()).collect(),
+            ends,
+            app_change: true,
+            fingerprint: Some(fingerprint.into()),
+            then: None,
+        }
+    }
+    /// The start that follows the stop of a restart.
+    pub fn restart(yard: NavKey) -> Self {
+        Self {
+            yard,
+            command: "start".into(),
+            arguments: vec![],
+            ends: None,
+            app_change: false,
+            fingerprint: None,
+            then: Some(After::Restarted),
+        }
+    }
+    pub fn then(mut self, then: Option<After>) -> Self {
+        self.then = then;
+        self
+    }
+    /// It ends what Herdr of this computer uses while it is connected.
+    pub fn disturbs(command: &str, arguments: &[String]) -> bool {
+        match command {
+            "stop" | "teardown" => true,
+            HERDR => arguments == ["down"],
+            _ => false,
         }
     }
     /// None if the host does not accept it.
@@ -104,8 +165,20 @@ pub enum Action {
     ShowOperation,
     /// The Overview of the yard.
     ShowProjects,
-    /// Veranda cannot do this yet, so the button is not shown.
-    NotYet,
+    /// Reads the yard and the apps of this computer again.
+    CheckAgain,
+    /// What Veranda does on this computer, maybe after a plan.
+    Do(Do),
+}
+impl Action {
+    /// It needs a host that takes changes now.
+    pub fn changes(&self) -> bool {
+        match self {
+            Self::Plan(_) => true,
+            Self::Do(what) => what.needs_host(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,9 +192,6 @@ impl Button {
             label: label.into(),
             action,
         }
-    }
-    pub fn shown(&self) -> bool {
-        self.action != Action::NotYet
     }
 }
 
@@ -179,6 +249,8 @@ pub struct AppCheck {
     /// Why it did not pass.
     pub cause: Option<String>,
     pub button: Option<Button>,
+    /// For the second place that it can be.
+    pub other: Option<Button>,
 }
 impl AppCheck {
     fn new(id: &str, group: Group, title: impl Into<String>, answer: Answer) -> Self {
@@ -189,6 +261,7 @@ impl AppCheck {
             title: title.into(),
             cause: None,
             button: None,
+            other: None,
         }
     }
     fn cause(mut self, text: impl Into<String>) -> Self {
@@ -219,6 +292,7 @@ pub struct Row {
     in_progress: bool,
     pub detail: Option<String>,
     pub button: Option<Button>,
+    pub other: Option<Button>,
     /// None if nothing runs in the yard for the app, or nothing can.
     pub switch: Option<Switch>,
     pub menu: Vec<Button>,
@@ -237,6 +311,7 @@ impl Row {
             in_progress: false,
             detail: None,
             button: None,
+            other: None,
             switch: None,
             menu: vec![],
             checks: vec![],
@@ -247,6 +322,7 @@ impl Row {
         self.state = state;
         self.sentence = sentence.into();
         self.button = button;
+        self.other = None;
     }
     fn with_checks(mut self, checks: Vec<AppCheck>) -> Self {
         let count = |answer| checks.iter().filter(|check| check.answer == answer).count();
@@ -266,9 +342,15 @@ impl Row {
 /// Whether an app on this computer knows the yard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Link {
-    /// Nobody asked the app.
+    /// The app gave no clear answer.
     #[default]
     Unknown,
+    /// This computer is being looked at.
+    Looking,
+    /// Veranda has not connected it, and did not ask the app.
+    Never,
+    /// Veranda has connected it once, and did not ask the app since.
+    Unasked,
     NotConnected,
     /// The name of the yard in the app.
     Connected(String),
@@ -283,6 +365,25 @@ pub struct Connections {
     pub orca_port: Option<bool>,
     /// The fingerprints of the keys that this computer offers.
     pub keys: Option<Vec<String>>,
+    /// An entry or a way of Veranda for Herdr is there, so it can be taken away.
+    pub ours: bool,
+    /// Without them the page says what the host alone tells.
+    pub herdr_checks: Vec<connecting::Check>,
+    pub orca_checks: Vec<connecting::Check>,
+    /// Why the last start of the yard was refused.
+    pub start_refused: Option<NativeError>,
+    /// What Veranda does on this computer now, and what came of it.
+    pub working: Option<(App, String)>,
+    pub said: Option<(App, String)>,
+}
+impl Connections {
+    fn checks(&self, profile: &str) -> &[connecting::Check] {
+        match App::of(profile) {
+            Some(App::Herdr) => &self.herdr_checks,
+            Some(App::Orca) => &self.orca_checks,
+            None => &[],
+        }
+    }
 }
 
 /// What Veranda itself runs in the yard now, wherever it was started.
@@ -379,6 +480,19 @@ pub struct Page {
     /// Why the apps of the yard are missing in the list.
     pub unread: Option<String>,
     pub tools: Result<Vec<Tool>, String>,
+    pub computers: Result<Vec<Person>, String>,
+    /// What the list of the computers leaves out.
+    pub others: Option<&'static str>,
+}
+
+/// A computer that the yard lets in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub fingerprint: String,
+    pub name: String,
+    pub text: String,
+    /// Takes its access away, or why that is not possible now.
+    pub remove: Result<Plan, String>,
 }
 
 impl Page {
@@ -449,7 +563,46 @@ pub fn page(facts: &Facts) -> Option<Page> {
             .tools
             .value()
             .and_then(|tools| coding_tools(facts, tools)),
+        computers: facts
+            .apps
+            .access
+            .value()
+            .map(|access| computers(facts, access)),
+        others: facts
+            .apps
+            .access
+            .value()
+            .is_ok_and(|access| !access.complete())
+            .then_some("Others can log in too. This list does not name them."),
     })
+}
+
+fn computers(facts: &Facts, access: &Access) -> Vec<Person> {
+    let blocked = power(facts).blocks();
+    let mine = facts.connections.keys.as_deref().unwrap_or_default();
+    let person = |computer: &Computer| {
+        let state = match computer.status {
+            AccessStatus::Active => None,
+            AccessStatus::Stale => Some("Works only from an earlier address of the host."),
+            AccessStatus::Changed => Some("Its entry was changed in the yard."),
+            AccessStatus::Unknown(_) => Some("Veranda cannot tell whether it can log in."),
+        };
+        let here = mine
+            .contains(&computer.fingerprint)
+            .then_some("This computer.");
+        let said = here.into_iter().chain(state).map(str::to_owned);
+        let text = said.chain([computer.fingerprint.clone()]);
+        Person {
+            fingerprint: computer.fingerprint.clone(),
+            name: computer.label.clone(),
+            text: text.collect::<Vec<_>>().join(" "),
+            remove: match blocked {
+                Some(reason) => Err(reason.into()),
+                None => Ok(Plan::revoke(facts, computer)),
+            },
+        }
+    };
+    access.computers.iter().map(person).collect()
 }
 
 /// Other services of a yard are part of its environments.
@@ -541,7 +694,7 @@ fn power(facts: &Facts) -> Power {
     match operation.command {
         "start" => Power::Starting,
         // These change one app or tool and leave the rest as it is.
-        INTEGRATION if now == Power::Running => now,
+        INTEGRATION | ACCESS if now == Power::Running => now,
         _ if of_an_app && now == Power::Running => now,
         _ => Power::Changing,
     }
@@ -635,6 +788,11 @@ fn not_running(facts: &Facts, power: Power, row: &mut Row) -> bool {
     row.in_progress =
         facts.operation.is_some() && matches!(power, Power::Changing | Power::Starting);
     row.says(state, sentence, start);
+    if power == Power::Stopped && facts.connections.start_refused.is_some() {
+        let gone = "The yard could not be started. It may be gone.";
+        row.says(CheckState::Attention, gone, row.button.clone());
+        row.other = Some(Button::new("Refresh", Action::CheckAgain));
+    }
     true
 }
 
@@ -738,7 +896,7 @@ fn service(facts: &Facts, resource: &Resource) -> Row {
     if position == Some(false) {
         row = off(facts, resource, &here, row);
     } else {
-        row.menu = menu(resource, &here);
+        row.menu = menu(facts, resource, &here);
         let checks = service_checks(facts, resource, &name, &here);
         judge(facts, resource, &here, &checks, &mut row);
         row = row.with_checks(checks);
@@ -875,18 +1033,128 @@ fn has_known_kind(resource: &Resource) -> bool {
         .is_some_and(|client| !matches!(client.kind, AppKind::Unknown(_)))
 }
 
-fn menu(resource: &Resource, here: &Here) -> Vec<Button> {
+fn menu(facts: &Facts, resource: &Resource, here: &Here) -> Vec<Button> {
     let mut menu = vec![];
-    if has_known_kind(resource) {
-        menu.push(Button::new(
-            "Connect a phone or another computer…",
-            Action::NotYet,
-        ));
-        if matches!(here.link, Link::Connected(_)) {
-            menu.push(Button::new("Disconnect this computer…", Action::NotYet));
-        }
+    let Some(app) = App::of(&resource.profile).filter(|_| has_known_kind(resource)) else {
+        return menu;
+    };
+    if app == App::Herdr || through_tailscale(resource) {
+        let label = "Connect a phone or another computer…";
+        menu.push(Button::new(label, Action::Do(Do::Device(app))));
+    }
+    let ours =
+        matches!(here.link, Link::Connected(_)) || app == App::Herdr && facts.connections.ours;
+    if ours {
+        let label = "Disconnect this computer…";
+        menu.push(Button::new(label, Action::Do(Do::Disconnect(app))));
     }
     menu
+}
+fn through_tailscale(resource: &Resource) -> bool {
+    let client = resource.client.as_ref();
+    let endpoint = client.and_then(|client| client.endpoint.as_ref());
+    endpoint.is_some_and(|endpoint| endpoint.route == AppRoute::Tailscale)
+}
+
+/// The button of a repair. None where the page has it elsewhere.
+fn repair(facts: &Facts, resource: &Resource, app: App, repair: &Repair) -> Option<Button> {
+    let does = |label: &str, what| Some(Button::new(label, Action::Do(what)));
+    match repair {
+        Repair::StartYard | Repair::StartApp | Repair::RefreshProjects => None,
+        Repair::Refresh => Some(Button::new("Refresh", Action::CheckAgain)),
+        Repair::Reconnect => Some(Button::new("Reconnect", Action::CheckAgain)),
+        Repair::RestartYard => {
+            let mut plan = Plan::new(facts, "stop", &[]).then(Some(After::Start));
+            plan.ends = Some(connecting::WORK_ENDS.into());
+            Some(Button::new("Restart yard…", Action::Plan(plan)))
+        }
+        Repair::Reconcile => Some(Button::new(
+            "Apply settings…",
+            Action::Plan(Plan::new(facts, "init", &[])),
+        )),
+        Repair::CreateKey => does("Create key", Do::CreateKey),
+        Repair::AllowComputer => does("Allow computer…", Do::Allow),
+        Repair::UseKey(key) => does("Use the other key…", Do::UseKey(key.clone())),
+        Repair::Connect => {
+            let can =
+                app == App::Herdr || through_tailscale(resource) && pairing(resource).is_some();
+            can.then(|| does("Connect", Do::Connect(app))).flatten()
+        }
+        Repair::EndHerdrService => does("End service…", Do::EndService),
+        Repair::RemoveMachine(own) => does("Remove entry…", Do::RemoveMachine(own.clone())),
+        Repair::RemoveServer(own) => does("Remove entry…", Do::RemoveServer(own.clone())),
+    }
+}
+
+/// The request for a pairing link, if the host plans it.
+pub fn pairing(resource: &Resource) -> Option<Pairing> {
+    let client = resource.client.as_ref();
+    let client = client.filter(|client| client.kind == AppKind::PairingLink)?;
+    Some(Pairing {
+        command: resource.command.clone(),
+        verb: client.verb.clone()?,
+        route: client
+            .endpoint
+            .as_ref()
+            .map(|endpoint| endpoint.route.as_str().to_owned()),
+    })
+}
+
+/// What this computer and the yard say about each other, as lines of the page.
+fn connections(facts: &Facts, resource: &Resource, app: App, link: &Link) -> Vec<AppCheck> {
+    use connecting::Id;
+    let name = app.name();
+    let untaken = matches!(link, Link::Never | Link::NotConnected | Link::Looking);
+    let line = |check: &connecting::Check| {
+        let (id, group, title) = match check.id {
+            Id::KeyAccepted => ("key", Group::Route, KEY.to_owned()),
+            Id::AddressReachable if app == App::Orca => {
+                ("port", Group::Route, format!("Connection to {name}"))
+            }
+            Id::AddressReachable => ("address", Group::Route, "Login to the yard".into()),
+            Id::YardKnown if app == App::Orca => {
+                ("link", Group::InTheApp, format!("Pairing with {name}"))
+            }
+            Id::YardKnown => ("link", Group::InTheApp, format!("Yard listing in {name}")),
+            Id::NoOldEntry => ("old", Group::InTheApp, "Entries of earlier yards".into()),
+            // The host tells both, and the page has them already.
+            Id::Running | Id::ProjectsVisible => return None,
+        };
+        let button = |wanted: &Option<Repair>| {
+            let wanted = wanted.as_ref()?;
+            repair(facts, resource, app, wanted)
+        };
+        // A step that the user has not taken is no problem, and what comes after it waits.
+        let waits = match check.id {
+            Id::KeyAccepted => check.answer == connecting::Answer::Unknown,
+            Id::AddressReachable => {
+                app == App::Herdr && check.answer == connecting::Answer::Unknown
+            }
+            Id::YardKnown => check.repair == Some(Repair::Connect) || *link == Link::Never,
+            Id::NoOldEntry => check.answer == connecting::Answer::Unknown,
+            _ => false,
+        };
+        let answer = match check.answer {
+            _ if *link == Link::Looking => Answer::Waiting,
+            _ if untaken && waits => Answer::Waiting,
+            connecting::Answer::Passed => Answer::Passed,
+            connecting::Answer::Failed => Answer::Failed,
+            connecting::Answer::Unknown => Answer::Unknown,
+        };
+        let mut line = AppCheck::new(id, group, title, answer);
+        if answer != Answer::Passed {
+            let entry = check.entry.as_ref();
+            let entry = entry.map(|entry| format!(" Its name there is “{entry}”."));
+            let cause = check.cause.unwrap_or(UNKNOWN);
+            line = line
+                .cause(format!("{cause}{}", entry.unwrap_or_default()))
+                .button(button(&check.repair));
+            line.other = button(&check.other);
+        }
+        Some(line)
+    };
+    let checks = facts.connections.checks(&resource.profile);
+    checks.iter().filter_map(line).collect()
 }
 
 fn installed(name: &str, here: &Here) -> AppCheck {
@@ -910,8 +1178,9 @@ fn installed(name: &str, here: &Here) -> AppCheck {
 }
 
 /// Whether the yard accepts a key of this computer.
+const KEY: &str = "Key of this computer";
 fn key(facts: &Facts) -> AppCheck {
-    let title = "Key of this computer";
+    let title = KEY;
     let check = |answer| AppCheck::new("key", Group::Route, title, answer);
     let unknown = |cause: &str| check(Answer::Unknown).cause(cause);
     let access = match facts.apps.access.value() {
@@ -937,7 +1206,11 @@ fn key(facts: &Facts) -> AppCheck {
     } else if access.complete() {
         check(Answer::Failed)
             .cause("The key of this computer is missing in this yard.")
-            .button(Some(Button::new("Allow this computer…", Action::NotYet)))
+            .button(Some(if keys.is_empty() {
+                Button::new("Create key", Action::Do(Do::CreateKey))
+            } else {
+                Button::new("Allow computer…", Action::Do(Do::Allow))
+            }))
     } else {
         unknown("Some accepted keys are missing from the list.")
     }
@@ -1083,13 +1356,25 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
     checks.append(&mut of_the_yard);
 
     checks.append(&mut take(Group::Route));
+    let app = App::of(&resource.profile);
+    let mut between = app.map_or(vec![], |app| connections(facts, resource, app, here.link));
+    let asked = !between.is_empty();
+    let in_app = between
+        .iter()
+        .position(|check| check.group == Group::InTheApp);
+    let in_app = between.split_off(in_app.unwrap_or(between.len()));
     // A yard on this computer is opened with the key of its own Subyard, which is in no list.
-    if machine && facts.connection.is_some() {
+    if machine && asked {
+        checks.append(&mut between);
+    } else if machine && facts.connection.is_some() {
         checks.push(key(facts));
     }
     let mut reachable = true;
     if pairing {
-        let [address, port] = tailscale(facts, resource, name, up);
+        let [address, mut port] = tailscale(facts, resource, name, up);
+        if address.answer == Answer::Passed && up {
+            port = between.pop().unwrap_or(port);
+        }
         reachable = address.answer != Answer::Failed && port.answer != Answer::Failed;
         checks.extend([address, port]);
     }
@@ -1097,7 +1382,11 @@ fn service_checks(facts: &Facts, resource: &Resource, name: &str, here: &Here) -
     checks.append(&mut take(Group::InTheApp));
     if machine || pairing {
         let ready = up && reachable && here.presence != Presence::NotFound;
-        checks.push(link(name, here, machine, ready));
+        if asked && ready {
+            checks.extend(in_app);
+        } else {
+            checks.push(link(name, here, machine, ready));
+        }
         let connected = ready && matches!(here.link, Link::Connected(_));
         let title = format!("Projects in {name}");
         let projects = |answer| AppCheck::new("projects", Group::InTheApp, title, answer);
@@ -1155,8 +1444,8 @@ fn link(name: &str, here: &Here, machine: bool, ready: bool) -> AppCheck {
         _ if !ready => check(Answer::Waiting),
         Link::Connected(_) => check(Answer::Passed),
         // A step that the user has not taken is no problem.
-        Link::NotConnected => check(Answer::Waiting),
-        Link::Unknown => check(Answer::Unknown).cause(format!(
+        Link::NotConnected | Link::Never | Link::Looking => check(Answer::Waiting),
+        Link::Unknown | Link::Unasked => check(Answer::Unknown).cause(format!(
             "Veranda cannot tell whether {name} on this computer knows this yard."
         )),
     }
@@ -1179,6 +1468,19 @@ fn judge(facts: &Facts, resource: &Resource, here: &Here, checks: &[AppCheck], r
         return; // The row says from the beginning that nobody knows.
     }
     let ready = "Ready in this yard. ";
+    let app = App::of(&resource.profile);
+    let of_app = |said: &Option<(App, String)>| {
+        let (for_app, text) = said.as_ref()?;
+        (Some(*for_app) == app).then(|| text.clone())
+    };
+    // Letting this computer in is a part of connecting.
+    let stuck = ["key", "address", "link", "old"].into_iter();
+    let stuck = stuck.filter_map(failed).find(|check| {
+        let action = check.button.as_ref().map(|button| &button.action);
+        let first = matches!(here.link, Link::Never | Link::NotConnected);
+        !(first && matches!(action, Some(Action::Do(Do::Allow | Do::Connect(_)))))
+    });
+    row.detail = of_app(&facts.connections.said);
     let wrong = checks.iter().find(|check| check.id.starts_with("finding:"));
     if let Some(finding) = wrong {
         row.detail.clone_from(&finding.cause);
@@ -1190,12 +1492,30 @@ fn judge(facts: &Facts, resource: &Resource, here: &Here, checks: &[AppCheck], r
         says(row, missing, ready);
     } else if let Some(address) = failed("tailscale").or_else(|| failed("port")) {
         says(row, address, "");
-    } else if *here.link == Link::NotConnected {
-        let sentence = format!("{ready}Not connected to {name} on this computer yet.");
-        let connect = Button::new("Connect", Action::NotYet);
-        row.says(CheckState::Attention, sentence, Some(connect));
-    } else if let Some(key) = failed("key") {
-        says(row, key, "");
+    } else if let Some(now) = of_app(&facts.connections.working) {
+        row.says(CheckState::Info, now, None);
+    } else if *here.link == Link::Looking {
+        row.says(
+            CheckState::Info,
+            format!("{ready}Looking at {name} on this computer…"),
+            None,
+        );
+    } else if let Some(check) = stuck {
+        says(row, check, "");
+        row.other.clone_from(&check.other);
+    } else if matches!(here.link, Link::Never | Link::NotConnected) {
+        let sentence = if *here.link == Link::Never {
+            format!("{ready}Veranda has not connected it to {name} on this computer yet.")
+        } else {
+            format!("{ready}Not connected to {name} on this computer yet.")
+        };
+        let offered = app.filter(|app| *app == App::Herdr || pairing(resource).is_some());
+        let connect = offered.map(|app| Button::new("Connect", Action::Do(Do::Connect(app))));
+        row.says(CheckState::Attention, sentence, connect);
+    } else if *here.link == Link::Unasked {
+        let sentence = format!("{ready}Veranda connected it to {name} on this computer before.");
+        let look = Button::new(format!("Check {name}"), Action::Do(Do::Look));
+        row.says(CheckState::Info, sentence, Some(look));
     } else if let Link::Connected(known) = here.link {
         let projects = match facts.yard.projects.len() {
             0 => "no projects yet".into(),
@@ -1215,12 +1535,19 @@ fn judge(facts: &Facts, resource: &Resource, here: &Here, checks: &[AppCheck], r
         } else {
             CheckState::Unknown
         };
-        let open = Button::new(format!("Open {name}"), Action::NotYet);
-        row.says(state, sentence, Some(open));
+        let open = app.map(|app| Button::new(format!("Open {name}"), Action::Do(Do::Open(app))));
+        row.says(state, sentence, open);
     } else {
-        let sentence =
-            format!("{ready}Veranda cannot tell whether {name} on this computer is connected.");
-        row.says(CheckState::Unknown, sentence, None);
+        // What the app answered says more than that it is unclear.
+        let link = checks.iter().find(|check| check.id == "link");
+        let link = link.filter(|_| !facts.connections.checks(&resource.profile).is_empty());
+        let (cause, button) = link.map_or((None, None), |link| {
+            (link.cause.clone(), link.button.clone())
+        });
+        let cause = cause.unwrap_or_else(|| {
+            format!("Veranda cannot tell whether {name} on this computer is connected.")
+        });
+        row.says(CheckState::Unknown, format!("{ready}{cause}"), button);
     }
 }
 
@@ -1365,6 +1692,8 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
                             arguments,
                             ends: None,
                             app_change: true,
+                            fingerprint: None,
+                            then: None,
                         }
                     })
                     .map_err(|_| UNKNOWN_TOOL.to_owned()),
@@ -1382,29 +1711,40 @@ fn tool(facts: &Facts, tools: &Integrations, name: &str, power: Power) -> Tool {
 
 /// Only an unambiguous reading can settle a completed switch operation.
 pub fn matches_change(apps: &YardApps, command: &str, arguments: &[String]) -> Option<bool> {
-    match arguments {
-        [verb, name] if command == INTEGRATION && matches!(verb.as_str(), "enable" | "disable") => {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        [verb @ ("enable" | "disable"), name] if command == INTEGRATION => {
             let tools = apps.tools.value().ok()?;
+            let has = |names: &[String]| names.iter().any(|one| one == name);
             if verb == "disable" {
-                return Some(!tools.requested().contains(name));
+                return Some(!has(tools.requested()));
             }
-            let on = tools.effective().contains(name);
-            if !tools.allowed() || (!on && tools.requested().contains(name)) {
+            let on = has(tools.effective());
+            if !tools.allowed() || (!on && has(tools.requested())) {
                 return None;
             }
             Some(on)
+        }
+        ["add", "--key", _, "--label", label] if command == ACCESS => {
+            let mut computers = apps.access.value().ok()?.computers.iter();
+            let active = |one: &Computer| one.status == AccessStatus::Active;
+            Some(computers.any(|one| one.label == *label && active(one)))
+        }
+        ["revoke", fingerprint] if command == ACCESS => {
+            let mut computers = apps.access.value().ok()?.computers.iter();
+            Some(!computers.any(|one| one.fingerprint == *fingerprint))
         }
         [verb] => {
             let list = apps.resources.value().ok()?;
             let mut matching = list
                 .resources
                 .iter()
-                .filter(|r| r.command == command && (r.shutdown == *verb || r.bring_up == *verb));
+                .filter(|r| r.command == command && (r.shutdown == verb || r.bring_up == verb));
             let resource = matching.next()?;
             if !list.running || matching.next().is_some() {
                 return None;
             }
-            Some(position(resource)? == (resource.bring_up == *verb))
+            Some(position(resource)? == (resource.bring_up == verb))
         }
         _ => None,
     }

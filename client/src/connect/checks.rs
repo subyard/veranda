@@ -215,6 +215,11 @@ fn waiting(running: Running, checks: Vec<Check>) -> Vec<Check> {
         .collect()
 }
 
+/// The key of the way. It can still be in a file that Veranda does not look at, or in no agent now.
+pub const KEY_NOT_FOUND: &str =
+    "Veranda does not find the key of this connection on this computer.";
+pub const NO_KEY: &str = "This computer has no SSH key that Veranda can use.";
+
 fn key_accepted(facts: &HerdrFacts) -> Check {
     let id = Id::KeyAccepted;
     match facts.login {
@@ -234,24 +239,18 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
         (None, None) => return unknown(id, "Veranda has not looked for an SSH key.", None),
         (None, Some(_)) => match offered {
             Some(key) => &key.fingerprint,
-            None => {
-                return failed(
-                    id,
-                    "This computer has no SSH key that Veranda can use.",
-                    Repair::CreateKey,
-                )
-            }
+            None => return failed(id, NO_KEY, Repair::CreateKey),
         },
     };
     let access = facts
         .listed
         .map_or(Access::Unknown, |listed| listed.access(fingerprint));
     let refused = matches!(facts.login, Some(Ok(Login::KeyRefused)));
-    // A key that is not here any more cannot be let in.
+    // A key that is not found cannot be let in.
     let here = facts.keys.is_none_or(|keys| keys.has(fingerprint));
-    let allow = || match here {
-        true => Repair::AllowComputer,
-        false => Repair::CreateKey,
+    let let_in = |cause| match here {
+        true => failed(id, cause, Repair::AllowComputer),
+        false => failed(id, KEY_NOT_FOUND, Repair::CreateKey),
     };
     match access {
         Access::Stale => failed(
@@ -259,26 +258,14 @@ fn key_accepted(facts: &HerdrFacts) -> Check {
             "The address of the server has changed, so the yard refuses the key of this computer.",
             Repair::Reconcile,
         ),
-        Access::Changed => failed(
-            id,
-            "Someone changed the entry of this computer in the yard.",
-            allow(),
-        ),
-        Access::NotListed => failed(
-            id,
-            "The yard does not accept the key of this computer yet.",
-            allow(),
-        ),
+        Access::Changed => let_in("Someone changed the entry of this computer in the yard."),
+        Access::NotListed => let_in("The yard does not accept the key of this computer yet."),
         Access::Active if refused => failed(
             id,
             "The yard lists the key of this computer but refused it. The key may be locked, or missing in the SSH agent.",
             None,
         ),
-        Access::Unknown if refused => failed(
-            id,
-            "The yard refused the key of this computer.",
-            allow(),
-        ),
+        Access::Unknown if refused => let_in("The yard refused the key of this computer."),
         Access::Active => unknown(
             id,
             "The yard lists the key of this computer. A login was not possible yet.",

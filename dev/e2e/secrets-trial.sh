@@ -77,8 +77,12 @@ as "$desk" ssh-keygen -q -t ed25519 -N '' -f "/home/$desk/.ssh/id_ed25519"
 install -m 0600 -o "$host" "/home/$desk/.ssh/id_ed25519.pub" "$home/.ssh/authorized_keys"
 as "$desk" ssh-agent -a "/home/$desk/agent" >/dev/null
 as "$desk" ssh-add -q "/home/$desk/.ssh/id_ed25519"
+# The images give every login the configuration folder of the runner's own account.
+grep -o '^[A-Z_]*=' /etc/environment | grep -i 'xdg\|home' || true
+sed -i '/^XDG_/d' /etc/environment
 systemctl start ssh
 printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" >"/home/$desk/.ssh/known_hosts"
+chown "$desk" "/home/$desk/.ssh/known_hosts"
 loginctl enable-linger "$host"
 as "$desk" python3 -I - "$files" <<'PY'
 import os, pathlib, secrets, subprocess, sys

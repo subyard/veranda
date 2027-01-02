@@ -83,6 +83,24 @@ impl Action {
     }
 }
 
+/// What a host that joins has now and afterwards; `some` are the yards, if it is not every one.
+pub fn changes(
+    setting: &Reading,
+    before: Option<&SettingValue>,
+    after: &SettingValue,
+    some: Option<&Vec<String>>,
+) -> String {
+    let (now, then) = (of(Some(setting), before), of(Some(setting), Some(after)));
+    let text = match setting.adds_up {
+        true => format!("{then} is added to what it has now: {now}"),
+        false => format!("{now} now, {then} afterwards"),
+    };
+    match some {
+        Some(names) => format!("{text} ({})", yards(names)),
+        None => text,
+    }
+}
+
 /// The sentences of a host's row, the most important one first.
 pub fn cell(cell: &Cell) -> Vec<String> {
     let host = match cell.host.0 {

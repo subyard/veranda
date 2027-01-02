@@ -1,4 +1,5 @@
 //! Rows, their action and the words, each from plain answers of hosts.
+use super::joining::{connect, joins, Joined, Repository, Untold};
 use super::plan::*;
 use super::state::*;
 use super::texts;
@@ -1212,4 +1213,123 @@ fn a_host_that_is_lost_shows_what_it_had() {
     assert!(host.read().is_none() && host.earlier().is_some());
     assert!(!host.answered(number, Ok(shared())));
     assert_eq!(texts::standing(&host), "Away.");
+}
+
+#[test]
+fn a_connection_says_whether_the_repository_is_empty() {
+    let start = connect(ADDRESS, Repository::Empty);
+    assert_eq!(start.arguments, ["sync", "connect", ADDRESS, "--init"]);
+    assert_eq!(start.connects(), Some((ADDRESS, Repository::Empty)));
+    let join = connect(ADDRESS, Repository::HasList);
+    assert_eq!(join.arguments, ["sync", "connect", ADDRESS]);
+    assert_eq!(join.connects(), Some((ADDRESS, Repository::HasList)));
+    assert!(start.publishes() && join.publishes());
+    assert_eq!(take_shared().connects(), None);
+}
+
+#[test]
+fn a_host_that_joins_is_told_every_value_that_changes() {
+    use Place::*;
+    let fresh = |layers: &[(Place, &str)]| {
+        let mut member = read(vec![yard("default", layers)]);
+        member.host_id = "member".into();
+        member.server = Server::Answered(News {
+            complete: true,
+            ..News::default()
+        });
+        member
+    };
+    let member = fresh(&[(Default, "off"), (Shared, "prompt")]);
+    let texts = |told: &Joined| -> Vec<String> {
+        let changes = told.changes.iter();
+        changes.map(|change| change.text.clone()).collect()
+    };
+    let host = |yards| read(yards);
+    // Only the yard without a value of its own changes.
+    let two = host(vec![
+        yard("a", &[(Default, "off")]),
+        yard("b", &[(Default, "off"), (SavedForYard, "no")]),
+    ]);
+    let told = joins(&two, &member).unwrap();
+    assert_eq!(texts(&told), ["off now, prompt afterwards (yard a)"]);
+    assert_eq!((told.changes[0].yards.len(), told.hides.len()), (1, 1));
+    // The same value is no change, whatever place it comes from.
+    for layers in [
+        &[(Default, "prompt")][..],
+        &[(Default, "off"), (SavedForHost, "prompt")],
+    ] {
+        let told = joins(&host(vec![yard("a", layers)]), &member).unwrap();
+        assert_eq!(told, Joined::default());
+    }
+    let plain = || host(vec![yard("a", &[(Default, "off")])]);
+    let unset = fresh(&[(Default, "off"), (SavedForHost, "prompt")]);
+    assert_eq!(joins(&plain(), &unset), Ok(Joined::default()));
+
+    // A value that waits for the other host arrives at once.
+    let waits = |complete, value: Option<&str>| {
+        let mut member = member.clone();
+        let change = WaitingChange {
+            time: String::new(),
+            host: None,
+            shared: [(NAME.to_owned(), value.map(text))].into(),
+            own: std::collections::BTreeSet::new(),
+        };
+        member.server = Server::Answered(News {
+            behind: 1,
+            complete,
+            changes: vec![change],
+            ..News::default()
+        });
+        member
+    };
+    let told = joins(&plain(), &waits(true, Some("later"))).unwrap();
+    assert_eq!(texts(&told), ["off now, later afterwards"]);
+    assert_eq!(joins(&plain(), &waits(true, None)), Ok(Joined::default()));
+    assert_eq!(joins(&plain(), &waits(false, None)), Err(Untold::Behind));
+
+    // Values that add up hide nothing.
+    let mut adds = host(vec![yard("a", &[(SavedForHost, "one")])]);
+    let settings = adds.yards[0].settings.as_mut().unwrap();
+    settings.get_mut(NAME).unwrap().adds_up = true;
+    let told = joins(&adds, &member).unwrap();
+    assert_eq!(texts(&told), ["prompt is added to what it has now: one"]);
+
+    // A value that is not shown in full can be another one.
+    let mut hidden = plain();
+    let settings = hidden.yards[0].settings.as_mut().unwrap();
+    settings.get_mut(NAME).unwrap().value = Some(SettingValue::Hidden);
+    assert_eq!(joins(&hidden, &member).unwrap().changes.len(), 1);
+}
+
+#[test]
+fn what_cannot_be_told_of_a_host_that_joins_is_said() {
+    let host = read(vec![yard("a", &[(Place::Default, "off")])]);
+    let mut member = host.clone();
+    member.server = Server::Answered(News::default());
+    let same = Err(Untold::SameId("sample".into()));
+    assert_eq!(joins(&host, &member), same);
+    member.host_id = "member".into();
+    assert_eq!(joins(&host, &member), Ok(Joined::default()));
+    // The other host has an older Subyard without the setting.
+    let mut older = member.clone();
+    older.yards[0].settings = Ok(Default::default());
+    assert_eq!(joins(&host, &older).unwrap().unknown.len(), 1);
+    for spoil in [
+        (|it| it.kept = true) as Change,
+        |it| it.server = Server::NotAsked,
+        |it| {
+            if let Ok(Link::Connected(copy)) = &mut it.link {
+                copy.unsent = true;
+            }
+        },
+    ] {
+        let mut member = member.clone();
+        spoil(&mut member);
+        assert_eq!(joins(&host, &member), Err(Untold::Behind));
+    }
+    let mut unread = host.clone();
+    unread.yards[0].settings = Err("no answer".into());
+    assert_eq!(joins(&unread, &member), Err(Untold::Yard("a".into())));
+    unread.yards.clear();
+    assert_eq!(joins(&unread, &member), Err(Untold::NoYard));
 }

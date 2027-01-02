@@ -128,6 +128,8 @@ pub struct Root {
     /// The stream takes a value that the host stores.
     pub secret: Option<Value>,
 }
+/// A command with its arguments.
+pub type Request = (String, Vec<String>);
 /// The value that an operation stores.
 pub struct Value {
     pub sheet: Sheet,
@@ -137,6 +139,8 @@ pub struct Value {
     pub source: Option<Source>,
     /// How often the host was asked about it.
     pub looks: u64,
+    /// The operation that makes the host use it, if storing it does not.
+    pub next: Option<Request>,
 }
 
 /// The plan type is generic only so the state transitions can be unit tested
@@ -614,6 +618,11 @@ impl<P> Operation<P> {
         let value = self.root.secret.as_ref().filter(|_| stored)?;
         value.source.as_ref().filter(|source| source.can_go())
     }
+    /// What makes the host use the value that it has stored, whatever its list shows now.
+    pub fn put_in_use(&self) -> Option<&Request> {
+        let stored = self.outcome == Some(Outcome::Completed) && self.finding.is_some();
+        self.root.secret.as_ref().filter(|_| stored)?.next.as_ref()
+    }
     /// The file is gone, or another one stands in its place.
     pub fn forget_source(&mut self) {
         if let Some(value) = self.root.secret.as_mut() {
@@ -820,8 +829,10 @@ impl<P> Operation<P> {
             );
         }
         said.extend(self.left_to_do());
+        said.extend(self.put_in_use().map(|_| secret::EARLIER.to_owned()));
         said.extend(self.source().map(Source::left));
-        let left = self.follow_ups.iter().any(|next| next.needs_user(place));
+        let left = self.put_in_use().is_some()
+            || self.follow_ups.iter().any(|next| next.needs_user(place));
         Bar {
             icon: if left && icon == Icon::Ok {
                 Icon::Attention
@@ -834,6 +845,7 @@ impl<P> Operation<P> {
                 .source()
                 .map(|_| Button::DeleteFile)
                 .iter()
+                .chain(self.put_in_use().map(|_| &Button::PutInUse))
                 .chain(buttons)
                 .map(|button| (*button, None))
                 .collect(),
@@ -1287,10 +1299,12 @@ pub enum Button {
     Update,
     /// Deletes the file that had the stored value.
     DeleteFile,
+    /// Plans what makes the host use the stored value.
+    PutInUse,
     Dismiss,
 }
 impl Button {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Review,
         Self::ReviewAgain,
         Self::EnterPassword,
@@ -1301,6 +1315,7 @@ impl Button {
         Self::Repository,
         Self::Update,
         Self::DeleteFile,
+        Self::PutInUse,
         Self::Dismiss,
     ];
     pub fn label(self) -> &'static str {
@@ -1315,6 +1330,7 @@ impl Button {
             Self::Repository => "Repository",
             Self::Update => "Update Subyard",
             Self::DeleteFile => "Delete file…",
+            Self::PutInUse => secret::PUT_IN_USE,
             Self::Dismiss => "Dismiss",
         }
     }

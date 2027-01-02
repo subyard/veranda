@@ -3,6 +3,7 @@
 use crate::client::{required, Client, OperationPlan, Part};
 use crate::functions::{Function, Subyard, Unavailable};
 use crate::local_fleet::NativeError;
+use crate::profile_setup::Operation;
 use crate::protected::{self, Cancel, Kind};
 use crate::protocol::{PostQuantum, SyncFailure, MAX_ARRAY_ITEMS};
 use crate::transport;
@@ -180,6 +181,17 @@ impl Credential {
         let mut heads: Vec<_> = self.heads.iter().collect();
         heads.sort();
         heads
+    }
+    /// The operation that hands the stored value to what uses it on the host. Subyard writes such a
+    /// value to a file, and a replacement leaves that file as it was. No answer tells whether the
+    /// file has the stored value, so this can always be asked for.
+    pub fn put_in_use(&self) -> Option<Operation> {
+        let used = self.consumer != "none" && self.replaceable().is_ok();
+        let named = transport::identity(&self.zone) && !self.zone.starts_with('-');
+        (used && named).then(|| {
+            let arguments = vec!["materialize".into(), self.zone.clone()];
+            ("keys".into(), arguments)
+        })
     }
     /// Why its value cannot be replaced here.
     pub fn replaceable(&self) -> Result<(), &'static str> {
@@ -552,6 +564,14 @@ impl Purpose {
         match self.origin.change {
             Change::Add(_) => &self.origin.before,
             Change::Replace(_) => &[],
+        }
+    }
+    /// What is left to do after a replacement, see [`Credential::put_in_use`]. A new secret of
+    /// Veranda is used by nothing on the host.
+    pub fn put_in_use(&self) -> Option<Operation> {
+        match self.origin.change {
+            Change::Add(_) => None,
+            Change::Replace(_) => self.origin.before.first()?.put_in_use(),
         }
     }
     /// What the list shows of the change now. Blocks.

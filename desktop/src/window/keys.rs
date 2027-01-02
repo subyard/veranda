@@ -7,8 +7,9 @@ use gtk::{gio, Orientation};
 use std::cell::RefCell;
 use std::rc::Rc;
 use subyard_veranda::checks::Known;
+use subyard_veranda::operation::Request;
 use subyard_veranda::repository::{known_row, peer_row, secret_rows, sync_notes, KeyRow};
-use subyard_veranda::secret::{own_row, secret_row, with_identity};
+use subyard_veranda::secret::{own_row, secret_row, with_identity, PUT_IN_USE};
 use subyard_veranda::sections::Gate;
 use subyard_veranda::state::Scope;
 use subyard_veranda::status::Icon;
@@ -270,6 +271,15 @@ impl KeysPage {
                     sender.send(Action::Plan(scope, "keys".into(), arguments));
                 }
             });
+            let (sender, scope, next) =
+                (self.sender.clone(), self.scope.clone(), line.next.clone());
+            line.put_in_use.connect_clicked(move |_| {
+                if let Some((scope, (command, arguments))) =
+                    scope.borrow().clone().zip(next.borrow().clone())
+                {
+                    sender.send(Action::Plan(scope, command, arguments));
+                }
+            });
             line
         });
         self.secrets.list.set_visible(!credentials.is_empty());
@@ -277,6 +287,11 @@ impl KeysPage {
             let (row, replaceable) = secret_row(credential);
             line.line.set(Some(row.icon), &row.title, &row.detail);
             set_name(&line.replace, &format!("Replace {}", row.title));
+            set_name(&line.put_in_use, &format!("Put {} in use", row.title));
+            let next = credential.put_in_use();
+            line.put_in_use.set_visible(next.is_some());
+            *line.next.borrow_mut() = next;
+            allow(&line.put_in_use, object.changes, current);
             let gate = match replaceable {
                 Err(reason) if gate.open => Gate {
                     open: false,
@@ -290,10 +305,12 @@ impl KeysPage {
     }
 }
 
-/// A stored secret, whose value can be replaced.
+/// A stored secret, whose value can be replaced and handed to what uses it on the host.
 struct SecretLine {
     line: Line,
     replace: gtk::Button,
+    put_in_use: gtk::Button,
+    next: Rc<RefCell<Option<Request>>>,
 }
 impl Row for SecretLine {
     fn root(&self) -> &gtk::Widget {
@@ -305,8 +322,16 @@ impl SecretLine {
         let line = Line::new();
         let replace = gtk::Button::with_label("Replace…");
         replace.set_valign(gtk::Align::Center);
+        let put_in_use = gtk::Button::with_label(PUT_IN_USE);
+        put_in_use.set_valign(gtk::Align::Center);
+        line.row.add_suffix(&put_in_use);
         line.row.add_suffix(&replace);
-        Self { line, replace }
+        Self {
+            line,
+            replace,
+            put_in_use,
+            next: Rc::default(),
+        }
     }
 }
 

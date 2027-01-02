@@ -187,14 +187,14 @@ driver ask default staging
 on_host '.local/bin/yard keys status; .local/bin/yard check --json | jq -c ".. | objects | select((.id? // .code? // .name? // \"\") | tostring | test(\"key|cred|consumer\"))"' 2>&1 | head -n 40 || true
 driver question default
 driver progress default
-driver operation default materialize
+driver put-in-use github-app
 compare connection "$files/second.pem" "$app" "$installation"
 driver ask default global
 on_host '.local/bin/yard keys status' 2>&1 | head -n 40 || true
 broker
 driver replace github-app "$files/first-no-break.pem"
 old_key_stays "$files/first-no-break.pem"
-driver operation default materialize
+driver put-in-use github-app
 compare connection "$files/first-no-break.pem" "$app" "$installation"
 
 part 'Points 2 and 11: off'

@@ -279,6 +279,30 @@ fn only_one_active_version_is_replaced_and_a_bad_name_is_not_sent() {
     assert!(Setup::of_request("profile", &["setup".into(), "github".into()]).is_none());
 }
 
+/// Whatever the secret is called: the host tells that something uses it.
+#[test]
+fn a_replaced_secret_that_the_host_uses_names_the_operation_that_hands_it_over() {
+    let fixture = ManagerFixture::new("manager-offers-all");
+    let next = |consumer: &str, zone: &str, change: Change| {
+        let mut list = ledger();
+        list["credentials"][0]["consumer"] = json!(consumer);
+        list["credentials"][0]["zone"] = json!(zone);
+        answers(&fixture, "credential.status", &list);
+        let owner = stream(Kind::Credential, &[]);
+        planned(&fixture, &owner, change)
+            .unwrap()
+            .purpose
+            .put_in_use()
+    };
+    let replace = || Change::Replace(ID.into());
+    let found = next("made-up", "staging", replace());
+    let arguments = vec!["materialize".to_string(), "staging".into()];
+    assert_eq!(found, Some(("keys".to_string(), arguments)));
+    assert_eq!(next("none", "staging", replace()), None);
+    assert_eq!(next("made-up", "--all", replace()), None, "an option");
+    assert_eq!(next("made-up", "staging", add("a")), None);
+}
+
 /// A session of the yard `default` too: the client must not open a real one.
 fn with_yard(fixture: &ManagerFixture) {
     let key = SessionKey {

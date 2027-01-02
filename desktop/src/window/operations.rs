@@ -639,6 +639,15 @@ impl Window {
             Button::Cancel => self.cancel_operation(),
             Button::Refresh => self.look_again(),
             Button::DeleteFile => self.ask_delete_source(),
+            Button::PutInUse => {
+                let next = self.operation.borrow().as_ref().and_then(|op| {
+                    let (command, arguments) = op.put_in_use()?.clone();
+                    Some((op.key.clone(), (command, arguments, None)))
+                });
+                if let Some((key, wanted)) = next {
+                    self.ask_at(key, wanted, (Asked::Object, false), false);
+                }
+            }
             Button::Repository => {
                 let key = self.operation.borrow().as_ref().map(|op| op.key.clone());
                 if let Some(key) = key {
@@ -1280,6 +1289,7 @@ impl Window {
                                 let sheet = purpose.sheet(operation.place());
                                 operation.takes_value(Value {
                                     sheet,
+                                    next: purpose.put_in_use(),
                                     purpose: Some(purpose),
                                     source: None,
                                     looks: 0,

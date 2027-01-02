@@ -406,6 +406,10 @@ const CONSEQUENCES: &[(&str, &str)] = &[
     // Environments.
     ("enable profile {profile}", "Turns on the environment {profile}."),
     ("provision profile {profile}", "Sets up the environment {profile}."),
+    (
+        "materialize authorized active credential heads",
+        "Hands the stored values to what uses them on this host.",
+    ),
     // Projects.
     (
         "create one independent project copy with the prepared source",

@@ -92,6 +92,9 @@ Keys and secrets shows this connection, the servers that the host knows, the hos
 with and the fingerprints of their keys, and the secrets by name. `Sync now` is a plan. `Add secret…` and `Replace…`
 first show in a plan who can read the value and then ask for it, in a hidden field or from a file. It is sent once and
 shown nowhere. After a file was stored, Veranda offers to delete it, and deletes it only if it is still the same file.
+Some secrets, such as the key of GitHub, are used on the host from a file, and a replacement leaves that file as it was.
+`Put in use…`, after the replacement and at any time in the list, is the plan that hands the stored value over. The host
+does not tell whether that was done, so Veranda offers it always and says only that the secret is stored.
 An unknown policy or state turns the actions off and says why. Network shows how the yards are kept apart and
 the exceptions; it is changed with Subyard on the host.
 
@@ -311,6 +314,7 @@ for check in \
   a_long_question_of_the_computer_leaves_the_field_and_the_buttons_on_the_screen \
   the_password_dialog_fits_the_narrowest_window \
   a_secret_is_named_reviewed_and_then_entered_once \
+  a_replaced_secret_is_put_in_use_with_a_plan_of_its_own \
   a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go \
   a_file_that_took_the_name_of_the_sent_one_is_not_deleted \
   a_form_that_the_host_changes_keeps_no_value_under_another_name \

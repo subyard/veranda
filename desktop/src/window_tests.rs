@@ -7442,6 +7442,77 @@ fn a_secret_is_named_reviewed_and_then_entered_once() {
 
 #[test]
 #[ignore = "requires a private X11 display; run the explicit GTK widget check"]
+fn a_replaced_secret_is_put_in_use_with_a_plan_of_its_own() {
+    let fixture = Fixture::that_stores(&["default"]);
+    fixture.secrets();
+    assert!(fixture.button("Put example-token in use").is_none());
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../contract/yard-rpc/v1/fixtures/credential-status.json"
+    );
+    let text = fs::read_to_string(path).unwrap();
+    let mut listed = serde_json::from_str::<serde_json::Value>(&text).unwrap()["result"].take();
+    listed["credentials"][0]["consumer"] = "github-app-key".into();
+    listed["credentials"][0]["zone"] = "global".into();
+    fixture.set("credentials", &listed.to_string());
+    fixture.set("finish", "");
+    fixture.refresh();
+    fixture.wait("what uses it", || {
+        fixture.shows("stored · used by GitHub access")
+            && fixture.is_open("Put example-token in use")
+    });
+    let file = fixture.file_with(&invented());
+    fixture.click("Replace example-token");
+    fixture.reviews("Enter value…");
+    fixture.click("Enter value…");
+    fixture.asked(SECRET);
+    fixture.choose(&file);
+    fixture.wait("the file", || fixture.shows("token.txt"));
+    fixture.click("Save");
+    fixture.wait("the result", || {
+        fixture.shows("Replaced secret example-token on this computer")
+            && fixture.shows("keeps the earlier value until you put the new one in use.")
+            && fixture.is_open("Delete file…")
+    });
+    fixture.fits_folded("the result with every button");
+    assert_eq!(fixture.requested("stream operation.execute"), 1);
+    assert_eq!(
+        fixture.requested("operation.execute"),
+        0,
+        "nothing by itself"
+    );
+
+    // The bar leads on, and so does the list after it was left.
+    let in_list = "Put example-token in use";
+    let in_bar = || {
+        let found = fixture.buttons("Put in use…").into_iter();
+        found.filter(|one| one.widget_name() != in_list && one.is_mapped())
+    };
+    for list in [false, true] {
+        fixture.wait("the free window", || fixture.dialogs() == 0);
+        match list {
+            true => fixture.click(in_list),
+            false => in_bar().next().unwrap().emit_clicked(),
+        }
+        fixture.reviews("Put in use");
+        assert!(fixture.shows("Put stored secrets in use on this computer?"));
+        let asked = fs::read_to_string(fixture.root.join("asked")).unwrap();
+        assert_eq!(asked, r#"["materialize", "global"]"#);
+        fixture.discard();
+        assert!(!fixture.shows("Stored secrets are in use"));
+    }
+    fixture.press_bar(in_list);
+    fixture.reviews("Put in use");
+    fixture.click("Put in use");
+    fixture.wait("the end", || {
+        fixture.shows("Reported as done: Put stored secrets in use on this computer")
+    });
+    assert_eq!(fixture.requested("operation.execute"), 1);
+    assert_eq!(in_bar().count(), 0);
+}
+
+#[test]
+#[ignore = "requires a private X11 display; run the explicit GTK widget check"]
 fn a_value_from_a_file_is_sent_as_it_is_and_the_file_can_go() {
     let value = format!("{}\nsecond line\n", invented());
     let fixture = Fixture::that_stores(&["default"]);

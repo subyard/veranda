@@ -227,6 +227,7 @@ fn change(arguments: &[&str], name: &str, source: Option<Source>) -> Operation<(
         purpose: None,
         source,
         looks: 0,
+        next: None,
     });
     op
 }
@@ -390,6 +391,11 @@ fn a_secret_that_cannot_be_replaced_says_why() {
         ("API_TOKEN", "token · in use")
     );
     assert_eq!(replaceable, Ok(()));
+    let (shown, _) = row(&[("consumer", json!("ci"))]);
+    assert_eq!(
+        shown.detail, "token · stored · used by ci",
+        "nobody knows which value it uses"
+    );
     let (shown, replaceable) = row(&[("conflict", json!(true))]);
     assert!(matches!(shown.icon, Icon::Attention));
     assert!(replaceable.is_err());
@@ -430,5 +436,35 @@ fn a_line_break_in_the_field_is_told() {
     assert!(!said("invented"));
     for text in ["invented\n", "invented\r\n", "inven\nted", "\ninvented"] {
         assert!(said(text), "{text:?}");
+    }
+}
+
+#[test]
+fn a_replaced_secret_leads_on_to_what_uses_it() {
+    let next = (
+        "keys".to_owned(),
+        vec!["materialize".into(), "global".into()],
+    );
+    for (outcome, finding, offered) in [
+        (Outcome::Completed, Finding::Confirmed, true),
+        (Outcome::Completed, Finding::Unread, true),
+        (Outcome::Unknown, Finding::Confirmed, false),
+    ] {
+        for next in [None, Some(next.clone())] {
+            let mut op = storing(None);
+            op.root.secret.as_mut().unwrap().next.clone_from(&next);
+            op.phase = Phase::Finished;
+            op.outcome = Some(outcome.clone());
+            assert_eq!(op.put_in_use(), None, "not read yet");
+            let number = op.look().unwrap();
+            assert!(op.looked(1, number, look(finding.clone())));
+            let offered = offered && next.is_some();
+            assert_eq!(op.put_in_use(), next.as_ref().filter(|_| offered));
+            let bar = op.bar(false).unwrap();
+            let shown = bar.buttons.iter().any(|(one, _)| *one == Button::PutInUse);
+            assert_eq!(shown, offered, "{finding:?}");
+            assert_eq!(bar.detail.contains("earlier value"), offered);
+            assert!(!offered || bar.icon != Icon::Ok);
+        }
     }
 }

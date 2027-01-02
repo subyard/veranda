@@ -356,6 +356,16 @@ impl Task {
                 "the secrets of this host and of the servers it shares them with".into(),
                 NO_WAY_BACK,
             ),
+            ("keys", ["materialize", ..]) => (
+                say(
+                    format!("Put stored secrets in use {}", on(place.host)),
+                    format!("Putting stored secrets in use {}", on(place.host)),
+                    format!("Stored secrets are in use {}", on(place.host)),
+                ),
+                "Put in use",
+                "what uses stored secrets on this host".into(),
+                NO_WAY_BACK,
+            ),
             ("profile", ["setup", profile, "--field", ..]) => {
                 let name = environment(profile);
                 (

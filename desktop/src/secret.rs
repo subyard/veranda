@@ -11,7 +11,7 @@ use veranda_lib::actions::Place;
 use veranda_lib::client::Client;
 use veranda_lib::credentials::{self, Change, Credential, Identity, Ledger, Readers, Seen, Who};
 use veranda_lib::local_fleet::NativeError;
-use veranda_lib::profile_setup::{self, Progress, Setup, Step};
+use veranda_lib::profile_setup::{self, Operation, Progress, Setup, Step};
 use veranda_lib::protected;
 use veranda_lib::protocol::PostQuantum;
 use veranda_lib::secret_input::{Deletion, Original};
@@ -70,16 +70,25 @@ impl Purpose {
         match self {
             Self::Credential(purpose) => {
                 let seen = purpose.look();
+                let replaced = matches!(seen, Seen::Changed(_)) && self.put_in_use().is_some();
+                let more = if replaced { LATER } else { "" };
                 Look {
                     finding: match &seen {
                         Seen::Changed(_) => Finding::Confirmed,
                         Seen::Unchanged | Seen::Missing => Finding::Denied,
                         Seen::Unread(_) => Finding::Unread,
                     },
-                    unconfirmed: purpose.unconfirmed(&seen).into(),
+                    unconfirmed: format!("{}{more}", purpose.unconfirmed(&seen)),
                 }
             }
             Self::Connection(purpose) => connected(&purpose.look()),
+        }
+    }
+    /// What makes the host use the value, if storing it does not.
+    pub fn put_in_use(&self) -> Option<Operation> {
+        match self {
+            Self::Credential(purpose) => purpose.put_in_use(),
+            Self::Connection(_) => None,
         }
     }
     pub fn sheet(&self, place: Place) -> Sheet {
@@ -228,6 +237,14 @@ impl Sheet {
     }
 }
 
+/// After a replacement that changes nothing for what uses the secret.
+pub const EARLIER: &str =
+    "What uses this secret on the host keeps the earlier value until you put the new one in use.";
+/// The same after an unknown outcome, where only the list offers it.
+const LATER: &str =
+    " What uses this secret on the host keeps the earlier value until you choose “Put in use…” in the list.";
+pub const PUT_IN_USE: &str = "Put in use…";
+
 /// While the host stores the value.
 pub const RUNS: &str =
     "The host stores the value and checks the result. It reports nothing before the end.";
@@ -321,6 +338,8 @@ pub fn typed_line_break(value: &protected::Secret) -> Option<&'static str> {
 pub fn secret_row(credential: &Credential) -> (KeyRow, Result<(), &'static str>) {
     let replaceable = credential.replaceable();
     let state = match credential.state() {
+        // Whether what uses it has this value is not known.
+        "active" if credential.put_in_use().is_some() => "stored".to_owned(),
         "active" => "in use".to_owned(),
         other => other.to_owned(),
     };
@@ -333,7 +352,11 @@ pub fn secret_row(credential: &Credential) -> (KeyRow, Result<(), &'static str>)
     };
     let mut said = vec![credential.kind().to_owned(), state];
     if credential.consumer() != "none" {
-        said.push(format!("used by {}", credential.consumer()));
+        let used = match credential.consumer() {
+            "github-app-key" => "GitHub access",
+            other => other,
+        };
+        said.push(format!("used by {used}"));
     }
     (
         key_row(icon, credential.label(), said.join(" · ")),

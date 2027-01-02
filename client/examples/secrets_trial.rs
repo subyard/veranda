@@ -65,6 +65,7 @@ fn main() {
             Ok(())
         }
         ["ask", yard, which] => trial.ask(yard, which),
+        ["put-in-use", name] => trial.put_in_use(name),
         ["operation", yard, which] => trial.operation(yard, which),
         _ => panic!("unknown arguments"),
     };
@@ -240,6 +241,7 @@ impl Trial {
         say_plan(review.stream.review());
         say_readers(review.stream.review(), review.purpose.readers());
         let value = self.value(&review.stream, file)?;
+        println!("leads to {:?}", review.purpose.put_in_use());
         let unknown = self.confirm(review.stream, value, cut);
         let seen = review.purpose.look();
         say_seen(&seen);
@@ -352,15 +354,31 @@ impl Trial {
             "enable" => profile_setup::enable("github"),
             "git-on" => git().turn_on.expect("the choice is offered"),
             "git-off" => git().turn_off.expect("the choice is offered"),
-            "materialize" => ("keys".into(), vec!["materialize".into(), "global".into()]),
-            "materialize-all" => ("keys".into(), vec!["materialize".into(), "--all".into()]),
             "apply" => git().apply.expect("an operation applies it"),
             _ => panic!("unknown operation"),
         };
+        self.run(Some(yard.into()), (command, arguments))?;
+        self.progress(yard);
+        Ok(())
+    }
+    /// What the list offers for a secret that the host uses.
+    fn put_in_use(&self, name: &str) -> Result<(), NativeError> {
+        let id = self.listed(name)?;
+        let read = self.client.credentials(self.server.clone())?;
+        let ledger = read.ledger().value().expect("the list is readable");
+        let mut all = ledger.credentials().iter();
+        let secret = all.find(|it| it.id() == id).expect("it is listed");
+        self.run(None, secret.put_in_use().expect("the host uses it"))
+    }
+    fn run(
+        &self,
+        yard: Option<String>,
+        (command, arguments): profile_setup::Operation,
+    ) -> Result<(), NativeError> {
         println!("command {command} {}", arguments.join(" "));
         let plan = self.client.plan_authorized(
             self.server.clone(),
-            Some(yard.into()),
+            yard,
             (command, arguments, None),
             (&PlanCancel::default(), &Cancel::default()),
         )?;
@@ -390,7 +408,6 @@ impl Trial {
             println!("follow-ups {}", event.follow_ups.len());
             break;
         }
-        self.progress(yard);
         Ok(())
     }
 }

@@ -110,7 +110,8 @@ libadwaita 1.5 is the lower bound (Ubuntu 24.04), as [decided](../../decisions.m
 
 - Missing in 1.5: `AdwSpinner`, `AdwButtonRow`, `AdwBottomSheet`, `AdwToggleGroup`, `AdwWrapBox`. Use
   `GtkSpinner`, an activatable `AdwActionRow` and linked `GtkToggleButton`.
-- Crate: `libadwaita` 0.8 with `v1_5`, made for the `gtk4` 0.10 that `desktop/Cargo.toml` uses.
+- Crate: `libadwaita` 0.9 with `v1_5` and `gtk_v4_10`, made for the `gtk4` 0.11 that `desktop/Cargo.toml` uses. Without
+  `gtk_v4_10` the crate does not know that its rows implement `GtkAccessible`.
 - Without a desktop portal the dark theme is not reported: the main menu needs Follow the system, Light, Dark.
 - `AdwSpinRow` is absent from the accessibility tree unless it gets the role `Group`.
 - `AdwEntryRow`, `AdwPasswordEntryRow`, `AdwSwitchRow` and `AdwExpanderRow` appear as a row with a field or

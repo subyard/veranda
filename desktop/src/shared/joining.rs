@@ -189,11 +189,12 @@ impl SharedHosts {
             return Err(Told::Reading);
         }
         match twin.earlier().map(|last| &last.link) {
-            Some(Ok(Link::Connected(_))) => {
-                refused("was connected to shared settings when it last answered")
-            }
+            Some(Ok(Link::Connected(copy))) => match another_repository(&copy.address, address) {
+                true => Ok(None),
+                false => refused("was connected to shared settings when it last answered"),
+            },
             Some(_) => silent("does not answer now"),
-            None => silent("has not answered since Veranda started"),
+            None => silent("Veranda has no answer from it about the shared settings"),
         }
     }
     /// Whether what a plan says of its connection is still true.

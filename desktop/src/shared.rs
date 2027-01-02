@@ -445,14 +445,16 @@ impl SharedHosts {
             .into_iter()
             .filter(|other| other == key || self.read(other).is_none());
         let keys: Vec<_> = keys.collect();
-        // A connection that is open needs the Git server in every answer.
-        let (ask, number): (_, fn(&mut Host) -> u64) = match self.joins {
-            true => (LOOK, Host::ask),
-            false => (VALUES, Host::ask_values),
-        };
         keys.iter()
-            .filter_map(|key| self.ask_with(key, ask, number))
+            .filter_map(|key| self.ask_for_draft(key))
             .collect()
+    }
+    /// The dialog needs the values only, but a connection that is open needs the Git server in every answer.
+    fn ask_for_draft(&mut self, key: &HostKey) -> Option<Question> {
+        match self.joins {
+            true => self.ask(key, LOOK),
+            false => self.ask_with(key, VALUES, Host::ask_values),
+        }
     }
     pub fn drop_draft(&mut self) {
         self.draft = None;
@@ -489,7 +491,7 @@ impl SharedHosts {
             looked: true,
             again: true,
         });
-        self.ask_with(key, VALUES, Host::ask_values)
+        self.ask_for_draft(key)
     }
     /// The user wants to save this for all: the host is read once more, and then [`Then::Save`].
     pub fn save(&mut self, key: &HostKey, value: &str) -> Option<Question> {
@@ -497,7 +499,7 @@ impl SharedHosts {
         draft.shown.as_ref()?;
         draft.save = Some(value.into());
         draft.said = None;
-        self.ask_with(key, VALUES, Host::ask_values)
+        self.ask_for_draft(key)
     }
     /// The host is read once more before a save.
     pub fn saving(&self) -> bool {

@@ -337,11 +337,12 @@ const LOCAL: &str = "<local-source>";
 pub fn same_repository(shown: &str, address: &str) -> bool {
     !shown.is_empty() && normal(shown) != LOCAL && normal(shown) == normal(address)
 }
-/// Two addresses with another path. Everything else can be one repository: SSH can have several names for
-/// one server, an address has several ways to write it, and a path on the host is not shown.
+/// Two addresses with another name of the repository, the last part of the path. Everything else can be one
+/// repository: a server has several names and puts its own folders before the path, and a path on the host
+/// is not shown.
 pub fn another_repository(shown: &str, address: &str) -> bool {
-    let path = |address: &str| {
-        let text = normal(address);
+    let name = |address: &str| {
+        let text = normal(address).to_ascii_lowercase();
         if text == LOCAL {
             return None;
         }
@@ -349,12 +350,12 @@ pub fn another_repository(shown: &str, address: &str) -> bool {
             Some((_, rest)) => rest.split_once('/')?,
             None => text.split_once(':')?,
         };
-        let path = path.trim_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        Some(path.to_ascii_lowercase())
+        let name = path.rsplit(['/', ':']).next()?;
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        (!name.is_empty()).then(|| name.to_owned())
     };
-    path(shown)
-        .zip(path(address))
+    name(shown)
+        .zip(name(address))
         .is_some_and(|(one, other)| one != other)
 }
 /// Whether every connected host that was read follows the same repository, as far as it can be seen.

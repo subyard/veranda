@@ -394,16 +394,14 @@ fn a_host_with_the_name_of_another_connected_one_is_not_connected() {
         let shared = page(&model, &[connected(unclear), bare(), follows()]);
         assert!(closed(told(&shared, &a)).starts_with(&is), "{unclear}");
     }
-    let shared = page(
-        &model,
-        &[
-            connected("git@git.example:team/other.git"),
-            bare(),
-            follows(),
-        ],
-    );
+    let other = connected("git@git.example:team/other.git");
+    let mut shared = page(&model, &[other, bare(), follows()]);
     let text = open(told(&shared, &a)).text;
     assert!(!text.contains("the same name for Subyard"), "{text}");
+    // The same by its last answer.
+    let asked = shared.ask(&here, ALL).unwrap();
+    shared.answered(&here, asked.number, Err("No answer.".into()));
+    assert_eq!(open(told(&shared, &a)).text, text);
 }
 
 #[test]
@@ -415,17 +413,23 @@ fn a_silent_host_with_the_same_name_leaves_the_offer_open_and_is_named() {
     };
     let bare = || apart(HERE, &[(Place::Default, "off")]);
     let offline = || Err(NativeError::new("ssh_unreachable", ""));
+    let none = "Veranda has no answer from it about the shared settings";
     // Only the saved connection tells its ID.
     let mut model = twins(&["b"]);
     model.update(&Some("a".into()), offline());
     for third in [follows(), apart("b", &[])] {
         let shared = page(&model, &[bare(), third]);
         let text = open(told(&shared)).text;
-        assert!(
-            text.contains(&says("has not answered since Veranda started")),
-            "{text}"
-        );
+        assert!(text.contains(&says(none)), "{text}");
     }
+    // It answered, and then another machine may be there.
+    let mut changed = twins(&["b"]);
+    let mut shared = page(&changed, &[bare(), follows(), follows()]);
+    let key_changed = Err(NativeError::new("ssh_host_key_changed", ""));
+    changed.update(&Some("a".into()), key_changed);
+    shared.follow(&changed, false);
+    let text = open(told(&shared)).text;
+    assert!(text.contains(&says(none)), "{text}");
     // It is awaited while it is asked, and for the plan it is asked too.
     let mut shared = page(&model, &[bare(), follows()]);
     answers(&mut model, "a", HERE);
@@ -519,15 +523,24 @@ fn the_dialog_of_a_setting_keeps_what_an_open_connection_needs() {
     let before = open(shared.joining(&a, connects.0, connects.1));
     shared.joins(true);
     let here = key("local");
-    let asked = shared.draft(&model, &here, NAME);
+    let answer = |shared: &mut SharedHosts, asked: Question| {
+        // The Git server is in the answer only if it was asked.
+        let mut read = follows();
+        if !asked.ask.server {
+            read.server = Server::NotAsked;
+        }
+        let then = shared.answered(&here, asked.number, Ok(read));
+        assert_eq!(shared.stands(&a, connects, &before), Stands::Yes);
+        then
+    };
+    let mut asked = shared.draft(&model, &here, NAME);
     assert_eq!(asked.len(), 1);
-    // The Git server is in the answer only if it was asked.
-    let mut read = follows();
-    if !asked[0].ask.server {
-        read.server = Server::NotAsked;
-    }
-    shared.answered(&here, asked[0].number, Ok(read));
-    assert_eq!(shared.stands(&a, connects, &before), Stands::Yes);
+    answer(&mut shared, asked.remove(0));
+    let asked = shared.save(&here, "z").unwrap();
+    assert!(matches!(answer(&mut shared, asked), Then::Save(..)));
+    let basis = shared.basis().unwrap();
+    let asked = shared.save_again(&here, (NAME, "z"), basis).unwrap();
+    assert!(matches!(answer(&mut shared, asked), Then::Save(..)));
 }
 
 #[test]

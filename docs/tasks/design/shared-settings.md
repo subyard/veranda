@@ -125,5 +125,6 @@ One dialog connects a host, from this page and from the Repository page of the h
 - The host ID is the host name unless it was chosen when the host connected. Two hosts with one ID share one set of
   exceptions, and Subyard does not notice. Saved connections have different IDs, so the only pair that Veranda can see is
   this computer and one server. It does not connect the second one while the first one says that it is connected, or said so
-  in its last answer; another repository does not count. If the first one is silent, the offer stays open and the dialog
-  names it: it can be the same machine under another address.
+  in its last answer. A repository with another name, the last part of its address, does not count; the rest of two addresses
+  can differ for one repository. If the first one is silent, the offer stays open and the dialog names it: it can be the
+  same machine under another address.

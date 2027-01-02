@@ -988,6 +988,33 @@ fn only_hosts_of_the_same_repository_are_compared() {
         (ADDRESS, "https://git.example/other.git", true),
         // SSH can have another name for the same server.
         (ADDRESS, "ssh://another.example/settings.git", false),
+        (ADDRESS, "https://git.example/settings.GIT", false),
+        // A path can start in the home folder, and a server can put its own folders before it.
+        (
+            "git@git.example:settings.git",
+            "ssh://git@git.example/srv/git/settings.git",
+            false,
+        ),
+        (
+            "ssh://git@bb.example:7999/proj/settings.git",
+            "https://bb.example/scm/proj/settings.git",
+            false,
+        ),
+        (
+            "git@[2001:db8::1]:team/settings.git",
+            "ssh://git@[2001:db8::1]/team/settings.git",
+            false,
+        ),
+        (
+            "git@[2001:db8::1]:settings.git",
+            "ssh://git@[2001:db8::1]/settings.git",
+            false,
+        ),
+        (
+            "git@git.example:team/settings.git",
+            "git@git.example:team/other.git",
+            true,
+        ),
     ] {
         assert_eq!(another_repository(one, other), differ, "{other}");
     }

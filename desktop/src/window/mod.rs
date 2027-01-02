@@ -1294,6 +1294,9 @@ impl Window {
     }
 
     fn read(&self, explicit: bool) {
+        // The host that was open until now may have been left before its first answer.
+        let missing = self.model.borrow_mut().load_missing();
+        self.worker.borrow().load(missing);
         let model = self.model.borrow();
         let admitted = self.worker.borrow().read(
             model.epoch,

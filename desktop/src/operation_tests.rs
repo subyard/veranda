@@ -1338,7 +1338,7 @@ fn a_reading_of_the_shared_settings_confirms_only_what_ended_well() {
         op.finding = before;
         op.confirmed_by_reading();
         let bar = op.bar(false).unwrap();
-        assert!(bar.title.starts_with(title), "{}", bar.title);
+        assert!(bar.title.starts_with(title));
         assert_eq!(
             bar.detail == "The host shows the result.",
             state == "completed"

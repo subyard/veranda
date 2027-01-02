@@ -986,7 +986,8 @@ fn only_hosts_of_the_same_repository_are_compared() {
         (ADDRESS, "<local-source>", false),
         ("<local-source>", "<local-source>", false),
         (ADDRESS, "https://git.example/other.git", true),
-        (ADDRESS, "ssh://another.example/settings.git", true),
+        // SSH can have another name for the same server.
+        (ADDRESS, "ssh://another.example/settings.git", false),
     ] {
         assert_eq!(another_repository(one, other), differ, "{other}");
     }

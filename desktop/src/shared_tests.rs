@@ -387,20 +387,23 @@ fn a_host_with_the_name_of_another_connected_one_is_not_connected() {
 
     // One repository can have another spelling, and nobody can tell a path on the host.
     for unclear in [
+        "git@work-git:team/settings.git",
         "ssh://git@git.example:2222/team/settings.git",
         "<local-source>",
     ] {
         let shared = page(&model, &[connected(unclear), bare(), follows()]);
         assert!(closed(told(&shared, &a)).starts_with(&is), "{unclear}");
     }
-    for other in [
-        "git@git.example:team/other.git",
-        "https://other.example/team/settings.git",
-    ] {
-        let shared = page(&model, &[connected(other), bare(), follows()]);
-        let text = open(told(&shared, &a)).text;
-        assert!(!text.contains("the same name for Subyard"), "{text}");
-    }
+    let shared = page(
+        &model,
+        &[
+            connected("git@git.example:team/other.git"),
+            bare(),
+            follows(),
+        ],
+    );
+    let text = open(told(&shared, &a)).text;
+    assert!(!text.contains("the same name for Subyard"), "{text}");
 }
 
 #[test]

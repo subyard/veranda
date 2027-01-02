@@ -20,7 +20,14 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      # One gtk-rs release: these versions only build together.
+      gtk-rs:
+        patterns:
+          - gtk4
+          - libadwaita
+          - glib-build-tools
     ignore:
-      # gio-sys allows at most 0.61; a newer one would be a second copy. Remove with the update of the GTK crates.
+      # gio-sys 0.22 allows at most 0.61; a newer one would be a second copy.
       - dependency-name: windows-sys
         versions: ["0.101.*"]

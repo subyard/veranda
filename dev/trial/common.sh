@@ -13,13 +13,20 @@ as() {
   runuser -l "$1" -c "export PATH=\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin DISPLAY=:77 DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=atspi LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LANG=C.UTF-8; [ -S ~/.agent.sock ] && export SSH_AUTH_SOCK=\$HOME/.agent.sock; [ -f ~/t/agent ] && export SSH_AUTH_SOCK=\$(cat ~/t/agent); cd ~/t; $2"
 }
 rpc() { as tester "python3 ~/t/rpc.py -Y default $*"; }
-brief() { grep -E 'ERROR|plan confirm|consequence|FINAL|closed' | cut -c1-600; }
+brief() { grep -E 'ERROR|plan confirm|consequence|FINAL|closed' | grep -v '^ *consequence' | cut -c1-260; }
 incusy() { incus --project subyard exec yard -- "$@"; }
 # DESK is the account whose desktop is in use.
 ui() { local words; printf -v words '%q ' "$@"; as "$DESK" "python3 /opt/trial/ui.py $words"; }
-page() { ui text | sed -n '/^heading: Apps/,/Check again/p;/^label: \(Failed\|Done\|Waits\|Outcome\|Connected\|Disconnected\)/,$p'; }
+# The rows of Herdr and Orca, the computers with access, and what stands at the bottom.
+page() {
+  ui text | awk '!/^(label|list item|push button|check box|heading).*/ {next} $0 == last {next} {last = $0}
+    /^heading: Apps$/ {on = 1} /: VS Code$/ {on = 0} /^heading: Computers with access/ {on = 1} /: Save report/ {on = 0; tail = 1} on {print "  " $0}
+    tail && /^(label|push button)/ && !/: (Refresh|More actions|Minimize|Maximize|Close|Save report)$/ {print "  bottom " $0}'
+}
+# The dialog of a plan; its title is not told by every version of GTK.
+plan() { ui wait "${1:-60}" 'This confirmation works once'; }
 shot() {
-  as "$DESK" 'python3 /opt/trial/ui.py shot ~/t/shot.png' && install -m 644 "$H/$DESK/t/shot.png" "$OUT/$LEG-$1.png"
+  as "$DESK" "python3 /opt/trial/ui.py shot ~/t/shot.png ${2:-}" && install -m 644 "$H/$DESK/t/shot.png" "$OUT/$LEG-$1.png"
 }
 procs() {
   echo "-- processes of $DESK: $*"
@@ -43,7 +50,7 @@ sampled() {
 display() {
   as "$DESK" '(setsid Xvfb :77 -screen 0 1500x1000x24 -nolisten tcp -ac >/dev/null 2>&1 &); sleep 2; (setsid openbox >/dev/null 2>&1 &); sleep 1; dbus-update-activation-environment --systemd DISPLAY 2>/dev/null; gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null; true'
 }
-veranda() { as "$DESK" '(setsid /opt/veranda/bin/veranda >> ~/t/veranda.log 2>&1 &); sleep 6'; }
+veranda() { as "$DESK" '(setsid /usr/bin/veranda >> ~/t/veranda.log 2>&1 &); sleep 6'; }
 unveranda() {
   ui click Close 5; sleep 3
   if pgrep -u "$DESK" -x veranda >/dev/null; then echo 'still runs, ended by signal'; pkill -u "$DESK" -x veranda; sleep 2; fi
@@ -66,7 +73,7 @@ settle() {
     if grep -qE '^button \*: (Dismiss|Review again)$' <<<"$text"; then break; fi
     if [ "$turn" -gt 8 ] && ! grep -qE '^button.*: Cancel$' <<<"$text"; then break; fi
   done
-  echo '-- after it:'; tail -n 9 <<<"$text"
+  echo '-- after it:'; tail -n 6 <<<"$text"
 }
 dismiss() { ui click Dismiss 2 >/dev/null; }
 apps_page() { ui click "^$1.* / default\$" 40; sleep 1; ui click Apps 20; }

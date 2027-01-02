@@ -10,7 +10,7 @@ ui.py last                      presses the last button of the open dialog: the 
 ui.py menu BUTTON '#N ITEM'     opens a menu and chooses the item at place N, counted from 0
 ui.py fill FIELD TEXT|-         puts a text (- is the standard input) into a field
 ui.py key KEYS...               sends keys to the window
-ui.py shot FILE                 a picture of the whole display
+ui.py shot FILE [as-is]         a picture of the display, with the window of Veranda in front
 ui.py focus                     what has the focus
 """
 import re
@@ -135,6 +135,7 @@ def press(node):
         return Atspi.Action.do_action(actions, 0)
     # Rows, menu buttons and menu items have no action of their own: go there with the keyboard.
     name = node.get_name()
+    front()
     return reach(name) and xdo('key', 'space') is None
 
 
@@ -168,6 +169,12 @@ def xdo(*words):
     subprocess.run(['xdotool', *words], check=True, timeout=30)
 
 
+def front():
+    """Herdr and Orca open in front, and keys go to the window in front."""
+    subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^Subyard Veranda$', 'windowactivate', '--sync'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+
+
 def click(wanted, seconds=20):
     node = until(seconds, lambda: usable(wanted, PRESSED))
     if not node:
@@ -184,6 +191,18 @@ def fail(why):
 
 
 def menu(button, item):
+    place, _, rest = item.partition(' ')
+    node = until(20, lambda: usable(button, PRESSED))
+    if not node:
+        return fail(f'no usable control: {button}')
+    # GTK 4.14 offers the actions of the menu on its button, in the order of their names.
+    actions = node.get_action_iface()
+    names = [Atspi.Action.get_action_name(actions, at) for at in range(actions.get_n_actions())] if actions else []
+    print('actions of the button:', names, flush=True)
+    for at, name in enumerate(names):
+        if name.endswith('do-' + place[1:]):
+            return 0 if Atspi.Action.do_action(actions, at) else fail('the action was not done')
+    front()
     if click(button):
         return 1
     time.sleep(1)
@@ -229,8 +248,28 @@ def fill(field, text):
     node = until(15, look)
     if not node:
         return fail(f'no field: {field}')
-    Atspi.Component.grab_focus(node.get_component_iface())
-    time.sleep(0.3)
+
+    def inside():
+        return '\n'.join(words(one) for one, role, _ in nodes(dialog()) if role in roles)
+    try:
+        editable = node.get_editable_text_iface()
+        if editable and Atspi.EditableText.set_text_contents(editable, text):
+            time.sleep(0.5)
+            if field == '*' or text in inside():
+                print(f'filled: {field}')
+                return 0
+    except GLib.Error as error:
+        print('no direct text:', error)
+    front()
+    for _ in range(40):
+        here = [one for one, role, states in nodes(dialog()) if states.contains(S.FOCUSED) and states.contains(S.EDITABLE)]
+        if any(field == '*' or fits(field, name.strip()) for one in here
+               for name in (one.get_name() or '', one.get_parent().get_name() or '')):
+            break
+        xdo('key', 'Tab')
+        time.sleep(0.1)
+    else:
+        return fail(f'the field took no focus: {field}')
     xdo('key', 'ctrl+a')
     subprocess.run(['xdotool', 'type', '--delay', '8', '--file', '-'], input=text.encode(), check=True, timeout=60)
     time.sleep(0.5)
@@ -273,8 +312,12 @@ def main():
     elif what == 'fill':
         return fill(*rest)
     elif what == 'key':
+        front()
         xdo('key', *rest)
     elif what == 'shot':
+        if len(rest) == 1:
+            front()
+            time.sleep(0.7)
         subprocess.run(['import', '-window', 'root', rest[0]], check=True, timeout=30)
     elif what == 'focus':
         print([words(node) for node, _, states in nodes() if states.contains(S.FOCUSED)])

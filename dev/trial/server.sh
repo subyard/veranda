@@ -10,6 +10,7 @@ ui text | head -30
 ui click '^Connect a server$'; sleep 1; ui fill 'Server address' 'tester@127.0.0.1'; ui click Continue
 ui wait 60 "$(cat /var/tmp/host-fingerprint)"; ui text | tail -n 25; shot connect
 ui click '^Accept' 15; sleep 2; ui wait 90 'Open server'; ui click 'Open server' 10; sleep 8; ui text | head -50
+ui text | grep -q '^list item.*: tester.* / default$' || { echo 'the server is not connected, so nothing else can be tried'; shot no-server; exit 1; }
 
 head_ 'point 3: the page is opened, both apps are installed and closed'
 procs before; as laptop 'ls -A ~ ~/.config ~/.local/state 2>/dev/null' > /var/tmp/files-before
@@ -17,32 +18,32 @@ sampler /var/tmp/s1; apps_page tester; ui wait 60 'Ready in this yard'; sleep 20
 as laptop 'ls -A ~ ~/.config ~/.local/state 2>/dev/null' | diff /var/tmp/files-before -; page; shot apps-first
 
 head_ 'points 2 and 5: connect; the yard does not know the key'
-ui click '^Connect Herdr$'; ui wait 60 'Review the plan'; go connect-plan
+ui click '^Connect Herdr$'; plan 60; go connect-plan
 ui wait 90 'Connected as'; page; shot connected; machines; state
 
 head_ 'points 1 and 2: Open Herdr, closed before'
-ui click '^Open Herdr$'; sleep 20; procs 'after Open Herdr'; wins; shot herdr-open
+ui click '^Open Herdr$'; sleep 20; procs 'after Open Herdr'; wins; shot herdr-open as-is
 as laptop 'herdr-app ls 2>&1 | head -40'
 head_ 'Open Herdr again while it runs'
-ui click '^Open Herdr$'; sleep 10; procs 'after the second press'; wins; shot herdr-again
+ui click '^Open Herdr$'; sleep 10; procs 'after the second press'; wins; shot herdr-again as-is
 head_ 'the window of Herdr closed, its service still runs, then Open Herdr'
 pkill -u laptop -x herdr-app; sleep 3; procs closed; ui click '^Open Herdr$'; sleep 12; procs opened; wins
 
 head_ 'point 6: stop with Herdr connected, over the server'
 ui click Overview; sleep 2; ui click '^Stop'; sleep 2; ui dialog; shot stop-question
-ui click 'Continue anyway'; ui wait 60 'Review the plan'; go stop-anyway; ui text | tail -n 12
+ui click 'Continue anyway'; plan 60; go stop-anyway; ui text | tail -n 12
 ui click Details 5; sleep 2; ui dialog; shot stop-refused
 ui click '^Disconnect Herdr here'; sleep 4; ui dialog; shot disconnect-question; ui last; sleep 6; ui text | tail -n 12; machines; procs 'after the disconnection'
 head_ 'the next try'
 dismiss; ui click Overview; sleep 2; ui click '^Stop'; sleep 3; go stop-again; state
 head_ 'the yard stopped: the page, then Start yard'
 dismiss; ui click Apps; sleep 8; page; shot yard-stopped
-ui click '^Start yard'; ui wait 60 'Review the plan' && go start; dismiss
+ui click '^Start yard'; plan 60 && go start; dismiss
 ui wait 120 'Ready in this yard'; sleep 5; page; state
 head_ 'connect again, then "Disconnect and continue"'
 ui click '^Connect Herdr$'; sleep 3; ui dialog && go connect-again; ui wait 90 'Connected as'; dismiss
-ui click Overview; sleep 2; ui click '^Stop'; sleep 2; ui click 'Disconnect and continue'; ui wait 90 'Review the plan' && go stop-disconnected; state; dismiss
-ui click Apps; sleep 5; ui click '^Start yard'; ui wait 60 'Review the plan' && go start-2; dismiss; ui wait 120 'Ready in this yard'
+ui click Overview; sleep 2; ui click '^Stop'; sleep 2; ui click 'Disconnect and continue'; plan 90 && go stop-disconnected; state; dismiss
+ui click Apps; sleep 5; ui click '^Start yard'; plan 60 && go start-2; dismiss; ui wait 120 'Ready in this yard'
 ui click '^Connect Herdr$'; sleep 3; ui dialog && go connect-3; ui wait 90 'Connected as'; dismiss; page
 
 head_ 'point 7: an agent of an earlier login, the same key'
@@ -62,7 +63,7 @@ head_ 'point 7: SSH of the yard stopped, its connections ended'
 incusy systemctl stop ssh.socket ssh.service; incusy pkill -x sshd; sleep 3; incusy systemctl is-active ssh.service
 ui click '^Check again$'; sleep 30; page; shot ssh-stopped
 ui click '^Restart yard'; sleep 3; ui dialog; shot restart-question; ui click 'Disconnect and continue' 3
-ui wait 60 'Review the plan' && go restart
+plan 60 && go restart
 for turn in 1 2 3; do sleep 4; if ui dialog >/dev/null; then go "restart-next-$turn"; fi; done
 ui wait 150 'Ready in this yard' 'Connected as'; page; state; incusy systemctl is-active ssh.service; shot restarted; dismiss
 

@@ -14,10 +14,11 @@ head_ accounts
 useradd -m -s /bin/bash -G sudo tester
 for u in laptop phone; do useradd -m -s /bin/bash "$u"; done
 printf 'tester:%s\n' "$PW" | chpasswd
-install -d -m 755 /opt/trial /opt/veranda /opt/veranda/bin /opt/veranda/libexec /opt/veranda/libexec/subyard-veranda
+# /opt of the image can be written by everybody, which Veranda refuses for its password helper.
+install -d -m 755 /opt/trial /usr/libexec/subyard-veranda
 install -m 755 "$T"/ui.py /opt/trial/
-install -m 755 "$1/veranda" /opt/veranda/bin/veranda
-install -m 755 "$1/veranda-askpass" /opt/veranda/libexec/subyard-veranda/askpass
+install -m 755 "$1/veranda" /usr/bin/veranda
+install -m 755 "$1/veranda-askpass" /usr/libexec/subyard-veranda/askpass
 for u in tester laptop phone; do
   chmod 711 "$H/$u"; loginctl enable-linger "$u"
   install -d -o "$u" -g "$u" -m 700 "$H/$u/t"

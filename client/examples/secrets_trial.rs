@@ -64,6 +64,7 @@ fn main() {
             trial.progress(yard);
             Ok(())
         }
+        ["ask", yard, which] => trial.ask(yard, which),
         ["operation", yard, which] => trial.operation(yard, which),
         _ => panic!("unknown arguments"),
     };
@@ -323,6 +324,22 @@ impl Trial {
         let progress = profile_setup::progress(&self.client, server, yard, "github");
         say_progress(&progress);
         progress
+    }
+    /// What the plan of a consumer file says, without carrying it out.
+    fn ask(&self, yard: &str, which: &str) -> Result<(), NativeError> {
+        let arguments = vec!["materialize".into(), which.into()];
+        let (server, yard) = (self.server.clone(), Some(yard.to_string()));
+        let plan = self.client.plan(server, yard, "keys".into(), arguments)?;
+        for step in plan.steps() {
+            println!("step {} {}", step.id(), step.decision());
+            println!("observed {} desired {}", step.observed(), step.desired());
+            println!("says {:?} verify {}", step.consequence(), step.verify());
+        }
+        println!("consequences {:?}", plan.consequences());
+        println!("summary {}", plan.summary());
+        let changed = plan.assessment().map(|said| said.changed);
+        println!("changed {changed:?} recovery {:?}", plan.recovery());
+        self.client.discard(&plan.plan_id)
     }
     /// One of the plans that the setup offers, as Veranda runs it.
     fn operation(&self, yard: &str, which: &str) -> Result<(), NativeError> {

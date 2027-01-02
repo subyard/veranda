@@ -700,6 +700,7 @@ fn a_key_that_is_gone_is_made_only_by_its_own_button() {
     f.click("Check again");
     f.wait("the repair", || f.is_open("Create key"));
     assert!(f.button("Allow computer…").is_none());
+    f.app_picture("key-gone");
 }
 
 #[test]

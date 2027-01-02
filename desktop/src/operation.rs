@@ -550,6 +550,14 @@ impl<P> Operation<P> {
         };
         self.root.told = told;
     }
+    /// The same once more, after its host got another name. Only a failure keeps the error that it
+    /// is made from.
+    fn explain_again(&mut self, obstacle: Obstacle) {
+        if let (Some(Outcome::Failed(error)), Some(_)) = (&self.outcome, &self.root.told) {
+            let error = error.clone();
+            self.explain(Some(&error), obstacle);
+        }
+    }
     /// The owner stopped without a reason that it names, after a plan with such a stop.
     fn restart_due(&self, error: &NativeError) -> bool {
         let notice = self.root.notice.as_ref();
@@ -571,6 +579,13 @@ impl<P> Operation<P> {
         match self.key.connection {
             None => Place::Here,
             Some(_) => Place::Server(&self.task.host),
+        }
+    }
+    /// The same for its plan and questions.
+    fn named_place(&self) -> Place<'_> {
+        match self.key.connection {
+            None => Place::Here,
+            Some(_) => Place::Server(&self.task.named),
         }
     }
     /// What the plan of the host leaves out. `yard` is what is known about its yard now. The host
@@ -604,7 +619,7 @@ impl<P> Operation<P> {
             });
         let yard = chosen.as_ref().or(yard);
         OwnWords {
-            notes: action.notes(self.place(), name, yard, last),
+            notes: action.notes(self.named_place(), name, yard, last),
             loses: action.loses(),
             deletes: action.deletes(yard, last),
         }
@@ -790,15 +805,9 @@ impl Operation<OperationPlan> {
         if self.request != request || self.phase != Phase::Planning {
             return false;
         }
-        let (plan, notice, stream) = match planned {
-            Planned::Session(plan) => {
-                let notice = Notice::of_session(&plan, self.place(), obstacle);
-                (*plan, notice, None)
-            }
-            Planned::Stream(stream) => {
-                let notice = Notice::of_stream(&stream, self.place());
-                (stream.review().clone(), notice, Some(stream))
-            }
+        let (plan, stream) = match planned {
+            Planned::Session(plan) => (*plan, None),
+            Planned::Stream(stream) => (stream.review().clone(), Some(stream)),
         };
         self.root = Root {
             known: Known::new(&plan),
@@ -807,6 +816,7 @@ impl Operation<OperationPlan> {
             stream,
             ..Root::default()
         };
+        let notice = self.notice(&plan, obstacle);
         self.operation_id = Some(plan.operation_id.clone());
         self.cancellation = plan.cancellation().map(|answer| answer.text.clone());
         self.valid_until = valid_until;
@@ -827,6 +837,28 @@ impl Operation<OperationPlan> {
         true
     }
 
+    fn notice(&self, plan: &OperationPlan, obstacle: Obstacle) -> Notice {
+        match &self.root.stream {
+            Some(stream) => Notice::of_stream(stream, self.named_place()),
+            None => Notice::of_session(plan, self.named_place(), obstacle),
+        }
+    }
+
+    /// Its host has another name now, which `task` has already.
+    pub fn renamed(&mut self, task: Task, obstacle: Obstacle) {
+        self.task = task;
+        if let Some(work) = &mut self.root.work {
+            work.purpose = self.task.purpose();
+        }
+        // A plan that was confirmed comes back to its review if it could not be sent. One whose
+        // stream is gone does not.
+        let kept = !self.root.streamed || self.root.stream.is_some();
+        if let Some(plan) = self.plan.as_ref().filter(|_| kept) {
+            self.root.notice = Some(self.notice(plan, obstacle));
+        }
+        self.explain_again(obstacle);
+    }
+
     /// The plan leaves everything as it is.
     pub fn changes_nothing(&self) -> bool {
         self.plan
@@ -844,6 +876,7 @@ impl Operation<OperationPlan> {
         let note = self.note.as_ref().map(|note| note.shown(advanced));
         let plan = self.plan.as_ref().filter(|_| self.reviewing())?;
         let expired = self.phase == Phase::Expired;
+        let own = self.known(yard, plan.assessment());
         let judgement = judge(
             &self.task,
             &Told {
@@ -852,7 +885,7 @@ impl Operation<OperationPlan> {
                 consequences: plan.consequences(),
                 assessment: plan.assessment(),
                 recovery: plan.recovery(),
-                own: self.known(yard, plan.assessment()),
+                own,
                 request: plan.confirmation_request(),
                 steps: plan.steps(),
                 digest: &plan.digest,
@@ -867,7 +900,7 @@ impl Operation<OperationPlan> {
             heading: format!("{}?", self.task.title),
             origin: format!(
                 "Checked by {} · valid until {}",
-                wording::within(&self.task.host),
+                wording::within(&self.task.named),
                 self.valid_until
             ),
             facts: [
@@ -1047,7 +1080,7 @@ fn judge(task: &Task, told: &Told, advanced: bool) -> Judgement {
         said.push(("Question of the host".into(), wording::said(question)));
     }
     if advanced {
-        let target = format!("{} ({})", task.host, told.target);
+        let target = format!("{} ({})", task.named, told.target);
         said.push(("Target".into(), target));
         if let Some(assessment) = told.assessment {
             said.push(("Classes given by the host".into(), assessment.classes()));

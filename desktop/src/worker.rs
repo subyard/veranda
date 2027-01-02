@@ -87,6 +87,9 @@ pub enum Update {
         result: Result<Removal, NativeError>,
     },
     RemovalDeclined,
+    Renamed {
+        result: Result<ConnectionSummary, NativeError>,
+    },
     Removed {
         connection: String,
         result: Result<(), NativeError>,
@@ -789,6 +792,7 @@ enum TrustCommand {
     Connect {
         id: u64,
         review: Assessment,
+        name: String,
         attempt: Arc<ConnectionAttempt>,
     },
 }
@@ -936,6 +940,7 @@ pub struct Worker {
     /// It asks Git servers as well, so it holds up no inventory.
     shared: Arc<Loader<Question>>,
     cancellation: Option<JoinHandle<()>>,
+    renaming: Option<JoinHandle<()>>,
     operation_events: Arc<Mutex<HashMap<String, Heard>>>,
     probe: Probe,
 }
@@ -1232,14 +1237,16 @@ impl Worker {
                         TrustCommand::Connect {
                             id,
                             review,
+                            name,
                             attempt,
                         } => {
                             let result = if review_token.consume_review(id, review.id()) {
-                                native.connect_attempt(
+                                native.connect_named_attempt(
                                     review.id(),
                                     true,
                                     review.fingerprint(),
                                     &attempt,
+                                    &name,
                                 )
                             } else {
                                 Err(NativeError::new(
@@ -1339,6 +1346,7 @@ impl Worker {
                 loader: Arc::default(),
                 shared: Arc::default(),
                 cancellation: None,
+                renaming: None,
                 operation_events,
                 probe,
             },
@@ -1361,12 +1369,29 @@ impl Worker {
         });
     }
 
-    pub fn connect(&self, id: u64, review: Assessment, attempt: Arc<ConnectionAttempt>) {
+    pub fn connect(
+        &self,
+        id: u64,
+        review: Assessment,
+        name: String,
+        attempt: Arc<ConnectionAttempt>,
+    ) {
         self.trust(TrustCommand::Connect {
             id,
             review,
+            name,
             attempt,
         });
+    }
+
+    /// On a thread of its own: nothing else waits for the store, and it waits for no host. The
+    /// window asks for the next one only after the answer.
+    pub fn rename(&mut self, connection: String, name: String) {
+        let (native, replies) = (self.client.clone(), self.updates.clone());
+        self.renaming = Some(thread::spawn(move || {
+            let result = native.rename_connection(&connection, &name);
+            let _ = replies.send_blocking(Update::Renamed { result });
+        }));
     }
 
     pub fn assess_removal(&self, connection: String) {
@@ -1657,6 +1682,7 @@ impl Worker {
         let native = self.client.clone();
         let replies = self.updates.clone();
         let cancellation = self.cancellation.take();
+        let renaming = self.renaming.take();
         let operations = self.operation_events.clone();
         let events = self.events.clone();
         // Their threads end with the shutdown of the client, and nobody has to wait for them.
@@ -1668,8 +1694,8 @@ impl Worker {
         self.apps.stop();
         thread::spawn(move || {
             native.shutdown();
-            if let Some(cancellation) = cancellation {
-                let _ = cancellation.join();
+            for thread in cancellation.into_iter().chain(renaming) {
+                let _ = thread.join();
             }
             if let (Ok(document), Ok(mut operations)) = (worker.join(), operations.lock()) {
                 let left = events

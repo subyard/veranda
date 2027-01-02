@@ -1,6 +1,8 @@
 //! The navigator: a list of hosts and their yards, a filter for many yards, and the position of
 //! the list.
-use super::rows::{describe, image, set_icon, set_name, set_text, set_tooltip, Row, Rows};
+use super::rows::{
+    describe, image, set_cut_text, set_icon, set_name, set_text, set_tooltip, Row, Rows,
+};
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -27,6 +29,7 @@ struct Line {
     open: Cell<Option<Option<bool>>>,
     icon: gtk::Image,
     label: gtk::Label,
+    address: Option<gtk::Label>,
     mark: gtk::Image,
     state: RefCell<String>,
 }
@@ -71,7 +74,24 @@ impl Line {
             .build();
         let mark = image(Icon::Attention);
         line.append(&icon);
-        line.append(&label);
+        let address = if page.is_none() && connection.is_some() && yard.is_none() {
+            let address = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes(["caption", "dim-label"])
+                .visible(false)
+                .build();
+            let titles = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            titles.set_hexpand(true);
+            titles.set_valign(gtk::Align::Center);
+            titles.append(&label);
+            titles.append(&address);
+            line.append(&titles);
+            Some(address)
+        } else {
+            line.append(&label);
+            None
+        };
         line.append(&mark);
         let row = gtk::ListBoxRow::builder().child(&line).build();
         if let Some((name, _)) = page {
@@ -89,12 +109,19 @@ impl Line {
             open: Cell::new(None),
             icon,
             label,
+            address,
             mark,
             state: RefCell::default(),
         }
     }
     fn set(&self, new: &NavRow) {
-        set_text(&self.label, &new.label);
+        if let Some(address) = &self.address {
+            set_cut_text(&self.label, &new.label);
+            set_cut_text(address, new.address.as_deref().unwrap_or_default());
+            address.set_visible(new.address.is_some());
+        } else {
+            set_text(&self.label, &new.label);
+        }
         set_name(&self.row, &new.name);
         if *self.state.borrow() != new.state {
             describe(&self.row, &new.state);

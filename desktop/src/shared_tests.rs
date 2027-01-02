@@ -25,6 +25,7 @@ fn model(servers: &[&str]) -> Model {
         id: (*name).into(),
         host_id: (*name).into(),
         destination: format!("{name}.example"),
+        name: None,
         auth_label: String::new(),
     };
     let mut model = Model::new(servers.iter().map(connection).collect());
@@ -528,6 +529,21 @@ fn the_removal_says_what_each_host_has_afterwards() {
     let view = View::One(NAME.into());
     assert!(shared.offers(&view, NOW, &Press::Removal));
     assert!(shared.offers(&view, NOW, &removal.press));
+    // A server that it goes through is told with its address, a row only with its name.
+    let named = ConnectionSummary {
+        id: "a".into(),
+        host_id: "a".into(),
+        destination: "a.example".into(),
+        name: Some("Workshop".into()),
+        auth_label: String::new(),
+    };
+    model.renamed(named);
+    model.update(&None, Err(NativeError::new("ssh_timeout", "")));
+    shared.follow(&model, true);
+    let removal = one(&shared).removal.unwrap();
+    let through = "It is removed through Workshop (a.example). ";
+    assert!(removal.text.starts_with(through), "{}", removal.text);
+    assert_eq!(removal.after[1].1, "Workshop");
     // What was not read or adds up has no certain end.
     let certain = |change: &dyn Fn(&mut HostRead)| {
         let mut part = follows();

@@ -52,15 +52,17 @@ pub fn results(
     let mut sections = vec![];
     for host in &model.hosts {
         let key: NavKey = (host.connection.clone(), None);
+        let label = model.listed_label(host);
+        let address = host.address.clone().unwrap_or_default();
         hosts.push(Hit {
             group: "Hosts".into(),
             icon: match host.connection {
                 None => "veranda-computer-symbolic",
                 Some(_) => "veranda-server-symbolic",
             },
-            title: host.label.clone(),
+            title: label.clone(),
             detail: said(host, clock),
-            also: String::new(),
+            also: address.clone(),
             place: Place::Object(key.clone()),
         });
         let Some(read) = host.snapshot.as_ref().filter(|_| !hides_yards(host)) else {
@@ -72,8 +74,8 @@ pub fn results(
                 group: "Yards".into(),
                 icon: "veranda-yard-symbolic",
                 title: yard.name.clone(),
-                detail: format!("{state} · {}", host.label),
-                also: String::new(),
+                detail: format!("{state} · {label}"),
+                also: address.clone(),
                 place: Place::Object((host.connection.clone(), Some(yard.key()))),
             });
         }
@@ -95,16 +97,12 @@ pub fn results(
                 place: Place::Section(key.clone(), *section),
             }));
         };
-        offer(&key, host.label.clone(), of_host);
+        offer(&key, label.clone(), of_host);
         if let Some(yard) = model.yard().filter(|_| host.connection == selected.0) {
-            offer(
-                &selected,
-                format!("{} {}", yard.name, on(&host.label)),
-                open,
-            );
+            offer(&selected, format!("{} {}", yard.name, on(&label)), open);
         }
     }
-    let host = &model.host().label;
+    let host = model.host().label();
     let object = match model.yard() {
         Some(yard) => format!("Settings of {} {}", yard.name, on(host)),
         None => format!("Settings of {host}"),

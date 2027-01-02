@@ -80,7 +80,7 @@ fn note(host: &Host) -> Option<(Icon, String, String)> {
         let text = if hides_yards(host) { hidden } else { "" };
         return Some((
             host_state(host).icon(),
-            reason(error, &host.label).0,
+            reason(error, host.label()).0,
             text.into(),
         ));
     }
@@ -124,7 +124,7 @@ pub fn page(model: &Model, filter: Filter, working: Working, clock: Clock) -> Pa
         let version = host.snapshot.as_ref().filter(|_| failure(host).is_none());
         Group {
             connection: host.connection.clone(),
-            label: host.label.clone(),
+            label: model.listed_label(host),
             icon: state.icon(),
             state: said(host, clock),
             version: version.map_or(String::new(), |read| {
@@ -166,6 +166,7 @@ mod tests {
             id: "s".into(),
             host_id: "host".into(),
             destination: "lab.example".into(),
+            name: None,
             auth_label: String::new(),
         }]);
         let mut read = fleet(None);

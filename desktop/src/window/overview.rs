@@ -500,7 +500,7 @@ impl Window {
             set_text(&page.state, &text);
             set_text(
                 &page.facts,
-                &format!("{} · {}", wording::kind(yard), wording::on(&host.label)),
+                &format!("{} · {}", wording::kind(yard), wording::on(host.label())),
             );
             *page.yard.borrow_mut() = Some(yard.key());
             let power = if failed { Can::default() } else { now.power() };
@@ -556,7 +556,7 @@ impl Window {
             let snapshot = host.snapshot.as_ref().expect("a yard comes from one");
             checks = yard_checks(&YardFacts {
                 fresh,
-                host: &host.label,
+                host: host.label(),
                 yard,
                 subyard: &snapshot.subyard,
                 yards: snapshot.owner.yards.len(),
@@ -570,7 +570,7 @@ impl Window {
                 network: part(slow.map(|parts| &parts.network), slow_current, asked),
             });
         } else {
-            set_text(&page.title, &host.label);
+            set_text(&page.title, host.label());
             set_icon(&page.icon, state.icon());
             set_text(&page.state, &said(host, &seen_at));
             let local = host.connection.is_none();
@@ -653,6 +653,9 @@ impl Window {
                     network: part(slow.map(|parts| &parts.network), slow_current, asked),
                 });
             }
+            if let Some(address) = &host.address {
+                facts.insert(0, ("Address".into(), address.clone()));
+            }
             page.details.set(&facts);
         }
         let seen = host.snapshot.as_ref().map(|read| moment(&read.observed_at));
@@ -670,7 +673,7 @@ impl Window {
         page.set_checks(&checks, &scope.connection, changes, advanced);
         let place = match &host.connection {
             None => Place::Here,
-            Some(_) => Place::Server(&host.label),
+            Some(_) => Place::Server(host.label()),
         };
         let left: Vec<_> = {
             let state = self.state.borrow();

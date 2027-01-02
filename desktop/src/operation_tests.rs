@@ -27,6 +27,7 @@ fn operation<P>() -> Operation<P> {
     };
     let place = Place {
         host: "atlas",
+        named: "atlas",
         yard: Some("web"),
         new: false,
     };
@@ -844,6 +845,40 @@ fn the_end_of_an_operation_says_what_the_password_had_to_do_with_it() {
 }
 
 #[test]
+fn a_failure_is_explained_with_the_new_name_of_its_server() {
+    let named = |host: &str| {
+        let place = Place {
+            host,
+            named: host,
+            yard: Some("web"),
+            new: false,
+        };
+        Task::new("stop", &[], place)
+    };
+    let mut op = asking(true);
+    op.key.connection = Some("server".into());
+    op.root.asking = false;
+    op.root.known.reason = Some(veranda_lib::protocol::NoAuthorization::NoSudo);
+    op.task = named("Workshop");
+    let error = root_refusal("root-authorization-unavailable");
+    assert!(op.terminal("operation-1", "failed", Some(&error)));
+    op.nothing_started();
+    op.explain(Some(&error), Obstacle::default());
+    let says = |op: &Operation<_>, host: &str| {
+        let bar = op.bar(false).unwrap();
+        assert_eq!(bar.title, format!("Failed: Stop yard web on {host}"));
+        assert_eq!(
+            bar.detail,
+            format!("{host} has no sudo. Nothing was changed.")
+        );
+    };
+    says(&op, "Workshop");
+    op.task = named("Studio");
+    op.explain_again(Obstacle::default());
+    says(&op, "Studio");
+}
+
+#[test]
 fn an_answered_server_is_silent_until_the_end() {
     let mut op = asking(true);
     op.root.asking = false;
@@ -1048,6 +1083,7 @@ fn planned(command: &str, arguments: &[&str]) -> Operation<()> {
     op.arguments = arguments.iter().map(|word| (*word).to_owned()).collect();
     let place = Place {
         host: "atlas",
+        named: "atlas",
         yard: Some("web"),
         new: false,
     };

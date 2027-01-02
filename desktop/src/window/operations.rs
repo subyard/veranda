@@ -400,10 +400,29 @@ impl Window {
         });
         let place = Place {
             host: model.label(&scope.connection),
+            named: &model.named(&scope.connection),
             yard: scope.yard.as_deref(),
             new,
         };
         Task::new(command, arguments, place)
+    }
+
+    pub(super) fn rename_operation_host(&self, id: &str) {
+        let mut current = self.operation.borrow_mut();
+        if let Some(operation) = current
+            .as_mut()
+            .filter(|operation| operation.scope.connection.as_deref() == Some(id))
+        {
+            let model = self.model.borrow();
+            let place = Place {
+                host: model.label(&operation.scope.connection),
+                named: &model.named(&operation.scope.connection),
+                yard: operation.scope.yard.as_deref(),
+                new: operation.task.new,
+            };
+            let task = Task::new(&operation.command, &operation.arguments, place);
+            operation.renamed(task, self.worker.borrow().password_obstacle());
+        }
     }
     /// The host refused to receive and offers to take the shared version: that is the plan that the
     /// user asked for. Returns whether it is asked for now.
@@ -995,6 +1014,7 @@ impl Window {
                 let (host, yard) = model.note_place(&note.scope);
                 let place = Place {
                     host: &host,
+                    named: &host,
                     yard: yard.as_deref(),
                     new: false,
                 };

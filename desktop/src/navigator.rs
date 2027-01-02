@@ -16,6 +16,7 @@ pub const FILTER_ABOVE: usize = 12;
 pub struct NavRow {
     pub key: NavKey,
     pub label: String,
+    pub address: Option<String>,
     /// The accessible name, unique among all rows.
     pub name: String,
     /// The accessible description and the tooltip: what the icons say.
@@ -60,10 +61,12 @@ pub fn rows(
             _ => &[],
         };
         let open = !folded.contains(&host.connection);
+        let label = model.listed_label(host);
         rows.push(NavRow {
             key: (host.connection.clone(), None),
-            label: host.label.clone(),
-            name: host.label.clone(),
+            label: host.label().to_owned(),
+            address: model.listed_address(host).map(str::to_owned),
+            name: label.clone(),
             state: said(host, clock),
             icon: state.icon(),
             problems: None,
@@ -96,8 +99,9 @@ pub fn rows(
                 Icon::Attention
             };
             rows.push(NavRow {
-                name: yard_name(&host.label, &yard.name),
+                name: yard_name(&label, &yard.name),
                 label: yard.name.clone(),
+                address: None,
                 key,
                 state: text,
                 icon,

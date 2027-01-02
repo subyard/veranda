@@ -2,7 +2,7 @@ use crate::checks::count_problems;
 use crate::sections::Section;
 use crate::state::{Scope, StateKey};
 use crate::worker::Load;
-use veranda_lib::connections::{ConnectionSummary, NavigationSelection};
+use veranda_lib::connections::{server_label, ConnectionSummary, NavigationSelection};
 use veranda_lib::functions::Unavailable;
 use veranda_lib::local_fleet::{LocalFleetSnapshot, LocalYard, NativeError, YardKey};
 use veranda_lib::readiness::Readiness;
@@ -24,7 +24,8 @@ pub struct Host {
     pub connection: Option<String>,
     /// Pinned at registration; the local owner reports it with its inventory.
     host_id: Option<String>,
-    pub label: String,
+    pub address: Option<String>,
+    pub name: Option<String>,
     pub snapshot: Option<LocalFleetSnapshot>,
     pub phase: Phase,
     /// Nothing changed since the inventory that is shown. The window asks for a `Basis` instead.
@@ -75,6 +76,18 @@ pub enum Link {
 }
 
 impl Host {
+    pub fn label(&self) -> &str {
+        match self.address.as_deref() {
+            Some(address) => server_label(self.name.as_deref(), address),
+            None => crate::wording::names::LOCAL,
+        }
+    }
+
+    /// For plans and questions: a server with a name is told with its address.
+    pub fn named(&self) -> String {
+        label_with_address(self.label(), self.address.as_deref())
+    }
+
     /// When it was read, if its state can have changed since without a word.
     pub fn seen(&self) -> Option<&str> {
         let read = self.snapshot.as_ref().filter(|_| !self.session)?;
@@ -103,6 +116,13 @@ impl Host {
     }
 }
 
+pub fn label_with_address(label: &str, address: Option<&str>) -> String {
+    match address.filter(|address| *address != label) {
+        Some(address) => format!("{label} ({address})"),
+        None => label.to_owned(),
+    }
+}
+
 pub struct Model {
     pub hosts: Vec<Host>,
     pub selection: NavigationSelection,
@@ -128,7 +148,8 @@ impl Model {
         let mut hosts = vec![Host {
             connection: None,
             host_id: None,
-            label: crate::wording::names::LOCAL.into(),
+            address: None,
+            name: None,
             snapshot: None,
             phase: Phase::Reading,
             fresh: false,
@@ -140,7 +161,8 @@ impl Model {
         hosts.extend(connections.into_iter().map(|connection| Host {
             connection: Some(connection.id),
             host_id: Some(connection.host_id),
-            label: connection.destination,
+            address: Some(connection.destination),
+            name: connection.name,
             snapshot: None,
             phase: Phase::Idle,
             fresh: false,
@@ -270,7 +292,14 @@ impl Model {
         let mut hosts = self.hosts.iter();
         hosts
             .find(|host| host.connection == *connection)
-            .map_or("a removed server", |host| &host.label)
+            .map_or("a removed server", Host::label)
+    }
+    /// The same for plans and questions.
+    pub fn named(&self, connection: &Option<String>) -> String {
+        let mut hosts = self.hosts.iter();
+        hosts
+            .find(|host| host.connection == *connection)
+            .map_or_else(|| self.label(connection).to_owned(), Host::named)
     }
 
     /// The host and yard that a saved note is about, by the names that they have now. A yard that
@@ -282,7 +311,12 @@ impl Model {
                 .yard_name(&key.connection, yard)
                 .unwrap_or_else(|| "that is gone".into()),
         });
-        (self.label(&key.connection).to_owned(), yard)
+        // Notes about several servers stand below each other.
+        let mut hosts = self.hosts.iter();
+        let host = hosts.find(|host| host.connection == key.connection);
+        let host = host.map(|host| self.listed_label(host));
+        let host = host.unwrap_or_else(|| self.label(&key.connection).to_owned());
+        (host, yard)
     }
 
     fn select_yard(&mut self, yard: Option<(String, Option<String>)>) {
@@ -600,6 +634,30 @@ impl Model {
         self.epoch == epoch && self.selection.connection_id == *connection
     }
 
+    pub fn listed_address<'a>(&self, host: &'a Host) -> Option<&'a str> {
+        host.address.as_deref().filter(|address| {
+            *address != host.label()
+                && self.hosts.iter().any(|other| {
+                    other.connection != host.connection && other.label() == host.label()
+                })
+        })
+    }
+
+    /// Lists keep duplicate display names distinct without changing their keys.
+    pub fn listed_label(&self, host: &Host) -> String {
+        label_with_address(host.label(), self.listed_address(host))
+    }
+
+    pub fn renamed(&mut self, connection: ConnectionSummary) {
+        if let Some(host) = self
+            .hosts
+            .iter_mut()
+            .find(|host| host.connection.as_deref() == Some(&connection.id))
+        {
+            host.name = connection.name;
+        }
+    }
+
     pub fn connected(&mut self, connection: ConnectionSummary) {
         if let Some(host) = self
             .hosts
@@ -607,7 +665,8 @@ impl Model {
             .find(|host| host.connection.as_deref() == Some(&connection.id))
         {
             host.host_id = Some(connection.host_id);
-            host.label = connection.destination;
+            host.address = Some(connection.destination);
+            host.name = connection.name;
             self.epoch += 1;
             host.snapshot = None;
             host.fresh = false;
@@ -616,7 +675,8 @@ impl Model {
             self.hosts.push(Host {
                 connection: Some(connection.id.clone()),
                 host_id: Some(connection.host_id),
-                label: connection.destination,
+                address: Some(connection.destination),
+                name: connection.name,
                 snapshot: None,
                 phase: Phase::Reading,
                 fresh: false,
@@ -677,11 +737,64 @@ pub(crate) mod tests {
             session_began: None,
         }
     }
+    #[test]
+    fn server_labels_use_the_address_for_fallback_and_duplicate_names() {
+        let first = remote();
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.destination = "other.example".into();
+        let mut model = Model::new(vec![first.clone(), second.clone()]);
+        assert_eq!(model.hosts[0].label(), "This computer");
+        assert_eq!(model.hosts[1].label(), first.destination);
+        let mut named = first.clone();
+        named.name = Some("Workshop".into());
+        model.renamed(named);
+        assert_eq!(model.listed_label(&model.hosts[1]), "Workshop");
+        second.name = Some("Workshop".into());
+        model.renamed(second);
+        assert_eq!(model.hosts[1].label(), "Workshop");
+        assert_eq!(
+            model.listed_label(&model.hosts[1]),
+            format!("Workshop ({})", first.destination)
+        );
+        assert_eq!(
+            model.listed_label(&model.hosts[2]),
+            "Workshop (other.example)"
+        );
+        let note = StateKey {
+            connection: Some("second".into()),
+            host: String::new(),
+            yard: None,
+        };
+        assert_eq!(model.note_place(&note).0, "Workshop (other.example)");
+        assert_eq!(
+            model.named(&Some("second".into())),
+            "Workshop (other.example)"
+        );
+        // A name can be the address of another server, which has none of its own.
+        let mut other = first.clone();
+        other.name = Some("other.example".into());
+        model.renamed(other);
+        model.hosts[2].name = None;
+        assert_eq!(
+            model.listed_label(&model.hosts[1]),
+            format!("other.example ({})", first.destination)
+        );
+        assert_eq!(model.listed_label(&model.hosts[2]), "other.example");
+        assert_eq!(model.named(&Some("second".into())), "other.example");
+        assert_eq!(model.named(&None), "This computer");
+        model.hosts[2].name = Some("Workshop".into());
+        model.renamed(first.clone());
+        assert_eq!(model.listed_label(&model.hosts[1]), first.destination);
+        assert_eq!(model.listed_label(&model.hosts[2]), "Workshop");
+    }
+
     fn remote() -> ConnectionSummary {
         ConnectionSummary {
             id: "remote".into(),
             host_id: "host".into(),
             destination: "dev@example".into(),
+            name: None,
             auth_label: "SSH agent".into(),
         }
     }
@@ -1320,6 +1433,7 @@ pub(crate) mod tests {
             id: id.into(),
             host_id: "host".into(),
             destination: id.into(),
+            name: None,
             auth_label: String::new(),
         };
         let mut model = Model::new(vec![server("a"), server("b")]);

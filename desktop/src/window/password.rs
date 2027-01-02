@@ -357,7 +357,7 @@ impl Window {
             };
             let work = operation.root.work.as_ref();
             let expires = stream.expires();
-            let dialog = work.map(|work| Dialog::server(&operation.task.host, work, expires));
+            let dialog = work.map(|work| Dialog::server(&operation.task.named, work, expires));
             (stream, dialog)
         };
         // What is told about the stream from now on comes after the question is in the queue.

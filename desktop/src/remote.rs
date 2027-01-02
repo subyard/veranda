@@ -1,10 +1,11 @@
 //! Presentation state for one bounded native trust flow. IDs fence late replies.
 use crate::failure::reason;
-use crate::model::Host;
+use crate::model::{label_with_address, Host};
 use crate::status::Icon;
 use crate::wording::{names, plural};
 use std::sync::Arc;
 use veranda_lib::client::{Assessment, ConnectionAttempt};
+use veranda_lib::connections::server_label;
 use veranda_lib::local_fleet::NativeError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct Flow {
     pub attempt: Arc<ConnectionAttempt>,
     /// The address that was sent.
     pub address: String,
+    pub name: Option<String>,
     /// Why the last attempt failed.
     pub error: Option<NativeError>,
     /// The connection was saved before the cancellation reached it.
@@ -41,6 +43,7 @@ impl Flow {
             review: None,
             attempt: Arc::new(ConnectionAttempt::default()),
             address: String::new(),
+            name: None,
             error: None,
             saved: false,
         }
@@ -121,18 +124,23 @@ impl Flow {
             key: None,
         };
         let line = |icon, title: &str, detail: &str| (icon, title.to_owned(), detail.to_owned());
-        let address = &self.address;
+        let address = self
+            .review
+            .as_ref()
+            .map_or(self.address.as_str(), Assessment::destination);
+        let label = server_label(self.name.as_deref(), address);
+        let target = label_with_address(label, Some(address));
         match self.phase {
             Phase::Entry => {
                 view.text = KEEPS.into();
                 if let Some(error) = &self.error {
-                    let (title, text) = reason(error, address);
+                    let (title, text) = reason(error, label);
                     view.lines = vec![(Icon::Attention, title, text)];
                     view.code = Some(error.code.clone());
                 }
             }
             Phase::Assessing => {
-                let title = format!("Asking {address} for its public key…");
+                let title = format!("Asking {target} for its public key…");
                 view.lines = vec![(Icon::Busy, title, String::new())];
             }
             Phase::Review => {
@@ -140,15 +148,15 @@ impl Flow {
                 if let Some(review) = &self.review {
                     let known = review.confirmation() == "never";
                     let before = review.previous_fingerprint().filter(|_| !known);
-                    view.text = key_text(address, known, before.is_some());
-                    view.key = Some(key(review, address, known));
+                    view.text = key_text(&target, known, before.is_some());
+                    view.key = Some(key(review, &target, known));
                 }
             }
             Phase::Connecting => {
                 view.step = 2;
                 view.lines = vec![
                     line(Icon::Ok, "Server key confirmed", ""),
-                    line(Icon::Busy, "Signing in and looking for Subyard…", address),
+                    line(Icon::Busy, "Signing in and looking for Subyard…", label),
                 ];
             }
             Phase::Cancelling => {
@@ -164,7 +172,11 @@ impl Flow {
                 view.step = 2;
                 view.lines = vec![
                     line(Icon::Ok, "Server key confirmed", "Veranda remembers it."),
-                    line(Icon::Ok, "Signed in with a key of this computer", address),
+                    line(
+                        Icon::Ok,
+                        "Signed in with a key of this computer",
+                        host.label(),
+                    ),
                 ];
                 view.lines.extend(found(host));
                 view.code = host.error().map(|error| error.code.clone());
@@ -223,7 +235,7 @@ fn key(review: &Assessment, address: &str, known: bool) -> Key {
 /// What the first read of a new server brought.
 fn found(host: &Host) -> Vec<(Icon, String, String)> {
     if let Some(error) = host.error() {
-        let (title, text) = reason(error, &host.label);
+        let (title, text) = reason(error, host.label());
         return vec![(Icon::Attention, title, text)];
     }
     match &host.snapshot {

@@ -190,6 +190,9 @@ struct Window {
     close_question: RefCell<Option<Popup<adw::AlertDialog>>>,
     /// A connection removal is being reviewed or carried out.
     removing: Cell<bool>,
+    /// A new name is being saved.
+    renaming: Cell<bool>,
+    rename: RefCell<Option<connect::RenameDialog>>,
     model: RefCell<Model>,
     worker: RefCell<Worker>,
     rendering: Cell<bool>,
@@ -250,6 +253,7 @@ impl Menu {
                 menu.append_section(
                     None,
                     &section(&[
+                        ("Rename _in Veranda…", "rename"),
                         ("Review server _key…", "review-key"),
                         ("_Remove server…", "remove"),
                     ]),
@@ -527,7 +531,7 @@ impl Window {
         let object = Object {
             generation: model.generation,
             scope: &scope,
-            host: &model.host().label,
+            host: model.host().label(),
             key: key.as_ref(),
             state: &state,
             writable: self.state_writable.get(),
@@ -630,7 +634,7 @@ impl Window {
             callback.clone(),
         );
         let host = model.host();
-        let destination = host.connection.is_some().then_some(&*host.label);
+        let destination = host.address.as_deref();
         let servers = slow.and_then(|parts| parts.known_hosts.as_ref());
         let servers = part(servers, slow_current, asked);
         self.keys
@@ -735,8 +739,8 @@ impl Window {
         let (title, subtitle) = match yard {
             _ if self.front.get() == Front::Shared => (names::SHARED, ""),
             _ if everything => (names::ALL, ""),
-            Some(yard) => (&*yard.name, &*host.label),
-            None => (&*host.label, ""),
+            Some(yard) => (&*yard.name, host.label()),
+            None => (host.label(), ""),
         };
         if self.flow.borrow().is_none() {
             self.set_title(title, subtitle);
@@ -757,7 +761,7 @@ impl Window {
             Some(name) if failed.is_none() => {
                 let snapshot = host.snapshot.as_ref();
                 let again = snapshot.is_some_and(|read| read.owner.yard(name).is_some());
-                Some(failures::gone(&host.label, name, again))
+                Some(failures::gone(host.label(), name, again))
             }
             _ => failures::page(host, yard.is_some()),
         };
@@ -1267,6 +1271,7 @@ impl Window {
         self.navigator.stop();
         self.leave_dialogs();
         self.leave_password();
+        self.leave_rename();
         if let Some(planning) = &*self.planning.borrow() {
             planning.cancel();
         }
@@ -1656,7 +1661,8 @@ impl Window {
             | Update::Cancelled { .. }
             | Update::RemovalAssessed { .. }
             | Update::RemovalDeclined
-            | Update::Removed { .. } => self.connection_update(update),
+            | Update::Removed { .. }
+            | Update::Renamed { .. } => self.connection_update(update),
         }
     }
 }
@@ -1992,6 +1998,8 @@ pub fn build_ui(app: &Application, root: PathBuf, probe: Probe) {
         plan_from: glib::WeakRef::new(),
         close_question: RefCell::new(None),
         removing: Cell::new(false),
+        renaming: Cell::new(false),
+        rename: RefCell::new(None),
         model: RefCell::new(Model::new(vec![])),
         worker: RefCell::new(worker),
         rendering: Cell::new(false),
@@ -2122,6 +2130,7 @@ impl Window {
         act("monitor", |view| view.session("resources", false));
         act("review-key", |view| view.open_remote(true));
         act("remove", Self::assess_removal);
+        act("rename", Self::rename_remote);
         let weak = self.weak.borrow().clone();
         self.banner.connect_button_clicked(move |_| {
             if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
@@ -2144,11 +2153,19 @@ impl Window {
             },
         );
         let weak = self.weak.borrow().clone();
-        self.connect.address.connect_entry_activated(move |_| {
-            if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
-                view.assess_remote();
+        self.connect.name.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.connect.name_note.say("");
             }
         });
+        for field in [&self.connect.address, &self.connect.name] {
+            let weak = self.weak.borrow().clone();
+            field.connect_entry_activated(move |_| {
+                if let Some(view) = weak.upgrade().filter(|view| !view.closing.get()) {
+                    view.assess_remote();
+                }
+            });
+        }
         self.connect_password();
         self.connect_navigator();
         self.connect_menu();

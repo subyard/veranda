@@ -125,6 +125,8 @@ pub struct ConnectionSummary {
     pub id: String,
     pub host_id: String,
     pub destination: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub auth_label: String,
 }
 
@@ -154,6 +156,8 @@ struct Record {
     id: String,
     host_id: String,
     destination: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     auth: AuthReference,
     public_host_key: String,
     fingerprint: String,
@@ -167,12 +171,83 @@ enum AuthReference {
     Agent,
 }
 
+/// What the window calls its own computer. No server can have this name.
+pub const THIS_COMPUTER: &str = "This computer";
+
+/// Characters that only join or shape the ones beside them, such as in an emoji.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+}
+/// Letters and signs that are drawn as nothing.
+fn blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{1d173}'..='\u{1d17a}'
+    )
+}
+
+/// The name that the user gives a server, trimmed. It is checked before that, so that a control
+/// character cannot disappear at an edge.
+pub fn server_name(value: &str) -> Result<Option<&str>, NativeError> {
+    let refused = |why| Err(NativeError::new("invalid_server_name", why));
+    let name = value.trim();
+    let unseen = |c: char| c.is_control() || crate::words::hidden(c) || blank(c);
+    if value.chars().any(unseen)
+        || name.starts_with(['\u{200c}', '\u{200d}'])
+        || name.ends_with(['\u{200c}', '\u{200d}'])
+        || (!name.is_empty() && name.chars().all(|c| joins(c) || c.is_whitespace()))
+        || name.chars().count() > 64
+    {
+        return refused("Use at most 64 characters, without control or invisible characters.");
+    }
+    let seen: String = name.chars().filter(|c| !joins(*c)).collect();
+    let words: Vec<_> = seen.split_whitespace().collect();
+    if words.join(" ").eq_ignore_ascii_case(THIS_COMPUTER) {
+        return refused(
+            "Veranda calls the computer it runs on “This computer”. Choose another name.",
+        );
+    }
+    Ok((!name.is_empty()).then_some(name))
+}
+
+/// The one rule for what the window calls a server.
+pub fn server_label<'a>(name: Option<&'a str>, destination: &'a str) -> &'a str {
+    name.unwrap_or(destination)
+}
+
 impl Record {
+    fn same_registration(&self, other: &Self) -> bool {
+        // A new field has to be decided on here.
+        let Self {
+            id,
+            host_id,
+            destination,
+            name: _,
+            auth,
+            public_host_key,
+            fingerprint,
+        } = self;
+        *id == other.id
+            && *host_id == other.host_id
+            && *destination == other.destination
+            && *auth == other.auth
+            && *public_host_key == other.public_host_key
+            && *fingerprint == other.fingerprint
+    }
+
     fn summary(&self) -> ConnectionSummary {
         ConnectionSummary {
             id: self.id.clone(),
             host_id: self.host_id.clone(),
             destination: self.destination.clone(),
+            name: self.name.clone(),
             auth_label: "SSH agent".into(),
         }
     }
@@ -185,6 +260,19 @@ struct StoreData {
     revision: u64,
     connections: Vec<Record>,
     selected_connection_id: Option<String>,
+}
+impl StoreData {
+    fn same_trust(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.revision == other.revision
+            && self.selected_connection_id == other.selected_connection_id
+            && self.connections.len() == other.connections.len()
+            && self
+                .connections
+                .iter()
+                .zip(&other.connections)
+                .all(|(left, right)| left.same_registration(right))
+    }
 }
 impl Default for StoreData {
     fn default() -> Self {
@@ -199,7 +287,7 @@ impl Default for StoreData {
 
 struct Pending {
     expires: Instant,
-    baseline: Vec<u8>,
+    baseline: StoreData,
     action: Action,
 }
 enum Action {
@@ -246,7 +334,7 @@ pub struct ConsentedConnection {
     alias: String,
     endpoint: Endpoint,
     key: HostKey,
-    baseline: Vec<u8>,
+    baseline: StoreData,
     repair: Option<Record>,
     expires: Instant,
     registration_allowed: bool,
@@ -432,6 +520,35 @@ impl ConnectionStore {
             .collect())
     }
 
+    pub fn rename(&self, id: &str, name: &str) -> Result<ConnectionSummary, NativeError> {
+        let name = server_name(name)?;
+        if !safe_id(id) {
+            return Err(not_found());
+        }
+        let _lock = StoreLock::acquire(&self.root)?;
+        let mut data = self.read()?.1;
+        self.rename_locked(&mut data, id, name)
+    }
+
+    fn rename_locked(
+        &self,
+        data: &mut StoreData,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<ConnectionSummary, NativeError> {
+        let mut records = data.connections.iter_mut();
+        let record = records
+            .find(|record| record.id == id)
+            .ok_or_else(not_found)?;
+        if record.name.as_deref() == name {
+            return Ok(record.summary());
+        }
+        record.name = name.map(str::to_owned);
+        let summary = record.summary();
+        self.write(data, false)?;
+        Ok(summary)
+    }
+
     pub fn navigation_selection(&self) -> Result<Option<NavigationSelection>, NativeError> {
         self.read()?;
         let mut file = match open_private_read(&self.root.join(NAVIGATION_FILE)) {
@@ -491,9 +608,9 @@ impl ConnectionStore {
         if repair_id.is_some_and(|id| !safe_id(id)) {
             return Err(not_found());
         }
-        let (baseline, data) = self.read()?;
+        let data = self.read()?.1;
         let key = ssh::assess_host_key(&endpoint)?;
-        self.prepare_with_key(endpoint, key, repair_id, baseline, data)
+        self.prepare_with_key(endpoint, key, repair_id, data)
     }
 
     fn prepare_with_key(
@@ -501,7 +618,6 @@ impl ConnectionStore {
         endpoint: Endpoint,
         key: HostKey,
         repair_id: Option<&str>,
-        baseline: Vec<u8>,
         data: StoreData,
     ) -> Result<TrustAssessment, NativeError> {
         let existing = data
@@ -552,7 +668,7 @@ impl ConnectionStore {
         };
         let token = self.insert_pending(Pending {
             expires: Instant::now() + ASSESSMENT_TTL,
-            baseline,
+            baseline: data,
             action: Action::Trust {
                 endpoint: endpoint.clone(),
                 key: key.clone(),
@@ -582,14 +698,8 @@ impl ConnectionStore {
         key: HostKey,
         repair_id: Option<&str>,
     ) -> Result<TrustAssessment, NativeError> {
-        let (baseline, data) = self.read()?;
-        self.prepare_with_key(
-            Endpoint::parse(destination)?,
-            key,
-            repair_id,
-            baseline,
-            data,
-        )
+        let data = self.read()?.1;
+        self.prepare_with_key(Endpoint::parse(destination)?, key, repair_id, data)
     }
 
     pub fn consented_ssh_command(
@@ -617,7 +727,7 @@ impl ConnectionStore {
                 "The connection was not accepted. No server was added.",
             ));
         }
-        if self.read()?.0 != pending.baseline {
+        if !self.read()?.1.same_trust(&pending.baseline) {
             return Err(stale());
         }
         self.make_session(
@@ -689,7 +799,7 @@ impl ConnectionStore {
             .1
             .connections
             .iter()
-            .any(|record| record == expected)
+            .any(|record| record.same_registration(expected))
         {
             Ok(())
         } else {
@@ -728,10 +838,10 @@ impl ConnectionStore {
             });
         }
         let _lock = StoreLock::acquire(&self.root)?;
-        let (baseline, data) = self.read()?;
+        let data = self.read()?.1;
         let record = data
             .connections
-            .into_iter()
+            .iter()
             .find(|record| record.id == id)
             .ok_or_else(|| {
                 if expected.is_some() {
@@ -740,7 +850,7 @@ impl ConnectionStore {
                     not_found()
                 }
             })?;
-        if expected.is_some_and(|expected| expected != &record) {
+        if expected.is_some_and(|expected| !record.same_registration(expected)) {
             return Err(changed_registration());
         }
         let alias = format!("veranda-stored-{}", record.id);
@@ -753,8 +863,8 @@ impl ConnectionStore {
                 key: record.public_host_key.clone(),
                 fingerprint: record.fingerprint.clone(),
             },
-            baseline,
-            repair: Some(record),
+            repair: Some(record.clone()),
+            baseline: data,
             expires: Instant::now() + ASSESSMENT_TTL,
             registration_allowed: false,
         };
@@ -767,7 +877,7 @@ impl ConnectionStore {
         &self,
         endpoint: Endpoint,
         key: HostKey,
-        baseline: Vec<u8>,
+        baseline: StoreData,
         repair: Option<Record>,
         expires: Instant,
         registration_allowed: bool,
@@ -804,6 +914,15 @@ impl ConnectionStore {
         session: ConsentedConnection,
         authoritative_host_id: &str,
     ) -> Result<ConnectionSummary, NativeError> {
+        self.finalize_named_registration(session, authoritative_host_id, None)
+    }
+
+    pub(crate) fn finalize_named_registration(
+        &mut self,
+        session: ConsentedConnection,
+        authoritative_host_id: &str,
+        name: Option<&str>,
+    ) -> Result<ConnectionSummary, NativeError> {
         if session.root != self.root || !session.registration_allowed {
             return Err(invalid_assessment());
         }
@@ -827,8 +946,8 @@ impl ConnectionStore {
             ));
         }
         let _lock = StoreLock::acquire(&self.root)?;
-        let (baseline, mut data) = self.read()?;
-        if baseline != session.baseline {
+        let mut data = self.read()?.1;
+        if !data.same_trust(&session.baseline) {
             return Err(stale());
         }
         if let Some(existing) = data.connections.iter().find(|record| {
@@ -840,7 +959,9 @@ impl ConnectionStore {
                 && existing.destination == session.endpoint.destination
                 && existing.public_host_key == session.key.key
             {
-                return Ok(existing.summary());
+                // It is saved already. A name that was typed for it is a new name.
+                let (id, old) = (existing.id.clone(), existing.name.clone());
+                return self.rename_locked(&mut data, &id, name.or(old.as_deref()));
             }
             if session
                 .repair
@@ -853,6 +974,14 @@ impl ConnectionStore {
                 ));
             }
         }
+        let saved_name = match &session.repair {
+            Some(repair) => data
+                .connections
+                .iter()
+                .find(|record| record.id == repair.id)
+                .and_then(|record| record.name.clone()),
+            None => name.map(str::to_owned),
+        };
         let record = Record {
             id: session
                 .repair
@@ -861,6 +990,7 @@ impl ConnectionStore {
                 .unwrap_or(random_id()?),
             host_id: authoritative_host_id.into(),
             destination: session.endpoint.destination.clone(),
+            name: saved_name,
             auth: AuthReference::Agent,
             public_host_key: session.key.key.clone(),
             fingerprint: session.key.fingerprint.clone(),
@@ -885,7 +1015,7 @@ impl ConnectionStore {
             self.revoke_editor_profiles_locked(&record.id)?;
             self.revoke_registered_pin_locked(&record.id)?;
         }
-        self.write(&mut data)?;
+        self.write(&mut data, true)?;
         let verified = self
             .read()?
             .1
@@ -900,17 +1030,17 @@ impl ConnectionStore {
         if !safe_id(id) {
             return Err(not_found());
         }
-        let (baseline, data) = self.read()?;
+        let data = self.read()?.1;
         let record = data
             .connections
-            .into_iter()
+            .iter()
             .find(|record| record.id == id)
             .ok_or_else(not_found)?;
         let summary = record.summary();
         let token = self.insert_pending(Pending {
             expires: Instant::now() + ASSESSMENT_TTL,
-            baseline,
-            action: Action::Remove(record),
+            action: Action::Remove(record.clone()),
+            baseline: data,
         })?;
         Ok(RemoveAssessment { token, connection: summary, confirmation_policy: "prompt-default-yes".into(), consequences: vec!["Veranda forgets this server, its saved key and changes that you did not apply. The server and its yards stay as they are.".into()] })
     }
@@ -931,8 +1061,8 @@ impl ConnectionStore {
             ));
         }
         let _lock = StoreLock::acquire(&self.root)?;
-        let (baseline, mut data) = self.read()?;
-        if baseline != pending.baseline {
+        let mut data = self.read()?.1;
+        if !data.same_trust(&pending.baseline) {
             return Err(stale());
         }
         data.connections.retain(|existing| existing.id != record.id);
@@ -941,7 +1071,7 @@ impl ConnectionStore {
         }
         self.revoke_editor_profiles_locked(&record.id)?;
         self.revoke_registered_pin_locked(&record.id)?;
-        self.write(&mut data)?;
+        self.write(&mut data, true)?;
         if self
             .read()?
             .1
@@ -974,7 +1104,7 @@ impl ConnectionStore {
             return Ok(());
         }
         data.selected_connection_id = id.map(str::to_owned);
-        self.write(&mut data)
+        self.write(&mut data, true)
     }
 
     /// Stable editor state is separate from bounded active terminal leases.
@@ -1235,12 +1365,19 @@ impl ConnectionStore {
         if bytes.len() > STORE_LIMIT {
             return Err(invalid_store());
         }
-        let data: StoreData = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        let mut data: StoreData = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        // A name is no reason to lose the servers. Without one that can be shown it is the address.
+        for record in &mut data.connections {
+            let name = record.name.take();
+            record.name = name.filter(|name| server_name(name) == Ok(Some(name.as_str())));
+        }
         validate_store(&data)?;
         Ok((bytes, data))
     }
-    fn write(&self, data: &mut StoreData) -> Result<(), NativeError> {
-        data.revision = data.revision.checked_add(1).ok_or_else(invalid_store)?;
+    fn write(&self, data: &mut StoreData, trust_changed: bool) -> Result<(), NativeError> {
+        if trust_changed {
+            data.revision = data.revision.checked_add(1).ok_or_else(invalid_store)?;
+        }
         validate_store(data)?;
         let bytes = serde_json::to_vec_pretty(data).map_err(|_| store_io())?;
         if bytes.len() > STORE_LIMIT {
@@ -1258,7 +1395,9 @@ impl ConnectionStore {
                 check_private_file(&target)?;
             }
             // The rename can commit even when it or a later check reports failure.
-            self.mutating();
+            if trust_changed {
+                self.mutating();
+            }
             fs::rename(&temporary, &target).map_err(|_| store_io())?;
             #[cfg(unix)]
             File::open(&self.root)
@@ -1981,14 +2120,13 @@ mod tests {
             Self { parent, store }
         }
         fn assess(&mut self, repair: Option<&str>, replacement: bool) -> TrustAssessment {
-            let (baseline, data) = self.store.read().unwrap();
+            let data = self.store.read().unwrap().1;
             let key = key(replacement);
             self.store
                 .prepare_with_key(
                     Endpoint::parse("user@synthetic.test:2222").unwrap(),
                     key,
                     repair,
-                    baseline,
                     data,
                 )
                 .unwrap()
@@ -2616,6 +2754,184 @@ mod tests {
         );
     }
     #[test]
+    fn server_names_survive_reopening_and_repair_without_changing_trust() {
+        let mut fixture = Fixture::new();
+        let registered = fixture.register();
+        let (old_bytes, old_data) = fixture.store.read().unwrap();
+        let old_json: serde_json::Value = serde_json::from_slice(&old_bytes).unwrap();
+        assert!(old_json["connections"][0].get("name").is_none());
+        let bound = fixture
+            .store
+            .registered_ssh_command(&registered.id)
+            .unwrap();
+        let review = fixture.assess(Some(&registered.id), true);
+        let removal = fixture.store.prepare_remove(&registered.id).unwrap();
+        let mutations = fixture.store.mutations();
+
+        // Another window may save a name on either side of consent.
+        let reopened = ConnectionStore::new(fixture.store.root.clone());
+        let named = reopened.rename(&registered.id, "  Atelier  ").unwrap();
+        assert_eq!(named.name.as_deref(), Some("Atelier"));
+        let named_data = reopened.read().unwrap().1;
+        assert!(old_data.same_trust(&named_data));
+        assert_eq!(fixture.store.mutations(), mutations);
+        fixture.store.validate_registered_session(&bound).unwrap();
+        assert_eq!(
+            reopened
+                .registered_ssh_command_bound(&bound)
+                .unwrap()
+                .public_pin(),
+            bound.public_pin()
+        );
+        let accepted = fixture
+            .store
+            .consented_ssh_command(&review.token, true, &review.fingerprint)
+            .unwrap();
+        let latest = reopened.rename(&registered.id, "Studio").unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .finalize_registration(accepted, &registered.host_id)
+                .unwrap(),
+            latest
+        );
+        assert_eq!(
+            ConnectionStore::new(reopened.root.clone()).list().unwrap(),
+            [latest]
+        );
+        assert_eq!(
+            reopened
+                .registered_ssh_command(&registered.id)
+                .unwrap()
+                .key
+                .key,
+            key(true).key
+        );
+        assert_eq!(
+            fixture.store.remove(&removal.token, true).unwrap_err().code,
+            "stale_assessment"
+        );
+
+        let removal = fixture.store.prepare_remove(&registered.id).unwrap();
+        assert_eq!(reopened.rename(&registered.id, "  ").unwrap(), registered);
+        fixture.store.remove(&removal.token, true).unwrap();
+    }
+
+    #[test]
+    fn server_names_are_optional_validated_and_saved_with_new_registrations() {
+        let mut fixture = Fixture::new();
+        let review = fixture.assess(None, false);
+        let accepted = fixture
+            .store
+            .consented_ssh_command(&review.token, true, &review.fingerprint)
+            .unwrap();
+        let registered = fixture
+            .store
+            .finalize_named_registration(
+                accepted,
+                "synthetic-owner",
+                server_name("  Étage 2  ").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(registered.name.as_deref(), Some("Étage 2"));
+        assert_eq!(
+            fixture.store.list().unwrap(),
+            std::slice::from_ref(&registered)
+        );
+        for bad in [
+            "\tStudio",
+            "Studio\n",
+            "A\u{200b}B",
+            "A\u{2028}",
+            &"a".repeat(65),
+            " this Computer ",
+            "This\u{a0}computer",
+            "This  comp\u{200d}uter",
+            "\u{200d}",
+            "Studio\u{200d}",
+            " \u{200c}Studio",
+            "\u{fe0f}",
+            "\u{2800}",
+            "A\u{3164}B",
+            "\u{115f}",
+            "\u{1160}",
+            "\u{ffa0}",
+            "\u{180b}",
+            "\u{180d}\u{180f}",
+            "This\u{180b} computer",
+            "This computer\u{180f}",
+            "\u{17b4}",
+            "A\u{17b5}B",
+            "\u{1d173}",
+            "A\u{1d17a}B",
+        ] {
+            assert_eq!(
+                fixture.store.rename(&registered.id, bad).unwrap_err().code,
+                "invalid_server_name"
+            );
+        }
+        assert!(server_name(&"é".repeat(64)).is_ok());
+        for good in [
+            "👩\u{200d}💻 desk",
+            "⚙\u{fe0f}",
+            "می\u{200c}خواهم",
+            "ᠠ\u{180b}",
+            "This computer 2",
+        ] {
+            assert_eq!(server_name(good).unwrap(), Some(good));
+        }
+        assert_eq!(fixture.store.list().unwrap(), [registered]);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_shown_is_dropped_and_the_store_still_opens() {
+        let mut fixture = Fixture::new();
+        let registered = fixture.register();
+        fixture.store.rename(&registered.id, "Studio").unwrap();
+        let path = fixture.store.root.join(STORE_FILE);
+        let saved = fs::read_to_string(&path).unwrap();
+        for bad in ["A\\u0007B", &"a".repeat(65), "This computer", " Studio", ""] {
+            fs::write(&path, saved.replace("Studio", bad)).unwrap();
+            let reopened = ConnectionStore::new(fixture.store.root.clone());
+            assert_eq!(reopened.list().unwrap(), std::slice::from_ref(&registered));
+            assert!(reopened.registered_ssh_command(&registered.id).is_ok());
+        }
+        // It can get a name again.
+        let named = fixture.store.rename(&registered.id, "Studio").unwrap();
+        assert_eq!(fixture.store.list().unwrap(), [named]);
+    }
+
+    #[test]
+    fn a_saved_server_takes_the_name_that_is_typed_when_it_is_connected_again() {
+        let mut fixture = Fixture::new();
+        let registered = fixture.register();
+        let (_, before) = fixture.store.read().unwrap();
+        let mutations = fixture.store.mutations();
+        for (typed, kept) in [
+            (Some("Studio"), "Studio"),
+            (None, "Studio"),
+            (Some("Atelier"), "Atelier"),
+        ] {
+            let review = fixture.assess(None, false);
+            let accepted = fixture
+                .store
+                .consented_ssh_command(&review.token, true, &review.fingerprint)
+                .unwrap();
+            let saved = fixture
+                .store
+                .finalize_named_registration(accepted, &registered.host_id, typed)
+                .unwrap();
+            assert_eq!(
+                (saved.id.as_str(), saved.name.as_deref()),
+                (registered.id.as_str(), Some(kept))
+            );
+            assert_eq!(fixture.store.list().unwrap(), [saved]);
+        }
+        assert!(before.same_trust(&fixture.store.read().unwrap().1));
+        assert_eq!(fixture.store.mutations(), mutations);
+    }
+
+    #[test]
     fn captured_baseline_blocks_late_registration_and_remove() {
         let mut fixture = Fixture::new();
         let review = fixture.assess(None, false);
@@ -2645,7 +2961,7 @@ mod tests {
     fn host_key_repair_requires_same_owner_identity() {
         let mut fixture = Fixture::new();
         let registered = fixture.register();
-        let (baseline, data) = fixture.store.read().unwrap();
+        let data = fixture.store.read().unwrap().1;
         assert_eq!(
             fixture
                 .store
@@ -2653,7 +2969,6 @@ mod tests {
                     Endpoint::parse(&registered.destination).unwrap(),
                     key(true),
                     None,
-                    baseline,
                     data
                 )
                 .unwrap_err()
@@ -2698,14 +3013,13 @@ mod tests {
     fn duplicate_host_and_invalid_json_are_rejected() {
         let mut fixture = Fixture::new();
         fixture.register();
-        let (baseline, data) = fixture.store.read().unwrap();
+        let data = fixture.store.read().unwrap().1;
         let review = fixture
             .store
             .prepare_with_key(
                 Endpoint::parse("other.test").unwrap(),
                 key(false),
                 None,
-                baseline,
                 data,
             )
             .unwrap();

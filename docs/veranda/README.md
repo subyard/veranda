@@ -85,7 +85,8 @@ Veranda shows no agent status and guesses no activity of a project.
 
 `Connect a server` is a page in the window with three steps:
 
-1. **Address.** A name or `user@host`, with a port if needed.
+1. **Address.** A server address such as `user@host`, with a port if needed. You can also give the new
+   server a name in Veranda.
 2. **Key.** Before anything is signed in, the window shows the fingerprint of the server and says whether it is
    new or the confirmed one. A new key needs `Accept and connect`.
 3. **Sign-in.** Veranda signs in with the SSH agent of the system, checks the
@@ -94,6 +95,13 @@ Veranda shows no agent status and guesses no activity of a project.
 Each step can be cancelled, and a cancelled one saves nothing. A changed key of a saved server hides its
 yards until the user compares both keys and accepts the new one. One entry stands for one host; its yards
 are not saved one by one.
+
+To edit the name, open the server and choose **Rename in Veranda…** from **More actions**.
+This works while a server is offline. Leave the field empty to show the address again. Every name
+that can be seen is possible, except “This computer”. The name belongs to this computer and stays after a
+key repair. If you connect the same server again with another name, it gets that name. The
+address stands beside the name in every plan, in questions such as those about a key, a removal or the
+administrator password, in the server’s details, and where two servers with the same name are listed together.
 
 Veranda has a store of its own for connections and confirmed keys on Linux, Windows and macOS, private to
 the user. It never reads or changes those of the CLI, and it handles no private keys, passphrases or tokens.

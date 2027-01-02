@@ -196,11 +196,13 @@ impl SharedHosts {
                     if open {
                         self.wanted.insert(key.clone());
                     }
-                    Host::new(key, &host.label)
+                    Host::new(key, host.label())
                 }
             };
-            same &= own.name == host.label;
-            own.name = host.label.clone();
+            let label = model.listed_label(host);
+            let named = host.named();
+            same &= own.name == label && own.named == named;
+            (own.name, own.named) = (label, named);
             self.hosts.push(own);
         }
         if !same || !known.is_empty() {
@@ -284,7 +286,9 @@ impl SharedHosts {
             return;
         }
         if forget {
+            let named = std::mem::take(&mut own.named);
             *own = Host::new(own.key.clone(), &own.name);
+            own.named = named;
         }
         own.lost(why);
         self.changes += 1;
@@ -670,7 +674,7 @@ fn counts_against(read: &HostRead) -> bool {
 /// Why nothing can be read from a host now.
 fn why_away(host: &model::Host) -> Option<String> {
     failure(host)?;
-    let title = crate::failure::reason(host.error()?, &host.label).0;
+    let title = crate::failure::reason(host.error()?, host.label()).0;
     Some(format!("{title}."))
 }
 

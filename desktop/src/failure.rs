@@ -63,7 +63,7 @@ pub fn page(host: &Host, yard: bool) -> Option<Page> {
     if seen && yard && state != HostState::Incompatible {
         return None;
     }
-    let (title, text) = reason(error, &host.label);
+    let (title, text) = reason(error, host.label());
     let presses = match error.code.as_str() {
         _ if state == HostState::Incompatible => vec![Press::Again],
         "yard_not_found" => vec![Press::Connect, Press::Again],
@@ -90,7 +90,7 @@ pub fn banner(host: &Host) -> Option<String> {
     let error = host.error()?;
     Some(format!(
         "{}. This is what was last seen.",
-        reason(error, &host.label).0
+        reason(error, host.label()).0
     ))
 }
 
@@ -197,8 +197,8 @@ pub fn support(host: &Host, seen: Option<String>, advanced: bool) -> Vec<(String
     };
     let fact = |label: &str, value: &str| (label.to_owned(), value.to_owned());
     let mut facts = vec![];
-    if host.connection.is_some() {
-        facts.push(fact("Address", &host.label));
+    if let Some(address) = &host.address {
+        facts.push(fact("Address", address));
     }
     if advanced {
         facts.extend(raw(error));

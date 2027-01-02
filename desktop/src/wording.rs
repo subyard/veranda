@@ -16,7 +16,7 @@ pub mod names {
     pub const MORE: &str = "More actions";
     pub const MENU: &str = "Main menu";
     pub const FILTER: &str = "Filter yards";
-    pub const LOCAL: &str = "This computer";
+    pub const LOCAL: &str = veranda_lib::connections::THIS_COMPUTER;
     pub const ALL: &str = "Hosts and yards";
     pub const SHARED: &str = "Shared settings";
     pub const SEARCH: &str = "Search";

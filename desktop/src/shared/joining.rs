@@ -7,7 +7,7 @@ use crate::repository::{has_user, USER_MISSING};
 use crate::wording::{on, within};
 use veranda_lib::functions::Function;
 use veranda_lib::shared::joining::{joins, knows, Joined, Repository, Untold};
-use veranda_lib::shared::plan::same_repository;
+use veranda_lib::shared::plan::{another_repository, same_repository};
 use veranda_lib::shared::state::{Away, Broken, Copy, Host, HostKey, HostRead, Link};
 use veranda_lib::shared::texts;
 
@@ -27,6 +27,13 @@ pub enum Told {
     Reading,
     Closed(String),
     Open(Join),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    Yes,
+    /// Not known yet.
+    Reading,
+    No,
 }
 
 fn copy(host: &Host) -> Option<&Copy> {
@@ -61,9 +68,14 @@ impl SharedHosts {
     }
     /// The plan is asked for: reads this host once more, and the others that decide about it.
     pub fn read_to_confirm(&mut self, key: &HostKey) {
+        let twin = self.ids.get(key).and_then(|id| self.twin(key, id));
+        let twin = twin.map(|host| host.key.clone());
         let decides = |host: &&Host| {
             let unread = host.read().is_none() && !matches!(host.away(), Some(Away::Failed(_)));
-            host.key == *key || unread || registered(host).is_some()
+            host.key == *key
+                || twin.as_ref() == Some(&host.key)
+                || unread
+                || registered(host).is_some()
         };
         let hosts = self.hosts().iter().filter(decides);
         self.due = hosts.map(|host| host.key.clone()).collect();
@@ -120,6 +132,86 @@ impl SharedHosts {
         !known.any(|copy| same_repository(&copy.address, address))
     }
 
+    /// The other hosts that follow this address, by their last answer.
+    fn followers<'a>(
+        &'a self,
+        key: &'a HostKey,
+        address: &'a str,
+    ) -> impl Iterator<Item = &'a Host> + 'a {
+        let follows =
+            |other: &Host| copy(other).is_some_and(|it| same_repository(&it.address, address));
+        let others = self.hosts().iter().filter(|other| other.key != *key);
+        others.filter(move |other| follows(other))
+    }
+    /// The other host with this ID. Saved connections have different ones, so it can only be this
+    /// computer and one server.
+    fn twin(&self, key: &HostKey, id: &str) -> Option<&Host> {
+        let same = |other: &&Host| {
+            other.key != *key && self.ids.get(&other.key).is_some_and(|other| other == id)
+        };
+        self.hosts().iter().find(same)
+    }
+    /// Exceptions are kept by the host ID. Only an answer that the twin is connected closes the offer: it
+    /// can be the same machine under another address. Otherwise what is to be said of it, if anything.
+    fn twin_allows(
+        &self,
+        host: &Host,
+        read: &HostRead,
+        address: &str,
+    ) -> Result<Option<String>, Told> {
+        let id = &read.host_id;
+        let Some(twin) = self.twin(&host.key, id) else {
+            return Ok(None);
+        };
+        let other = within(&twin.name);
+        let refused = |connected: &str| {
+            Err(Told::Closed(format!(
+                "{} and {other} have the same name for Subyard, “{id}”, and {other} {connected}. Exceptions are kept by that name, so the two would share one set.",
+                host.name
+            )))
+        };
+        let silent = |why: &str| {
+            Ok(Some(format!(
+                "{} has the same name for Subyard, “{id}”, and {why}, so it is not known whether it follows these settings. If it does, the two share one set of exceptions.",
+                twin.name
+            )))
+        };
+        if let Some(now) = self.current(&twin.key) {
+            return match &now.link {
+                Ok(Link::Connected(copy)) if !another_repository(&copy.address, address) => {
+                    refused("is connected to shared settings")
+                }
+                Ok(_) => Ok(None),
+                Err(_) => silent("does not tell whether it is connected"),
+            };
+        }
+        if self.checks(&twin.key) {
+            return Err(Told::Reading);
+        }
+        match twin.earlier().map(|last| &last.link) {
+            Some(Ok(Link::Connected(_))) => {
+                refused("was connected to shared settings when it last answered")
+            }
+            Some(_) => silent("does not answer now"),
+            None => silent("has not answered since Veranda started"),
+        }
+    }
+    /// Whether what a plan says of its connection is still true.
+    pub fn stands(
+        &self,
+        key: &HostKey,
+        (address, repository): (&str, Repository),
+        before: &Join,
+    ) -> Stands {
+        // The answer that is missing can bring back what the plan says.
+        let awaited = || self.followers(key, address).any(|it| self.checks(&it.key));
+        match self.joining(key, address, repository) {
+            Told::Open(join) if join == *before => Stands::Yes,
+            Told::Reading => Stands::Reading,
+            _ if awaited() => Stands::Reading,
+            _ => Stands::No,
+        }
+    }
     /// What can be said before this host is connected to this address.
     pub fn joining(&self, key: &HostKey, address: &str, repository: Repository) -> Told {
         let Some(host) = self.host(key) else {
@@ -150,13 +242,13 @@ impl SharedHosts {
                 values: vec![],
             });
         }
-        // First whether the offer is open at all. Exceptions are kept by the host ID, whatever address
-        // the other host shows and whether it answers now.
+        // First whether the offer is open at all.
+        let silent = match self.twin_allows(host, read, address) {
+            Ok(silent) => silent,
+            Err(told) => return told,
+        };
+        // A host that was not read yet may follow the address and know more.
         let others: Vec<_> = self.hosts().iter().filter(|it| it.key != *key).collect();
-        let same = |other: &&&Host| registered(other).is_some_and(|it| it.host_id == read.host_id);
-        if let Some(other) = others.iter().find(same) {
-            return Told::Closed(same_id(&host.name, &other.name, &read.host_id));
-        }
         let comes = |other: &Host| self.checks(&other.key);
         if others
             .iter()
@@ -165,12 +257,10 @@ impl SharedHosts {
             return Told::Reading;
         }
         // Then one host that knows everything, if possible also every setting.
-        let follows =
-            |other: &&&Host| copy(other).is_some_and(|it| same_repository(&it.address, address));
-        let members: Vec<_> = others.iter().filter(follows).collect();
+        let members: Vec<_> = self.followers(key, address).collect();
         let answers = members
             .iter()
-            .filter_map(|member| Some((**member, self.current(&member.key)?)));
+            .filter_map(|member| Some((*member, self.current(&member.key)?)));
         let (good, bad): (Vec<_>, Vec<_>) = answers.partition(|(_, other)| knows(other).is_ok());
         let compared = good
             .into_iter()
@@ -181,7 +271,7 @@ impl SharedHosts {
         });
         match best {
             Some((member, Ok(joined))) => {
-                return Told::Open(join(&host.name, read, member, joined))
+                return Told::Open(join(&host.name, read, member, joined, silent))
             }
             Some((member, Err(untold))) => {
                 return Told::Closed(why(&host.name, member, untold));
@@ -204,11 +294,13 @@ impl SharedHosts {
                 within(&member.name)
             ));
         }
+        let blind = format!(
+            "{} No host is known to follow this address, so it is not known which of the other values change. The page shows each value and its place as soon as the host is connected.",
+            keeps(&host.name)
+        );
+        let lines: Vec<_> = std::iter::once(blind).chain(silent).collect();
         Told::Open(Join {
-            text: format!(
-                "{} No host is known to follow this address, so it is not known which of the other values change. The page shows each value and its place as soon as the host is connected.",
-                keeps(&host.name)
-            ),
+            text: lines.join("\n"),
             needs: None,
             values: vec![],
         })
@@ -231,7 +323,13 @@ fn keeps(host: &str) -> String {
         host
     )
 }
-fn join(host: &str, read: &HostRead, member: &Host, joined: Joined) -> Join {
+fn join(
+    host: &str,
+    read: &HostRead,
+    member: &Host,
+    joined: Joined,
+    silent: Option<String>,
+) -> Join {
     let mut lines = vec![keeps(host)];
     if joined.changes.is_empty() && joined.unknown.is_empty() && joined.unclear.is_empty() {
         lines.push("No value in force changes.".into());
@@ -261,19 +359,13 @@ fn join(host: &str, read: &HostRead, member: &Host, joined: Joined) -> Join {
         "If the shared settings have exceptions for the name “{}” from an earlier time, they count again. The plan then adds a file with the settings for this host.",
         read.host_id
     ));
+    lines.extend(silent);
     let values = joined.changes.into_iter();
     Join {
         text: lines.join("\n"),
         needs: None,
         values: values.map(|change| (change.title, change.text)).collect(),
     }
-}
-fn same_id(host: &str, member: &str, id: &str) -> String {
-    format!(
-        "{host} and {} have the same name for Subyard, “{id}”. The shared settings keep exceptions by that name, so each would get those of the other. Give {} another computer name first.",
-        within(member),
-        within(host)
-    )
 }
 fn why(host: &str, member: &Host, untold: Untold) -> String {
     let unknown = "It is not known which values change";

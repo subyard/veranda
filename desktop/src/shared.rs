@@ -118,6 +118,8 @@ pub enum Then {
 #[derive(Default)]
 pub struct SharedHosts {
     hosts: Vec<Host>,
+    /// The host IDs as the window knows them, also of hosts that did not answer.
+    ids: BTreeMap<HostKey, String>,
     /// To be read as soon as the connection of the host is there.
     wanted: BTreeSet<HostKey>,
     /// The same, because something happened there.
@@ -196,6 +198,12 @@ impl SharedHosts {
     /// Follows the hosts of the window. A host is read only while its connection works, which the
     /// window finds out by itself.
     pub fn follow(&mut self, model: &Model, open: bool) -> Vec<Question> {
+        let ids = model.hosts.iter().filter(|host| takes_part(host));
+        let ids = ids.filter_map(|host| {
+            let key = HostKey(host.connection.clone());
+            Some((key, host.host_id()?.to_owned()))
+        });
+        self.ids = ids.collect();
         let mut known = std::mem::take(&mut self.hosts);
         let before = known.len();
         let mut same = true;
@@ -437,8 +445,13 @@ impl SharedHosts {
             .into_iter()
             .filter(|other| other == key || self.read(other).is_none());
         let keys: Vec<_> = keys.collect();
+        // A connection that is open needs the Git server in every answer.
+        let (ask, number): (_, fn(&mut Host) -> u64) = match self.joins {
+            true => (LOOK, Host::ask),
+            false => (VALUES, Host::ask_values),
+        };
         keys.iter()
-            .filter_map(|key| self.ask_with(key, VALUES, Host::ask_values))
+            .filter_map(|key| self.ask_with(key, ask, number))
             .collect()
     }
     pub fn drop_draft(&mut self) {

@@ -980,6 +980,16 @@ fn only_hosts_of_the_same_repository_are_compared() {
         assert!(left_out(&part));
     }
     assert!(!same_repository("<local-source>", "<local-source>"));
+    for (one, other, differ) in [
+        (ADDRESS, "git.example:settings.git", false),
+        (ADDRESS, "ssh://git.example:22/Settings", false),
+        (ADDRESS, "<local-source>", false),
+        ("<local-source>", "<local-source>", false),
+        (ADDRESS, "https://git.example/other.git", true),
+        (ADDRESS, "ssh://another.example/settings.git", true),
+    ] {
+        assert_eq!(another_repository(one, other), differ, "{other}");
+    }
     assert!(same_repository(
         "git@git.example:a.git",
         "git.example:a.git"
@@ -1318,6 +1328,32 @@ fn a_host_that_joins_is_told_every_value_that_changes() {
     let settings = hidden.yards[0].settings.as_mut().unwrap();
     settings.get_mut(NAME).unwrap().value = Some(SettingValue::Hidden);
     assert_eq!(joins(&hidden, &member).unwrap().changes.len(), 1);
+}
+
+/// It is of one yard, so it is no value of the host.
+#[test]
+fn a_template_in_force_is_shown_as_one() {
+    let template = [(Place::Default, "off"), (Place::Template, "ask")];
+    let plain = &template[..1];
+    let shows = |yards| {
+        let row = row(read(yards));
+        assert_eq!(row.state, State::Default);
+        (row.value.clone().unwrap(), texts::cell(&row)[0].clone())
+    };
+    let (value, says) = shows(vec![yard("lab", &template)]);
+    assert_eq!(value, text("ask"));
+    assert_eq!(
+        says,
+        "Uses the template of yard lab, which comes with Subyard."
+    );
+    let (value, says) = shows(vec![yard("lab", &template), yard("web", plain)]);
+    assert_eq!(value, text("off"));
+    assert_eq!(
+        says,
+        "Uses the default of Subyard, and the template of yard lab."
+    );
+    let (_, says) = shows(vec![yard("web", plain)]);
+    assert_eq!(says, "Uses the default of Subyard.");
 }
 
 #[test]

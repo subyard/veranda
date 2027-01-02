@@ -8,7 +8,7 @@ use super::*;
 use gtk::Orientation;
 use subyard_veranda::operation::Asked;
 use subyard_veranda::repository::ADDRESS_RULE;
-use subyard_veranda::shared::joining::{Join, Told};
+use subyard_veranda::shared::joining::{Join, Stands, Told};
 use subyard_veranda::shared::SharedHosts;
 use subyard_veranda::state::repository_url;
 use subyard_veranda::wording::within;
@@ -557,10 +557,11 @@ impl Window {
         let request = Request::of(None, &operation.command, &operation.arguments);
         let (address, repository) = request.connects()?;
         let host = HostKey(operation.key.connection.clone());
-        match self.shared.borrow().joining(&host, address, repository) {
-            Told::Open(join) if join == *before => None,
-            Told::Reading => Some(("The hosts are being read again. One moment.", false)),
-            _ => Some((
+        let connects = (address, repository);
+        match self.shared.borrow().stands(&host, connects, before) {
+            Stands::Yes => None,
+            Stands::Reading => Some(("The hosts are being read again. One moment.", false)),
+            Stands::No => Some((
                 "What the connection changes is not the same any more, or cannot be told now. Discard this plan and connect the host again.",
                 false,
             )),

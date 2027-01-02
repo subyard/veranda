@@ -80,6 +80,10 @@ impl Host {
         let read = self.snapshot.as_ref().filter(|_| !self.session)?;
         Some(&read.observed_at)
     }
+    /// A saved connection has it before its host answers, and no other saved connection has the same.
+    pub fn host_id(&self) -> Option<&str> {
+        self.host_id.as_deref()
+    }
     pub fn error(&self) -> Option<&NativeError> {
         self.error.as_ref()
     }

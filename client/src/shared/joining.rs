@@ -96,7 +96,7 @@ pub fn knows(member: &HostRead) -> Result<&News, Untold> {
 }
 
 /// What changes on `host` when it joins the repository that `member` follows. Exceptions are kept by the
-/// host ID, so the caller has to know that no other host has the same one.
+/// host ID, and those that wait for it are not known here.
 pub fn joins(host: &HostRead, member: &HostRead) -> Result<Joined, Untold> {
     if let Some(yard) = host.yards.iter().find(|yard| yard.settings.is_err()) {
         return Err(Untold::Yard(yard.name.clone()));

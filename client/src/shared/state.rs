@@ -77,6 +77,13 @@ pub struct Layer {
     pub place: Place,
     pub value: SettingValue,
 }
+impl Layer {
+    /// The value of the template is the one in force.
+    pub(super) fn of_template(layers: &[Self]) -> bool {
+        let top = layers.last().map(|layer| layer.place);
+        top == Some(Place::Template)
+    }
+}
 
 /// One setting in one yard. Only places that have a value are listed, the weakest first.
 #[derive(Clone, Debug)]
@@ -103,6 +110,9 @@ impl Reading {
     pub fn at(&self, place: Place) -> Option<&SettingValue> {
         let layer = self.layers.iter().find(|layer| layer.place == place)?;
         Some(&layer.value)
+    }
+    fn of_template(&self) -> bool {
+        Layer::of_template(&self.layers)
     }
     /// What the yard would have without a value of its own.
     pub fn of_host(&self) -> Option<&Layer> {
@@ -320,6 +330,10 @@ impl HostRead {
             .iter()
             .filter_map(|yard| yard.settings.as_ref().ok());
         settings.find_map(|settings| settings.get(name))
+    }
+    fn of_templates(&self, name: &str) -> Option<SettingValue> {
+        let all = self.readings(name).all(|(_, yard)| yard.of_template());
+        self.any(name).filter(|_| all)?.value.clone()
     }
     pub fn newer(&self, name: &str) -> Newer {
         let names =
@@ -575,7 +589,8 @@ pub struct Cell {
     pub unsent: bool,
     /// `newer` and `unsent` are by an answer of the Git server to this read.
     pub fresh: bool,
-    /// In force on the host, apart from values of single yards.
+    /// In force on the host, apart from values of single yards. If every yard has the value of its
+    /// template, that of the first one.
     pub value: Option<SettingValue>,
     /// Why the host has no current answer. The value and the yards are then from an earlier one: show
     /// them in grey.
@@ -633,9 +648,12 @@ pub fn cell(name: &str, host: &Host) -> Option<Cell> {
         newer,
         unsent,
         fresh: current.is_some_and(HostRead::is_fresh),
-        value: any
-            .and_then(Reading::of_host)
-            .map(|layer| layer.value.clone()),
+        value: match read.and_then(|read| read.of_templates(name)) {
+            Some(value) => Some(value),
+            None => any
+                .and_then(Reading::of_host)
+                .map(|layer| layer.value.clone()),
+        },
         away: host.away.clone(),
         receive: newer == Newer::CannotTell
             && !unsent

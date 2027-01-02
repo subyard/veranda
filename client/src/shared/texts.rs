@@ -112,6 +112,9 @@ pub fn cell(cell: &Cell) -> Vec<String> {
         layers.any(|layer| layer.place.of_a_yard())
     });
     let with_own: Vec<_> = with_own.map(|yard| yard.yard.clone()).collect();
+    let of_template = cell.yards.iter();
+    let of_template = of_template.filter(|yard| Layer::of_template(&yard.layers));
+    let of_template: Vec<_> = of_template.map(|yard| yard.yard.clone()).collect();
     let unread: Vec<_> = cell.unread.iter().map(|(yard, _)| yard.clone()).collect();
     let state = match cell.state {
         State::Shared => format!("Follows the shared value · {}", applied(cell)),
@@ -130,7 +133,14 @@ pub fn cell(cell: &Cell) -> Vec<String> {
             Some(why) => format!("{} The value is from the last answer.", away(why)),
             None => "Veranda cannot tell whether this host follows the shared value.".into(),
         },
-        State::Default => "Uses the default of Subyard.".into(),
+        State::Default if of_template.is_empty() => "Uses the default of Subyard.".into(),
+        State::Default if of_template.len() == cell.yards.len() => {
+            format!("Uses the template of {}, which comes with Subyard.", yards(&of_template))
+        }
+        State::Default => format!(
+            "Uses the default of Subyard, and the template of {}.",
+            yards(&of_template)
+        ),
         State::NotShared => "Its own value. The setting is not shared.".into(),
         State::AddsUp => "The values from all places add up, so none replaces another.".into(),
     };

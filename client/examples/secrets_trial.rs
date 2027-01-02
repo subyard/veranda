@@ -152,7 +152,7 @@ fn end_connections() -> usize {
     };
     connections().iter().filter(|pid| end(pid)).count()
 }
-/// The bytes that the connections took in so far, those to send among them.
+/// The bytes that the stream took in so far, those to send among them. It is the newest connection.
 fn taken() -> u64 {
     let of = |pid: &u32| {
         let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
@@ -161,7 +161,7 @@ fn taken() -> u64 {
             .parse::<u64>()
             .ok()
     };
-    connections().iter().filter_map(of).sum()
+    connections().iter().max().and_then(of).unwrap_or(0)
 }
 struct Trial {
     client: Arc<Client>,

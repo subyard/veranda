@@ -122,10 +122,10 @@ on_host "bash /opt/trial/install.sh --version $version --yes" >/root/install.log
   || { tail -n 40 /root/install.log; die 'no installation'; }
 [ "$(on_host '.local/bin/yard version')" = "yard $version" ] || die 'another version'
 python3 "$root/dev/fetch-engines.py" --release "$version" /root/release >/dev/null
-while IFS= read -r engine; do
-  cmp "$engine" /root/release/runtime/bin/yard-engine || die 'not the engine of dev/engines.json'
-  echo 'PASS the engine is that of dev/engines.json'
-done < <(find "$home/.local" -type f -name yard-engine)
+engine="$(find "$home" -type f -path '*/bin/yard-engine')"
+printf '%s\n' "$engine"
+cmp "$engine" /root/release/runtime/bin/yard-engine || die 'not the engine of dev/engines.json'
+echo 'PASS the engine is that of dev/engines.json'
 date -u +%T
 on_host '.local/bin/yard init --yes' >/root/init.log 2>&1 || { tail -n 60 /root/init.log; die 'no yard'; }
 date -u +%T
@@ -220,7 +220,7 @@ compare connection "$files/second.pem" "$app" "$installation"
 broker
 
 part 'Point 10: the same for the connection of GitHub'
-for delay in 0 20 40 60 90; do
+for delay in 0 5 15 30 60 100; do
   delete_connection
   driver setup default "$app" "$installation" "$files/first.pem" "$delay"
   compare count github-app

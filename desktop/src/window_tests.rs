@@ -6227,7 +6227,7 @@ impl Fixture {
             for width in [360, 1080] {
                 window.set_default_size(width, 820);
                 self.pump(Duration::from_millis(480));
-                if scene == "attention" {
+                if ["attention", "key-gone", "no-key", "refused"].contains(&scene) {
                     self.app_switch("Herdr")
                         .ancestor(gtk::ScrolledWindow::static_type())
                         .and_downcast::<gtk::ScrolledWindow>()

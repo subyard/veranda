@@ -128,6 +128,23 @@ impl Fixture {
         self.pump(Duration::from_millis(300));
         self.click(name);
     }
+    /// Confirms a plan that ends with a wish for the password. The host is read again after it, and a
+    /// press before the end of that read is refused.
+    fn wants_password(&self, name: &str) {
+        // The shared page belongs to no row of a host, so the server is looked up by its place.
+        let connected = || {
+            let rows = self.rows().into_iter();
+            let server = rows.filter(|row| row.has_css_class("host")).nth(1);
+            server.unwrap().tooltip_text().as_deref() == Some("Connected")
+        };
+        self.wait("the plan", || self.is_open(name));
+        self.set("hold-reads", "");
+        self.confirm(name);
+        self.wait("the refusal", || self.is_open("Enter password"));
+        self.wait("the read", || !connected());
+        self.unset("hold-reads");
+        self.wait("the end of the read", connected);
+    }
 }
 
 #[test]
@@ -911,8 +928,7 @@ fn a_shared_change_goes_on_with_a_password_that_nobody_announced() {
     fixture.check(everywhere).set_active(true);
     fixture.find::<adw::EntryRow>().set_text("ask");
     fixture.click("Review change");
-    fixture.confirm("Save for all hosts");
-    fixture.wait("the refusal", || fixture.is_open("Enter password"));
+    fixture.wants_password("Save for all hosts");
     assert_eq!(fixture.requested("stream operation.plan"), 0);
     // The host is compared first, and then the plan is one of a stream.
     fixture.set("requests", "");
@@ -948,8 +964,7 @@ fn a_shared_change_goes_on_with_a_password_that_nobody_announced() {
     fixture.checked();
     fixture.one(TITLE);
     fixture.click(&format!("Take the shared version… ({FAR})"));
-    fixture.confirm("Take the shared version");
-    fixture.wait("the refusal", || fixture.is_open("Enter password"));
+    fixture.wants_password("Take the shared version");
     fixture.set("requests", "");
     fixture.checked();
     fixture.press_bar("Enter password");

@@ -318,14 +318,19 @@ is worked out from the answers of two hosts.
   offers in the refusal. The contract allows it only from there.
 - `joining::joins` compares a host that is not connected with one that follows the repository. The plan of
   `config sync connect` names the files that arrive and no values, so the window shows this list before the plan and in
-  it, reads both hosts again while the plan is open, and closes the confirmation if the list is another one.
+  it, reads the hosts again while the plan is open, and closes the confirmation if the list is another one.
+- The template of a yard (scope `yard`, role `shipped profile`) is weaker than a shared value. A role that Veranda does
+  not know is `Place::Elsewhere`: nothing is concluded about what is stronger.
+- `SharedHosts::joins` says that a dialog or a plan of a connection is open, and then a host without an answer is asked.
+  `SharedHosts::current` is no answer while its host is marked to be read.
 - Subyard gives no typed reason for three refusals of `config sync connect`: without `--init` on an empty
   repository, with it on one that is not empty, and with it while Git has no `user.name` or `user.email`. The user says
   which case it is, and a refusal without a reason names the likely causes (`Task::usual`).
 - `--host-id` is not sent: it would give a saved connection another identity. Two hosts with one host ID are
   not connected to the same settings.
-- If the Git server refuses the first change, Subyard leaves that host with a copy that no operation repairs. The
-  repository stays empty, so another host can start the list.
+- If the Git server refuses the first change, Subyard leaves that host with a copy that no operation repairs:
+  `host.sync.status` then has a `head` and `available: false` (`Broken::Unlinked`). The repository stays empty, so another
+  host can start the list. Without a `head` the copy is gone, and connecting the same repository brings it back.
 - `texts` has the words, without commands.
 
 The window reads the hosts of the page four at a time on threads of their own, because a Git server can be slow.

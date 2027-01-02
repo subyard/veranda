@@ -108,14 +108,18 @@ One dialog connects a host, from this page and from the Repository page of the h
   one. Subyard shows an address without the name of its user, so after a restart the dialog says that it may be missing.
 - A host that joins keeps its own values, which are stronger. The dialog says so before the plan, names the settings
   whose shared value stays hidden, and lists every value in force that changes. The list stands in the plan too.
+- The dialog reads every host anew when it opens. First it compares the host ID with that of every connected host, also
+  by the last answer of one that is off; then it takes one host that knows all that is shared and compares the values.
 - The offer is closed with a reason while that list cannot be made: a yard was not read, no connected host knows all
-  that is shared, or both hosts have one host ID. If no known host follows the address, the dialog says that the
-  changes are not known.
+  that is shared, or another connected host has the same host ID. If no host is known to follow the address, the dialog
+  says that the changes are not known. It says the same of a setting with a value from a place that Veranda does not know.
 - Exceptions that the shared settings kept for a host of this name come back with it. Only the plan shows that, by
   its file; the dialog says so.
 - **Leaving in the middle** needs no note: the page offers what the answers of the hosts leave open. An address that was
-  entered stays as a draft, and the first page names it and its host. A host whose first change the server refused has a
-  copy that cannot be used; the page says so and that another host can start the list.
+  entered stays as a draft, and the first page names it and its host. 
+- **A copy that cannot be used** has the same words on both pages. One that is gone can be connected again. One without
+  a repository, as after a first change that the server refused, is not offered again: no operation of Subyard repairs it.
+  Another host can start the list; if none is left, the page says so and has no button for it.
 - A host signs in to the Git server with its own key. "auth" as the reason of a failure can also be a locked key.
 - A host needs a Git identity (`user.name`, `user.email`) before it can start the list or save. The refusal
   has no typed reason, and no plan sets them: the dialog says it before, and a refusal names it as a likely cause.

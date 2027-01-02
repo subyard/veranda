@@ -257,7 +257,7 @@ fn an_older_review_does_not_install_over_what_came_during_its_delivery() {
         around: "cp newer report; exec sh -c \"$@\"",
         ..fixture.stand()
     };
-    let newer = report(existing("0.44.0")).to_string() + "\n";
+    let newer = report(existing("0.46.0")).to_string() + "\n";
     fs::write(fixture.root.join("newer"), newer).unwrap();
     assert_eq!(fixture.install(stand), Err(Failure::Changed));
     assert!(!fixture.begun());

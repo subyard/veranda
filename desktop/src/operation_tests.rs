@@ -873,7 +873,7 @@ fn a_failure_on_a_stream_has_the_causes_of_any_other() {
             assert_eq!(refusal.code, code);
             let needs = Function::UpdateSubyard.needs().iter();
             let needs = needs.map(|need| need.as_str().to_owned()).collect();
-            Offer::of_host(Action::UPDATE_SUBYARD, &Subyard::new("0.45.0", 7, needs))
+            Offer::of_host(Action::UPDATE_SUBYARD, &Subyard::new("0.47.0", 7, needs))
         })
     };
     let rights = causes("root-authorization-failed");
@@ -1203,13 +1203,13 @@ fn a_result_says_what_is_still_to_do() {
     let bar = op.bar(false).unwrap();
     assert_eq!(bar.icon, Icon::Busy);
     assert!(bar.title.starts_with("Checking the result: Update Subyard"));
-    op.finding = Some(Finding::Updated("0.45.0".into()));
+    op.finding = Some(Finding::Updated("0.47.0".into()));
     let bar = op.bar(false).unwrap();
     assert_eq!(
         (bar.icon, &*bar.title),
         (Icon::Ok, "Updated Subyard on atlas")
     );
-    assert_eq!(bar.detail, "Its version is 0.45.0 now.");
+    assert_eq!(bar.detail, "Its version is 0.47.0 now.");
     op.follow_ups = vec![FollowUp::Reconnect];
     let bar = op.bar(false).unwrap();
     assert_eq!(bar.icon, Icon::Ok, "Veranda does this itself");
@@ -1245,8 +1245,8 @@ fn a_result_that_the_host_does_not_show_is_not_claimed() {
     assert!(!op.verified(op.request, Err(&failed)), "nobody asked again");
     for (finding, title, button) in [
         (
-            Finding::Repaired("0.44.0".into()),
-            "Repaired Subyard 0.44.0 on atlas",
+            Finding::Repaired("0.46.0".into()),
+            "Repaired Subyard 0.46.0 on atlas",
             Button::Update,
         ),
         (
@@ -1266,7 +1266,7 @@ fn a_result_that_the_host_does_not_show_is_not_claimed() {
         assert_ne!(bar.icon, Icon::Ok);
         assert_eq!(buttons(&op), [button, Button::Dismiss]);
     }
-    op.finding = Some(Finding::Repaired("0.44.0".into()));
+    op.finding = Some(Finding::Repaired("0.46.0".into()));
     let bar = op.bar(false).unwrap();
     assert_eq!(bar.detail, "The update can be started now.");
     let mut op = planned("migrate", &[]);

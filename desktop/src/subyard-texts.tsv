@@ -1,4 +1,4 @@
-# Texts of plans and refusals that Subyard 0.44.0 and 0.45.0 send, with invented names.
+# Texts of plans and refusals that Subyard 0.46.0 and 0.47.0 send, with invented names.
 # A text with a sentence after the tab is translated. One without is shown word for word,
 # as “Subyard says”: Veranda has no function for it, or only its true words help.
 # Settings
@@ -129,10 +129,10 @@ reconcile only the approved selected integration artifacts, packages, routes and
 install or refresh Herdr Core without a tailnet proxy, because the owner host has no Tailscale
 remove the Herdr proxy and SSH drop-in and stop all Herdr terminals, including arrivals. Observed live terminals: 0
 # Updates and migrations
-activate and verify release 0.44.0-a3393ca5ae45	Switches to Subyard 0.44.0 and checks it.
-publish immutable release 0.44.0-a3393ca5ae45	Puts Subyard 0.44.0 on the host.
-activate and verify release 0.45.0-8d1b6806b92b	Switches to Subyard 0.45.0 and checks it.
-publish immutable release 0.45.0-8d1b6806b92b	Puts Subyard 0.45.0 on the host.
+activate and verify release 0.46.0-c69aa9b4ed49	Switches to Subyard 0.46.0 and checks it.
+publish immutable release 0.46.0-c69aa9b4ed49	Puts Subyard 0.46.0 on the host.
+activate and verify release 0.47.0-377655ab0d0e	Switches to Subyard 0.47.0 and checks it.
+publish immutable release 0.47.0-377655ab0d0e	Puts Subyard 0.47.0 on the host.
 switch the active release	Switches to the new Subyard.
 apply the exact typed migration and release activation plan	Brings the saved settings up to date and switches to the new Subyard.
 canonicalize activation runtime activation.host-power to converged	Brings the start of the yards with the host up to date.

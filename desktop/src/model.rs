@@ -805,7 +805,7 @@ pub(crate) mod tests {
         assert_eq!(model.host().connection, connection);
         assert!(model.yard().is_some());
         let text = |model: &Model| model.host().refused().map(|answer| answer.text.clone());
-        let old = "Needs Subyard 0.44.0 or newer. This server has 0.42.1.";
+        let old = "Needs Subyard 0.46.0 or newer. This server has 0.42.1.";
         assert_eq!(text(&model).as_deref(), Some(old));
         assert_eq!(state(&model), HostState::Incompatible);
         model.link(&connection, Link::Reconnecting);

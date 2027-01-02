@@ -674,11 +674,11 @@ mod tests {
         );
         let mut state = AppState::default();
         for (id, scope, command, release) in [
-            ("interrupted", &host, "update", Some("0.44.0-a")),
-            ("another-update", &host, "update", Some("0.45.0-b")),
+            ("interrupted", &host, "update", Some("0.46.0-a")),
+            ("another-update", &host, "update", Some("0.47.0-b")),
             ("unnamed", &host, "update", None),
-            ("another-host", &other, "update", Some("0.44.0-a")),
-            ("something-else", &host, "init", Some("0.44.0-a")),
+            ("another-host", &other, "update", Some("0.46.0-a")),
+            ("something-else", &host, "init", Some("0.46.0-a")),
         ] {
             state
                 .intent(OperationNote {
@@ -692,7 +692,7 @@ mod tests {
         }
         // It is told after a restart too.
         let mut state = AppState::decode(&state.encode().unwrap()).unwrap();
-        assert!(state.finished_update(&host, "0.44.0-a"));
+        assert!(state.finished_update(&host, "0.46.0-a"));
         let left: Vec<_> = state.unknown().map(|note| &*note.operation_id).collect();
         assert_eq!(
             left,
@@ -703,7 +703,7 @@ mod tests {
                 "something-else"
             ]
         );
-        assert!(!state.finished_update(&host, "0.44.0-a"));
+        assert!(!state.finished_update(&host, "0.46.0-a"));
     }
     #[test]
     fn a_removed_connection_leaves_no_drafts_but_its_unknown_outcomes() {

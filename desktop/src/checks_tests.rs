@@ -20,7 +20,7 @@ fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 fn unavailable<T>(function: Function) -> Part<T> {
-    let owner = Subyard::new("0.44.0", CONTRACT_REVISION, vec![]);
+    let owner = Subyard::new("0.46.0", CONTRACT_REVISION, vec![]);
     Part::Unavailable(owner.offers(function).unwrap_err())
 }
 /// Offers what a repair needs.
@@ -28,7 +28,7 @@ fn complete() -> Subyard {
     let functions = [Function::Changes, Function::YardChecks];
     let needs = functions.iter().flat_map(|function| function.needs());
     let needs = needs.map(|need| need.as_str().to_owned()).collect();
-    Subyard::new("0.44.0", CONTRACT_REVISION, needs)
+    Subyard::new("0.46.0", CONTRACT_REVISION, needs)
 }
 fn yard(readiness: Option<Value>) -> LocalYard {
     let mut yard = fleet(None).owner.yards.remove(0);
@@ -416,7 +416,7 @@ fn the_examples_of_the_contract_are_told_as_they_are() {
             (CheckState::Unknown, "Network: could not be compared"),
         ]
     );
-    let subyard = Subyard::new("0.44.0", CONTRACT_REVISION, vec![]);
+    let subyard = Subyard::new("0.46.0", CONTRACT_REVISION, vec![]);
     let checks = host_checks(&HostFacts {
         look: None,
         fresh: true,
@@ -475,7 +475,7 @@ fn a_setting_without_a_known_source_is_neither_changed_nor_at_its_default() {
 fn a_host_lists_the_network_from_two_yards_on_and_names_a_newer_subyard() {
     let network = read(fixture("network-status"));
     let checks = |yards: &[LocalYard], revision| {
-        let subyard = Subyard::new("0.44.0", revision, vec![]);
+        let subyard = Subyard::new("0.46.0", revision, vec![]);
         host_checks(&HostFacts {
             look: None,
             fresh: true,
@@ -597,7 +597,7 @@ fn a_problem_has_the_button_that_the_host_offers_only_while_it_is_current() {
     });
     assert!(offers(earlier).iter().all(Option::is_none));
     // Without this function the repair can belong to another host.
-    let silent = Subyard::new("0.44.0", CONTRACT_REVISION, vec![]);
+    let silent = Subyard::new("0.46.0", CONTRACT_REVISION, vec![]);
     let Part::Read(readiness) = &current else {
         unreachable!()
     };
@@ -609,7 +609,7 @@ fn a_problem_has_the_button_that_the_host_offers_only_while_it_is_current() {
 fn an_unfinished_update_is_said_and_has_its_way_out() {
     let needs = Function::Changes.needs().iter();
     let needs = needs.map(|need| need.as_str().to_owned()).collect();
-    let current = Subyard::new("0.44.0", CONTRACT_REVISION, needs);
+    let current = Subyard::new("0.46.0", CONTRACT_REVISION, needs);
     let row = |subyard: &Subyard, release: Known<Release>| {
         let checks = host_checks(&HostFacts {
             look: None,
@@ -657,7 +657,7 @@ fn an_unfinished_update_is_said_and_has_its_way_out() {
         ("a-later-word", CheckState::Unknown, "its state is unknown"),
     ] {
         let check = state(status);
-        let sentence = format!("Subyard 0.44.0: {text}");
+        let sentence = format!("Subyard 0.46.0: {text}");
         assert_eq!((check.state, check.sentence), (shown, sentence), "{status}");
         assert_eq!(check.offer.is_some(), shown == CheckState::Problem);
         let detail = check.detail.unwrap_or_default();

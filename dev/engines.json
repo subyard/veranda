@@ -2,21 +2,21 @@
   "schemaVersion": 1,
   "repository": "subyard/subyard",
   "contract": {
-    "ref": "v0.45.0"
+    "ref": "v0.47.0"
   },
   "engines": [
     {
-      "version": "0.44.0",
+      "version": "0.46.0",
       "sha256": {
-        "linux-amd64": "a3393ca5ae456532164085902d36aadb09dc0a49c105acf468aed621ce39bdf5",
-        "linux-arm64": "a7ac83603c5f38d1b830dc71e5cc00cb01e330b186d1b2ae93d8cffb484e00e8"
+        "linux-amd64": "c69aa9b4ed494c5fe82d42b2d4cc6c145467e6e7b7a53ec6cc92ddb9e6b3a231",
+        "linux-arm64": "6dd0a980cfdd9c25e46fa5998cc4ed38418d94626c6c0ef37944df48d85ab89a"
       }
     },
     {
-      "version": "0.45.0",
+      "version": "0.47.0",
       "sha256": {
-        "linux-amd64": "8d1b6806b92b5d9bfdbad2b95833e74bda1f9be6c0805aa142a94d91d4205a6c",
-        "linux-arm64": "25c61978987b39f6d9937b89cf8b3ef2ad7ae59029d2f785b2c892d491f1d5c9"
+        "linux-amd64": "377655ab0d0eb3813d3784561c25bbe5dd99837702ef4156c2f55f81bfa23278",
+        "linux-arm64": "760db10f2aba2dc3b1e709646ac189e042944ac38f5f5296b9fa1f94b2451a85"
       }
     }
   ],

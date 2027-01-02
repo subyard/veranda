@@ -175,7 +175,7 @@ Current decisions only. Change an entry in place when a decision changes.
 ## Testing
 
 - Veranda is tested only in this repository's CI, against published Subyard releases. A lock file
-  pins the previous and current releases under test (0.44.0 and 0.45.0), with the
+  pins the previous and current releases under test (0.46.0 and 0.47.0), with the
   SHA-256 of each archive per architecture. Bumping it is a scheduled pull request.
 - Subyard does not run Veranda tests and is not gated by them. Subyard is responsible for providing
   the API and not breaking it.

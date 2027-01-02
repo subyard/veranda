@@ -207,7 +207,7 @@ pub fn raw(error: &NativeError) -> Vec<(String, String)> {
     facts
 }
 
-/// Texts of plans that Subyard 0.44.0 and 0.45.0 send, and what they mean for the user. A name in
+/// Texts of plans that Subyard 0.46.0 and 0.47.0 send, and what they mean for the user. A name in
 /// braces stands for what differs; `shown` knows what it can be. A text that is not here as a
 /// whole is shown in the words of Subyard, so nothing that is added to a known one gets lost.
 /// `subyard-texts.tsv` has the texts as they were received.

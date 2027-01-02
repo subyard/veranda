@@ -309,14 +309,14 @@ mod tests {
                 read.subyard = Subyard::new(version, 7, vec![]);
             })
         };
-        let (old, new) = ("0.44.0", "0.45.0");
+        let (old, new) = ("0.46.0", "0.47.0");
         assert_eq!(after(&target(old, new), new), Finding::Updated(new.into()));
         assert_eq!(after(&target(old, old), old), Finding::Repaired(old.into()));
         // The version stayed, although another one was planned.
         assert_eq!(after(&target(old, new), old), Finding::Denied);
         // A third version, and a plan whose target nobody knows.
         for planned in [new, old] {
-            assert_eq!(after(&target(old, planned), "0.46.0"), Finding::Silent);
+            assert_eq!(after(&target(old, planned), "0.48.0"), Finding::Silent);
         }
         let mut unnamed = target(old, new);
         unnamed.release = None;
@@ -326,7 +326,7 @@ mod tests {
         let mut nothing = target(new, new);
         nothing.nothing = true;
         assert_eq!(after(&nothing, new), Finding::Current(new.into()));
-        assert_eq!(after(&nothing, "0.46.0"), Finding::Silent);
+        assert_eq!(after(&nothing, "0.48.0"), Finding::Silent);
     }
 
     #[test]
@@ -336,20 +336,20 @@ mod tests {
                 read.subyard = Subyard::new(version, 7, vec![]);
             })
         };
-        let planned = target("0.44.0", "0.45.0");
+        let planned = target("0.46.0", "0.47.0");
         for (status, finding) in [
             ("ready", Finding::Confirmed),
             ("recovering", Finding::Denied),
             ("operator-action-required", Finding::Denied),
             ("later", Finding::Silent),
         ] {
-            assert_eq!(after(&planned, "0.45.0", read_as(status)), finding);
+            assert_eq!(after(&planned, "0.47.0", read_as(status)), finding);
         }
-        assert_eq!(after(&planned, "0.44.0", read_as("ready")), Finding::Silent);
+        assert_eq!(after(&planned, "0.46.0", read_as("ready")), Finding::Silent);
         let unnamed = Target::default();
-        assert_eq!(after(&unnamed, "0.45.0", read_as("ready")), Finding::Silent);
-        assert_eq!(after(&planned, "0.45.0", None), Finding::Silent);
+        assert_eq!(after(&unnamed, "0.47.0", read_as("ready")), Finding::Silent);
+        assert_eq!(after(&planned, "0.47.0", None), Finding::Silent);
         let failed = Part::Failed(NativeError::new("rpc_timeout", "Late."));
-        assert_eq!(after(&planned, "0.45.0", Some(failed)), Finding::Unread);
+        assert_eq!(after(&planned, "0.47.0", Some(failed)), Finding::Unread);
     }
 }

@@ -347,9 +347,8 @@ fn orca_gets_a_link_that_nobody_sees() {
         f.shows("Veranda takes it out of the clipboard after one minute.")
     });
     assert!(!f.said().iter().any(|text| text.contains(LINK)));
-    let content = f.window().clipboard().content().unwrap();
-    let text = content.value(String::static_type()).unwrap();
-    assert_eq!(text.get::<String>().unwrap(), LINK);
+    assert_eq!(f.copied().as_deref(), Some(LINK));
+    f.app_picture("link-copied");
 }
 
 #[test]
